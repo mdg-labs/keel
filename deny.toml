@@ -1,0 +1,29 @@
+# License policy for the Rust dependency graph of the shipped app (CLAUDE.md invariant 5:
+# compatible with MIT distribution, no GPL or AGPL). Checked by `cargo deny check licenses`,
+# which scripts/gate.sh runs.
+
+[graph]
+# Dev-only crates are not shipped.
+exclude-dev = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    # File-level copyleft: modifications to MPL-covered files must stay MPL, which does not
+    # reach the rest of the app. Used by the Servo style crates (cssparser, selectors) and
+    # small utility crates (dtoa-short, option-ext) pulled in through Tauri.
+    "MPL-2.0",
+    # target-lexicon, pulled in by the Tauri build tooling. The exception only adds
+    # permissions on top of Apache-2.0.
+    "Apache-2.0 WITH LLVM-exception",
+]
+# Keep the allow-list entries above that no current crate uses (BSD-2-Clause, ISC): they are
+# policy, not an inventory.
+unused-allowed-license = "allow"
+confidence-threshold = 0.93
