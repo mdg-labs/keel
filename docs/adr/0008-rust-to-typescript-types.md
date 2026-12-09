@@ -1,8 +1,11 @@
 # ADR-0008: Rust → TypeScript type generation for commands
 
-- Status: proposed
+- Status: accepted (tauri-specta 2.0.0-rc.30, pinned `=2.0.0-rc.30`, with `specta` `=2.0.0-rc.29`
+  and `specta-typescript` `=0.0.16`)
 - Date: 2026-12-09
-- Settled by: M0 spike "Choose Rust-to-TypeScript binding generation" (`docs/issues/M0/09-spike-type-generation.md`)
+- Settled by: M0 spike "Choose Rust-to-TypeScript binding generation" (`docs/issues/M0/09-spike-type-generation.md`);
+  report in [`docs/spikes/type-generation.md`](../spikes/type-generation.md), code in
+  `spikes/type-generation/`
 
 ## Context
 
@@ -15,33 +18,60 @@ Options as of 2026-12-09:
 
 | Option | What it generates | Status |
 |---|---|---|
-| `tauri-specta` 2.0.0-rc.30 (+ `specta` 2.0.0-rc.29, `specta-typescript` 0.0.16) | Typed command bindings and typed events | **Release candidate** for a long time; README pins an exact `=` version; needs Tauri ≥ 2.13 for command discovery; specta crates require Rust 1.95 |
+| `tauri-specta` 2.0.0-rc.30 (+ `specta` 2.0.0-rc.29, `specta-typescript` 0.0.16) | Typed command bindings and typed events | **Release candidate**; six RCs between 2026-03-30 and 2026-12-09; pins `specta` and its macros crate with `=` itself; needs Tauri ≥ 2.13 for command discovery; specta crates require Rust 1.95 |
 | `ts-rs` 12.0.1 | Type declarations only (`#[ts(export)]`, written during `cargo test`) | Stable, MIT; command wrappers would be hand-written (thin, but by hand) |
-| `taurpc` 0.8.2 | Typed proxy for commands, events, channels | Small project; pins an older specta RC (rc.25), so it cannot be combined with current tauri-specta |
-| `tauri` crate `specta` feature | Exists in the crate's feature list | Purpose not verified |
+| `taurpc` 0.8.2 | Typed proxy for commands, events, channels | Small project; pins an older specta RC (rc.25), so it cannot be combined with current tauri-specta (not tried) |
+| `tauri` crate `specta` feature | Implements specta's traits for Tauri's injected command arguments (`AppHandle`, `State`, ...) | Enabled by tauri-specta itself; not a generator on its own |
 
-## Decision (proposed)
+The spike ran both generators on the same sample types (a tagged `Command` enum, a `Query` with a
+filter struct, `KeelError`, UUIDv7 IDs, `chrono` timestamps, `Option` fields, `u64` counters, an
+event payload). tauri-specta produced a function per command, a typed result and error, typed
+event accessors and no `any` in any generated type; ts-rs produced type declarations only and
+typed `u64` as `bigint`, which a value that crossed the IPC boundary as JSON is not.
 
-Prefer **tauri-specta** (pinned exactly, upgraded deliberately) because it generates the command
-layer itself, so the "no hand-maintained types" rule covers function signatures too. Fall back to
-**ts-rs** plus a small generated-or-checked wrapper if the spike finds tauri-specta's RC churn or
-its handling of Keel's command enums (tagged enums, `Result` errors, `u64`/`i64`, UUIDs, dates)
-unacceptable.
+## Decision
 
-The spike must show, for the chosen tool:
+Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta = "=2.0.0-rc.29"`,
+`specta-typescript = "=0.0.16"`), upgraded deliberately as one set: tauri-specta pins `specta` with
+`=` itself, and RCs change the API (rc.24 removed `BigIntExportBehavior`).
 
-- bindings for a tagged command enum, a `Result<T, KeelError>` error type, UUID, timestamps and
-  optional fields, with sensible TypeScript output (no `any`);
-- typed events from Rust to the UI;
-- a check that fails CI when `apps/desktop/src/lib/bindings.gen.ts` is stale;
-- generation works on Windows and in Linux CI.
+- **One builder.** The shell crate's `bindings()` (`apps/desktop/src-tauri/src/lib.rs`) registers
+  every Tauri command (`collect_commands!`) and event (`collect_events!`); the Tauri builder takes
+  its `invoke_handler()` and calls `mount_events()` in `setup`. A command or event that is not on
+  this builder has no binding.
+- **Generation.** The ignored test `tests::export_bindings` exports the bindings with
+  `specta_typescript::Typescript` to the file named by `KEEL_BINDINGS_OUT`. The app never writes
+  the bindings at runtime. The exporter is a dev-dependency of the shell crate.
+- **One command regenerates and checks:** `bash scripts/check-bindings.sh` writes
+  `apps/desktop/src/lib/bindings.gen.ts` and fails when it differs from the git index, when the
+  generator fails or writes nothing, or when the file is not tracked. `scripts/gate.sh` runs it, so
+  CI fails on stale bindings.
+- **Errors:** `ErrorHandlingMode::Result`. A command returning `Result<T, KeelError>` resolves to
+  `{ status: "ok"; data: T } | { status: "error"; error: KeelError }`; a command that cannot fail
+  resolves to `T`. Tauri rejects framework failures (unknown command, bad argument, permission
+  denied) with a plain string, which this mode also returns as `error`, typed as the command's
+  error type. The frontend's command layer therefore treats an `error` that is not an object with
+  a `kind` as a framework failure, not as a `KeelError`.
+- **Wide integers:** the exporter's default stays on: `u64`, `i64`, `usize` and the other wide
+  integers fail the export. A type crossing the boundary uses `u32`/`i32` where the value fits, or
+  serializes the value as a string and declares `#[specta(type = String)]`. A field that may
+  accept rounding past 2^53 − 1 says so on the field; the builder-wide
+  `dangerously_cast_bigints_to_number()` and the `bigint` semantic mapping are not used.
+- **Other mappings, as generated:** UUIDs and newtype IDs are `string`; `chrono::DateTime<Utc>` is
+  `string` (RFC 3339); `Option<T>` is `T | null`, optional in argument types; tagged enums are
+  discriminated unions on their tag. Types whose serialized and deserialized forms differ are split
+  into `X_Serialize` and `X_Deserialize`, and each command uses the right one.
 
 ## Consequences
 
 - `apps/desktop/src/lib/bindings.gen.ts` is generated, committed, excluded from review counts and
-  checked in CI.
-- Command and query payload types live in Rust only; the frontend imports them.
+  from ESLint (its runtime helpers use `any`), typechecked by `tsc`, and checked in CI.
+- Command and query payload types live in Rust only and derive `specta::Type`; the frontend
+  imports them from the bindings.
+- The frontend depends on `@tauri-apps/api` (2.x), which the generated file imports.
 - An exact version pin on an RC dependency is a maintenance cost the ADR accepts consciously.
+- Generation is proven on Windows; the first `linux` CI run proves the same bytes come out on
+  Linux.
 
 ## References
 
@@ -49,3 +79,4 @@ The spike must show, for the chosen tool:
 - specta: <https://crates.io/crates/specta>
 - ts-rs: <https://github.com/Aleph-Alpha/ts-rs>
 - TauRPC: <https://github.com/MatsDK/TauRPC>
+- Spike report: [`docs/spikes/type-generation.md`](../spikes/type-generation.md)

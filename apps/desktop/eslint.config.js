@@ -4,7 +4,8 @@ import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist", "src-tauri"] },
+  // bindings.gen.ts is generator output (scripts/check-bindings.sh); tsc still typechecks it.
+  { ignores: ["dist", "src-tauri", "src/lib/bindings.gen.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   reactHooks.configs.flat.recommended,

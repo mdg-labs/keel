@@ -76,7 +76,7 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Rust tests (incl. convergence tests) | `cargo test --workspace` |
 | Frontend typecheck, lint, unit/component tests | `pnpm --dir apps/desktop run check` |
 | Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
-| Regenerate TS bindings | decided by the type-generation spike (ADR-0008) |
+| Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
 `scripts/gate.sh` and the `check` script are created by the M0 scaffold and CI items; until they

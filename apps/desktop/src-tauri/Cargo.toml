@@ -18,8 +18,17 @@ tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
 keel-core = { path = "../../../crates/keel-core" }
+serde = { version = "1.0.230", features = ["derive"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri = { version = "2.13", features = [] }
 tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive"] }
+
+# The TypeScript exporter only runs in the `export_bindings` test (scripts/check-bindings.sh), so it
+# stays out of the app build.
+[dev-dependencies]
+specta-typescript = "=0.0.16"
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 
 [features]
 # Embeds a WebDriver server in the app for the E2E tests (`pnpm run e2e`). Release builds never

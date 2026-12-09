@@ -9,6 +9,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { AppVersion } from "@/components/app-version";
 import { useTheme } from "@/components/theme-provider";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { Badge } from "@/components/ui/badge";
@@ -255,6 +256,7 @@ export function SampleScreen() {
         </SidebarContent>
         <SidebarFooter>
           <ThemeSwitch />
+          <AppVersion />
         </SidebarFooter>
       </Sidebar>
       <SidebarInset>

@@ -1,0 +1,34 @@
+[package]
+name = "keel-type-generation-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike: tauri-specta vs ts-rs on sample Keel command and event types (ADR-0008). Not part of the Keel workspace build."
+
+# Standalone project: an empty [workspace] table keeps cargo from attaching it to a parent workspace.
+[workspace]
+
+# One feature per tool, so each one's build cost is measured without the other.
+[features]
+specta = ["dep:specta", "dep:specta-typescript", "dep:tauri-specta", "dep:tauri"]
+ts-rs = ["dep:ts-rs"]
+
+[[bin]]
+name = "specta_export"
+path = "src/bin/specta_export.rs"
+required-features = ["specta"]
+
+[[bin]]
+name = "ts_rs_export"
+path = "src/bin/ts_rs_export.rs"
+required-features = ["ts-rs"]
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock"] }
+serde = { version = "1.0.230", features = ["derive"] }
+specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1", "chrono04"], optional = true }
+specta-typescript = { version = "=0.0.16", optional = true }
+tauri = { version = "2.13", default-features = false, features = ["test"], optional = true }
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"], optional = true }
+ts-rs = { version = "=12.0.1", features = ["uuid-impl", "chrono-impl"], optional = true }
+uuid = { version = "1.29.3", features = ["v7", "serde"] }

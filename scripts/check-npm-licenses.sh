@@ -25,6 +25,8 @@ allowed_licenses=(
   # SIL Open Font License, for the bundled fonts (@fontsource-variable/*). It allows bundling and
   # redistributing the fonts with any software; its conditions bind only the fonts themselves.
   OFL-1.1
+  # @tauri-apps/api: an SPDX choice of two licenses that are both on this list.
+  "Apache-2.0 OR MIT"
 )
 
 # Packages exempt from the check, each with the reason it is acceptable, as a JSON array of
