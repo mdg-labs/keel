@@ -1,0 +1,284 @@
+# Keel architecture
+
+This document describes how Keel is built: its layers, how data flows, the data model, how it is
+prepared for sync, and how agents access it. Individual decisions and their reasons are in
+[`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
+Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
+
+Status: planning (M0). Nothing below is implemented yet. Library choices marked *proposed* are
+settled by M0 spikes.
+
+## 1. Goals and constraints
+
+- **Local-first, single user first:** fully functional offline, no account, no server (M0–M5).
+- **Windows first:** Tauri 2 on WebView2; developed natively on Windows ([ADR-0001](docs/adr/0001-app-shell-tauri.md)).
+- **One source of truth:** a CRDT document per workspace; SQLite is a rebuildable index
+  ([ADR-0002](docs/adr/0002-local-first-crdt-source-of-truth.md)).
+- **One write path:** every change is a core command, whatever the client
+  ([ADR-0004](docs/adr/0004-single-write-path.md)).
+- **Sync-ready from day one** ([ADR-0005](docs/adr/0005-sync-ready-data-model.md)), sync itself
+  later through a dumb relay ([ADR-0007](docs/adr/0007-sync-via-dumb-relay.md)).
+- **Agents are first-class clients:** a CLI and an MCP server on the same core, with their own
+  identities ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+
+## 2. Layers
+
+```mermaid
+flowchart TB
+  subgraph Clients
+    UI["Desktop UI<br/>React + TS, coss ui<br/>apps/desktop/src"]
+    CLI["keel CLI<br/>crates/keel-cli"]
+    MCP["keel-mcp (stdio)<br/>crates/keel-mcp"]
+  end
+  subgraph Shell["Tauri shell (apps/desktop/src-tauri)"]
+    TC["Tauri commands + events<br/>(generated TS bindings)"]
+  end
+  subgraph Core["keel-core: commands & queries"]
+    CMD["Command handlers<br/>validate → commit → index → event"]
+    QRY["Query handlers"]
+    NORM["Merge normalization"]
+  end
+  DOM["keel-domain<br/>entities, IDs, rules (pure)"]
+  STORE["keel-store<br/>CRDT document, persistence,<br/>migrations, attachments"]
+  IDX["keel-index<br/>SQLite: schema, rebuild,<br/>queries, FTS5"]
+  DISK[("Workspace folder<br/>snapshot + update logs<br/>attachments/ · index.sqlite")]
+
+  UI -->|invoke| TC --> CMD
+  TC --> QRY
+  CLI --> CMD
+  CLI --> QRY
+  MCP --> CMD
+  MCP --> QRY
+  CMD --> DOM
+  CMD --> STORE
+  CMD --> IDX
+  QRY --> IDX
+  QRY --> STORE
+  NORM --> STORE
+  STORE --> DISK
+  IDX --> DISK
+```
+
+| Crate / package | Responsibility | May depend on |
+|---|---|---|
+| `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
+| `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
+| `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. | `keel-domain`, `rusqlite` (bundled, FTS5) |
+| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
+| `apps/desktop/src-tauri` | Tauri app: window, plugins, one Tauri command per core command/query family, event forwarding, binding generation. No business rules. | `keel-core` only |
+| `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
+| `keel-mcp` | `keel-mcp` binary: stdio MCP server; tools = core commands and queries. | `keel-core` only |
+| `apps/desktop/src` | React UI: routes, views, components (coss ui), TanStack Query over the generated bindings. Never touches storage. | generated bindings |
+
+The dependency rule ("adapters depend on `keel-core` only") is checked in CI by inspecting
+`cargo metadata`, so a stray `keel-store` dependency in an adapter fails the build.
+
+## 3. Data flow
+
+### 3.1 A write (any client)
+
+```mermaid
+sequenceDiagram
+  participant C as Client (UI / CLI / MCP)
+  participant K as keel-core
+  participant D as keel-domain
+  participant S as keel-store (CRDT)
+  participant I as keel-index (SQLite)
+  C->>K: execute(author, Command)
+  K->>S: read current state
+  K->>D: validate(command, state)
+  alt invalid
+    K-->>C: Err(validation error), nothing written
+  else valid
+    K->>S: apply ops, commit(meta: author, client, command, ts)
+    S->>S: append update to peer log + fsync
+    K->>I: update rows for changed entity IDs (one transaction)
+    K-->>C: Ok(result, new version)
+    K-->>C: change event (entity IDs, version) to subscribers
+  end
+```
+
+- A command is acknowledged only after its CRDT update is durable
+  ([ADR-0014](docs/adr/0014-persistence-on-disk.md)).
+- The index is updated after the commit. If the process dies in between, the index's stored
+  document version is behind and the next open catches up.
+- Batch commands (multi-select edits, imports) are still one commit.
+
+### 3.2 A read
+
+Queries are answered from the SQLite index (lists, boards, filters, search, history) or, for
+single-entity detail with rich text, from the document. The UI caches query results with TanStack
+Query and invalidates them on change events from the core.
+
+### 3.3 Remote changes (other local process now, other devices later)
+
+```mermaid
+sequenceDiagram
+  participant P as Other peer (CLI / device)
+  participant S as keel-store
+  participant N as Merge normalization
+  participant I as keel-index
+  participant U as UI
+  P-->>S: update blob (log file now, relay later)
+  S->>S: import (idempotent, any order)
+  S->>N: changed containers / entities
+  N->>S: corrective commands if a domain invariant broke (system author)
+  S->>I: re-index changed entities
+  I-->>U: change event
+```
+
+## 4. Data model sketch
+
+One CRDT document per **workspace** ([ADR-0014](docs/adr/0014-persistence-on-disk.md)). Exact
+container mapping depends on the CRDT library ([ADR-0003](docs/adr/0003-crdt-library.md)); the
+sketch below assumes Loro (tree + maps), with the Automerge alternative noted.
+
+```mermaid
+erDiagram
+  WORKSPACE ||--o{ PERSON : has
+  WORKSPACE ||--o{ PEER : "maps peer IDs"
+  WORKSPACE ||--o{ WORKFLOW : defines
+  WORKSPACE ||--o{ FIELD_DEF : defines
+  WORKSPACE ||--o{ SAVED_VIEW : stores
+  WORKSPACE ||--o{ NODE : "movable tree"
+  NODE ||--o{ NODE : "parent of"
+  WORKFLOW ||--o{ STATUS : "ordered statuses"
+  NODE }o--|| STATUS : "status (items)"
+  NODE }o--o{ PERSON : assignees
+  NODE ||--o{ FIELD_VALUE : "custom values"
+  FIELD_VALUE }o--|| FIELD_DEF : "typed by"
+  NODE ||--o{ ATTACHMENT_REF : attachments
+  NODE ||--o{ DEPENDENCY : "blocks / precedes (M4)"
+```
+
+**Document root**
+
+| Key | Content |
+|---|---|
+| `meta` | `schema_version`, `workspace_id`, `name`, `created_at`, `created_by` |
+| `people` | map `PersonId → { kind: human \| agent, display_name, email?, deleted_at? }` |
+| `peers` | map `PeerId → { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
+| `workflows` | map `WorkflowId → { name, statuses: ordered list of { id, name, category: todo \| in_progress \| done, color }, transitions: optional allow-list }` |
+| `fields` | map `FieldId → { name, type, options (ordered), required, deleted_at }` |
+| `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
+| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter AST, sort, group_by, columns }` |
+| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4) |
+
+**Node (tree item)** — stored as the tree node's metadata map:
+
+| Field | Notes |
+|---|---|
+| `id` | UUIDv7; the tree node ID maps to it |
+| `kind` | `project \| epic \| task \| subtask` |
+| `title` | plain text |
+| `description` | rich text container (task, epic, project) |
+| `key` | display key, e.g. `KEEL-42` (projects carry the prefix and counter; see Q5) |
+| `status_id` | items only; must exist in the project's workflow (see normalization) |
+| `workflow_id`, `field_ids` | projects only: the workflow and enabled custom fields |
+| `assignee_ids` | set of person IDs |
+| `start_date`, `due_date` | ISO dates (date-only, no time zone) |
+| `priority` | small enum |
+| `rank` | fractional index string for manual order in lists and boards, independent of tree sibling order |
+| `fields` | map `FieldId → value` (typed by the field definition) |
+| `attachments` | list of `{ sha256, file_name, size, media_type, added_by, added_at }` |
+| `created_at/by`, `updated_at/by`, `deleted_at/by` | authorship and tombstone |
+
+**Hierarchy rules** (domain, enforced by commands): projects are roots; epics live under projects;
+tasks under projects or epics; subtasks under tasks. The tree's own sibling order is used for the
+outline; `rank` orders items in flat views.
+
+**Custom field types** (M1): text, number, date, single select, multi select, person, checkbox,
+URL. Field definitions are soft-deleted; values of deleted fields stay in the document and are
+hidden. Changing a field's type is a migration-like command that converts or drops values
+explicitly.
+
+**History** is not stored separately: it is derived from the CRDT change log (who, when, which
+command, which entities) and materialized in the index's `history` table for fast "activity" views.
+Field-level diffs come from the CRDT's diff between a change and its parents.
+
+**Index schema** (sketch): `nodes` (one row per node with common columns), `field_values`
+(node, field, typed value columns), `assignees`, `history`, `nodes_fts` (FTS5 over title and
+description text), `index_meta` (index schema version, document version it reflects).
+
+### 4.1 Merge normalization
+
+The CRDT converges, but a merged state can violate domain rules that commands enforce locally.
+Normalization runs after every import of remote changes (and in the convergence tests) and either
+**repairs** with a system-authored command or **tolerates** the state with a defined read-time
+interpretation. Repairs must be deterministic so that every replica computes the same repair (or
+repairs are idempotent when two replicas both apply them).
+
+| Merged state | Handling |
+|---|---|
+| Item's `status_id` was deleted concurrently | Read as the workflow's first status of the same category; no write |
+| Item moved under a node that was deleted concurrently | Item stays (tree keeps it under the tombstoned parent); shown under the nearest live ancestor; restore of the parent restores the view |
+| Hierarchy rule broken (e.g. a subtask moved directly under a project concurrently with its parent being moved) | Shown as-is with a "misplaced" marker; offered fix; no automatic move |
+| Two moves forming a cycle | Prevented by the CRDT tree (one move is ineffective) — verified in the spike |
+| Duplicate display key | Deterministic renumbering of the later item (Q5) |
+| Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
+
+## 5. Sync readiness
+
+| Rule ([ADR-0005](docs/adr/0005-sync-ready-data-model.md)) | Where it lives |
+|---|---|
+| UUIDv7 IDs | `keel-domain::ids` |
+| Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
+| Fractional / movable ordering | tree sibling order; `rank` fractional keys |
+| Tombstones | `deleted_at/by` on every entity; queries exclude by default |
+| Schema version in the document | `meta.schema_version`; `keel-store::migrations` |
+| Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
+| People as entities | `people` map; assignees are IDs |
+| Hierarchy as a movable tree | `tree` container |
+| Incremental updates as blobs | per-peer update logs ([ADR-0014](docs/adr/0014-persistence-on-disk.md)) |
+
+What sync adds later (M6/M7): a relay transport that uploads and downloads update blobs and
+attachments, device pairing, optional end-to-end encryption, signed changes and membership
+([ADR-0007](docs/adr/0007-sync-via-dumb-relay.md)). Nothing in the data model changes for it.
+
+## 6. Agent access
+
+- **CLI** `keel`: subcommands mirror core queries and commands (`keel task list --project KEEL
+  --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
+  default, `--json` for machines.
+- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): tools for reading (list/search/get projects,
+  tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
+  later). Each tool maps to one core command or query, with the same validation.
+- **Identity:** each agent client runs as a person of kind `agent` (e.g. "Claude via MCP"), created
+  on first use, so history shows who did what.
+- **Process model:** single-writer app with local IPC, independent CRDT peer, or a hybrid —
+  decided by the M0 spike ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+
+## 7. Frontend
+
+- Vite + React 19 + TypeScript, Tailwind v4, coss ui components on Base UI
+  ([ADR-0009](docs/adr/0009-ui-stack.md)); TanStack Router for routes, TanStack Query for core
+  query caching, TanStack Table v9 where coss table particles need it.
+- Generated bindings in `apps/desktop/src/lib/bindings.gen.ts`
+  ([ADR-0008](docs/adr/0008-rust-to-typescript-types.md)).
+- Layout follows Kaneo's sidebar/board/list/detail structure as a visual reference
+  ([ADR-0011](docs/adr/0011-kaneo-visual-reference.md)).
+- Keyboard first: command palette (coss `command`), shortcuts for navigation and editing; every
+  action reachable without a mouse.
+- Views: List and Board (M2), Calendar and Gantt (M4, library per
+  [ADR-0010](docs/adr/0010-gantt-library.md)).
+
+## 8. Persistence and files
+
+See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace under
+`%APPDATA%\Keel\workspaces\<id>\` with snapshots, per-peer update logs, a content-addressed
+attachment store and the rebuildable `index.sqlite`.
+
+## 9. Quality: tests and CI
+
+See [ADR-0013](docs/adr/0013-testing-and-ci.md) and [ADR-0006](docs/adr/0006-convergence-tests.md):
+core unit, integration, migration and property-based convergence tests; Vitest component and
+screenshot tests with mocked commands; WebDriver E2E on Windows. Linux CI for fast checks, Windows
+CI for build, E2E and installers.
+
+## 10. Repository layout
+
+See CLAUDE.md, "Repository layout".
+
+## 11. Open questions
+
+Collected with recommended defaults in [`docs/open-questions.md`](docs/open-questions.md).

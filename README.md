@@ -1,0 +1,45 @@
+# Keel
+
+A local-first project management app for Windows. Board, list, Gantt and calendar views, custom
+fields, status workflows, saved views, search, keyboard-driven use and full history, all stored on
+your machine, with no account and no server. Claude and Claude Code can work with your projects
+through a CLI and an MCP server.
+
+## Status
+
+**Planning (M0 – Foundation).** The repository holds the architecture, decisions and plan; no
+product code yet. See the [roadmap](docs/roadmap.md).
+
+## Vision
+
+- **Phase 1 (M0–M5):** a solid project management tool for one person, 100 % local.
+- **Agent access (M3):** a `keel` CLI and a `keel-mcp` server, so agents can read, create and edit
+  projects and tasks under their own identity.
+- **Later (M6–M7):** sync between your own devices, then teams, through a self-hostable relay that
+  only stores and forwards encrypted updates. The data layer is built for this from day one.
+
+## Stack
+
+| Layer | Choice |
+|---|---|
+| App shell | Tauri 2 (WebView2 on Windows) |
+| Core | Rust crates: domain, CRDT store, SQLite index, command layer |
+| Source of truth | CRDT document per workspace (Loro or Automerge, decided by spike) |
+| Query index | SQLite with FTS5, rebuildable from the document |
+| Frontend | React + TypeScript, Vite, Tailwind CSS v4, coss ui on Base UI |
+| Agent access | CLI and stdio MCP server on the same core |
+
+## Documents
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): layers, data flow, data model, sync readiness, agent access
+- [docs/adr/](docs/adr/README.md): architecture decision records
+- [docs/roadmap.md](docs/roadmap.md): milestones M0–M7
+- [docs/open-questions.md](docs/open-questions.md): open questions with recommended defaults
+- [docs/issues/](docs/issues/): M0 and M1 work items
+- [CLAUDE.md](CLAUDE.md): invariants and conventions for agents and contributors
+
+## Development
+
+Developed natively on Windows 11. Prerequisites: Rust stable (MSVC) via rustup, Visual Studio
+Build Tools with the C++ workload, Node (LTS, via fnm) and pnpm, WebView2 (preinstalled on
+Windows 11). Build and test commands arrive with the M0 scaffold; see CLAUDE.md.
