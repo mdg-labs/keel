@@ -1,6 +1,6 @@
 # ADR-0009: UI stack: Tailwind v4 and coss ui on Base UI
 
-- Status: accepted (design-token and setup details are filled in by the M0 coss setup spike)
+- Status: accepted (setup and design tokens recorded under "Implementation notes")
 - Date: 2026-12-09
 
 ## Context
@@ -39,6 +39,48 @@ mode, that agents can extend without inventing components.
 - Drag and drop for the board is not part of coss; the library is chosen in M2 (candidates:
   `@dnd-kit/core` 6.3.1, stable but unreleased since 2024-12; `@dnd-kit/react` 0.5.x, pre-1.0 with
   an open React 19 Strict Mode issue; `@atlaskit/pragmatic-drag-and-drop` 4.0.0, Apache-2.0).
+
+## Implementation notes
+
+Set up by the M0 coss setup spike ([report](../spikes/coss-setup.md)); the decision holds.
+
+- **Tailwind** 4.3.5 through `@tailwindcss/vite`; `@/*` resolves to `apps/desktop/src/*` (Vite
+  alias and tsconfig `paths`). `apps/desktop/components.json` maps `@coss` to
+  `https://coss.com/ui/r/{name}.json`.
+- **Components:** `pnpm --dir apps/desktop dlx shadcn@latest add @coss/ui` (shadcn 4.24.1) copied
+  the primitives into `src/components/ui/` (55 files) with `src/lib/utils.ts` and
+  `src/hooks/use-media-query.ts`. Runtime dependencies: `@base-ui/react` 1.9.0,
+  `@daypicker/react` 10.0.2, `lucide-react`, `clsx`, `tailwind-merge`, and
+  `class-variance-authority`, which ten components import but no `@coss/<name>` item declares.
+  The chat `composer` (part of `@coss/ui`, not a documented primitive) is not kept: it fails the
+  app's type and lint checks and Keel has no chat UI. No `@radix-ui/*` package is installed.
+- **Provenance:** as [ADR-0011](0011-kaneo-visual-reference.md) §3 asks, every copied file starts
+  with a header naming `cosscom/ui`, the upstream commit and path, MIT, and the local changes, and
+  `THIRD_PARTY_NOTICES.md` holds the coss ui MIT notice and the OFL-1.1 notices of the bundled
+  fonts. The header appears as removed lines in `shadcn add --diff` and is re-applied after an
+  update (see the report).
+- **Not `@coss/style`:** in a Vite app it adds the unrelated npm package `cn`, imports `geist`
+  (a Next.js font package) as CSS, and sets `html { font-sans font-mono }`. Keel takes its token
+  values by hand instead.
+- **Tokens:** Keel's light and dark sets in `src/styles/globals.css` are the coss neutral values
+  for every coss token, including `--info`, `--success`, `--warning`,
+  `--destructive-foreground`, the chart, code and sidebar sets, and `--radius`. Dark mode is
+  `@custom-variant dark (&:is(.dark *))` plus a `.dark { … }` block; each set also declares
+  `color-scheme`.
+- **Fonts:** Inter and Geist Mono come from `@fontsource-variable/inter` and
+  `@fontsource-variable/geist-mono` (OFL-1.1), imported in `globals.css` and bundled by Vite, so
+  nothing is fetched at runtime. `--font-sans` is Inter, `--font-heading` aliases it,
+  `--font-mono` is Geist Mono.
+- **Theme switch:** `ThemeProvider` keeps light / dark / system, stores the choice in
+  `localStorage` (`keel.theme`), follows `prefers-color-scheme` in system mode, and toggles `.dark`
+  on `<html>` without a reload. An unreadable or unknown stored value means system; a failed write
+  keeps the theme for the session and shows a warning toast.
+- **Agent skills:** `coss` and `coss-particles` are installed as copies under `.claude/skills/`
+  with `npx skills add cosscom/ui --skill coss --skill coss-particles --agent claude-code --copy -y`
+  (run through `pnpm dlx skills@1.10.1`); `skills-lock.json` pins source `cosscom/ui` and the
+  commit.
+- **Verified in WebView2** (Edge 158) with the sample screen: sidebar, button, dialog, menu, toast
+  and command palette in both themes, screenshots in `docs/spikes/coss-setup/`.
 
 ## Alternatives considered
 

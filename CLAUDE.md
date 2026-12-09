@@ -112,12 +112,17 @@ UI components without data logic are verified by Sonnet.
 
 ## UI work
 
-- Components come from the coss ui registry (`@coss/<name>` through the shadcn CLI) and are copied
-  into `apps/desktop/src/components/ui/`. Read the `coss` skill (`.claude/skills/coss/`, installed
-  by the coss setup spike) before writing UI; its catalog and rules (Base UI `render` instead of
-  Radix `asChild`, Drawer instead of Sheet for new edge panels) apply.
-- Theme tokens are CSS variables in the coss naming scheme, with light and dark sets; dark mode is
-  class-based (`.dark`).
+- Components come from the coss ui registry (`@coss/<name>` through the shadcn CLI, run as
+  `pnpm --dir apps/desktop dlx shadcn@latest add @coss/<name>`; `apps/desktop/components.json` maps
+  `@coss`) and are copied into `apps/desktop/src/components/ui/`.
+- Before writing UI, read the installed coss skills: `.claude/skills/coss/` (primitives, composition
+  and styling rules) and `.claude/skills/coss-particles/` (composed examples). The docs map for
+  agents is <https://coss.com/ui/llms.txt>. Their rules (Base UI `render` instead of Radix
+  `asChild`, Drawer instead of Sheet for new edge panels) apply. The skills are pinned in
+  `skills-lock.json`; how they were installed is in `docs/spikes/coss-setup.md`.
+- Theme tokens are CSS variables in the coss naming scheme, with light and dark sets, in
+  `apps/desktop/src/styles/globals.css`; dark mode is class-based (`.dark` on `<html>`, set by
+  `ThemeProvider` in `apps/desktop/src/components/theme-provider.tsx`).
 - Every view handles its loading, empty and error states.
 
 ## Commits and branches
