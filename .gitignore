@@ -1,0 +1,24 @@
+# Local Claude Code settings (machine-specific)
+.claude/settings.local.json
+
+# Rust
+/target/
+
+# Node / frontend
+node_modules/
+apps/desktop/dist/
+
+# Tauri
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Spikes: generated data and results that are not part of the report
+spikes/**/target/
+spikes/**/out/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
