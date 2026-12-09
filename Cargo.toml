@@ -5,6 +5,7 @@ members = [
     "crates/keel-store",
     "crates/keel-index",
     "crates/keel-core",
+    "apps/desktop/src-tauri",
 ]
 exclude = ["spikes"]
 

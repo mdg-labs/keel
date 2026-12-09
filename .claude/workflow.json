@@ -63,7 +63,7 @@
       ]
     }
   ],
-  "bootstrap": null,
+  "bootstrap": "pnpm --dir apps/desktop install --frozen-lockfile",
   "signoff": {
     "mode": "none"
   },
