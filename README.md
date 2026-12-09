@@ -7,8 +7,11 @@ through a CLI and an MCP server.
 
 ## Status
 
-**Planning (M0 – Foundation).** The repository holds the architecture, decisions and plan; no
-product code yet. See the [roadmap](docs/roadmap.md).
+**M0 – Foundation.** The repository holds the Cargo workspace with placeholder core crates, the
+Tauri desktop app showing a themed sample screen, CI on Linux and Windows, and the M0 spikes with
+their reports in [docs/spikes/](docs/spikes/) and their decisions in accepted ADRs. There are no
+product features yet: no data model, storage, views, CLI or MCP server. See the
+[roadmap](docs/roadmap.md).
 
 ## Vision
 

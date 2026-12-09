@@ -62,7 +62,7 @@ docs/
   roadmap.md, open-questions.md
 ```
 
-The layout is created by the M0 scaffold items; until then only `docs/` exists.
+Everything in the layout exists except the crates marked (M3), `keel-cli` and `keel-mcp`.
 
 ## Commands
 
@@ -79,8 +79,8 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
-`scripts/gate.sh` and the `check` script are created by the M0 scaffold and CI items; until they
-exist the gate cannot run, and docs-only changes are checked by reading.
+`scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
+it. The `check` script is defined in `apps/desktop/package.json`.
 
 ## Windows development
 
