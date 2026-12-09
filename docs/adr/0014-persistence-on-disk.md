@@ -1,10 +1,13 @@
 # ADR-0014: Persistence on disk: workspace folder, update log, snapshots
 
 - Status: proposed (layout confirmed for the chosen library, Loro, by the CRDT library spike;
-  history compaction is open; the process-model spike and the M1 persistence item settle the rest)
+  per-peer logs, locks and record format confirmed by the process-model spike; dropping history is
+  open for remote peers; telling a torn append from later damage is open for the M1 persistence
+  item, which settles the rest)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
-  process-model spike (M0); confirmed when the M1 persistence item lands
+  process-model spike (M0, done: [report](../spikes/agent-process-model.md)); confirmed when the M1
+  persistence item lands
 
 ## Context
 
@@ -25,11 +28,14 @@ history grows, and updates remain discrete units that a future relay can carry
    ```text
    <workspace-id>/
      workspace.json          # format version, workspace id, created_at (no business data)
+     workspace.lock          # held shared by every open process, exclusively by a compactor
      doc/
        snapshot-<n>.bin      # latest full snapshot (older ones kept until the next succeeds)
        updates/
          <peer-id>/          # one append-only log per writing peer
-           <seq>.bin         # one CRDT update per committed command, or batched segments
+           peer.lock         # OS file lock held by the one process writing as <peer-id>
+           owner             # client kind (app, cli or mcp) and person owning this peer id
+           <n>.seg           # segment files of update records (see "Loro 1.20.0 notes")
      attachments/
        sha256/ab/cdef…       # content-addressed blobs
      index.sqlite            # rebuildable index (ADR-0002); safe to delete
@@ -41,8 +47,15 @@ history grows, and updates remain discrete units that a future relay can carry
 4. **Compaction:** when the update log passes a size or count threshold, the core writes a new
    snapshot and removes updates the snapshot contains. History is kept in the snapshot unless the
    user explicitly compacts history.
-5. **Per-peer logs** mean two processes never append to the same file. Whether two processes may
-   write at the same time at all depends on the process model chosen in ADR-0012.
+5. **Per-peer logs** mean two processes never append to the same file. Under the process model of
+   ADR-0012 (independent peers) the app, the CLI and the MCP server write at the same time, each to
+   its own log, and each reads the others' logs. A process writes as a peer id only while it holds
+   that id's `peer.lock` (an OS file lock, released by the system when the process ends), and only
+   when the id's `owner` names its own client kind and person; before its first write it imports
+   its own log, so its op counters continue after everything it wrote before.
+   The process-model spike tested this with real processes: a second process with a held id refuses
+   to write, a killed holder frees the id, a reused id continues its counters, and a free id is
+   reused by a process of its own person and client kind but not by another person's.
 6. The data folder must not be inside a OneDrive- or Dropbox-synced folder by default, because file
    sync tools can produce conflicting copies of log files. The app warns when the folder is moved
    into one.
@@ -98,6 +111,26 @@ Adjusted:
   is acknowledged after `fsync` of its segment, and a torn last record is dropped on load. The
   record checksum is Keel's own because Loro's leaves 12 header bytes unchecked (above). The
   per-peer separation, the snapshot-plus-updates load and the atomic snapshot rename are unchanged.
+- **Record format and readers (process-model spike).** A record is
+  `len u32 LE | crc32(len bytes + blob) u32 LE | blob` with `len > 0`, so neither a torn tail nor a
+  file extended with zeros parses as a record. A reader imports only records that are complete and
+  check out, moves its offset only past records it imported, and never skips one; it treats an
+  incomplete or invalid last record as an append in flight and looks again at the next scan; this
+  is tested with real processes, including a reader stopped at five points inside one record. The
+  owner, on taking a peer id, cuts the end of its log only when it is a strict prefix of one record
+  with no complete, valid record inside it, which is what a writer that died mid-append leaves; no
+  reader imported those bytes, because readers import only complete records. It refuses to write as
+  that peer when any record fails its length or checksum check, the last one included, and when an
+  incomplete record has a complete one inside it (unit tests in the spike, among them a bit flipped
+  in a middle record's length field and in the last record's checksum).
+  **Open for the M1 persistence item (#25):** with this framing the owner cannot tell a torn append
+  from later damage that leaves the same bytes: bytes lost from the end of the file, or a bit flip
+  that raises the last record's length past the end. It cuts both, and the cut can remove records
+  other peers already imported; the owner then reuses their op ids, and a peer holding the old
+  changes rejects the new ones with `UsedOpID`. A loss that ends at a record boundary is not
+  visible at all. #25 decides how Keel tells them apart or avoids the cut: for example a durable
+  committed length kept apart from the log, refusing instead of cutting (the process then takes a
+  new peer id), or another mechanism.
 - **Compaction:** the core writes a full snapshot and removes the updates it contains; history is
   kept, and dropping it stays an explicit user action, because dropping it is safe only under a
   precondition Keel cannot establish yet. It is not because history is small: at
@@ -110,8 +143,18 @@ Adjusted:
   version. The shallow document then rejects every update that depends on history before it,
   which includes every change concurrent with it, so dropping history is safe only when no peer
   still holds an undelivered concurrent change. In Keel the app, the CLI and the MCP server each
-  write through their own peer, so whether that holds when the core compacts depends on the process
-  model ([ADR-0012](0012-agent-access-process-model.md)), and once sync lands on every remote peer.
-  **Open:** how the core establishes that precondition, for an explicit request as much as for any
-  automatic compaction, and whether it ever drops history without the user asking; the CRDT spike
-  cannot decide it, and the process-model spike and the sync design (M6) have to.
+  write through their own peer ([ADR-0012](0012-agent-access-process-model.md)).
+  **Local peers (process-model spike):** every process that has the workspace open holds
+  `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
+  process is running and that every local change that was acknowledged is in a log on disk (it
+  was flushed before it was acknowledged). Holding it, the compactor imports every log, commits
+  once (a single head) and only then takes a shallow snapshot; no local peer can hold an
+  undelivered concurrent change, and none can open the workspace until the lock is released. The spike tested the lock and that a
+  shallow snapshot rejects a change concurrent with its start (`ImportUpdatesThatDependsOnOutdatedVersion`)
+  but accepts it when it was imported before the commit; it did not prototype compaction itself.
+  The app holds the shared lock while it runs, so it compacts only after releasing it and getting
+  the exclusive lock, which another process opening in between makes fail until a later attempt.
+  **Open:** remote peers. Once sync lands (M6), an offline device can hold a change concurrent with
+  any local commit and no local lock covers it, so whether Keel ever drops history without the user
+  asking, and what it must know about remote peers first, belongs to the sync design. Full-history
+  compaction (point 4) has no such precondition; its crash safety is the M1 persistence item's.
