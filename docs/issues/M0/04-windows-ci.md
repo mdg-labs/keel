@@ -55,8 +55,8 @@ enable.
 ## Acceptance criteria
 
 - [ ] `.github/workflows/ci.yml` has a `windows` job on `windows-latest`, triggered on pull requests
-      to `main`, pushes to `dev`, and `workflow_dispatch` (or the triggers the maintainer set in
-      Q17 by the time this item starts), that installs Rust stable, Node and
+      to `main`, pushes to `dev`, and `workflow_dispatch` (Q17), with `permissions: contents: read`,
+      that installs Rust stable, Node and
       pnpm, and runs `pnpm --dir apps/desktop tauri build`.
 - [ ] One E2E test (`apps/desktop/e2e/smoke.e2e.ts` or the equivalent path for the chosen runner)
       launches the built app, waits for the main window, and asserts the window title is "Keel"

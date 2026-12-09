@@ -38,6 +38,10 @@ product code yet. See the [roadmap](docs/roadmap.md).
 - [docs/issues/](docs/issues/): M0 and M1 work items
 - [CLAUDE.md](CLAUDE.md): invariants and conventions for agents and contributors
 
+## License
+
+[MIT](LICENSE). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Development
 
 Developed natively on Windows 11. Prerequisites: Rust stable (MSVC) via rustup, Visual Studio

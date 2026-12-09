@@ -64,7 +64,8 @@ interactive; the exact non-interactive flags are unverified, so record the comma
       `src/lib.rs`, `src/main.rs`.
 - [ ] The root `Cargo.toml` lists `apps/desktop/src-tauri` as a workspace member, and
       `keel-desktop` depends on `keel-core`.
-- [ ] `apps/desktop/package.json` sets `"packageManager": "pnpm@<version>"`, and
+- [ ] `apps/desktop/package.json` sets `"private": true`, `"license": "MIT"` and
+      `"packageManager": "pnpm@<version>"`, and
       `apps/desktop/.node-version` names the Node LTS major; `apps/desktop/pnpm-lock.yaml` is
       committed.
 - [ ] `pnpm --dir apps/desktop run check` runs `tsc --noEmit`, ESLint and `vitest run` and passes

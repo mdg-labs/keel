@@ -38,7 +38,7 @@ dependency); ADR-0004 (adapters depend on `keel-core` only); `CLAUDE.md` "Reposi
 ## Current state
 
 No Rust code yet. `docs/`, `CLAUDE.md`, `ARCHITECTURE.md`, `README.md`, the vendored `.claude/`
-and `.github/`, `.gitattributes` and a `.gitignore` (which already ignores `/target/`,
+and `.github/`, `LICENSE` (MIT), `.gitattributes` and a `.gitignore` (which already ignores `/target/`,
 `node_modules/` and `apps/desktop/dist/`) exist.
 
 ## Constraints
@@ -52,8 +52,8 @@ and `.github/`, `.gitattributes` and a `.gitignore` (which already ignores `/tar
 
 - [ ] `Cargo.toml` at the repo root defines a workspace with `resolver = "3"`, members
       `crates/keel-domain`, `crates/keel-store`, `crates/keel-index`, `crates/keel-core`, and
-      `exclude = ["spikes"]`; shared `[workspace.package]` (edition 2024, `publish = false`, no
-      `license` field until Q20 is decided, repository URL) and `[workspace.lints]` (`unsafe_code = "forbid"`, clippy
+      `exclude = ["spikes"]`; shared `[workspace.package]` (edition 2024, `license = "MIT"` per Q20, `publish = false`,
+      repository URL) and `[workspace.lints]` (`unsafe_code = "forbid"`, clippy
       `pedantic` as warn) inherited by every crate.
 - [ ] Crate dependencies follow ARCHITECTURE.md §2: `keel-store` and `keel-index` depend on
       `keel-domain`; `keel-core` depends on all three; `keel-domain` depends on no other keel crate.

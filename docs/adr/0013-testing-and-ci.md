@@ -31,17 +31,18 @@ WebView2 on Windows. CI must be fast for everyday changes and still prove the re
 
 - **Linux job** (fast, every push and PR): `cargo fmt --check`, `cargo clippy -D warnings`,
   `cargo test --workspace`, frontend typecheck, lint and Vitest (incl. browser mode), bindings
-  freshness check, `actionlint`, license check. Runs on the org's self-hosted Linux runners
-  (`[self-hosted, runners01]`) with Tauri's Linux build dependencies (`libwebkit2gtk-4.1-dev` etc.).
+  freshness check, `actionlint`, license check. Runs on GitHub-hosted `ubuntu-latest`; the job
+  installs Tauri's Linux build dependencies (`libwebkit2gtk-4.1-dev` etc.). The repository is
+  public, so GitHub-hosted runners are free, and no self-hosted runner runs pull-request code.
 - **Windows job** (`windows-latest`, GitHub-hosted, currently Windows Server 2025 with Edge and
   Edge Driver preinstalled): `tauri build`, E2E smoke/regression tests, installer artifact. Runs on
-  PRs to `main`, on `dev` pushes, and on demand, to keep Windows minutes in check.
+  PRs to `main`, on `dev` pushes, and on demand (Q17).
 - Releases (M5) build signed installers on Windows with `tauri-apps/tauri-action@v1`.
 
 ## Consequences
 
-- Most feedback comes from Linux in minutes; Windows-specific breakage shows up at the latest on the
-  promotion PR.
+- Most feedback comes from Linux in minutes; Windows-specific breakage shows up on the `dev` push
+  that introduced it.
 - WebView2 presence on the `windows-latest` image is not listed in its README; the M0 item verifies
   it (Tauri's own CI example runs there).
 - The agent workflow's `act` support is off (no Docker on the development machine); workflows are

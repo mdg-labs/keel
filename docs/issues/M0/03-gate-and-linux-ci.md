@@ -20,8 +20,9 @@ From ADR-0013:
 
 > **Linux job** (fast, every push and PR): `cargo fmt --check`, `cargo clippy -D warnings`,
 > `cargo test --workspace`, frontend typecheck, lint and Vitest (incl. browser mode), bindings
-> freshness check, `actionlint`, license check. Runs on the org's self-hosted Linux runners
-> (`[self-hosted, runners01]`) with Tauri's Linux build dependencies (`libwebkit2gtk-4.1-dev` etc.).
+> freshness check, `actionlint`, license check. Runs on GitHub-hosted `ubuntu-latest`; the job
+> installs Tauri's Linux build dependencies (`libwebkit2gtk-4.1-dev` etc.). The repository is
+> public, so GitHub-hosted runners are free, and no self-hosted runner runs pull-request code.
 
 ## Summary
 
@@ -55,7 +56,8 @@ vendored `.github/workflows/issue-status*.yml` exist.
       and prints which step failed.
 - [ ] `bash scripts/gate.sh` passes on Windows in Git Bash from a fresh clone.
 - [ ] `shellcheck scripts/gate.sh` reports nothing.
-- [ ] `.github/workflows/ci.yml` has a `linux` job on `[self-hosted, runners01]`, triggered on push
+- [ ] `.github/workflows/ci.yml` has a `linux` job on `ubuntu-latest` with `permissions:
+      contents: read`, triggered on push
       to `dev` and `main` and on pull requests, that installs the Tauri Linux packages, Rust
       stable, Node (from `apps/desktop/.node-version`) and pnpm, caches Cargo and pnpm, and runs
       `bash scripts/gate.sh`, then `actionlint` and `shellcheck` over the repo's workflows and
