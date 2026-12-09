@@ -45,5 +45,7 @@ product code yet. See the [roadmap](docs/roadmap.md).
 ## Development
 
 Developed natively on Windows 11. Prerequisites: Rust stable (MSVC) via rustup, Visual Studio
-Build Tools with the C++ workload, Node (LTS, via fnm) and pnpm, WebView2 (preinstalled on
-Windows 11). Build and test commands arrive with the M0 scaffold; see CLAUDE.md.
+Build Tools with the C++ workload, Node (via fnm) and pnpm, WebView2 (preinstalled on
+Windows 11). The full setup (install commands, Git Bash configuration, running the app, the gate
+and the tests) is in [docs/development.md](docs/development.md); the rules that bind every change
+are in [CLAUDE.md](CLAUDE.md).
