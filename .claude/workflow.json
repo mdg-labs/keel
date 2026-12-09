@@ -2,7 +2,7 @@
   "$schema": "./workflow.schema.json",
   "repo": "mdg-labs/keel",
   "maintainer": "mdguggenbichler",
-  "githubRunner": "[self-hosted, runners01]",
+  "githubRunner": "ubuntu-latest",
   "tracker": {
     "type": "github"
   },

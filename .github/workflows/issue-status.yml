@@ -40,5 +40,4 @@ jobs:
     uses: ./.github/workflows/issue-status-run.yml
     with:
       maintainer: 'mdguggenbichler'
-      # A short job: on the self-hosted runners it runs on runners01-light.
-      runs-on: '["self-hosted","runners01-light"]'
+      runs-on: '"ubuntu-latest"'
