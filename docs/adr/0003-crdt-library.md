@@ -1,8 +1,9 @@
 # ADR-0003: CRDT library: Loro or Automerge
 
-- Status: proposed
+- Status: accepted (Loro 1.20.0, pinned `=1.20.0`)
 - Date: 2026-12-09
-- Settled by: M0 spike "Choose the CRDT library: Loro vs Automerge" (`docs/issues/M0/07-spike-crdt-library.md`)
+- Settled by: M0 spike "Choose the CRDT library: Loro vs Automerge" (`docs/issues/M0/07-spike-crdt-library.md`);
+  report in [`docs/spikes/crdt-library.md`](../spikes/crdt-library.md), code in `spikes/crdt/`
 
 ## Context
 
@@ -23,7 +24,7 @@ below) found:
 | Authorship | Peer ID (u64) per change only; author must be mapped (peer → person map in the doc, or commit message) | First-class `Author` per actor (new in 0.12.0 / 3.5.0) |
 | Commit metadata | Persisted commit message and timestamp; consecutive local commits merge into one Change unless the message differs | `CommitOptions { message, time }` |
 | Incremental export | `ExportMode::Updates { from }`, `import`, `import_batch`, local-update callback; checksummed blobs, any order | `save_after(heads)`, `load_incremental`; hash-addressed chunks; sync protocol needs both ends to hold the doc |
-| Compaction | Snapshot; shallow snapshot drops old history (all peers must be synced first) | Snapshot; no history truncation |
+| Compaction | Snapshot; shallow snapshot drops old history up to the latest version that every change precedes or follows (all peers must be synced first) | Snapshot; no history truncation |
 | Format stability | "Stable since 1.0" (binary); JSON-update encoding changed in 1.19 | File format unchanged since 2.0; spec is a draft; Rust crate is 0.x with breaking minors |
 | Published load speed | Milliseconds for snapshot decode | Hundreds of ms for the same traces |
 | Published size | Often larger on text traces, smaller on map-heavy ones | Often smaller |
@@ -34,42 +35,62 @@ below) found:
 No published benchmark uses a project-management-shaped document of ~10,000 entities, so Keel
 measures it itself.
 
-## Decision (proposed)
+## Decision
 
-**Loro is the leading candidate**, because the movable tree is a hard requirement
-([ADR-0005](0005-sync-ready-data-model.md), rule 8) and Automerge has no move operation; emulating
-re-parenting with delete + re-insert is exactly the duplication / lost-edit failure the convergence
-tests exist to prevent. Automerge stays in the spike because of its first-class authorship, its
-team and `autosurgeon`.
+**Loro 1.20.0 is Keel's CRDT library.** The crate is pinned to the exact version (`loro = "=1.20.0"`)
+and upgraded deliberately, with the convergence tests as the gate. The movable tree is a hard
+requirement ([ADR-0005](0005-sync-ready-data-model.md), rule 8) and Automerge has no move operation:
+re-parenting there is a `parent` field plus a fractional `rank`, which allows cycles after a merge,
+rank ties and needs a hand-written strict import.
 
-The spike decides, against these **pass/kill criteria** on the synthetic Keel document (10,000
-tasks in a 4-level tree, 10–15 fields each, ~30 % with 1–5 KB descriptions, 100,000+ edits from 3–5
-peers, including ~5,000 re-parents/reorders), measured in Rust on the maintainer's Windows machine:
+The spike measured both libraries on the synthetic Keel document (10,000 tasks in a 4-level tree,
+13 fields each plus a 1 to 5 KB description on 30 %, 54,800 commands and 225,802 edits from 4 peers,
+including 5,005 re-parents and reorders), release build, on the maintainer's Windows machine, against
+these **pass/kill criteria**:
 
-- cold load from snapshot to first query ≤ 1 s, and resident memory after load ≤ 300 MB;
-- single-command commit + incremental export ≤ 20 ms (p95);
-- concurrent re-parent tests (same node to two parents; A-under-B vs B-under-A; delete vs edit)
-  converge without duplicates or lost edits;
-- per-command author, client and timestamp can be read back for a field's history, even when
-  consecutive commits come from the same peer;
-- corrupt or truncated update blobs return an error, never panic.
+| Criterion | Limit | Loro 1.20.0 | Automerge 0.12.0 |
+|---|---|---|---|
+| Cold load, snapshot to first read of one task | 1 s | 122 ms. Pass | 3.3 to 5.4 s. **Fail** |
+| Resident memory after load | 300 MB | 43 MB (74 MB after 1,000 commands). Pass | 47 MB (130 MB after 1,000 commands). Pass |
+| Single-command commit + incremental export, p95 | 20 ms | 0.036 ms. Pass | 0.144 ms. Pass |
+| Same node to two parents; A under B vs B under A; delete vs edit | converge, no duplicate, no lost edit | Pass (no cycle, one move ineffective) | Converges, but A under B vs B under A leaves a cycle |
+| Author, client, timestamp per command on one peer | readable | Pass (commit message) | Pass (commit message; native `Author` opens a new actor per switch) |
+| Truncated or bit-flipped blob | error, no panic | Pass, with one exception: no panic; 1,478 of 1,586 damaged update blobs rejected, the other 108 are flips in 12 header bytes Loro does not check and leave the result unchanged | Only with a strict wrapper; `load_incremental` returns `Ok` for damaged blobs |
 
-A library that fails a criterion is rejected; if both pass, Loro is chosen unless Automerge is
-clearly better on memory and authorship with an acceptable tree emulation.
+A library that fails a criterion is rejected. Automerge fails the load criterion, so the tie-break
+(Loro unless Automerge is clearly better on memory and authorship) was not needed. Automerge's
+snapshot is smaller (5.8 MB against 18.0 MB); that costs disk, not latency, and does not outweigh
+the load time and the missing tree.
 
-## Consequences (if Loro is accepted)
+## Consequences
 
-- Authorship needs Keel's own mapping: a `peers` map in the document (peer ID → person ID, client)
-  plus the command's metadata (author, client, command name) in the commit message as compact JSON,
-  with a distinct commit message per command so Loro never merges two commands into one Change.
-- Timestamps: `set_record_timestamp(true)` must be set on every load (it is not persisted), or the
-  core sets `set_next_commit_timestamp` explicitly per command.
+- Authorship needs Keel's own mapping: a `peers` map in the document (peer ID to person ID, client)
+  plus the command's metadata (author, client, command name, command id, millisecond timestamp) in
+  the commit message as compact JSON (about 150 bytes, 3.0 MB of the 18.0 MB snapshot). Every command
+  carries a distinct message (the command id) so Loro never merges two commands into one Change;
+  confirmed by test (`identical_commit_messages_merge_into_one_change`).
+- Timestamps: Loro stores whole seconds, and a loaded document records no wall-clock time until
+  `set_record_timestamp(true)` is called again (confirmed by test). The core sets it on every load
+  and passes `set_next_commit_timestamp` per command; the millisecond time lives in the message.
+  The fractional-index setting is persisted in the snapshot.
 - Peer IDs are allocated per process and must never be used by two processes at once
-  ([ADR-0012](0012-agent-access-process-model.md)).
-- Loro's `UndoManager` has open issues with trees; Keel implements undo as inverse commands and
-  does not rely on it unless the spike shows it is solid.
+  ([ADR-0012](0012-agent-access-process-model.md)). The core calls `set_peer_id` with the allocated
+  ID every time it opens or loads a document.
+- Keel ids are not Loro tree ids: a runtime map from item id to `TreeID` is built by scanning the
+  tree after load (74 to 90 ms at 10,000 items) and kept in the index layer.
+- Deletion stays a tombstone field. Loro's native tree delete hides the whole subtree, including
+  children created concurrently on another peer (confirmed by test); it is used only for explicit
+  compaction.
+- A move that would form a cycle becomes ineffective on merge; the losing peer's move is dropped
+  without an error, so clients refresh from the document after a sync.
+- Loro's `UndoManager` has open issues with trees; Keel implements undo as inverse commands and does
+  not rely on it. The spike did not evaluate it (Q8 is out of its scope).
 - Loro releases often and has changed behaviour within 1.x (1.18, 1.19); the crate is pinned to an
-  exact minor and upgraded deliberately with the convergence tests as the gate.
+  exact version and upgraded deliberately with the convergence tests as the gate.
+- Snapshots are large for this document (18.0 MB, 11.5 MB with zstd level 3; about 59 % of it is
+  history, which only a shallow snapshot at a single-head version drops, see ADR-0014) and memory
+  is loaded lazily (43 MB after load, 52 MB after reading every item, 74 MB after 1,000 commands);
+  both are re-measured when `keel-store` lands.
 
 ## References
 
@@ -83,3 +104,4 @@ clearly better on memory and authorship with an acceptable tree emulation.
   <https://automerge.org/blog/2026-september/>
 - Benchmarks: <https://kizakicorp.github.io/crdt-benchmarks/>,
   <https://github.com/darkskygit/crdt-bench-native>
+- Spike report with measurements, raw output and test results: [`docs/spikes/crdt-library.md`](../spikes/crdt-library.md)

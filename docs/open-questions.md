@@ -8,7 +8,7 @@ number.
 
 | # | Question | Recommended default | Settled by |
 |---|---|---|---|
-| Q1 | Loro or Automerge? | Loro (native movable tree; Automerge has no move op) | ADR-0003 spike |
+| Q1 | Loro or Automerge? | **Decided 2026-12-09:** Loro 1.20.0, pinned `=1.20.0` ([ADR-0003](adr/0003-crdt-library.md), [spike report](spikes/crdt-library.md)). On the 10,000-item document Loro loads in 122 ms and uses 43 MB; Automerge needs 3.3 to 5.4 s (limit 1 s) and has no move operation. | ADR-0003 spike (done) |
 | Q2 | Do the CLI and MCP server talk to the running app or act as their own CRDT peer? | Own peer always, if the spike's cold-start targets pass (one code path, no IPC surface); hybrid (IPC while the app runs, own peer otherwise) if they fail | ADR-0012 spike |
 | Q3 | Which Rust → TS binding generator? | tauri-specta 2 RC, pinned exactly; ts-rs as fallback | ADR-0008 spike |
 | Q4 | Which Gantt library? | SVAR React Gantt (MIT ≥ 2.4.3); DHTMLX Community ≥ 10.0.0 as alternative | ADR-0010 spike |
