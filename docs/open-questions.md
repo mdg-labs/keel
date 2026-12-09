@@ -12,7 +12,7 @@ number.
 | Q2 | Do the CLI and MCP server talk to the running app or act as their own CRDT peer? | Own peer always, if the spike's cold-start targets pass (one code path, no IPC surface); hybrid (IPC while the app runs, own peer otherwise) if they fail | ADR-0012 spike |
 | Q3 | Which Rust → TS binding generator? | tauri-specta 2 RC, pinned exactly; ts-rs as fallback | ADR-0008 spike |
 | Q4 | Which Gantt library? | SVAR React Gantt (MIT ≥ 2.4.3); DHTMLX Community ≥ 10.0.0 as alternative | ADR-0010 spike |
-| Q5 | E2E driver on Windows: `tauri-driver` + msedgedriver, or WebdriverIO `@wdio/tauri-service`? | `@wdio/tauri-service` (keeps Edge driver in sync); raw tauri-driver if it adds friction | M0 Windows CI item |
+| Q5 | E2E driver on Windows: `tauri-driver` + msedgedriver, or WebdriverIO `@wdio/tauri-service`? | **Decided 2026-12-09:** `@wdio/tauri-service` with its embedded provider: `tauri-plugin-wdio-webdriver`, compiled only with the shell crate's `e2e` feature, serves WebDriver from inside the app, so no msedgedriver is needed. Both are pinned to `2.0.0-next.1`, because the stable 1.x plugin cannot be resolved next to Tauri 2.13 (`gtk` 0.18 vs 0.19); raw tauri-driver stays the fallback | M0 Windows CI item (ADR-0013) |
 
 ## Product and data model
 

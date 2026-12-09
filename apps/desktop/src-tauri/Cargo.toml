@@ -19,6 +19,12 @@ tauri-build = { version = "2.5", features = [] }
 [dependencies]
 keel-core = { path = "../../../crates/keel-core" }
 tauri = { version = "2.13", features = [] }
+tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
+
+[features]
+# Embeds a WebDriver server in the app for the E2E tests (`pnpm run e2e`). Release builds never
+# enable it.
+e2e = ["dep:tauri-plugin-wdio-webdriver"]
 
 [lints]
 workspace = true

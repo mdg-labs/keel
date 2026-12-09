@@ -1,0 +1,7 @@
+allowBuilds:
+  # Downloads msedgedriver; the E2E tests drive WebView2 through the app's embedded WebDriver.
+  edgedriver: false
+  # Only verifies the platform binary, which pnpm installs as an optional dependency.
+  esbuild: false
+  # Downloads geckodriver for Firefox, which Keel never tests against.
+  geckodriver: false
