@@ -17,8 +17,10 @@ The data model follows these rules from M1, even in single-user, single-device u
    derived from a counter. UUIDv7 is time-ordered, which keeps index B-trees compact and makes IDs
    roughly sortable by creation time. (ULID was the alternative; UUIDv7 wins because SQLite, Rust
    and TypeScript tooling all handle the standard UUID format.) Human-friendly keys such as
-   `KEEL-42` are display labels and are not unique across replicas without coordination; see the
-   open questions in ARCHITECTURE.md.
+   `KEEL-42` are display labels and are not unique across replicas without coordination; see Q6 in
+   `docs/open-questions.md`. One exception to "never derived": an entity that a migration creates
+   gets a UUIDv7-shaped ID computed from existing IDs (fixed timestamp field, hash-derived random
+   bits), so two replicas that migrate concurrently create the same entity.
 2. **Authorship:** every change carries an author ID. A **person** is an entity in the document
    with a kind: `human` or `agent` (for example "Claude via MCP"). Each process that writes (app,
    CLI, MCP server, later each device) has its own CRDT peer/actor ID, and the document maps peer
@@ -29,7 +31,8 @@ The data model follows these rules from M1, even in single-user, single-device u
    Restoring is possible. Hard deletion of CRDT history (compaction) is a separate, explicit
    operation, not part of normal deletes.
 5. **Schema version** lives in the document (`meta.schema_version`). Migrations are explicit,
-   versioned functions that run as commands with the system identity. A client that opens a
+   versioned functions that run on open with the system identity
+   ([ADR-0004](0004-single-write-path.md), rule 5). A client that opens a
    document with a newer schema version than it understands opens it read-only.
 6. **Attachments** are content-addressed (SHA-256 of the bytes) and stored outside the CRDT
    document, in the workspace's attachment store. The document stores only references

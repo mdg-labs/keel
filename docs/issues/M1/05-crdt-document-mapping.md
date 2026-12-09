@@ -22,8 +22,9 @@ From the kickoff brief:
 ## Summary
 
 Implements `keel-store`'s in-memory workspace document: the container layout from ARCHITECTURE.md
-§4, typed read/write of every domain entity, tree moves, rich-text descriptions, a canonical export
-for tests, and incremental update export/import.
+§4, typed read/write of every domain entity, tree moves, Markdown descriptions in a text
+container, commits with metadata, a canonical export for tests, and incremental update
+export/import.
 
 ## Design references
 
@@ -39,11 +40,18 @@ Nothing yet. The library and its exact version come from the accepted ADR-0003.
 
 - Use the library chosen in ADR-0003 (Loro expected: `LoroTree` for the hierarchy with node
   metadata maps for node fields, `LoroMap` for `meta`, `people`, `peers`, `workflows`, `fields`,
-  `views`, a text container per node for `description`). With Automerge the tree is a map of nodes
+  a plain text container per node for `description`, holding Markdown). The `views` and
+  `dependencies` root keys are not created here; M2 and M4 add them with a migration. With Automerge the tree is a map of nodes
   with `parent` and `rank` fields; the public API stays the same either way.
 - `WorkspaceDoc::new(workspace_id, ids, clock)` writes `meta.schema_version = 1`.
 - Typed accessors: `get_node`, `put_node_fields`, `create_node`, `move_node(node, parent, rank)`,
-  `set_tombstone`, people/peers/workflows/fields/views equivalents, `description_text(node)`.
+  `set_tombstone`, people/peers/workflows/fields equivalents, `description_text(node)`.
+- `commit(meta: &CommitMeta)`: one commit carrying `{ command_id, author, client, command, ts }`
+  as compact JSON (`CommitMeta` is a `keel-domain` type). Migrations (M1-07) and the command layer
+  (M1-08) both commit through it; `read_commit_meta(change)` reads it back.
+- `WorkspaceDoc` implements the read trait `keel_domain::read::WorkspaceRead` (iterate people,
+  workflows, fields and nodes with their parent and resolved order), added to `keel-domain` by this
+  item. `keel-index` and the domain validators read the document only through it.
 - Soft deletion only: a "deleted" node stays in the tree with `deleted_at/by` set (ADR-0005 rule 4).
 - `canonical_export() -> serde_json::Value` with sorted keys and resolved tree order, used by tests.
 - `version()`, `export_updates_since(version) -> Vec<u8>`, `import(bytes) -> Result<ImportReport>`.
@@ -70,7 +78,10 @@ Nothing yet. The library and its exact version come from the accepted ADR-0003.
       update blobs in shuffled order, with duplicates, gives equal canonical exports.
 - [ ] `cargo test -p keel-store doc::import_rejects_corrupt_update` passes: 1,000 randomly truncated
       or bit-flipped update blobs each return `Err`, never panic, and leave the document unchanged.
-- [ ] `cargo tree` shows the CRDT crate only under `keel-store`, pinned to an exact version.
+- [ ] `cargo test -p keel-store doc::commit_meta` passes: two consecutive commits from one peer with
+      different `CommitMeta` stay two changes, and each one's metadata reads back unchanged.
+- [ ] `cargo tree` shows the CRDT crate only under `keel-store`, pinned to an exact version;
+      `keel-index` does not depend on `keel-store`.
 - [ ] Reachable via: `crates/keel-store/src/lib.rs` → `WorkspaceDoc` (the store API that `keel-core`
       calls from M1-08 on).
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
@@ -78,12 +89,15 @@ Nothing yet. The library and its exact version come from the accepted ADR-0003.
 ## Out of scope
 
 - Files on disk, snapshots and update logs (M1-06); schema migrations (M1-07).
-- Commands and authorship metadata on commits (M1-08).
+- Commands, and which metadata each command writes (M1-08); this item only provides the commit
+  primitive.
 - Domain-rule repair after merges (M1-16); the CRDT only guarantees convergence here.
-- Attachment blobs (later milestone); dependencies container contents (M4).
+- Attachment blobs (M5, Q24); saved views (M2) and dependencies (M4).
 
 ## Scope hint
 
-`crates/keel-store/`, `Cargo.toml` · ~1,100 changed lines · Expected files: 10 reviewable
+`crates/keel-store/`, `crates/keel-domain/src/{read,commit}.rs`, `Cargo.toml` · ~1,100 changed lines, of
+which about 450 are tests (over the 800-line guide; the mapping and its merge tests do not split
+into parts that ship alone) · Expected files: 11 reviewable
 (`crates/keel-store/src/{lib,doc,tree,entities,text,export}.rs`, `crates/keel-store/Cargo.toml`,
-`crates/keel-store/tests/{doc,tree}.rs`, `Cargo.toml`)
+`crates/keel-store/tests/{doc,tree}.rs`, `crates/keel-domain/src/read.rs`, `Cargo.toml`)

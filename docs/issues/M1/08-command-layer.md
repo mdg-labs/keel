@@ -41,9 +41,11 @@ Nothing yet. Store and persistence come from M1-05 to M1-07.
 
 - `CoreConfig { clock, ids, peer_policy }` so tests inject deterministic sources.
 - `Command` and `Query`: serde-tagged enums (`#[serde(tag = "type")]`), one variant family per
-  entity; this item adds `RenameWorkspace` as the first real command; M1-09 to M1-11 add the rest.
-- `execute`: load state → domain validation → apply ops → commit with metadata
-  `{ command_id, author, client, command, ts }` (compact JSON, one commit per command) → durable
+  entity; this item adds `RenameWorkspace` as the first real command; M1-09 to M1-11 and M1-19
+  add the rest.
+- `execute`: load state → domain validation → apply ops → commit through the store's commit
+  primitive (M1-05) with `CommitMeta { command_id, author, client, command, ts }`, one commit per
+  command → durable
   append → after-commit hooks (index update arrives in M1-13) → `ChangeEvent { command_id,
   entities, version }` to subscribers.
 - `Command::Batch(Vec<Command>)`: validated as a whole, one commit, all-or-nothing.
@@ -87,8 +89,8 @@ Nothing yet. Store and persistence come from M1-05 to M1-07.
 
 ## Out of scope
 
-- Workspace/person/project commands (M1-09), item commands (M1-10), workflow and field commands
-  (M1-11).
+- Workspace/person/project commands (M1-09), item commands (M1-10), workflow commands (M1-11) and
+  custom field commands (M1-19).
 - Index updates in the pipeline (M1-13); history queries (M1-15).
 - Repairing domain invariants after an import (M1-16).
 - Detecting a newer schema version and the migration framework itself (M1-07); this item only

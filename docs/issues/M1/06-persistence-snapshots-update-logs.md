@@ -76,9 +76,9 @@ Nothing yet.
 ## Out of scope
 
 - Document schema migrations on open (M1-07).
-- The SQLite index file (M1-12) and the attachment blob store (later milestone).
-- Watching other processes' logs for live updates (owned by the process-model decision; the
-  `Core::import_updates` entry point is M1-08).
+- The SQLite index file (M1-12) and the attachment blob store (M5, Q24).
+- Watching other processes' logs for live updates (M3, the way ADR-0012 decides; the
+  `Core::import_updates` entry point is M1-08). Logs of other peers are still loaded on open.
 - Backup and export (M5); warning when the folder is inside OneDrive (M2 UI, Q22).
 
 ## Scope hint

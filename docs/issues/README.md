@@ -59,7 +59,7 @@ Body sections, in order (optional ones left out when empty): `## Original report
 | M0-08 | Choose the Gantt library | spike | ui | – | M0-06 |
 | M0-09 | Choose Rust-to-TypeScript binding generation | spike | app | – | M0-02 |
 | M0-10 | Decide the process model for the CLI and MCP server | spike | agent, core | yes | M0-07 |
-| M0-11 | Document the Windows development setup | docs | docs | – | M0-03 |
+| M0-11 | Document the Windows development setup | docs | docs | – | M0-03, M0-05 |
 
 ## M1 – Core
 
@@ -75,12 +75,14 @@ Body sections, in order (optional ones left out when empty): `## Original report
 | M1-07 | Version the document schema and add explicit migrations | feat | core | yes | M1-05 |
 | M1-08 | Add the command layer with one CRDT commit per command | feat | core | yes | M1-06, M1-07 |
 | M1-09 | Add workspace, person and project commands | feat | core | yes | M1-08 |
-| M1-10 | Add item commands: create, edit, move, reorder, delete, restore | feat | core | yes | M1-08 |
-| M1-11 | Add workflow and custom field commands | feat | core | yes | M1-08 |
+| M1-10 | Add item commands: create, edit, move, reorder, delete, restore | feat | core | yes | M1-08, M1-09 |
+| M1-11 | Add workflow commands | feat | core | yes | M1-08, M1-09, M1-10 |
 | M1-12 | Build the SQLite index with full rebuild from the document | feat | core | yes | M1-05 |
-| M1-13 | Update the index incrementally after each command | feat | core | yes | M1-08, M1-12 |
-| M1-14 | Query items with filters, sorting and full-text search | feat | core | yes | M1-13 |
-| M1-15 | Derive per-entity history with authors from the CRDT log | feat | core | yes | M1-08, M1-12 |
-| M1-16 | Normalize states produced by concurrent merges | feat | core | yes | M1-09, M1-10, M1-11 |
-| M1-17 | Add property-based convergence tests across replicas | chore | core | yes | M1-14, M1-16 |
-| M1-18 | Open a workspace in the desktop app through generated commands | feat | app, ui | – | M1-14, M0-09 |
+| M1-13 | Update the index incrementally after each command | feat | core | yes | M1-08, M1-11, M1-12, M1-19 |
+| M1-14 | Query items with filters, sorting and pagination | feat | core | yes | M1-13 |
+| M1-15 | Derive per-entity history with authors from the CRDT log | feat | core | yes | M1-08, M1-12, M1-13 |
+| M1-16 | Normalize states produced by concurrent merges | feat | core | yes | M1-09, M1-10, M1-11, M1-14, M1-15, M1-19 |
+| M1-17 | Add property-based convergence tests across replicas | chore | core | yes | M1-14, M1-15, M1-16, M1-20 |
+| M1-18 | Open a workspace in the desktop app through generated commands | feat | app, ui | – | M1-14, M0-04, M0-09 |
+| M1-19 | Add custom field commands | feat | core | yes | M1-08, M1-09, M1-10 |
+| M1-20 | Search items with full-text search | feat | core | yes | M1-14 |

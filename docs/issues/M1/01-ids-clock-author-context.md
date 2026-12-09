@@ -42,7 +42,8 @@ Nothing yet: M0-01 scaffolds `crates/keel-domain` as an empty library crate.
 
 - `ids.rs`: a newtype per entity (`WorkspaceId`, `PersonId`, `NodeId`, `WorkflowId`, `StatusId`,
   `FieldId`, `OptionId`, `ViewId`, `CommandId`) over a UUIDv7, serialized as the canonical
-  hyphenated string; `PeerId` as the CRDT library's peer type wrapped opaquely.
+  hyphenated string; `PeerId` as a `u64` newtype (both candidate libraries take a peer or actor
+  value that a `u64` can produce), so the domain needs no CRDT dependency.
 - `IdSource` and `Clock` traits with system implementations and deterministic test implementations
   (`SeededIdSource`, `FixedClock` / `SteppingClock`).
 - `AuthorContext { person: PersonId, client: Client }` with `Client::{Ui, Cli, Mcp, System}`; a
@@ -83,7 +84,7 @@ Nothing yet: M0-01 scaffolds `crates/keel-domain` as an empty library crate.
 
 - Entity structs and their rules (M1-02, M1-03, M1-04).
 - Storing anything in the CRDT document (M1-05).
-- The attachment blob store and attachment commands (M5 or later; only the reference type here).
+- The attachment blob store and attachment commands (M5, Q24; only the reference type here).
 - Display keys such as `KEEL-42` (M1-02).
 
 ## Scope hint

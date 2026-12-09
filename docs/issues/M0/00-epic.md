@@ -39,7 +39,10 @@ Gantt library, the binding generator and the agent process model are decided and
 ## Product rules
 
 - Spike code lives in `spikes/<name>/` and is not part of the product build; spike reports live in
-  `docs/spikes/<name>.md` and update the ADR they settle.
+  `docs/spikes/<name>.md` and update the ADR they settle. Two spikes also leave product setup
+  behind, because the setup is what they prove: the coss ui setup (theme and components in
+  `apps/desktop`) and the binding generation (the generator wired into the shell crate and the
+  gate).
 - Everything must run natively on Windows (Git Bash for scripts) and on the Linux CI runners.
 - No product features in M0: scaffolds contain only what the next milestone needs to start.
 

@@ -37,8 +37,9 @@ dependency); ADR-0004 (adapters depend on `keel-core` only); `CLAUDE.md` "Reposi
 
 ## Current state
 
-Nothing yet. Only `docs/`, `CLAUDE.md`, `ARCHITECTURE.md`, `README.md` and the vendored `.claude/`
-exist.
+No Rust code yet. `docs/`, `CLAUDE.md`, `ARCHITECTURE.md`, `README.md`, the vendored `.claude/`
+and `.github/`, `.gitattributes` and a `.gitignore` (which already ignores `/target/`,
+`node_modules/` and `apps/desktop/dist/`) exist.
 
 ## Constraints
 
@@ -51,16 +52,16 @@ exist.
 
 - [ ] `Cargo.toml` at the repo root defines a workspace with `resolver = "3"`, members
       `crates/keel-domain`, `crates/keel-store`, `crates/keel-index`, `crates/keel-core`, and
-      `exclude = ["spikes"]`; shared `[workspace.package]` (edition 2024, license placeholder
-      per Q20, repository URL) and `[workspace.lints]` (`unsafe_code = "forbid"`, clippy
+      `exclude = ["spikes"]`; shared `[workspace.package]` (edition 2024, `publish = false`, no
+      `license` field until Q20 is decided, repository URL) and `[workspace.lints]` (`unsafe_code = "forbid"`, clippy
       `pedantic` as warn) inherited by every crate.
 - [ ] Crate dependencies follow ARCHITECTURE.md §2: `keel-store` and `keel-index` depend on
       `keel-domain`; `keel-core` depends on all three; `keel-domain` depends on no other keel crate.
 - [ ] Each crate has a `src/lib.rs` with a crate-level doc comment stating its responsibility, and
       one unit test that passes.
 - [ ] `rust-toolchain.toml` exists as described in Constraints.
-- [ ] `.gitignore` ignores `target/`, `node_modules/`, `dist/`, `*.sqlite*` outside fixtures,
-      `.env*`, and OS/editor files; it does not ignore `Cargo.lock`.
+- [ ] The existing `.gitignore` is extended so it also ignores `*.sqlite*` outside fixtures and
+      `.env*`; it keeps its current entries and does not ignore `Cargo.lock`.
 - [ ] Reachable via: `cargo test --workspace` from the repo root on Windows (Git Bash) builds all
       four crates and runs four passing tests.
 - [ ] `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` pass.

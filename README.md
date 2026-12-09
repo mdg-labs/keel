@@ -16,7 +16,7 @@ product code yet. See the [roadmap](docs/roadmap.md).
 - **Agent access (M3):** a `keel` CLI and a `keel-mcp` server, so agents can read, create and edit
   projects and tasks under their own identity.
 - **Later (M6–M7):** sync between your own devices, then teams, through a self-hostable relay that
-  only stores and forwards encrypted updates. The data layer is built for this from day one.
+  only stores and forwards updates, optionally end-to-end encrypted. The data layer is built for this from day one.
 
 ## Stack
 

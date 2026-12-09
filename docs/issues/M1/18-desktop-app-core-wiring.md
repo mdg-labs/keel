@@ -6,7 +6,7 @@ areas: [app, ui]
 risk: false
 milestone: M1 – Core
 parent: M1
-blocked_by: [M1-14, M0-09]
+blocked_by: [M1-14, M0-04, M0-09]
 ---
 
 ## Original report
@@ -35,12 +35,13 @@ CLAUDE.md invariants 1–3 and Hazards (tests never touch the real data folder).
 ## Current state
 
 Nothing yet. M0-02 scaffolds the Tauri app; M0-09 picks the binding generator and proves it on a
-sample command.
+sample command; M0-04 adds the Windows E2E smoke test this item extends.
 
 ## Proposed approach
 
-- `apps/desktop/src-tauri/src/lib.rs`: on startup resolve the app data dir through Tauri's path
-  API, open the first workspace in `workspaces/` or create one ("My workspace", one human person
+- `apps/desktop/src-tauri/src/lib.rs`: on startup resolve the data directory with
+  `keel_core::default_data_dir()` (M1-09; not Tauri's identifier-based path API), open the first
+  workspace in `workspaces/` or create one ("My workspace", one human person
   "Me"), hold `Core` in managed state, and register the commands.
 - Tauri commands (thin): `workspace_info`, `projects_list`, `project_create`, `items_query`,
   `item_create`, `item_update`; each builds the `keel-core` command/query with the app's author
@@ -50,7 +51,9 @@ sample command.
   check from M0-09 runs in CI.
 - A minimal, unstyled screen in `apps/desktop/src/`: project list with a create form, item list of
   the selected project with a create form, refreshed on `core-changed`. The real UI is M2.
-- `KEEL_DATA_DIR` overrides the data directory for tests and E2E runs.
+- `KEEL_DATA_DIR` overrides the data directory for tests, E2E runs and every development run an
+  agent starts: an agent never launches the app against the real `%APPDATA%\Keel\` (CLAUDE.md
+  "Hazards").
 
 ## Acceptance criteria
 

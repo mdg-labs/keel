@@ -19,9 +19,11 @@ From the kickoff brief, fixed decision 10:
 
 From ADR-0012:
 
-> Lean towards **C (hybrid)** (…). The spike prototypes the pipe round trip and a second-process
-> peer writing while the app runs, and measures CLI cold-start time against a 10,000-task workspace
-> (target: a read command under 1 s, a write command under 1.5 s on the maintainer's machine).
+> Lean towards **B (independent peer)**, as long as it meets the cold-start targets (…). **C
+> (hybrid)** is the fallback when B misses the targets (…). The spike prototypes the pipe round trip
+> and a second-process peer writing while the app runs, and measures CLI cold-start time against a
+> 10,000-task workspace (target: a read command under 1 s, a write command under 1.5 s on the
+> maintainer's machine).
 
 ## Summary
 
@@ -70,7 +72,8 @@ Nothing yet. ADR-0012 and ADR-0014 are `proposed`. The CRDT fixture generator co
       (`reject_remote_clients`, ACL or token handshake), with a test that a connection without the
       token is refused.
 - [ ] `docs/spikes/agent-process-model.md` lays out A, B and C with the measured numbers and a
-      verdict; ADR-0012 becomes `accepted` naming the model, peer ID allocation and the IPC
+      verdict (B when peer mode meets both cold-start targets and the three failure scenarios pass;
+      otherwise C), and says which item makes the running app pick up another process's log; ADR-0012 becomes `accepted` naming the model, peer ID allocation and the IPC
       security measure (or stays `proposed` with "no verdict, missing X"); ADR-0014 is confirmed or
       adjusted (per-peer log layout, locking); Q2 records the answer.
 

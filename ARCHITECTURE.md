@@ -63,7 +63,7 @@ flowchart TB
 |---|---|---|
 | `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
-| `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. | `keel-domain`, `rusqlite` (bundled, FTS5) |
+| `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
 | `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, one Tauri command per core command/query family, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
@@ -107,7 +107,7 @@ sequenceDiagram
 ### 3.2 A read
 
 Queries are answered from the SQLite index (lists, boards, filters, search, history) or, for
-single-entity detail with rich text, from the document. The UI caches query results with TanStack
+single-entity detail with the description text, from the document. The UI caches query results with TanStack
 Query and invalidates them on change events from the core.
 
 ### 3.3 Remote changes (other local process now, other devices later)
@@ -157,12 +157,12 @@ erDiagram
 |---|---|
 | `meta` | `schema_version`, `workspace_id`, `name`, `created_at`, `created_by` |
 | `people` | map `PersonId → { kind: human \| agent, display_name, email?, deleted_at? }` |
-| `peers` | map `PeerId → { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
+| `peers` | map `PeerId → { person_id, client: ui \| cli \| mcp, device_label, first_seen }` |
 | `workflows` | map `WorkflowId → { name, statuses: ordered list of { id, name, category: todo \| in_progress \| done, color }, transitions: optional allow-list }` |
 | `fields` | map `FieldId → { name, type, options (ordered), required, deleted_at }` |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
-| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter AST, sort, group_by, columns }` |
-| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4) |
+| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter AST, sort, group_by, columns }` (M2, added by a migration) |
+| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4, added by a migration) |
 
 **Node (tree item)** — stored as the tree node's metadata map:
 
@@ -171,8 +171,9 @@ erDiagram
 | `id` | UUIDv7; the tree node ID maps to it |
 | `kind` | `project \| epic \| task \| subtask` |
 | `title` | plain text |
-| `description` | rich text container (task, epic, project) |
-| `key` | display key, e.g. `KEEL-42` (projects carry the prefix and counter; see Q5) |
+| `description` | Markdown in a plain CRDT text container (task, epic, project); see Q9 |
+| `key` | display key, e.g. `KEEL-42` (projects carry the prefix and counter; see Q6) |
+| `key_aliases` | earlier keys of an item that was renumbered after a merge; they still resolve to it (Q6) |
 | `status_id` | items only; must exist in the project's workflow (see normalization) |
 | `workflow_id`, `field_ids` | projects only: the workflow and enabled custom fields |
 | `assignee_ids` | set of person IDs |
@@ -184,12 +185,15 @@ erDiagram
 | `created_at/by`, `updated_at/by`, `deleted_at/by` | authorship and tombstone |
 
 **Hierarchy rules** (domain, enforced by commands): projects are roots; epics live under projects;
-tasks under projects or epics; subtasks under tasks. The tree's own sibling order is used for the
-outline; `rank` orders items in flat views.
+tasks under projects or epics; subtasks under tasks. An item cannot move to another project in M1.
+The tree's own sibling order is used for the outline and is set by create and move commands;
+`rank` orders items in flat views and board columns and is set by the reorder command.
 
 **Custom field types** (M1): text, number, date, single select, multi select, person, checkbox,
 URL. Field definitions are soft-deleted; values of deleted fields stay in the document and are
-hidden. Changing a field's type is a migration-like command that converts or drops values
+hidden. A required field is enforced when an item is created and when a value is cleared; an
+existing item without a value (the field became required later, or a merge produced it) is shown
+as incomplete, never rejected. Changing a field's type is a migration-like command that converts or drops values
 explicitly.
 
 **History** is not stored separately: it is derived from the CRDT change log (who, when, which
@@ -211,10 +215,14 @@ repairs are idempotent when two replicas both apply them).
 | Merged state | Handling |
 |---|---|
 | Item's `status_id` was deleted concurrently | Read as the workflow's first status of the same category; no write |
+| Item's `status_id` belongs to the project's previous workflow (workflow switch concurrent with a status change) | Read as the current workflow's first status of the same category; no write |
 | Item moved under a node that was deleted concurrently | Item stays (tree keeps it under the tombstoned parent); shown under the nearest live ancestor; restore of the parent restores the view |
 | Hierarchy rule broken (e.g. a subtask moved directly under a project concurrently with its parent being moved) | Shown as-is with a "misplaced" marker; offered fix; no automatic move |
 | Two moves forming a cycle | Prevented by the CRDT tree (one move is ineffective) — verified in the spike |
-| Duplicate display key | Deterministic renumbering of the later item (Q5) |
+| Duplicate display key | Repair: the later item by `(created_at, id)` gets the project's next free number; its old key stays in `key_aliases` (Q6) |
+| Two live projects with the same key prefix | Shown as-is with a "duplicate prefix" marker on the later project by `(created_at, id)`; offered rename; no write |
+| Two live statuses in one workflow, or two live fields, with the same name | Shown as-is with a "duplicate name" marker; offered rename; no write |
+| Item without a value for a required field | Shown as incomplete; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
 
 ## 5. Sync readiness
@@ -265,7 +273,7 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 ## 8. Persistence and files
 
 See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace under
-`%APPDATA%\Keel\workspaces\<id>\` with snapshots, per-peer update logs, a content-addressed
+`%APPDATA%\Keel\workspaces\<id>\` (resolved by `keel-core`, so the app and the CLI agree) with snapshots, per-peer update logs, a content-addressed
 attachment store and the rebuildable `index.sqlite`.
 
 ## 9. Quality: tests and CI

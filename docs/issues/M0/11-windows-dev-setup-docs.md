@@ -6,7 +6,7 @@ areas: [docs]
 risk: false
 milestone: M0 – Foundation
 parent: M0
-blocked_by: [M0-03]
+blocked_by: [M0-03, M0-05]
 ---
 
 ## Original report
@@ -34,7 +34,7 @@ Q21 and Q22.
 ## Current state
 
 Only the prerequisite list in `README.md` and `CLAUDE.md` "Windows development". The commands to
-document come from M0-01 to M0-03.
+document come from M0-01 to M0-03 and M0-05.
 
 ## Acceptance criteria
 
@@ -42,8 +42,13 @@ document come from M0-01 to M0-03.
       maintainer's machine — `Rustlang.Rustup`, `Microsoft.VisualStudio.BuildTools` with
       `--override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools
       --includeRecommended"`, `Schniz.fnm`, `pnpm.pnpm`, `jqlang.jq`, `rhysd.actionlint`,
-      `koalaman.shellcheck` — plus `fnm install` / `fnm use` for the Node version in
-      `apps/desktop/.node-version`, and how to check WebView2 is present.
+      `koalaman.shellcheck` — plus `cargo install cargo-deny --locked` (not on winget), `fnm install` /
+      `fnm use` for the Node version in `apps/desktop/.node-version`, and how to check WebView2 is
+      present.
+- [ ] It states that Windows Smart App Control must be off on a development machine: while it
+      enforces, Windows refuses to run locally compiled, unsigned binaries, so every Cargo build
+      script and test fails with "os error 4551". It names where the setting is and that turning
+      it off is the maintainer's decision.
 - [ ] It explains the Git Bash setup the agent workflow needs: `fnm env` in `~/.bashrc`, and a
       `~/bin/jq` wrapper calling `jq.exe --binary` because Windows `jq` prints CRLF, which breaks
       the vendored `.claude/scripts/*.sh` (file names with a trailing carriage return).
@@ -51,8 +56,9 @@ document come from M0-01 to M0-03.
       `pnpm --dir apps/desktop tauri dev`, `cargo test --workspace`,
       `pnpm --dir apps/desktop run check`) and where workspace data lives (`%APPDATA%\Keel\`), with
       the warning not to place the repo or data in OneDrive.
-- [ ] Every command in the document was run on Windows and works as written (stated in the
-      report, with any deviations fixed in the doc).
+- [ ] Every command in the document that does not install software was run on Windows and works
+      as written. Install commands are not run (CLAUDE.md "Hazards"): each `winget` ID is checked
+      with `winget show <id>`, and the report lists them for the maintainer to confirm.
 - [ ] `README.md` "Development" links to `docs/development.md`.
 
 ## Out of scope

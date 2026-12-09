@@ -29,8 +29,10 @@ the UI never could.
 4. Nothing outside `keel-store` and `keel-index` touches the CRDT document or the SQLite database.
    The UI never touches storage directly. This is enforced by crate boundaries: the adapter crates
    depend on `keel-core` only, not on `keel-store` or `keel-index`.
-5. Imports, migrations and merge normalization also run as commands, with a system identity as the
-   author, so they appear in history like any other change.
+5. Imports and merge normalization also run as commands, with a system identity as the author.
+   Document schema migrations run inside `keel-store` when a workspace is opened, before any
+   command can run, as one commit each with the system identity and the same commit metadata as a
+   command. All of them appear in history like any other change.
 
 ## Consequences
 

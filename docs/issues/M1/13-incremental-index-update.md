@@ -6,7 +6,7 @@ areas: [core]
 risk: true
 milestone: M1 – Core
 parent: M1
-blocked_by: [M1-08, M1-12]
+blocked_by: [M1-08, M1-11, M1-12, M1-19]
 ---
 
 ## Original report
@@ -30,7 +30,8 @@ updated index".
 
 ## Current state
 
-Nothing yet. The pipeline from M1-08 has an after-commit hook; the index from M1-12 only rebuilds.
+Nothing yet. The pipeline from M1-08 has an after-commit hook; the index from M1-12 only rebuilds;
+the commands the tests replay come from M1-09 to M1-11 and M1-19.
 
 ## Proposed approach
 
@@ -48,7 +49,7 @@ Nothing yet. The pipeline from M1-08 has an after-commit hook; the index from M1
       a test hook aborts the process after the durable commit and before the index update; on
       reopen the index is caught up and a query returns the change.
 - [ ] `cargo test -p keel-core index::incremental_equals_rebuild` (proptest, 256 cases, random
-      command sequences from M1-09 to M1-11) passes: after each sequence, the canonical dump of the
+      command sequences from M1-09 to M1-11 and M1-19) passes: after each sequence, the canonical dump of the
       incrementally updated index equals a dump rebuilt from scratch.
 - [ ] `cargo test -p keel-core index::events_after_index` passes: in a subscriber callback, a query
       for the entity named in the event already returns the new values.
@@ -64,7 +65,7 @@ Nothing yet. The pipeline from M1-08 has an after-commit hook; the index from M1
 
 ## Out of scope
 
-- Query API for filters, sorting and search (M1-14); history rows (M1-15).
+- Query API for filters and sorting (M1-14) and search (M1-20); history rows (M1-15).
 - Normalization repairs on import (M1-16).
 - Several processes sharing one index file (decided by M0-10 / ADR-0012).
 

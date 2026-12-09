@@ -2,7 +2,9 @@
 
 One decision per file, numbered in order. An ADR is never rewritten after it is accepted: a later
 decision that changes it is a new ADR that says which one it supersedes, and the old one's status
-becomes `superseded by ADR-NNNN`.
+becomes `superseded by ADR-NNNN`. Two things are not a rewrite: the spike or item an ADR names
+fills in what the ADR left to it (a `proposed` decision, or an "Implementation notes" section on
+an accepted one), and until the M0 and M1 issues exist on GitHub the ADRs are still drafts.
 
 Statuses:
 

@@ -48,16 +48,18 @@ vendored `.github/workflows/issue-status*.yml` exist.
 
 ## Acceptance criteria
 
-- [ ] `scripts/gate.sh` runs, in order, `cargo fmt --all --check`, `cargo clippy --workspace
-      --all-targets -- -D warnings`, `cargo test --workspace`, `pnpm --dir apps/desktop install
-      --frozen-lockfile` and `pnpm --dir apps/desktop run check`, stops at the first failure and
-      prints which step failed.
+- [ ] `scripts/gate.sh` runs, in order, the bootstrap command from `.claude/workflow.json`
+      (frontend install, plus the frontend build if M0-02 found the Rust build needs it),
+      `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+      `cargo test --workspace` and `pnpm --dir apps/desktop run check`, stops at the first failure
+      and prints which step failed.
 - [ ] `bash scripts/gate.sh` passes on Windows in Git Bash from a fresh clone.
 - [ ] `shellcheck scripts/gate.sh` reports nothing.
 - [ ] `.github/workflows/ci.yml` has a `linux` job on `[self-hosted, runners01]`, triggered on push
       to `dev` and `main` and on pull requests, that installs the Tauri Linux packages, Rust
       stable, Node (from `apps/desktop/.node-version`) and pnpm, caches Cargo and pnpm, and runs
-      `bash scripts/gate.sh`.
+      `bash scripts/gate.sh`, then `actionlint` and `shellcheck` over the repo's workflows and
+      scripts (ADR-0013 lists `actionlint` in the Linux job).
 - [ ] Every third-party action is pinned to a full commit SHA with the version in a comment.
 - [ ] `actionlint` passes on `.github/workflows/ci.yml` (with the vendored
       `.github/actionlint.yaml`).

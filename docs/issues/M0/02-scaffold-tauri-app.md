@@ -50,6 +50,10 @@ interactive; the exact non-interactive flags are unverified, so record the comma
   alpha is not used.
 - The shell crate depends on `keel-core` only (ADR-0004); no business logic in it.
 - TypeScript 6.0.x, not 7.x (Q16). No UI component library yet (coss arrives in M0-06).
+- The bundle identifier does not decide where workspace data lives: `keel-core` resolves
+  `%APPDATA%\Keel\` itself (ADR-0014, Q22), so this item uses no Tauri path API for data.
+- Vitest runs this item's test in jsdom; browser mode and screenshot tests (ADR-0013) arrive
+  in M2.
 
 ## Acceptance criteria
 
@@ -65,10 +69,16 @@ interactive; the exact non-interactive flags are unverified, so record the comma
       committed.
 - [ ] `pnpm --dir apps/desktop run check` runs `tsc --noEmit`, ESLint and `vitest run` and passes
       on Windows, with at least one Vitest test (e.g. `src/App.test.tsx` renders the app title).
+- [ ] On a fresh clone, with nothing but the bootstrap command run, `cargo clippy --workspace
+      --all-targets -- -D warnings` and `cargo test --workspace` pass. Tauri's context macro is
+      expected to refuse a `frontendDist` folder that does not exist (unverified; check it): if it
+      does, the bootstrap command also builds the frontend, and the report says so.
 - [ ] `.claude/workflow.json` `bootstrap` is `pnpm --dir apps/desktop install --frozen-lockfile`,
-      and `jq empty .claude/workflow.json` passes.
+      followed by `pnpm --dir apps/desktop build` when the criterion above needs it, and
+      `jq empty .claude/workflow.json` passes.
 - [ ] Reachable via: `pnpm --dir apps/desktop tauri dev` on Windows opens a window titled "Keel"
-      showing the app title (screenshot attached to the commit's PR or report).
+      showing the app title (the report records how it was observed: a screenshot file under
+      `docs/spikes/` is not needed, the window title read from the running process is enough).
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` still
       pass with the new member.
 

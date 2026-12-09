@@ -39,8 +39,10 @@ Nothing yet. Primitives come from M1-01.
 - `Workspace { id, name, schema_version, audit }`.
 - `Person { id, kind: Human | Agent, display_name, email, audit, tombstone }`.
 - `PeerInfo { peer, person, client, device_label, first_seen }`.
-- `Node { id, kind: Project | Epic | Task | Subtask, title, key, status, workflow, enabled_fields,
-  assignees, start_date, due_date, priority, rank, field_values, attachments, audit, tombstone }`,
+- `Node { id, kind: Project | Epic | Task | Subtask, title, key, key_aliases, status, workflow,
+  enabled_fields, assignees, start_date, due_date, priority, rank, field_values, attachments,
+  audit, tombstone }` (the description is a Markdown text container in the document, not a field
+  of this struct; `key_aliases` holds earlier keys of a renumbered item, Q6),
   with project-only and item-only fields checked by validation, not by separate stored types.
 - `allowed_parent(child_kind, parent_kind)`: projects are roots; epics under projects; tasks under
   projects or epics; subtasks under tasks.
@@ -75,7 +77,7 @@ Nothing yet. Primitives come from M1-01.
 - Workflows and statuses (M1-03); custom field definitions and values (M1-04).
 - Storing these types in the document (M1-05) and the commands that change them (M1-09, M1-10).
 - Renumbering duplicate keys after a merge (M1-16).
-- Dependencies between items (M4); comments (Q10, later milestone).
+- Dependencies between items (M4); comments (Q10, after M5); attachment storage (M5, Q24).
 
 ## Open questions
 

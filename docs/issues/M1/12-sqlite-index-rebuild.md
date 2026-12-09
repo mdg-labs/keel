@@ -22,7 +22,8 @@ updated or rebuilt before it answers queries."
 ## Summary
 
 Creates `keel-index`: the SQLite schema from ARCHITECTURE.md §4, an index schema version, and a
-full rebuild from a `WorkspaceDoc` in one transaction, with detection of a missing, corrupt or
+full rebuild from the document (read through `keel_domain::read::WorkspaceRead`) in one
+transaction, with detection of a missing, corrupt or
 outdated index file.
 
 ## Design references
@@ -45,7 +46,9 @@ Nothing yet.
   `statuses`, `nodes_fts` (FTS5, `unicode61 remove_diacritics 2`, over title and description
   text), `history` (filled from M1-15).
 - `Index::open(path) -> (Index, IndexState::{Fresh, NeedsRebuild(reason), Behind(version)})`.
-- `Index::rebuild_from(&WorkspaceDoc)` in one transaction; writes `doc_version` last.
+- `Index::rebuild_from(&dyn WorkspaceRead, doc_version)` in one transaction; writes `doc_version`
+  last. `keel-index` depends on `keel-domain` only (ARCHITECTURE.md §2): it never sees
+  `WorkspaceDoc`, and its tests build documents with `keel-store` as a dev-dependency.
 - A corrupt file is moved aside and recreated; it never blocks opening the workspace.
 
 ## Acceptance criteria
@@ -69,7 +72,7 @@ Nothing yet.
       a 10,000-item workspace and prints the duration; the number measured on the maintainer's
       machine is recorded in the PR (target ≤ 5 s).
 - [ ] `rusqlite` appears only under `keel-index` in `cargo tree`; the dependency is justified in the
-      PR.
+      PR; `keel-store` is a dev-dependency of `keel-index` only.
 - [ ] Reachable via: `crates/keel-index/src/lib.rs` → `Index::open` and `Index::rebuild_from`
       (called by `keel-core` on open from M1-13).
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
@@ -77,7 +80,7 @@ Nothing yet.
 ## Out of scope
 
 - Incremental updates after commands and catching up on open (M1-13).
-- Filter, sort and search queries (M1-14); history rows (M1-15).
+- Filter and sort queries (M1-14); search queries (M1-20); history rows (M1-15).
 - Saved views (M2).
 
 ## Scope hint

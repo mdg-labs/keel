@@ -49,8 +49,10 @@ Nothing yet.
       date-time for a `Date`, an option ID that does not exist or is deleted, duplicate options in
       a `MultiSelect`, a person that is not live, a relative or non-http(s) URL, text over 10,000
       characters; accepts a valid value of each type and `None` for non-required fields.
-- [ ] `cargo test -p keel-domain fields::required` passes: a required field refuses `None` at item
-      creation; clearing an existing value of a required field is refused.
+- [ ] `cargo test -p keel-domain fields::required` passes: a required field enabled for the
+      project refuses `None` at item creation; clearing an existing value of a required field is
+      refused; an existing item that has no value for a field that became required later
+      validates as "incomplete", not as an error.
 - [ ] `cargo test -p keel-domain fields::names` passes: field names are unique among live fields,
       case-insensitive; a deleted field's name can be reused.
 - [ ] `cargo test -p keel-domain fields::convert` passes as a full type × type table: e.g. text
@@ -68,7 +70,7 @@ Nothing yet.
 
 ## Out of scope
 
-- Commands to create and edit fields or set values (M1-11).
+- Commands to create and edit fields or set values (M1-19).
 - Document schema migrations (M1-07); this item only defines value conversion.
 - Formula, relation and rollup fields (not planned for phase 1).
 - The custom field editor UI (M2).

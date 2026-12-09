@@ -38,6 +38,9 @@ Nothing yet. `Core` and `RenameWorkspace` come from M1-08.
 
 - Workspace: `Core::create(dir, name, first_person)` creates the workspace, the first human person
   and the default workflow; `RenameWorkspace` exists from M1-08.
+- `keel_core::default_data_dir()`: `KEEL_DATA_DIR` when set, otherwise `%APPDATA%\Keel` on Windows
+  (the platform data directory plus `Keel` elsewhere), so every client resolves the same folder
+  (ADR-0014, Q22). It only computes a path; it creates and reads nothing.
 - People: `CreatePerson { kind, display_name, email }`, `UpdatePerson`, `DeletePerson`,
   `RestorePerson`. `SYSTEM_PERSON` cannot be edited or deleted.
 - Projects: `CreateProject { name, key_prefix, workflow }` (default workflow when omitted; rank
@@ -53,8 +56,12 @@ Nothing yet. `Core` and `RenameWorkspace` come from M1-08.
       used by a live project (case-insensitive); a deleted project's prefix stays reserved, because
       its item keys must remain resolvable.
 - [ ] Failure scenario reproduced: `cargo test -p keel-core projects::delete_and_restore` — deleting
-      a project with 3 epics and 10 tasks hides all of them from `ListProjects` and item listings;
-      restoring brings back every item with unchanged keys, ranks and statuses.
+      a project hides it from `ListProjects`, keeps its node, prefix and counter in the document,
+      and refuses a second delete; restoring brings it back unchanged. (The cascade to its items
+      is tested in M1-10, which adds items.)
+- [ ] `cargo test -p keel-core workspace::default_data_dir` passes: with `KEEL_DATA_DIR` set the
+      function returns it; without it the path ends in `Keel`; the test creates no folder and
+      never reads the real data folder.
 - [ ] `cargo test -p keel-core people::rules` passes: refuses editing or deleting `SYSTEM_PERSON`;
       deleting a person who is assigned to items keeps the assignment and reads it as a deleted
       person; restoring the person shows it again.
@@ -62,15 +69,16 @@ Nothing yet. `Core` and `RenameWorkspace` come from M1-08.
       created and used as the author of a following command, and the commit records it.
 - [ ] Every command in this item records the author and client in its commit (asserted in the tests
       above through the commit metadata).
-- [ ] Reachable via: `crates/keel-core/src/lib.rs` → `Core::create`, `Command::{CreatePerson, …,
+- [ ] Reachable via: `crates/keel-core/src/lib.rs` → `Core::create`, `default_data_dir`,
+      `Command::{CreatePerson, …,
       CreateProject, RenameProject, DeleteProject, RestoreProject}`, `Query::{ListPeople,
       ListProjects, GetProject}`.
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass.
 
 ## Out of scope
 
-- Item commands (M1-10); workflow and field commands, including switching a project's workflow
-  (M1-11).
+- Item commands (M1-10); workflow commands, including switching a project's workflow (M1-11);
+  custom field commands (M1-19).
 - Concurrent duplicate keys and other merge repairs (M1-16).
 - Agent identity creation on first CLI/MCP use (M3).
 - Workspace switching and listing several workspaces in the app (M1-18 opens one default workspace).

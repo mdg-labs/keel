@@ -6,7 +6,7 @@ areas: [core]
 risk: true
 milestone: M1 – Core
 parent: M1
-blocked_by: [M1-14, M1-16]
+blocked_by: [M1-14, M1-15, M1-16, M1-20]
 ---
 
 ## Original report
@@ -40,13 +40,14 @@ commands/cases to the generators when it adds a command or entity").
 
 ## Current state
 
-Nothing yet. Hand-written merge scenarios exist from M1-10 and M1-16.
+Nothing yet. Hand-written merge scenarios exist from M1-10 and M1-16; the queries the suite
+compares come from M1-14 (items), M1-20 (search) and M1-15 (history).
 
 ## Proposed approach
 
 - `crates/keel-core/tests/convergence.rs` with generators in `crates/keel-core/tests/support/gen.rs`:
   an initial workspace strategy (people, 1–3 projects, workflows, fields, up to 50 items) and a
-  command strategy covering every command from M1-09 to M1-11, biased towards the same entities so
+  command strategy covering every command from M1-09 to M1-11 and M1-19, biased towards the same entities so
   concurrent edits collide (same item, same parent, same status, same field).
 - Replicas: 2–4 `Core` instances on temp dirs with distinct peers and seeded clock/ID sources.
 - Delivery: per round, each replica receives a random subset of the others' update blobs in random
@@ -63,13 +64,15 @@ Nothing yet. Hand-written merge scenarios exist from M1-10 and M1-16.
       3 minutes on the Linux CI runner.
 - [ ] `KEEL_PROPTEST_CASES=5000 cargo test -p keel-core --release --test convergence` runs 5,000
       cases (documented in CLAUDE.md "Commands") and passes on the maintainer's machine.
-- [ ] Every command variant from M1-09 to M1-11 appears in the generator; a unit test in the suite
+- [ ] Every command variant from M1-09 to M1-11 and M1-19 appears in the generator; a unit test in the suite
       fails when a new `Command` variant is added without a generator entry.
 - [ ] Each assertion of ADR-0006 rule 4 is a separate, named check, so a failure names which
       property broke (document, queries, invariants or index).
-- [ ] Failure scenario reproduced: the suite finds a deliberately injected bug — a test-only
-      feature flag that makes `ReorderItem` ignore its tie-breaker — and shrinks it to a minimal
-      case; the PR shows the shrunk output. The flag is off by default.
+- [ ] Failure scenario reproduced: the suite finds a deliberately injected bug and shrinks it to a
+      minimal case; the report shows the shrunk output. The bug is a Cargo feature
+      `inject-sort-bug` of `keel-core`, off by default and never enabled in a build that ships,
+      which makes `Query::Items` drop the final `id` tie-break, so two replicas order items with
+      equal `rank` differently.
 - [ ] `crates/keel-core/tests/convergence.proptest-regressions` is committed (may be empty) and is
       read by the suite.
 - [ ] The CI workflow from M0-03 runs the suite as part of `cargo test --workspace`.

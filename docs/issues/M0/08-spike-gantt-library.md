@@ -46,17 +46,19 @@ hierarchy or veto) and gantt-task-react (archived, React 18 peer) are already dr
 
 ## Acceptance criteria
 
-- [ ] `spikes/gantt/` (or a spike-only route behind a dev flag in `apps/desktop`, removed before
-      merge) renders the same fixture with each library: 1,000 and 5,000 tasks, 3 levels, ~1
+- [ ] `spikes/gantt/` (a standalone Vite project loaded by a minimal Tauri shell of its own, so
+      nothing is added to `apps/desktop`) renders the same fixture with each library: 1,000 and 5,000 tasks, 3 levels, ~1
       finish-to-start link per task.
 - [ ] Measured in the Tauri app on Windows (WebView2), recorded with method and raw numbers: time
-      to first interactive at 1,000 and 5,000 tasks; scroll smoothness (DevTools performance trace,
-      dropped frames) at 1,000 tasks; retained JS heap after 10 mount/unmount cycles; added gzipped
+      to first interactive at 1,000 and 5,000 tasks (`performance.now()` marks); scroll smoothness at
+      1,000 tasks from a scripted scroll that logs `requestAnimationFrame` intervals (frames over
+      33 ms counted as dropped), so the run is repeatable without a person at DevTools; retained JS heap after 10 mount/unmount cycles; added gzipped
       JS and CSS in the Vite build, including any duplicate `date-fns`.
 - [ ] Command round trip per library: a bar drag, a resize and a link creation are vetoed in the
       library hook, sent to a mock Tauri command that echoes a result after 20 ms, and re-applied;
-      recorded: no flicker or snap-back, and SVAR issue #36 not reproducible (or reproduced and
-      noted).
+      recorded from a per-frame log of the bar's position: the bar never renders at its pre-drag
+      position between drop and re-apply (no snap-back); SVAR issue #36 not reproducible (or
+      reproduced and noted).
 - [ ] 100 externally applied changes keep scroll position, selection and expanded state.
 - [ ] Dark mode: Keel's tokens mapped to `--wx-*` and `--dhx-gantt-*`; toggling the `.dark` class
       at runtime restyles the chart without remount; screenshots of both themes per library in
@@ -68,7 +70,7 @@ hierarchy or veto) and gantt-task-react (archived, React 18 peer) are already dr
       `accepted` naming the library and its minimum version (`@svar-ui/react-gantt` ≥ 2.4.3 or
       `dhtmlx-gantt` ≥ 10.0.0), or stays `proposed` with "no verdict, missing X"; Q4 records the
       answer.
-- [ ] No spike dependency remains in `apps/desktop/package.json` after the spike.
+- [ ] `apps/desktop/package.json` is unchanged by this item.
 
 ## Out of scope
 

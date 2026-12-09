@@ -43,8 +43,9 @@ Nothing yet.
 - `initial_status(workflow)` = first live `todo` status by rank.
 - `check_transition(workflow, from, to)`: no allow-list → any live → live transition; with an
   allow-list → only listed pairs.
-- `fallback_status(workflow, deleted_status)` = first live status of the same category (used by
-  M1-16 at read time).
+- `fallback_status(workflow, status)` = first live status of the same category, for a status that
+  was deleted or that belongs to another workflow (the project's previous one); used by M1-16 at
+  read time.
 - `validate_status_mapping(old, new, mapping, used_statuses)` for switching workflows (Q13).
 - `default_workflow_template()` → "To do", "In progress", "Done".
 
@@ -60,7 +61,8 @@ Nothing yet.
       the `todo` or `done` category is refused; deleting one of two `done` statuses is allowed.
 - [ ] Failure scenario reproduced: `cargo test -p keel-domain workflow::fallback_for_deleted_status`
       — an item whose status was deleted resolves to the first live status of the same category; if
-      that category has none left, it resolves to `initial_status`. No panic for any combination of
+      that category has none left, it resolves to `initial_status`; a status of another workflow
+      resolves the same way by its category. No panic for any combination of
       deleted statuses (proptest over random workflows).
 - [ ] `cargo test -p keel-domain workflow::status_mapping` passes: switching workflows refuses a
       mapping that leaves a used status unmapped or maps to a deleted status; a complete mapping is

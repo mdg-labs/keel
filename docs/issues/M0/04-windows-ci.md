@@ -55,7 +55,8 @@ enable.
 ## Acceptance criteria
 
 - [ ] `.github/workflows/ci.yml` has a `windows` job on `windows-latest`, triggered on pull requests
-      to `main`, pushes to `dev`, and `workflow_dispatch` (Q17), that installs Rust stable, Node and
+      to `main`, pushes to `dev`, and `workflow_dispatch` (or the triggers the maintainer set in
+      Q17 by the time this item starts), that installs Rust stable, Node and
       pnpm, and runs `pnpm --dir apps/desktop tauri build`.
 - [ ] One E2E test (`apps/desktop/e2e/smoke.e2e.ts` or the equivalent path for the chosen runner)
       launches the built app, waits for the main window, and asserts the window title is "Keel"
@@ -70,8 +71,8 @@ enable.
 - [ ] `docs/open-questions.md` Q5 records the chosen driver and the date; ADR-0013's E2E paragraph
       names it.
 - [ ] `actionlint` passes; third-party actions are pinned to full SHAs.
-- [ ] Reachable via: the `windows` job is green on a `workflow_dispatch` run of the branch (run
-      URL in the report).
+- [ ] Reachable via: the `windows` job is green on the first run after this item lands on `dev`
+      (proves after landing; run URL in the report).
 
 ## Out of scope
 

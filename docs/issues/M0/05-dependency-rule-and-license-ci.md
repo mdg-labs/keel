@@ -44,6 +44,9 @@ once they exist without changing the script.
   `keel-index` as a dependency.
 - Rust licenses: `cargo-deny` (`deny.toml` with an allow-list of permissive licenses). Justification
   to record in the PR: maintained, widely used, single tool for licenses and advisories.
+- `cargo-deny` is a prerequisite on a development machine (installed with
+  `cargo install cargo-deny --locked`; M0-11 documents it). The gate names it when it is missing
+  instead of failing obscurely.
 - npm licenses: a script over `pnpm licenses list --json --prod` that fails on `GPL-*`, `AGPL-*`,
   `LGPL-*` (unless explicitly allow-listed with a reason).
 

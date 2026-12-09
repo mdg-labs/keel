@@ -17,8 +17,9 @@ history grows, and updates remain discrete units that a future relay can carry
 
 1. **One CRDT document per workspace.** The workspace is the unit of storage, sharing and sync.
 2. **One folder per workspace** under the app's data directory (on Windows
-   `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved through Tauri's path API and the `dirs`
-   equivalent for the CLI):
+   `%APPDATA%\Keel\workspaces\<workspace-id>\`). `keel-core` resolves it, so the app, the CLI and
+   the MCP server agree; it is not Tauri's app data directory, which is named after the bundle
+   identifier. `KEEL_DATA_DIR` overrides it for tests and development runs:
 
    ```text
    <workspace-id>/

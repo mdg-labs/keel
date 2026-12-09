@@ -24,7 +24,8 @@ when the previous one is close to done, so they can use what was learned.
 - CI: Linux job (Rust fmt, Clippy, tests; frontend typecheck, lint, tests) and Windows job
   (build, E2E smoke test, installer artifact).
 - Planning documents: README, ARCHITECTURE, CLAUDE.md, ADRs, this roadmap.
-- Spikes, each ending in an ADR moving from `proposed` to `accepted`:
+- Spikes, each ending in an ADR that moves from `proposed` to `accepted` (ADR-0009 is already
+  accepted and gains its implementation notes):
   - CRDT library: Loro vs. Automerge, including performance at about 10,000 tasks ([ADR-0003](adr/0003-crdt-library.md)).
   - Gantt library: SVAR React Gantt vs. alternatives ([ADR-0010](adr/0010-gantt-library.md)).
   - Tauri + coss ui setup with design tokens and dark mode ([ADR-0009](adr/0009-ui-stack.md)).
@@ -53,11 +54,17 @@ List view, board view, task detail, custom field editor, status workflow editor,
 views, full-text search, command palette and keyboard navigation, light and dark theme. Screenshot
 and component tests with mocked commands; E2E tests for the main flows.
 
+Core work that M2 owns (risk path): saved views as document entities with their commands, and undo
+as inverse commands (Q8). UI that M1 items left to M2: the workspace switcher, the notice for a
+read-only (newer-schema) workspace, the warning when the data folder is in a synced folder (Q22),
+and the markers and offered fixes for misplaced items, duplicate names and incomplete items.
+
 ## M3 – Agent access
 
 `keel` CLI and `keel-mcp` stdio MCP server on the shared core, following the process model chosen
-in ADR-0012. Agent identities (for example "Claude via MCP") appear in history. Read tools,
-write tools and their tests (write tools are a risk path).
+in ADR-0012. Agent identities (for example "Claude via MCP") are created on first use and appear
+in history. Read tools, write tools and their tests (write tools are a risk path). The running app
+picks up changes another local process wrote, the way ADR-0012 decides.
 
 ## M4 – Calendar & Gantt
 
@@ -66,8 +73,9 @@ dependencies (finish-to-start first), drag to reschedule and resize, dark mode.
 
 ## M5 – Production readiness
 
-Backup and restore of a workspace, export (JSON, CSV), import (CSV, possibly Jira), signed Windows
-installer, auto-update, crash-safe upgrades of the document schema, release process.
+Backup and restore of a workspace, export (JSON, CSV), import (CSV, possibly Jira), attachments
+(content-addressed blob store and commands, included in backups; Q24), signed Windows installer,
+auto-update, crash-safe upgrades of the document schema, release process.
 
 ## M6 – Personal sync
 

@@ -6,7 +6,7 @@ areas: [core]
 risk: true
 milestone: M1 – Core
 parent: M1
-blocked_by: [M1-08, M1-12]
+blocked_by: [M1-08, M1-12, M1-13]
 ---
 
 ## Original report
@@ -36,7 +36,9 @@ rule 2; ADR-0004 rule 5 (system-authored changes appear in history).
 
 ## Current state
 
-Nothing yet. Commit metadata is written by M1-08; the `history` table exists empty from M1-12.
+Nothing yet. Commit metadata is written through the commit primitive (M1-05) by migrations
+(M1-07) and commands (M1-08); the `history` table exists empty from M1-12; the incremental index
+update is M1-13. The commands the tests use come from M1-10 and M1-19, which M1-13 already needs.
 
 ## Proposed approach
 
@@ -45,6 +47,8 @@ Nothing yet. Commit metadata is written by M1-08; the `history` table exists emp
   removed), not stored as full text.
 - Built by walking the changes of each commit and diffing against its parents with the library's
   diff API; commits without Keel metadata (should not exist) are attributed through the `peers` map.
+- `HistoryEntry` is a `keel-domain` type: `keel-store` produces entries, `keel-core` hands them to
+  `keel-index`, which never depends on `keel-store`.
 - Written to `history` during rebuild (M1-12) and incremental updates (M1-13).
 - `Query::History { entity, page }` (newest first) and `Query::Activity { since, page }`.
 
@@ -77,7 +81,8 @@ Nothing yet. Commit metadata is written by M1-08; the `history` table exists emp
 
 ## Scope hint
 
-`crates/keel-store/src/history.rs`, `crates/keel-index/src/history.rs`,
-`crates/keel-core/src/query.rs` · ~800 changed lines · Expected files: 6 reviewable
-(`crates/keel-store/src/history.rs`, `crates/keel-index/src/{history,rebuild,incremental}.rs`,
+`crates/keel-domain/src/history.rs`, `crates/keel-store/src/history.rs`,
+`crates/keel-index/src/history.rs`, `crates/keel-core/src/query.rs` · ~800 changed lines ·
+Expected files: 7 reviewable (`crates/keel-domain/src/history.rs`,
+`crates/keel-store/src/history.rs`, `crates/keel-index/src/{history,rebuild,incremental}.rs`,
 `crates/keel-core/src/query.rs`, `crates/keel-core/tests/history.rs`)

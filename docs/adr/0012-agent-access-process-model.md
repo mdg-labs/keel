@@ -54,11 +54,13 @@ not, and let the app merge the log on next start.
 
 ## Decision (proposed)
 
-Lean towards **C (hybrid)**: the app is the single writer when it runs, and an independent peer
-otherwise, because it gives agents a working path in both cases and reuses the multi-peer merge the
-convergence tests already cover. The spike prototypes the pipe round trip and a second-process peer
-writing while the app runs, and measures CLI cold-start time against a 10,000-task workspace
-(target: a read command under 1 s, a write command under 1.5 s on the maintainer's machine).
+Lean towards **B (independent peer)**, as long as it meets the cold-start targets: it is one code
+path whether or not the app runs, it has no IPC surface to secure, and it uses the multi-peer merge
+that sync needs anyway and the convergence tests already cover. **C (hybrid)** is the fallback when
+B misses the targets: IPC to the app while it runs, an independent peer otherwise. The spike
+prototypes the pipe round trip and a second-process peer writing while the app runs, and measures
+CLI cold-start time against a 10,000-task workspace (target: a read command under 1 s, a write
+command under 1.5 s on the maintainer's machine).
 
 ## Consequences
 
