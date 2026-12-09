@@ -1,0 +1,139 @@
+{
+  "$schema": "./workflow.schema.json",
+  "repo": "mdg-labs/keel",
+  "maintainer": "mdguggenbichler",
+  "githubRunner": "[self-hosted, runners01]",
+  "tracker": {
+    "type": "github"
+  },
+  "branches": {
+    "integration": "dev",
+    "production": "main"
+  },
+  "landing": "dev-cherry-pick",
+  "promotionBudget": 300,
+  "review": {
+    "reviewers": [
+      "coderabbit"
+    ],
+    "localCli": false
+  },
+  "gate": "bash scripts/gate.sh",
+  "checks": [
+    {
+      "paths": [
+        "crates/**",
+        "apps/desktop/src-tauri/**",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "run": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+      "requires": [
+        "cargo"
+      ]
+    },
+    {
+      "paths": [
+        "apps/desktop/src/**",
+        "apps/desktop/*.json",
+        "apps/desktop/*.ts",
+        "apps/desktop/pnpm-lock.yaml"
+      ],
+      "run": "pnpm --dir apps/desktop run check",
+      "requires": [
+        "pnpm"
+      ]
+    },
+    {
+      "paths": [
+        ".github/workflows/**"
+      ],
+      "run": "actionlint",
+      "requires": [
+        "actionlint"
+      ]
+    },
+    {
+      "paths": [
+        "**/*.sh"
+      ],
+      "run": "shellcheck <changed .sh files>",
+      "requires": [
+        "shellcheck"
+      ]
+    }
+  ],
+  "bootstrap": null,
+  "signoff": {
+    "mode": "none"
+  },
+  "models": {
+    "verifier": "auto",
+    "refiner": "auto"
+  },
+  "act": null,
+  "threatModel": null,
+  "riskPaths": [
+    "crates/keel-domain/**",
+    "crates/keel-store/**",
+    "crates/keel-index/**",
+    "crates/keel-core/**",
+    "crates/keel-cli/**",
+    "crates/keel-mcp/**"
+  ],
+  "labels": {
+    "areas": [
+      {
+        "name": "area:core",
+        "color": "0e8a16",
+        "description": "Rust core: domain, CRDT store, SQLite index, command layer"
+      },
+      {
+        "name": "area:app",
+        "color": "1d76db",
+        "description": "Tauri shell: commands, plugins, packaging"
+      },
+      {
+        "name": "area:ui",
+        "color": "5319e7",
+        "description": "React frontend: views, components, theme"
+      },
+      {
+        "name": "area:agent",
+        "color": "006b75",
+        "description": "CLI and MCP server"
+      },
+      {
+        "name": "area:ci",
+        "color": "fbca04",
+        "description": "GitHub Actions, build and release tooling"
+      },
+      {
+        "name": "area:docs",
+        "color": "0075ca",
+        "description": "Architecture docs, ADRs, roadmap"
+      }
+    ],
+    "risk": {
+      "name": "risk-path",
+      "color": "b60205",
+      "description": "Core, storage, migrations, merge, command layer or agent write tools: Opus verifies, never bundled"
+    }
+  },
+  "readiness": {
+    "stale": [
+      {
+        "pattern": "\\bradix\\b",
+        "reason": "Radix is not used; UI primitives come from coss ui on Base UI (ADR-0009)"
+      },
+      {
+        "pattern": "auto-?increment",
+        "reason": "IDs are UUIDv7, never auto-increment (ADR-0005)"
+      },
+      {
+        "pattern": "\\b(integer|int) (position|order)",
+        "reason": "Ordering uses fractional indexing or movable lists, never integer positions (ADR-0005)"
+      }
+    ]
+  }
+}

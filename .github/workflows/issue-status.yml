@@ -1,0 +1,44 @@
+name: Issue status
+
+# The entry point of the status:* automation: the triggers, and one job that
+# calls .github/workflows/issue-status-run.yml, where the decisions and their
+# reasons are. Rendered by setup (the maintainer, the runner and the pull
+# request trigger); the called file is vendored unchanged.
+#
+# The pull request trigger settles the milestone of a pull request that is
+# closed, reopened or demilestoned. workflow.json prMilestoneTrigger picks it:
+# pull_request_target (the default) settles a fork's pull request too, and runs
+# this file as it is on the default branch with the permissions below; it never
+# checks out or runs the pull request's code, and reads only its number, state
+# and milestone. pull_request settles same-repository pull requests only (a
+# fork's gets a read-only token). none renders no trigger, and the next issue
+# event in the milestone settles it.
+#
+# labeled / unlabeled wake the job only for status:implemented, the one label
+# that decides whether another issue is blocked; the `if` below skips every
+# other label before anything is queued.
+
+on:
+  issues:
+    types: [opened, closed, reopened, demilestoned, labeled, unlabeled]
+  pull_request_target:
+    types: [closed, reopened, demilestoned]
+  # The sweep: recompute new / ready / blocked for every open issue.
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+
+# Milestones are written with the issues permission; a pull request is read
+# with pull-requests: read.
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  issue-status:
+    if: ${{ (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'status:implemented' }}
+    uses: ./.github/workflows/issue-status-run.yml
+    with:
+      maintainer: 'mdguggenbichler'
+      # A short job: on the self-hosted runners it runs on runners01-light.
+      runs-on: '["self-hosted","runners01-light"]'

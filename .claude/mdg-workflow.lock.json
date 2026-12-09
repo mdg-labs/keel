@@ -1,0 +1,196 @@
+{
+  "source": "mdg-labs/skills",
+  "ref": "main",
+  "commit": "7e120da47979ee178dfa2c7ea0f150c8d59d0150",
+  "profile": "full",
+  "exclude": [
+    "skills/security-audit/",
+    "skills/customer-docs/"
+  ],
+  "files": [
+    {
+      "path": ".claude/agents/ci-investigator.md",
+      "sha256": "9e99b180d23f72bf31cef4d97e46646e3f8056210cab6558a39b5c9995a15216"
+    },
+    {
+      "path": ".claude/agents/issue-refiner.md",
+      "sha256": "103a00b8c08e1fec6bc2c61a3a27ac885410e4483850db074a7a432a0de2bec2"
+    },
+    {
+      "path": ".claude/agents/security-reviewer.md",
+      "sha256": "142e34bbe3c07ce070cfe9623ac27f671461a2f790efd57921a69763a87d6ef4"
+    },
+    {
+      "path": ".claude/agents/security-verifier.md",
+      "sha256": "a99b50a72829f31602da4312c8977f3e0199225dd1d3f04c143f349862bd63ee"
+    },
+    {
+      "path": ".claude/agents/task-executor.md",
+      "sha256": "0835a0cadefd016687b51a910ff0885ba527a89a53dc2345aa2b39aaf1c92fea"
+    },
+    {
+      "path": ".claude/agents/task-verifier.md",
+      "sha256": "7d46529c6bde8a6d43bf2e0d9c84e74403999f6d951427a2658863f514c6b200"
+    },
+    {
+      "path": ".claude/rules/mdg-git.md",
+      "sha256": "448d1d5ecff07c8978a47bba317ba0981546030affc9a73cd6a05d891e9d1924"
+    },
+    {
+      "path": ".claude/rules/mdg-github-actions.md",
+      "sha256": "3f202d70cd8ca26f4a08af393231dc002c449278c8889345ae5f30994103064e"
+    },
+    {
+      "path": ".claude/rules/mdg-issues.md",
+      "sha256": "61af09b37cbe6a2f80488f291bfd933302e100c38e120da0871d048de11c51f9"
+    },
+    {
+      "path": ".claude/rules/mdg-security.md",
+      "sha256": "b0a465c9c3a27c3cf25838766f4e6fcc1105e701bb545b994771bda5c6373192"
+    },
+    {
+      "path": ".claude/scripts/act-run.sh",
+      "sha256": "2b3c9db12634bba2e92262e796dd7cce6273adbfb4912002b231b9610b3fb38d"
+    },
+    {
+      "path": ".claude/scripts/audit-report.sh",
+      "sha256": "3af8fd791be43c0740b0eccd39d39a045bc405760c1e2004db8c57af98d8513d"
+    },
+    {
+      "path": ".claude/scripts/bootstrap-labels.sh",
+      "sha256": "5d1d1337b144ae7935c534b8e32b67a8fd0f34e9a65cf42264c0dba6a382424e"
+    },
+    {
+      "path": ".claude/scripts/check-gh-repo.sh",
+      "sha256": "4598e73a5d1e77e85b6121b1c035035b25ca53dd7639210db13c4f66aa109ee9"
+    },
+    {
+      "path": ".claude/scripts/epic-status.sh",
+      "sha256": "e49013236596ab00fcade90c57e780c3d211e6b28c4383ba36bd689278de8bdc"
+    },
+    {
+      "path": ".claude/scripts/gh-helpers.sh",
+      "sha256": "8287c3442e1833b4e2f1c943b50801a9c07efc8620fea720992c297c6d1ce958"
+    },
+    {
+      "path": ".claude/scripts/gh-repo-allowlist.txt",
+      "sha256": "8bea6d027f2cb43b3935e2f12ade0710cdb5a9062d77d64dbe5d353d1d037b0e"
+    },
+    {
+      "path": ".claude/scripts/guard-maintainer-labels.sh",
+      "sha256": "61454752b773af923c3606e8455b9e4b7e6cd5a809588ccd6cb9c5dc738b207f"
+    },
+    {
+      "path": ".claude/scripts/issue-readiness.sh",
+      "sha256": "3f53bc9ea288c58a058b7f27023485f89162dc9e37ef661e2c0208c82e8940d4"
+    },
+    {
+      "path": ".claude/scripts/issue-status.sh",
+      "sha256": "a34bbdb2946f6e8e177382faa7a829d2ff1a6a408fc5bbd4e24468b3fbf09a0b"
+    },
+    {
+      "path": ".claude/scripts/notify-discord.sh",
+      "sha256": "90de81d9da5c0dd3b7d541183630f8cc877d400130c4666e68c52e385a72ee48"
+    },
+    {
+      "path": ".claude/scripts/security-history.sh",
+      "sha256": "c223966b8394b1d5124ab4b803ed7e31521cdf283a88f703d89505a33bd8490f"
+    },
+    {
+      "path": ".claude/scripts/security-route.sh",
+      "sha256": "0838a7049a53cb54fbe17d19002d15f2fc34a88c5eb63fb3d0ab5363e234071d"
+    },
+    {
+      "path": ".claude/scripts/status-labels.txt",
+      "sha256": "2271cd4921b3f94ecd423eb8184808c9738e059c96da00ad5dba1ce58f46dc6e"
+    },
+    {
+      "path": ".claude/scripts/workflow-config.sh",
+      "sha256": "eb9a808e9f2160bc14ae07227007094ae78b8abbb73a30dd91ff64a425c7d3f1"
+    },
+    {
+      "path": ".claude/skills/dev-diff/SKILL.md",
+      "sha256": "2056ad28579194f2e94cd5b9c60b3ce3bf40729dd9692dc92d7f0f9c07f5ccfd"
+    },
+    {
+      "path": ".claude/skills/dev-diff/dev-diff.sh",
+      "sha256": "d1a3f94355657d86acf977ac01f0b13eaad26d4689e43e9ba5a40534135a07ce"
+    },
+    {
+      "path": ".claude/skills/open-pr/SKILL.md",
+      "sha256": "1393c2a0d2f0a466d259edd21f9f93b891014de7e20207af6242b42b53a206c9"
+    },
+    {
+      "path": ".claude/skills/orchestrate/SKILL.md",
+      "sha256": "5290d1d191122662b3ba3dcaa38b674d94dae39d2c4440cfed2109d971ff516d"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/TOKENS.md",
+      "sha256": "88738bd9ff16b97ffb5c67b078b64b2aeab03dcb37268c7491ef9eac1740bf07"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/execution-report.md",
+      "sha256": "7acaf9f1492d1e035d41f6da694ad68a60298178833739fcc97e426bc6d06be3"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/executor-prompt.md",
+      "sha256": "4c77177084baa2bd4a948ed67a98356341010321ccc47ad6e6ee3ab5c5547c46"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/refiner-prompt.md",
+      "sha256": "4d694625437a982bde75b2f645bf1b815f1e9f31df77e95855c7dc0d6e4c7ce2"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/refiner-verdict.md",
+      "sha256": "d40765993db6ce53cb97091b4c055667d67b1e34d401e934c8fd0415ef82f670"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/verification-comment.md",
+      "sha256": "6a286c9f0bdfb4728f36be712bd15bd65a33304907cc0744bcee485f0e23c8fa"
+    },
+    {
+      "path": ".claude/skills/orchestrate/templates/verifier-prompt.md",
+      "sha256": "858a957254010e7e4c1a44b84583ddea14d9d890a78a85afc73d5e13d4bfdb96"
+    },
+    {
+      "path": ".claude/skills/pr-review/SKILL.md",
+      "sha256": "b455e5bbfe2ec99dcd7e19a85b8b2829d5516e273e90ca8b8bb761d22f4a4886"
+    },
+    {
+      "path": ".claude/skills/pr-review/templates/finding-dispatch.md",
+      "sha256": "a7536909b3c143234777675bc94d5b9d54ab2c803029b447092610ea303bb44b"
+    },
+    {
+      "path": ".claude/skills/triage/SKILL.md",
+      "sha256": "cd5d56e5341d79ee67830d21eb59342d309870142eb4c367b131f2355cd5014a"
+    },
+    {
+      "path": ".claude/skills/triage/templates/item-shapes.md",
+      "sha256": "d4a593c4552b299491a1b03aac65bbfaac326ec54c68d5ed6fae339990fbf537"
+    },
+    {
+      "path": ".claude/skills/triage/templates/titles.md",
+      "sha256": "bd0b15ac9a2669634db530a0e1f4989a6a51f81bd16f712489fe456cbe306682"
+    },
+    {
+      "path": ".claude/trackers/README.md",
+      "sha256": "b78f4319654c9c5576feddfffb722a473ecfad621e3311423783904953389e73"
+    },
+    {
+      "path": ".claude/trackers/github.md",
+      "sha256": "f59610bbf22cb9758198fd63cdcaa9d0269c93f8de5b9a1ab4a1c300d521778d"
+    },
+    {
+      "path": ".claude/trackers/kaneo.md",
+      "sha256": "17defa550393a6f92126397230a15ed169ced86599b187a255f380735cca4988"
+    },
+    {
+      "path": ".claude/workflow.schema.json",
+      "sha256": "b876d81bb43effbd6c03060f2b2dcfd96e3fdbffd993279d65fda4f1a8884760"
+    },
+    {
+      "path": ".github/workflows/issue-status-run.yml",
+      "sha256": "7408b04204d67f9eb79fd0792363fa183dc03e23784ed82a92259574768701f2"
+    }
+  ]
+}

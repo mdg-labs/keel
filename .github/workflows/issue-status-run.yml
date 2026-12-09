@@ -1,0 +1,478 @@
+name: Issue status (run)
+
+# Called by issue-status.yml, the entry point that holds the triggers, so a
+# repository whose entry-point workflows only call reusable ones needs no
+# exception for it. Vendored by setup byte for byte and covered by
+# .claude/mdg-workflow.lock.json: everything repository-specific comes in as
+# inputs. `github.event` and `github.event_name` here are the caller's.
+#
+# The machine-owned part of the status:* lifecycle. Agents own the middle of it
+# (in-progress → in-review → implemented, see .claude/skills/orchestrate);
+# this owns the two ends, where there is no agent in the loop — an issue being
+# filed, and an issue being closed — and status:blocked, which follows the
+# native blocked-by links. It also assigns the maintainer to any issue that has
+# no assignee; an issue that already has an assignee is never touched.
+#
+# Closed and cancelled follow the live issue, not the event: a run decides
+# from a fresh read, so a delayed `closed` run that starts after the issue was
+# reopened writes nothing, and a delayed `reopened` run on an issue closed
+# again since leaves its terminal status alone.
+#
+# Milestones (the settle-milestone job). A milestone is closed once no open
+# issue or pull request is left in it (on close, and when the last open one is
+# removed from it), and reopened when an issue or pull request in it is
+# reopened. Pull requests count too: closing, reopening or demilestoning one
+# settles its milestone, and nothing else is done for a pull request (no
+# status, no assignee, no blocked-by). The pull request trigger is chosen per
+# repository (workflow.json prMilestoneTrigger, see issue-status.yml). Every
+# settlement of the repository runs in one queued concurrency group, so two
+# issues of one milestone changing at once are settled one after the other:
+# a close that read "nothing open" can no longer land after a reopen that read
+# the milestone still open, and leave it closed with an open issue in it.
+#
+# Blocked. An issue is blocked while any of its blocked-by issues is open and
+# not at status:implemented (that one has landed on the integration branch,
+# which executors branch from). Only an issue at status:new or status:ready is
+# moved to status:blocked; at any other status an executor may own it, so it is
+# left alone, and so is an epic (epic-status.sh rolls those up). When the last
+# blocker is gone the issue goes back to status:ready, or to status:new when it
+# was never triaged (no "## Original report"). A blocker in another repository
+# counts the same way, from the state and labels GitHub returns for it. The
+# dependents are recomputed when:
+#   - the issue itself is opened or reopened;
+#   - a blocker is closed or reopened;
+#   - a blocker enters or leaves status:implemented (labeled / unlabeled);
+#   - the sweep runs (schedule, or workflow_dispatch by hand): every open issue
+#     at status:new, status:ready or status:blocked is recomputed from its
+#     links, whatever changed them.
+# Runs for different blockers of one dependent are not serialized (each is
+# grouped by its own issue), so after moving a dependent the run re-reads its
+# blockers and corrects the move if one changed meanwhile: two blockers
+# changing at once cannot leave it ready while one of them still blocks it.
+# An added or removed blocked-by edge is not a trigger here: GitHub sends an
+# issue_dependencies webhook event, but its docs do not list it among the
+# events an Actions workflow can use, so it is not relied on. The sweep is
+# what catches an edge made any other way (the GitHub UI, gh issue edit, the
+# REST API, a cross-repository edge, a dependent in another repository, whose
+# number means nothing to this repository's runs). Until it runs,
+# .claude/scripts/gh-helpers.sh add-blocked-by and remove-blocked-by recompute
+# the dependent right after changing the edge, and gh-helpers.sh
+# recompute-status [<n>...] does the sweep's work on demand.
+#
+# labeled / unlabeled are triggers only for status:implemented, where the
+# caller's job `if` skips every other label, because that is the one status
+# change that decides whether another issue is blocked. Every other status
+# change would wake this twice (a PATCH that swaps labels emits both events) for
+# nothing, and the one-status invariant doesn't need it:
+# .claude/scripts/issue-status.sh replaces the label set in a single call, so an
+# agent cannot leave two behind in the first place. This job still normalises
+# what it finds whenever it does run, which covers a hand edit at the next
+# open/close. Writes made with the workflow's GITHUB_TOKEN start no new runs, so
+# its own label swaps cannot loop. The label `if` is on the caller's job in
+# issue-status.yml, and each concurrency group is on its job here, so a run the
+# `if` skips does not queue behind a running one. It is `queue: max`: by default
+# GitHub keeps one pending run per group and a newer one cancels it, which would
+# drop, say, a demilestoned run (the only one that knows the milestone the issue
+# left) for a later label run. With a queue up to 100 runs wait their turn
+# instead. They start in roughly the order they began waiting, not guaranteed,
+# which is why each run decides from the live issue rather than from its event.
+
+on:
+  workflow_call:
+    inputs:
+      maintainer:
+        description: The login assigned to an issue nobody owns.
+        required: true
+        type: string
+      runs-on:
+        description: The runner, as JSON (`"ubuntu-latest"` or `["self-hosted", "runners01-light"]`).
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+
+# The ceiling of the jobs below, which each name their own narrower set. A
+# called workflow can never get more than its caller grants, and
+# issue-status.yml grants exactly this; the block is here for repositories
+# whose workflow lint requires top-level permissions on every file.
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  set-status:
+    # Pull request events and demilestoned only settle a milestone.
+    if: ${{ github.event_name != 'pull_request_target' && github.event_name != 'pull_request' && github.event.action != 'demilestoned' }}
+    permissions:
+      issues: write
+    concurrency:
+      group: issue-status-${{ github.event.issue.number || 'sweep' }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          MAINTAINER: ${{ inputs.maintainer }}
+        with:
+          script: |
+            const { action } = context.payload;
+            // An organisation cannot be an assignee, so the maintainer is named
+            // explicitly: the caller's `maintainer` input, from workflow.json.
+            const MAINTAINER = process.env.MAINTAINER;
+            // The status:* labels as [{ name, color, description }]: a copy of
+            // scripts/status-labels.txt, the one place they are defined
+            // (tests/test-issue-status-workflow.sh fails when they differ).
+            const STATUS_LABELS = [{"name": "status:new", "color": "ededed", "description": "Filed, not yet triaged"}, {"name": "status:ready", "color": "bfd4f2", "description": "Triaged and ready to be picked up"}, {"name": "status:blocked", "color": "d93f0b", "description": "Waiting on an open blocker (a native blocked-by link)"}, {"name": "status:in-progress", "color": "fbca04", "description": "An executor is implementing this"}, {"name": "status:in-review", "color": "d4c5f9", "description": "Implementation committed, awaiting verification"}, {"name": "status:implemented", "color": "c2e0c6", "description": "Verification passed, landed on the integration branch"}, {"name": "status:closed", "color": "586069", "description": "Closed as completed"}, {"name": "status:cancelled", "color": "8b4513", "description": "Closed as not planned, or as a duplicate"}];
+
+            const TERMINAL = ['status:closed', 'status:cancelled'];
+            // The statuses a blocker can move an issue between. Any other one
+            // may be owned by an executor and is never touched for blocking.
+            const BLOCKABLE = ['status:new', 'status:ready'];
+            const namesOf = issue => issue.labels.map(l => (typeof l === 'string' ? l : l.name));
+            const statusesOf = issue => namesOf(issue).filter(n => n.startsWith('status:'));
+            const read = async n =>
+              (await github.rest.issues.get({ ...context.repo, issue_number: n })).data;
+            // GitHub answers 404 for a label the issue no longer carries; a
+            // racing writer removing it first is the same outcome.
+            const remove = async (n, name) => {
+              try {
+                await github.rest.issues.removeLabel({ ...context.repo, issue_number: n, name });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+            };
+            // GitHub creates a label that is missing on addLabels, but grey and
+            // without a description. Create it from its definition first.
+            const ensured = new Set();
+            const ensureLabel = async name => {
+              if (ensured.has(name)) return;
+              try {
+                await github.rest.issues.getLabel({ ...context.repo, name });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+                const def = STATUS_LABELS.find(l => l.name === name);
+                if (def) {
+                  try {
+                    await github.rest.issues.createLabel({
+                      ...context.repo, name, color: def.color, description: def.description,
+                    });
+                  } catch (err2) {
+                    // A racing run created it first.
+                    if (err2.status !== 422) throw err2;
+                  }
+                }
+              }
+              ensured.add(name);
+            };
+            // The issues on the other end of a native dependency link:
+            // 'blocked_by' (what blocks n) or 'blocking' (what n blocks).
+            const dependencies = async (n, kind) => {
+              const found = [];
+              for (let page = 1; ; page++) {
+                const { data } = await github.request(
+                  'GET /repos/{owner}/{repo}/issues/{issue_number}/dependencies/{kind}',
+                  { ...context.repo, issue_number: n, kind, per_page: 100, page },
+                );
+                found.push(...data);
+                if (data.length < 100) return found;
+              }
+            };
+
+            // The status this run wants, from a fresh read of the issue, or null
+            // to leave it alone.
+            const decide = (issue, statuses) => {
+              if (action === 'closed') {
+                // A delayed run for a close the issue has since undone: the
+                // reopened run owns its status.
+                if (issue.state !== 'closed') return null;
+                // GitHub sends 'completed', 'not_planned' or 'duplicate'; anything
+                // else (including null) is an ordinary close, i.e. completed.
+                return ['not_planned', 'duplicate'].includes(issue.state_reason)
+                  ? 'status:cancelled'
+                  : 'status:closed';
+              }
+              if (action === 'reopened') {
+                // A delayed run for a reopen the issue has since undone: its
+                // terminal status stands.
+                if (issue.state !== 'open') return null;
+                // A reopen leaves status:closed or status:cancelled behind. Any
+                // other status was set since, by an agent that already claimed
+                // the issue, so it is kept rather than reset to status:new.
+                const kept = statuses.filter(n => !TERMINAL.includes(n));
+                return kept.length ? kept.slice().sort()[0] : 'status:new';
+              }
+              // Opened without one.
+              if (statuses.length === 0) return 'status:new';
+              // Opened carrying several, only reachable by hand. Keep one,
+              // deterministically, rather than leaving the issue ambiguous.
+              if (statuses.length > 1) return statuses.slice().sort()[0];
+              // Opened with exactly one: the filer meant it, leave it alone.
+              return null;
+            };
+
+            // Writes the status this run wants onto issue n, whose statuses were
+            // read just before. Used for the triggering issue and for every
+            // other issue a blocker change touches, so the race handling below
+            // applies to all of them. `yields` says a status someone else set
+            // meanwhile wins over ours: true for status:new and for the
+            // blocked/unblocked moves, which are defaults, not decisions.
+            const writeStatus = async (n, want, statuses, yields = want === 'status:new') => {
+              // Only the status labels that change are written: addLabels for
+              // ours, removeLabel for each one it replaces. Never setLabels,
+              // which replaces the whole set, so writing back a set read
+              // earlier would drop any label added since, status or not. Added
+              // first, so a run that fails midway leaves two statuses (the next
+              // run normalises them), never none. Added even when the read
+              // already showed it: that read can be stale, and addLabels is
+              // idempotent.
+              await ensureLabel(want);
+              await github.rest.issues.addLabels({ ...context.repo, issue_number: n, labels: [want] });
+              for (const s of statuses.filter(s => s !== want)) await remove(n, s);
+
+              // A writer can still land between the read and these writes.
+              // Re-read after them (the point is to see the racing writer's
+              // label if it landed) and settle on one status: when ours yields
+              // (status:new, this job's default for an issue nobody
+              // classified, or a blocked/unblocked move) a status anyone else
+              // set wins over it. closed, cancelled and a hand-made cleanup
+              // are this job's to decide, so ours wins over theirs. A writer
+              // that swaps the whole set in one call (as issue-status.sh does)
+              // can leave theirs alone, without ours.
+              const after = statusesOf(await read(n));
+              if (after.length === 0) {
+                // A racing writer removed ours after we added it, and we then
+                // removed theirs: put ours back rather than leave none.
+                await github.rest.issues.addLabels({ ...context.repo, issue_number: n, labels: [want] });
+                core.info(`#${n}: raced to no status → ${want}`);
+              } else if (after.length > 1) {
+                const others = after.filter(s => s !== want).sort();
+                const winner = yields ? others[0] : want;
+                for (const s of after.filter(s => s !== winner)) await remove(n, s);
+                core.info(`#${n}: raced (${after.join(', ')}) → kept ${winner}`);
+              } else if (after[0] !== want) {
+                if (yields) {
+                  core.info(`#${n}: raced → kept ${after[0]}`);
+                } else {
+                  await github.rest.issues.addLabels({ ...context.repo, issue_number: n, labels: [want] });
+                  await remove(n, after[0]);
+                  core.info(`#${n}: raced (${after[0]}) → ${want}`);
+                }
+              } else {
+                core.info(`#${n}: ${statuses.join(', ') || 'none'} → ${want}`);
+              }
+            };
+
+            // Brings issue n's blocked state in line with its blocked-by links,
+            // from a fresh read of both. A blocker that is open and not at
+            // status:implemented blocks. Moves only new/ready to blocked, and
+            // only blocked back to ready (or new when untriaged: the body has
+            // no "## Original report", the marker issue-readiness.sh uses).
+            //
+            // Another blocker of n can change while this runs, and its run is
+            // not serialized with this one: it may have read n before our
+            // write and found nothing to do. So after a write the blockers are
+            // read again, and n is reconciled once more if the answer moved.
+            const reconcile = async (n, attempts = 3) => {
+              const it = await read(n);
+              if (it.state !== 'open') return;
+              const statuses = statusesOf(it);
+              if (statuses.length !== 1) return;
+              const [current] = statuses;
+              if (![...BLOCKABLE, 'status:blocked'].includes(current)) return;
+              // An epic's status is rolled up from its sub-issues instead.
+              if (namesOf(it).includes('epic')) return;
+              const openBlockers = async () => (await dependencies(n, 'blocked_by'))
+                .filter(b => b.state === 'open' && !namesOf(b).includes('status:implemented'));
+              const blockers = await openBlockers();
+              let want = current;
+              if (blockers.length) {
+                want = 'status:blocked';
+              } else if (current === 'status:blocked') {
+                want = (it.body || '').includes('## Original report') ? 'status:ready' : 'status:new';
+              }
+              if (want === current) return;
+              core.info(`#${n}: ${blockers.length} open blocker(s)`);
+              await writeStatus(n, want, statuses, true);
+              const blockedNow = (await openBlockers()).length > 0;
+              if (blockedNow !== (want === 'status:blocked')) {
+                if (attempts > 1) {
+                  core.info(`#${n}: blockers changed during the write, reconciling again`);
+                  await reconcile(n, attempts - 1);
+                } else {
+                  throw new Error(`#${n}: blockers kept changing, status may be stale`);
+                }
+              }
+            };
+            // The 'blocking' list can include issues of other repositories,
+            // whose numbers mean nothing here: skip them. (A blocker of another
+            // repository in a 'blocked_by' list still counts, from the state
+            // and labels the payload carries; it is never re-read here.) Each
+            // dependent is isolated: one that throws is collected, the rest are
+            // still done, and the job is failed at the end with the summary.
+            const sameRepo = d => !d.repository_url ||
+              d.repository_url.toLowerCase().endsWith(
+                `/repos/${context.repo.owner}/${context.repo.repo}`.toLowerCase());
+            const reconcileBlockedBy = async n => {
+              const errors = [];
+              for (const d of await dependencies(n, 'blocking')) {
+                if (!sameRepo(d)) {
+                  core.info(`#${d.number}: in another repository (${d.repository_url}), skipped`);
+                  continue;
+                }
+                try {
+                  await reconcile(d.number);
+                } catch (err) {
+                  errors.push(`#${d.number}: ${err.message}`);
+                }
+              }
+              if (errors.length) core.setFailed(`could not update dependents: ${errors.join('; ')}`);
+            };
+
+            if (context.eventName === 'schedule' || context.eventName === 'workflow_dispatch') {
+              // The sweep. Each issue is isolated like a dependent above, and
+              // reconcile reads it fresh, so the listing is only a candidate
+              // set: an issue that moved on since is left alone.
+              const seen = new Set();
+              const errors = [];
+              for (const label of [...BLOCKABLE, 'status:blocked']) {
+                const issues = await github.paginate(github.rest.issues.listForRepo, {
+                  ...context.repo, state: 'open', labels: label, per_page: 100,
+                });
+                for (const it of issues) {
+                  if (it.pull_request || seen.has(it.number)) continue;
+                  seen.add(it.number);
+                  try {
+                    await reconcile(it.number);
+                  } catch (err) {
+                    errors.push(`#${it.number}: ${err.message}`);
+                  }
+                }
+              }
+              core.info(`sweep: ${seen.size} issue(s) checked`);
+              if (errors.length) core.setFailed(`could not recompute: ${errors.join('; ')}`);
+              return;
+            }
+
+            const issue_number = context.payload.issue.number;
+
+            if (action === 'labeled' || action === 'unlabeled') {
+              // The job `if` lets only status:implemented through. Entering it
+              // can unblock what this issue blocks; leaving it (an integration
+              // PR dropped) blocks them again.
+              await reconcileBlockedBy(issue_number);
+              return;
+            }
+
+            // Re-read the issue instead of trusting context.payload.issue. The
+            // payload is a snapshot taken when the event fired; this job starts
+            // seconds later, and in that window an agent that just created
+            // the issue has typically already called
+            // .claude/scripts/issue-status.sh. Deciding on the snapshot put
+            // status:new over the status the script had just set (seen in
+            // practice: ready reverted to new). The read sits right before the
+            // writes, and the assignment below waits until they are done, so the
+            // window a racing writer can land in stays as small as it can be.
+            const live = await read(issue_number);
+            const statuses = statusesOf(live);
+            const want = decide(live, statuses);
+
+            if (want === null) {
+              core.info(`#${issue_number}: nothing to do (${statuses.join(', ') || 'no status'})`);
+            } else if (statuses.length === 1 && statuses[0] === want) {
+              core.info(`#${issue_number} is already ${want}`);
+            } else {
+              await writeStatus(issue_number, want, statuses);
+            }
+
+            // Assign the maintainer to anything nobody owns yet. This rides on
+            // the triggers the status lifecycle already needs (no event types
+            // just for it), so it only fires on an issue this workflow was
+            // touching anyway. Runs after the status write so it cannot widen
+            // the window between that write and the read it is based on.
+            //
+            // Never touches an issue that already has an assignee, and skipped
+            // on close: putting a fresh assignee (and its notification) on an
+            // issue that just went away is noise, not ownership.
+            //
+            // Best-effort by design. addAssignees silently ignores a login
+            // without push access, and any failure here must not fail the job
+            // whose real purpose, the status write, already succeeded.
+            if (action !== 'closed' && live.state === 'open' && (live.assignees || []).length === 0) {
+              try {
+                await github.rest.issues.addAssignees({
+                  ...context.repo,
+                  issue_number,
+                  assignees: [MAINTAINER],
+                });
+                core.info(`#${issue_number}: unassigned → @${MAINTAINER}`);
+              } catch (err) {
+                core.warning(`#${issue_number}: could not assign @${MAINTAINER}: ${err.message}`);
+              }
+            }
+
+            // What the issue's live state means for itself and the issues it
+            // blocks. A close or reopen goes by the live state, so a delayed
+            // run settles them the same way the latest event would. (Its
+            // milestone is the settle-milestone job's.)
+            if (action === 'closed' || action === 'reopened') {
+              const open = live.state === 'open';
+              if (open) await reconcile(issue_number);
+              // Closing a blocker can unblock its dependents; reopening it
+              // blocks them again.
+              await reconcileBlockedBy(issue_number);
+            } else {
+              await reconcile(issue_number);
+            }
+
+  settle-milestone:
+    # A pull request event under pull_request (not pull_request_target) gets a
+    # read-only token for a fork's pull request, so only a same-repository one
+    # is settled; the next issue event in the milestone settles it otherwise.
+    if: >-
+      ${{ (github.event.action == 'closed' || github.event.action == 'reopened' || github.event.action == 'demilestoned')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    permissions:
+      issues: write
+      pull-requests: read
+    concurrency:
+      group: issue-status-milestones
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { action } = context.payload;
+            // The milestone this event concerns, read fresh, and whether it
+            // should be open. On demilestoned the payload's milestone is the
+            // one the issue or pull request left; otherwise the item is read
+            // live, so a delayed run settles the milestone the way its latest
+            // state says (a close undone since keeps the milestone open).
+            let number;
+            let open = false;
+            if (action === 'demilestoned') {
+              number = (context.payload.milestone || {}).number;
+            } else {
+              const live = context.payload.pull_request
+                ? (await github.rest.pulls.get({
+                    ...context.repo, pull_number: context.payload.pull_request.number,
+                  })).data
+                : (await github.rest.issues.get({
+                    ...context.repo, issue_number: context.payload.issue.number,
+                  })).data;
+              number = (live.milestone || {}).number;
+              open = live.state === 'open';
+            }
+            if (!number) return;
+            // Its count includes open pull requests, which rightly keep it
+            // open.
+            const { data: m } = await github.rest.issues.getMilestone({
+              ...context.repo, milestone_number: number,
+            });
+            const state = open ? 'open' : m.open_issues === 0 ? 'closed' : m.state;
+            if (m.state === state) return;
+            await github.rest.issues.updateMilestone({
+              ...context.repo, milestone_number: number, state,
+            });
+            core.info(`milestone "${m.title}": ${m.state} → ${state}`);

@@ -1,0 +1,13 @@
+self-hosted-runner:
+  # Custom labels of the self-hosted runners on runners01: runners01 for
+  # heavy jobs, runners01-light for short ones.
+  labels:
+    - runners01
+    - runners01-light
+paths:
+  # GitHub documents `queue` on concurrency (control-workflow-concurrency),
+  # but actionlint 1.7.12 does not know the key yet. issue-status-run.yml
+  # needs `queue: max` so a pending run is never replaced by a newer one.
+  .github/workflows/issue-status-run.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
