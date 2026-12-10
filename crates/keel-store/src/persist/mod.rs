@@ -4,6 +4,7 @@
 //! ```text
 //! <workspace>/
 //!   workspace.json            format version, workspace ID, creation time; no business data
+//!   workspace.creating        instead of workspace.json while a creation is unfinished
 //!   workspace.lock            held shared by every open process, exclusively by a compactor
 //!   doc/
 //!     snapshot-<n>.bin        the whole document; the newest that loads is the base of a load
@@ -20,11 +21,32 @@
 //! and `sync_all` has returned for it. Snapshots are written to a temporary file, flushed and
 //! renamed. On Unix the directory is flushed after a file is created or renamed; Windows has no
 //! directory flush through the standard library, so there the file system's own journal orders
-//! the directory entries, and nothing relies on more than that.
+//! the directory entries, and nothing relies on more than that, with one exception: the rename
+//! that finishes a creation is acknowledged right after it, with no later flush to carry it,
+//! so the renamed `workspace.json` is itself flushed (`sync_all` on a handle opened for
+//! writing, which on NTFS commits the metadata log through the rename) before the creation
+//! returns. That relies on the file system honouring `FlushFileBuffers`; a power loss cannot
+//! be simulated here, so no test shows the durability itself. A test shows that a flush that
+//! fails after the rename is returned as an error, with the workspace whole on disk.
 //!
 //! A write that fails after the document was changed leaves the document in memory ahead of
 //! the log. The [`Store`] then refuses everything with [`StoreError::Unusable`]; opening the
 //! workspace again rebuilds the document from what is on disk.
+//!
+//! # Creating a workspace
+//!
+//! A folder is a workspace once it has `workspace.json`, and a creation brings that file into
+//! being last, by renaming `workspace.creating` (which has the same content) after everything
+//! the creation wrote is flushed. [`Store::begin_create`] makes the folder under that marker and
+//! returns the open store; the caller runs the creation command; [`Store::finish_create`] does the
+//! rename. A process killed before the rename leaves a folder that [`Store::open`] refuses as
+//! [`StoreError::NotAWorkspace`] and that creating again at the same place makes whole: it
+//! removes the leftovers it recognises as its own and starts over. A folder with
+//! `workspace.json` is never created over ([`StoreError::AlreadyExists`]), nothing that is not
+//! recognised as an unfinished creation is removed, and a second process creating, opening or
+//! compacting the folder meanwhile is refused, because the creation holds `workspace.lock`
+//! exclusively. The `create` module docs have the sequence and the rules for what is removed.
+//! [`Store::create`] is the same without a command: an empty document under `workspace.json`.
 //!
 //! # Loading
 //!
@@ -135,6 +157,7 @@
 //! writes anything: the store becomes read-only (its peer slot is let go) and the call returns
 //! [`StoreError::ReadOnly`].
 
+mod create;
 mod layout;
 mod log;
 mod peer_lock;
@@ -154,8 +177,10 @@ use crate::codec::Reader;
 use crate::doc::{ChangeId, ImportReport, META, Version, WorkspaceDoc};
 use crate::error::StoreError;
 use crate::migrate::{self, AppliedMigration, Registry};
-use layout::{FORMAT_VERSION, Layout, WorkspaceFile, io_err, sync_dir, write_atomic};
+use layout::{Layout, io_err, sync_dir};
 use log::{LogWriter, Tail};
+
+pub use create::CreateStage;
 
 type Result<T> = std::result::Result<T, StoreError>;
 
@@ -311,6 +336,10 @@ pub struct Store {
     usable: bool,
     /// What the logs hold that the snapshot does not: what this process read and appended.
     log: LogStats,
+    /// Whether the folder is an unfinished creation (see [`Store::begin_create`]): `shared` then
+    /// holds the lock exclusively, and the folder is no workspace until
+    /// [`finish_create`](Store::finish_create).
+    creating: bool,
 }
 
 /// How much update log the workspace has gathered since its last snapshot, as far as this
@@ -341,39 +370,108 @@ struct Writing {
 impl Store {
     /// Creates the workspace folder `dir` for `workspace_id`: `workspace.json`, the first
     /// snapshot of a new document, and the empty `doc/updates` and `attachments` folders. The
-    /// workspace row is written by the first command. `workspace.json` is written last, so a
-    /// folder without it is not a workspace and creating again replaces what the failed attempt
-    /// left.
+    /// workspace row is written by the first command. `workspace.json` is the last thing
+    /// written, so a creation that is interrupted leaves a folder that is not a workspace and
+    /// that creating again makes whole (see the module docs).
     ///
     /// # Errors
     ///
-    /// [`StoreError::AlreadyExists`] when `dir` holds a workspace, [`StoreError::Io`] for a
-    /// file operation, [`StoreError::Crdt`] when the library refuses a write.
+    /// [`StoreError::AlreadyExists`] when `dir` holds a workspace,
+    /// [`StoreError::CreationBusy`] when another process holds the folder,
+    /// [`StoreError::UnrecognisedFolder`] when it holds files that are not a workspace and not
+    /// an unfinished creation, [`StoreError::Io`] for a file operation, [`StoreError::Crdt`]
+    /// when the library refuses a write.
     pub fn create(
         dir: &Path,
         workspace_id: WorkspaceId,
         ids: &impl IdSource,
         clock: &impl Clock,
     ) -> Result<()> {
-        let layout = Layout::new(dir);
-        match fs::metadata(layout.workspace_file()) {
-            Ok(_) => return Err(StoreError::AlreadyExists(dir.display().to_string())),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(io_err(&layout.workspace_file(), &err)),
-        }
-        for folder in [layout.updates_dir(), layout.attachments_dir()] {
-            fs::create_dir_all(&folder).map_err(|err| io_err(&folder, &err))?;
-        }
-        let mut doc = WorkspaceDoc::new(workspace_id, ids, clock)?;
-        snapshot::write(&layout, 1, &doc.export_snapshot()?)?;
-        let file = WorkspaceFile {
-            format_version: FORMAT_VERSION,
+        let prepared = create::prepare(dir, workspace_id, ids, clock, &|_| {})?;
+        create::commit(&prepared.layout)
+    }
+
+    /// Creates the folder `dir` like [`create`](Self::create) but leaves it unfinished and
+    /// returns the store open on it, so that the caller can run its creation command before the
+    /// folder becomes a workspace. Until [`finish_create`](Self::finish_create) the folder
+    /// cannot be opened, and a store that is dropped first leaves it as it is: creating again at
+    /// the same place clears it. The store holds the folder exclusively meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create`](Self::create), and of [`open`](Self::open) for the store.
+    pub fn begin_create(
+        dir: &Path,
+        workspace_id: WorkspaceId,
+        ids: &impl IdSource,
+        clock: &impl Clock,
+        policy: &PeerPolicy,
+    ) -> Result<Self> {
+        Self::begin_create_hooked(dir, workspace_id, ids, clock, policy, &|_| {})
+    }
+
+    /// [`begin_create`](Self::begin_create) that calls `hook` at each [`CreateStage`], for
+    /// tests that stop a creation there. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`begin_create`](Self::begin_create).
+    #[doc(hidden)]
+    pub fn begin_create_hooked(
+        dir: &Path,
+        workspace_id: WorkspaceId,
+        ids: &impl IdSource,
+        clock: &impl Clock,
+        policy: &PeerPolicy,
+        hook: &dyn Fn(CreateStage),
+    ) -> Result<Self> {
+        let registry = Registry::shipped();
+        registry.check()?;
+        let prepared = create::prepare(dir, workspace_id, ids, clock, hook)?;
+        let (store, _report) = Self::load(
+            prepared.layout,
             workspace_id,
-            created_at: clock.now(),
-        };
-        let json =
-            serde_json::to_vec_pretty(&file).map_err(|err| StoreError::Crdt(err.to_string()))?;
-        write_atomic(&layout.workspace_file(), &json)
+            prepared.lock,
+            policy,
+            &registry,
+            clock,
+            true,
+        )?;
+        hook(CreateStage::StoreOpened);
+        Ok(store)
+    }
+
+    /// Makes the folder [`begin_create`](Self::begin_create) made a workspace, by renaming
+    /// `workspace.creating` to `workspace.json`, and takes the workspace lock shared like any
+    /// open store. Everything the store wrote is flushed by then. A store that is not an
+    /// unfinished creation is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unusable`] after a failed write, [`StoreError::Io`] when the rename fails
+    /// (the folder is then still unfinished) or when the flush after the rename fails (the
+    /// folder is then a whole workspace that opens, and that creating again refuses),
+    /// [`StoreError::WorkspaceLocked`] when another
+    /// process compacted the new workspace before this one could take the shared lock back (the
+    /// workspace exists; open it).
+    pub fn finish_create(&mut self) -> Result<()> {
+        if !self.usable {
+            return Err(StoreError::Unusable);
+        }
+        if !self.creating {
+            return Ok(());
+        }
+        self.writing()?;
+        self.doc.require_committed("finishing the creation")?;
+        create::commit(&self.layout)?;
+        self.creating = false;
+        // The exclusive hold is let go before the shared one is taken, as a compaction does.
+        self.shared = None;
+        if let Err(err) = self.retake_shared() {
+            self.usable = false;
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Opens the workspace folder `dir` and loads it: the newest snapshot that loads, then
@@ -413,9 +511,29 @@ impl Store {
         registry.check()?;
         let layout = Layout::new(dir);
         let file = layout::read_workspace_file(&layout)?;
-        let workspace = file.workspace_id;
         let shared = peer_lock::lock_shared(&layout.workspace_lock())?;
+        Self::load(
+            layout,
+            file.workspace_id,
+            shared,
+            policy,
+            registry,
+            clock,
+            false,
+        )
+    }
 
+    /// Loads the workspace of `layout` while holding its lock `shared` (exclusively, for an
+    /// unfinished creation), and writes as a peer of `policy`.
+    fn load(
+        layout: Layout,
+        workspace: WorkspaceId,
+        shared: File,
+        policy: &PeerPolicy,
+        registry: &Registry,
+        clock: &impl Clock,
+        creating: bool,
+    ) -> Result<(Self, OpenReport)> {
         let mut skipped = Vec::new();
         let (snapshot, mut doc) = snapshot::load_newest(&layout, workspace, &mut skipped)?;
         let baseline = doc.doc.oplog_vv();
@@ -502,6 +620,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
+            creating,
         };
         let migrated = migrate::run_pending(&mut store, registry, clock)?;
         let report = OpenReport {
@@ -558,6 +677,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
+            creating: false,
         };
         Ok((store, report))
     }
@@ -831,7 +951,8 @@ impl Store {
     /// [`StoreError::ReadOnly`] for a document newer than this client, also when the compaction
     /// itself finds one: it imports what other processes wrote since this one loaded, and when
     /// that is a newer schema the store becomes read-only and the compaction writes nothing,
-    /// [`StoreError::CompactionBusy`] when another process has the workspace open,
+    /// [`StoreError::CompactionBusy`] when another process has the workspace open (and for a
+    /// store that is an unfinished creation),
     /// [`StoreError::SnapshotVerify`] when the new snapshot does not load back to the document
     /// (it is removed and nothing else is), [`StoreError::UncommittedWrites`],
     /// [`StoreError::Unusable`], [`StoreError::Io`].
@@ -840,6 +961,10 @@ impl Store {
             return Err(StoreError::Unusable);
         }
         self.writing()?;
+        if self.creating {
+            // The unfinished folder is held exclusively and is no workspace yet.
+            return Err(StoreError::CompactionBusy);
+        }
         self.doc.require_committed("compacting")?;
         // Locking exclusively on a second handle while this one holds a share would never
         // succeed, so the share is let go first. In that gap another process may open the

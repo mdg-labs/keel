@@ -29,8 +29,8 @@ pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, Workspace
 pub use error::StoreError;
 pub use migrate::AppliedMigration;
 pub use persist::{
-    CompactReport, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Skipped,
-    Source, Store,
+    CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
+    SkipKind, Skipped, Source, Store,
 };
 pub use tree::Position;
 

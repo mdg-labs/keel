@@ -48,6 +48,14 @@ pub enum StoreError {
     /// [`create`](crate::Store::create) found a workspace in the folder already.
     #[error("{0} already holds a workspace")]
     AlreadyExists(String),
+    /// [`create`](crate::Store::create) found files in the folder that are neither a workspace
+    /// nor the leftovers of an unfinished creation, so nothing was changed.
+    #[error("{0} holds files that are not a workspace; nothing was changed")]
+    UnrecognisedFolder(String),
+    /// Another process holds the workspace folder: it is creating the workspace, has it open or
+    /// compacts it. Retry once that process is done.
+    #[error("{0} is held by another process that is creating, opening or compacting it")]
+    CreationBusy(String),
     /// `workspace.json` is not a workspace file of any format version.
     #[error("{path} is not a valid workspace file: {reason}")]
     BadWorkspaceFile { path: String, reason: String },

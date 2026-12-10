@@ -20,8 +20,8 @@ mod persist {
     };
     use keel_store::test_support::{Migration, MigrationContext, Registry};
     use keel_store::{
-        LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Source, Store,
-        StoreError, Version, WorkspaceDoc,
+        CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Source,
+        Store, StoreError, Version, WorkspaceDoc,
     };
     use std::sync::{Arc, Mutex};
 
@@ -604,6 +604,238 @@ mod persist {
             Store::create(&other, id(3), &SeededIdSource::new(1), &clock),
             Err(StoreError::AlreadyExists(_))
         ));
+    }
+
+    fn clock() -> FixedClock {
+        FixedClock::new(Timestamp::from_millis(1_760_000_000_000))
+    }
+
+    /// Starts a creation of workspace `workspace` in `dir`, as person 1, and stops it when it
+    /// reaches `stage` the way a killed process would: nothing is cleaned up.
+    fn create_stopped_at(dir: &Path, workspace: u32, stage: CreateStage) {
+        let hook = |at: CreateStage| {
+            if at == stage {
+                std::panic::resume_unwind(Box::new(stage));
+            }
+        };
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Store::begin_create_hooked(
+                dir,
+                id(workspace),
+                &SeededIdSource::new(7),
+                &clock(),
+                &policy(1),
+                &hook,
+            )
+        }));
+        assert!(stopped.is_err(), "the creation did not reach {stage:?}");
+    }
+
+    const STAGES: [CreateStage; 4] = [
+        CreateStage::FolderLocked,
+        CreateStage::MarkerWritten,
+        CreateStage::SnapshotWritten,
+        CreateStage::StoreOpened,
+    ];
+
+    #[test]
+    fn an_unfinished_creation_is_not_a_workspace_and_is_created_again() {
+        let tmp = TempDir::new();
+        for stage in STAGES {
+            let dir = tmp.path(&format!("ws-{stage:?}"));
+            create_stopped_at(&dir, 1, stage);
+            assert!(
+                matches!(
+                    Store::open(&dir, &policy(1)).err(),
+                    Some(StoreError::NotAWorkspace(_))
+                ),
+                "{stage:?}: the unfinished folder opens"
+            );
+            // Creating again, for another workspace ID, replaces what was left.
+            create_in(&dir, 2);
+            let (store, report) = open(&dir, 1);
+            assert!(report.is_clean(), "{stage:?}: {report:?}");
+            assert_eq!(store.workspace_id(), id(2), "{stage:?}");
+            assert!(!dir.join("workspace.creating").exists(), "{stage:?}");
+        }
+
+        // A creation that got as far as a durable command, and one whose log ends inside a
+        // record: the next creation removes both logs.
+        for torn in [false, true] {
+            let dir = tmp.path(&format!("ws-logged-{torn}"));
+            let mut store =
+                Store::begin_create(&dir, id(1), &SeededIdSource::new(7), &clock(), &policy(1))
+                    .unwrap();
+            add(&mut store, 5);
+            let peer = store.peer_id();
+            drop(store);
+            if torn {
+                let path = segment(&dir, peer);
+                let bytes = fs::read(&path).unwrap();
+                fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
+            }
+            assert!(matches!(
+                Store::open(&dir, &policy(1)).err(),
+                Some(StoreError::NotAWorkspace(_))
+            ));
+            create_in(&dir, 2);
+            let (store, report) = open(&dir, 1);
+            assert!(report.is_clean(), "{report:?}");
+            assert!(
+                !has(&store, 5),
+                "a record of the unfinished creation survived"
+            );
+            assert_ne!(store.peer_id(), peer);
+            assert!(!peer_dir(&dir, peer).exists());
+        }
+    }
+
+    #[test]
+    fn a_finished_creation_has_what_its_command_wrote() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut store =
+            Store::begin_create(&dir, id(1), &SeededIdSource::new(7), &clock(), &policy(1))
+                .unwrap();
+        add(&mut store, 1);
+        // The folder is not a workspace yet, and nothing compacts it.
+        assert!(matches!(
+            Store::open(&dir, &policy(1)).err(),
+            Some(StoreError::NotAWorkspace(_))
+        ));
+        assert_eq!(store.compact().unwrap_err(), StoreError::CompactionBusy);
+        store.finish_create().unwrap();
+        // Finishing again changes nothing, and the store is a normal one: others can open it.
+        store.finish_create().unwrap();
+        assert!(!dir.join("workspace.creating").exists());
+        let (other, _) = open(&dir, 2);
+        assert!(has(&other, 1));
+        drop(other);
+        add(&mut store, 2);
+        drop(store);
+
+        let (store, report) = open(&dir, 1);
+        assert!(report.is_clean(), "{report:?}");
+        assert!(has(&store, 1) && has(&store, 2));
+    }
+
+    #[test]
+    fn a_creation_holds_the_folder_until_it_is_over() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let during = std::cell::Cell::new(0);
+        let hook = |_: CreateStage| {
+            let again = Store::create(&dir, id(9), &SeededIdSource::new(1), &clock());
+            assert!(
+                matches!(again, Err(StoreError::CreationBusy(_))),
+                "{again:?}"
+            );
+            assert!(matches!(
+                Store::open(&dir, &policy(1)).err(),
+                Some(StoreError::NotAWorkspace(_))
+            ));
+            during.set(during.get() + 1);
+        };
+        let mut store = Store::begin_create_hooked(
+            &dir,
+            id(1),
+            &SeededIdSource::new(7),
+            &clock(),
+            &policy(1),
+            &hook,
+        )
+        .unwrap();
+        assert_eq!(during.get(), 4);
+        store.finish_create().unwrap();
+        drop(store);
+        let (store, _) = open(&dir, 1);
+        assert_eq!(store.workspace_id(), id(1));
+    }
+
+    #[test]
+    fn creating_removes_only_what_it_recognises_as_its_own() {
+        let tmp = TempDir::new();
+        // Everything but the lock file, which a refused creation may have made.
+        let state = |dir: &Path| {
+            let mut state = folder_state(dir);
+            state.retain(|(path, ..)| path.file_name().unwrap() != "workspace.lock");
+            state
+        };
+
+        // A complete workspace, also one with a stray marker next to it, is refused before
+        // anything is touched, the lock file included.
+        let complete = tmp.path("complete");
+        create_in(&complete, 1);
+        let before = folder_state(&complete);
+        let clock = clock();
+        let ids = SeededIdSource::new(1);
+        assert!(matches!(
+            Store::create(&complete, id(2), &ids, &clock),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        assert_eq!(folder_state(&complete), before);
+        fs::copy(
+            complete.join("workspace.json"),
+            complete.join("workspace.creating"),
+        )
+        .unwrap();
+        let before = folder_state(&complete);
+        assert!(matches!(
+            Store::create(&complete, id(2), &ids, &clock),
+            Err(StoreError::AlreadyExists(_))
+        ));
+        assert_eq!(folder_state(&complete), before);
+
+        // A workspace whose workspace.json is gone, with no marker: not ours to clear.
+        let orphan = tmp.path("orphan");
+        create_in(&orphan, 1);
+        fs::remove_file(orphan.join("workspace.json")).unwrap();
+        let before = state(&orphan);
+        assert!(matches!(
+            Store::create(&orphan, id(2), &ids, &clock),
+            Err(StoreError::UnrecognisedFolder(_))
+        ));
+        assert_eq!(state(&orphan), before);
+
+        // A marker that is not readable, or is of a newer format: refused like workspace.json.
+        let unfinished = tmp.path("unfinished");
+        create_stopped_at(&unfinished, 1, CreateStage::SnapshotWritten);
+        let marker = unfinished.join("workspace.creating");
+        let good = fs::read(&marker).unwrap();
+        for (bytes, expected) in [
+            (b"not json".to_vec(), "bad"),
+            (
+                br#"{"format_version": 2, "workspace_id": "x"}"#.to_vec(),
+                "newer",
+            ),
+        ] {
+            fs::write(&marker, bytes).unwrap();
+            let before = state(&unfinished);
+            let refused = Store::create(&unfinished, id(2), &ids, &clock).unwrap_err();
+            match expected {
+                "bad" => assert!(matches!(refused, StoreError::BadWorkspaceFile { .. })),
+                _ => assert!(matches!(refused, StoreError::NewerFormat { .. })),
+            }
+            assert_eq!(state(&unfinished), before);
+        }
+
+        // Something in attachments/: the creation never writes there, so it is not what a
+        // creation left.
+        fs::write(&marker, &good).unwrap();
+        fs::write(unfinished.join("attachments").join("kept.bin"), b"keep").unwrap();
+        let before = state(&unfinished);
+        assert!(matches!(
+            Store::create(&unfinished, id(2), &ids, &clock),
+            Err(StoreError::Io { .. })
+        ));
+        assert_eq!(state(&unfinished), before);
+
+        // A file of its own next to the leftovers stays where it is.
+        fs::remove_file(unfinished.join("attachments").join("kept.bin")).unwrap();
+        fs::write(unfinished.join("notes.txt"), b"mine").unwrap();
+        Store::create(&unfinished, id(2), &ids, &clock).unwrap();
+        assert_eq!(fs::read(unfinished.join("notes.txt")).unwrap(), b"mine");
+        assert_eq!(open(&unfinished, 1).0.workspace_id(), id(2));
     }
 
     #[test]

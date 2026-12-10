@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, StoreError>;
 pub(crate) const FORMAT_VERSION: u32 = 1;
 
 const WORKSPACE_FILE: &str = "workspace.json";
+const CREATING_FILE: &str = "workspace.creating";
 const WORKSPACE_LOCK: &str = "workspace.lock";
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const SNAPSHOT_SUFFIX: &str = ".bin";
@@ -49,6 +50,18 @@ impl Layout {
 
     pub(crate) fn workspace_file(&self) -> PathBuf {
         self.root.join(WORKSPACE_FILE)
+    }
+
+    /// The marker of a creation that has not finished: the content `workspace.json` will have.
+    pub(crate) fn creating_file(&self) -> PathBuf {
+        self.root.join(CREATING_FILE)
+    }
+
+    /// The temporary file [`write_atomic`] writes the creation marker to first.
+    pub(crate) fn creating_temp(&self) -> PathBuf {
+        let mut temp = self.creating_file().into_os_string();
+        temp.push(TEMP_SUFFIX);
+        PathBuf::from(temp)
     }
 
     pub(crate) fn workspace_lock(&self) -> PathBuf {
@@ -133,16 +146,29 @@ impl Layout {
 /// the rest of the file is read, so a newer Keel's file is refused as such even if its other
 /// fields look different.
 pub(crate) fn read_workspace_file(layout: &Layout) -> Result<WorkspaceFile> {
-    let path = layout.workspace_file();
+    read_file_at(layout, &layout.workspace_file())
+}
+
+/// Reads and checks the marker of an unfinished creation like `workspace.json`; `None` when
+/// there is no marker.
+pub(crate) fn read_creating_file(layout: &Layout) -> Result<Option<WorkspaceFile>> {
+    match read_file_at(layout, &layout.creating_file()) {
+        Ok(file) => Ok(Some(file)),
+        Err(StoreError::NotAWorkspace(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
     let shown = path.display().to_string();
-    let bytes = match fs::read(&path) {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Err(StoreError::NotAWorkspace(
                 layout.root().display().to_string(),
             ));
         }
-        Err(err) => return Err(io_err(&path, &err)),
+        Err(err) => return Err(io_err(path, &err)),
     };
     let bad = |reason: String| StoreError::BadWorkspaceFile {
         path: shown.clone(),
@@ -235,7 +261,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// directory. Windows has no call to flush a directory through the standard library; there the
 /// file system journals the rename and creation itself, and nothing here depends on their
 /// order relative to later file writes except that a snapshot's own contents are flushed
-/// before it is renamed.
+/// before it is renamed. The one rename that is acknowledged with nothing after it, the one
+/// that finishes a creation, is made durable by flushing the renamed file (see `create`).
 #[cfg(unix)]
 pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)

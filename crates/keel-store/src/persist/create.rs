@@ -1,0 +1,274 @@
+//! Creating a workspace folder so that a crash leaves either a whole workspace or a folder that
+//! is not one yet.
+//!
+//! `workspace.json` is what makes a folder a workspace, and it is the last thing a creation
+//! brings into being. Until then the folder holds `workspace.creating`, which has the content
+//! `workspace.json` will have, and the creation is made under it:
+//!
+//! 1. The folder is made and `workspace.lock` is taken exclusively, without waiting. The process
+//!    holds it until the creation is over, so no other process creates, opens or compacts the
+//!    folder meanwhile, and one that tries is refused with [`StoreError::CreationBusy`].
+//! 2. Under the lock the folder is checked again. A folder with `workspace.json` is refused with
+//!    [`StoreError::AlreadyExists`] and left as it is. The leftovers of an unfinished creation
+//!    are removed (see below).
+//! 3. `workspace.creating` is written, then `doc/`, `doc/updates/`, `attachments/` and the first
+//!    snapshot.
+//! 4. The caller runs the creation command against the opened store (see
+//!    [`Store::begin_create`](super::Store::begin_create)), which flushes it like any command.
+//! 5. [`Store::finish_create`](super::Store::finish_create) renames `workspace.creating` to
+//!    `workspace.json` and flushes the file, so that the rename is durable before the creation
+//!    is acknowledged (see `commit`). The rename is the commit point: a workspace with `workspace.json` has
+//!    everything the creation command wrote, and a folder without it is not a workspace, so
+//!    [`Store::open`](super::Store::open) refuses it with [`StoreError::NotAWorkspace`].
+//!
+//! A kill at any point before the rename leaves a folder that creating again at the same place
+//! makes whole. What a creation removes, it removes only because it positively recognises it as
+//! the leftovers of an unfinished creation of this code: `workspace.creating` is there and
+//! reads as a marker of a format this Keel understands, and `workspace.json` is not. Then
+//! `doc/` and an empty `attachments/` (the folders the creation made) and the marker's own
+//! temporary file are removed, and the marker last, so a creation interrupted while removing
+//! is recognised again. Anything else is left alone and refused: a folder with `doc/` or
+//! `attachments/` but no marker is [`StoreError::UnrecognisedFolder`], a marker that is not
+//! readable or is of a newer format is refused as `workspace.json` would be, and files this
+//! code does not know are not touched. Nothing outside the given folder is touched.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::Path;
+
+use keel_domain::{Clock, IdSource, WorkspaceId};
+
+use super::layout::{
+    FORMAT_VERSION, Layout, WorkspaceFile, io_err, read_creating_file, sync_dir, write_atomic,
+};
+use super::{peer_lock, snapshot};
+use crate::doc::WorkspaceDoc;
+use crate::error::StoreError;
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+/// The points of a creation where a test stops it, to see what a process killed there leaves.
+/// Not part of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateStage {
+    /// The folder exists, this process holds its lock and has removed what an earlier creation
+    /// left; nothing of this creation is written yet.
+    FolderLocked,
+    /// `workspace.creating` is written.
+    MarkerWritten,
+    /// The first snapshot is written.
+    SnapshotWritten,
+    /// The store is open on the unfinished folder.
+    StoreOpened,
+    /// The creation command is flushed; only the rename of the marker is left.
+    CommandDurable,
+}
+
+/// A folder ready for the creation command: marker and first snapshot written, lock held.
+pub(super) struct Prepared {
+    pub layout: Layout,
+    /// The exclusive workspace lock, held until the creation is over.
+    pub lock: File,
+}
+
+/// Steps 1 to 3 above. Everything that can fail before the first write (the document) is built
+/// first.
+pub(super) fn prepare(
+    dir: &Path,
+    workspace_id: WorkspaceId,
+    ids: &impl IdSource,
+    clock: &impl Clock,
+    hook: &dyn Fn(CreateStage),
+) -> Result<Prepared> {
+    let layout = Layout::new(dir);
+    refuse_existing(&layout)?;
+    let mut doc = WorkspaceDoc::new(workspace_id, ids, clock)?;
+    let snapshot_bytes = doc.export_snapshot()?;
+    let file = WorkspaceFile {
+        format_version: FORMAT_VERSION,
+        workspace_id,
+        created_at: clock.now(),
+    };
+    let marker =
+        serde_json::to_vec_pretty(&file).map_err(|err| StoreError::Crdt(err.to_string()))?;
+
+    fs::create_dir_all(dir).map_err(|err| io_err(dir, &err))?;
+    let lock = peer_lock::try_lock_exclusive(&layout.workspace_lock())?
+        .ok_or_else(|| StoreError::CreationBusy(dir.display().to_string()))?;
+    // Another creation may have finished between the first check and the lock.
+    refuse_existing(&layout)?;
+    clear_unfinished(&layout)?;
+    hook(CreateStage::FolderLocked);
+
+    write_atomic(&layout.creating_file(), &marker)?;
+    hook(CreateStage::MarkerWritten);
+    for folder in [layout.updates_dir(), layout.attachments_dir()] {
+        fs::create_dir_all(&folder).map_err(|err| io_err(&folder, &err))?;
+    }
+    snapshot::write(&layout, 1, &snapshot_bytes)?;
+    hook(CreateStage::SnapshotWritten);
+    Ok(Prepared { layout, lock })
+}
+
+/// Step 5: the folder becomes a workspace. The caller has flushed everything the creation wrote.
+///
+/// The rename is then made durable before this returns, because the creation is acknowledged
+/// right after it: `workspace.json` is opened for writing (nothing is written or truncated)
+/// and flushed with `sync_all`, and on Unix the folder is flushed too. On Windows this relies
+/// on `FlushFileBuffers`, which `sync_all` calls, committing the file system's metadata log
+/// through the rename on NTFS; the standard library has no directory flush there. If a flush
+/// fails the error is returned and the creation is not acknowledged, but the rename has
+/// happened: the folder holds a whole workspace, which `Store::open` opens and which creating
+/// again refuses as [`StoreError::AlreadyExists`], so nothing is cleared.
+pub(super) fn commit(layout: &Layout) -> Result<()> {
+    // `workspace.json` is absent under the lock; the rename would replace it if it were not.
+    refuse_existing(layout)?;
+    let (from, to) = (layout.creating_file(), layout.workspace_file());
+    fs::rename(&from, &to).map_err(|err| io_err(&to, &err))?;
+    flush_file(&to)?;
+    sync_dir(layout.root())
+}
+
+/// Flushes the file at `path` through a handle opened for writing, without changing it.
+fn flush_file(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|err| io_err(path, &err))
+}
+
+/// [`StoreError::AlreadyExists`] when `workspace.json` is there, whatever it holds.
+fn refuse_existing(layout: &Layout) -> Result<()> {
+    match fs::metadata(layout.workspace_file()) {
+        Ok(_) => Err(StoreError::AlreadyExists(
+            layout.root().display().to_string(),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_err(&layout.workspace_file(), &err)),
+    }
+}
+
+/// Removes what an unfinished creation left, when it is recognised as that; see the module docs.
+fn clear_unfinished(layout: &Layout) -> Result<()> {
+    // Only this code writes a file of this name, and only while it writes the marker.
+    remove_file_if_present(&layout.creating_temp())?;
+    if read_creating_file(layout)?.is_none() {
+        for folder in [layout.doc_dir(), layout.attachments_dir()] {
+            if fs::symlink_metadata(&folder).is_ok() {
+                return Err(StoreError::UnrecognisedFolder(
+                    layout.root().display().to_string(),
+                ));
+            }
+        }
+        return Ok(());
+    }
+    // The creation makes `attachments/` and never writes into it: a folder with anything in it
+    // is not what the creation left, and `remove_dir` refuses it.
+    match fs::remove_dir(layout.attachments_dir()) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(io_err(&layout.attachments_dir(), &err)),
+    }
+    match fs::remove_dir_all(layout.doc_dir()) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(io_err(&layout.doc_dir(), &err)),
+    }
+    remove_file_if_present(&layout.creating_file())
+}
+
+fn remove_file_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_err(path, &err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::persist::layout::ScratchDir;
+
+    #[test]
+    fn a_failed_flush_of_the_new_workspace_file_is_an_error() {
+        let scratch = ScratchDir::new("flush-missing");
+        let missing = scratch.path().join("workspace.json");
+        assert!(matches!(flush_file(&missing), Err(StoreError::Io { .. })));
+    }
+
+    #[test]
+    fn the_flush_leaves_the_file_as_it_is() {
+        let scratch = ScratchDir::new("flush-intact");
+        let path = scratch.path().join("workspace.json");
+        fs::write(&path, b"content").unwrap();
+        flush_file(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"content");
+    }
+
+    /// Makes the file writable again when it drops, so the scratch folder can be removed.
+    struct Writable(PathBuf);
+
+    impl Drop for Writable {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut permissions = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&self.0, permissions);
+            }
+        }
+    }
+
+    #[test]
+    fn a_flush_that_fails_after_the_rename_is_returned_and_leaves_a_whole_workspace() {
+        let scratch = ScratchDir::new("commit-flush-fails");
+        let layout = Layout::new(scratch.path());
+        fs::write(layout.creating_file(), b"marker").unwrap();
+        // The rename keeps the file's permissions, so a marker that cannot be opened for
+        // writing makes the flush after the rename fail while the rename itself succeeds.
+        let _restore = Writable(layout.creating_file());
+        let mut permissions = fs::metadata(layout.creating_file()).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(layout.creating_file(), permissions).unwrap();
+        if OpenOptions::new()
+            .write(true)
+            .open(layout.creating_file())
+            .is_ok()
+        {
+            // A process that may write read-only files (root) cannot show the failure.
+            return;
+        }
+
+        let committed = commit(&layout);
+        assert!(
+            matches!(committed, Err(StoreError::Io { .. })),
+            "{committed:?}"
+        );
+        // The rename happened and the file is whole: the folder is a workspace, which creating
+        // again refuses.
+        assert!(!layout.creating_file().exists());
+        assert_eq!(fs::read(layout.workspace_file()).unwrap(), b"marker");
+        assert!(matches!(
+            refuse_existing(&layout),
+            Err(StoreError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn commit_renames_the_marker_to_workspace_json() {
+        let scratch = ScratchDir::new("commit-renames");
+        let layout = Layout::new(scratch.path());
+        fs::write(layout.creating_file(), b"marker").unwrap();
+        commit(&layout).unwrap();
+        assert_eq!(fs::read(layout.workspace_file()).unwrap(), b"marker");
+        assert!(!layout.creating_file().exists());
+        // With no marker the rename fails and the error is returned.
+        fs::remove_file(layout.workspace_file()).unwrap();
+        assert!(matches!(commit(&layout), Err(StoreError::Io { .. })));
+    }
+}

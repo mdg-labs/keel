@@ -1,22 +1,149 @@
 //! Creating a workspace, and finding where workspaces live. Nothing here opens, creates or lists
 //! the real data folder: the lookup is checked against made-up environments, and every
 //! workspace is in a temporary directory.
+//!
+//! The tests that kill a creation start this test binary again, running only `child_process`,
+//! which does what the `KEEL_WORKSPACE_CHILD` variable names; each child is killed and waited
+//! for when its guard drops, also when an assertion fails.
 
 mod common;
 
 mod workspace {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
 
     use keel_core::{
         AuthorContext, Client, Core, KeelError, NewPerson, PersonKind, Query, QueryResult,
         SYSTEM_PERSON, StatusCategory, ValidationError, default_data_dir_with,
     };
+    use keel_store::CreateStage;
 
     use crate::common::{
         TempDir, author, config, config_for, create, first_person, people, person, workflows,
     };
+
+    const CHILD_ENV: &str = "KEEL_WORKSPACE_CHILD";
+    const WAIT: Duration = Duration::from_secs(60);
+    const STAGES: [CreateStage; 5] = [
+        CreateStage::FolderLocked,
+        CreateStage::MarkerWritten,
+        CreateStage::SnapshotWritten,
+        CreateStage::StoreOpened,
+        CreateStage::CommandDurable,
+    ];
+
+    struct Guard(Child);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // The child may have exited already; killing it by handle never touches another
+            // process.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn spawn_child(spec: &[&str]) -> Guard {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "workspace::child_process", "--nocapture"])
+            .env(CHILD_ENV, spec.join("|"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        Guard(child)
+    }
+
+    fn wait_exit(child: &mut Guard) -> ExitStatus {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the child did not exit in time");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stage_named(name: &str) -> CreateStage {
+        *STAGES
+            .iter()
+            .find(|stage| format!("{stage:?}") == name)
+            .unwrap_or_else(|| panic!("unknown stage {name}"))
+    }
+
+    /// The body of a child process; a plain run of the test binary skips it.
+    #[test]
+    fn child_process() {
+        let Ok(spec) = std::env::var(CHILD_ENV) else {
+            return;
+        };
+        let parts: Vec<&str> = spec.split('|').collect();
+        let dir = PathBuf::from(parts[1]);
+        match parts[0] {
+            // Creates the workspace and dies without any cleanup when it reaches the stage.
+            "abort_at" => {
+                let stage = stage_named(parts[2]);
+                let hook = move |at: CreateStage| {
+                    if at == stage {
+                        std::process::abort();
+                    }
+                };
+                let _ = Core::create_hooked(&dir, "Home", &first_person(), config(1, 100), &hook);
+                panic!("the creation was meant to stop at {stage:?}");
+            }
+            // Creates the workspace, says so, and dies without any cleanup.
+            "create_then_abort" => {
+                let core = Core::create(&dir, "Home", &first_person(), config(1, 100)).unwrap();
+                publish(Path::new(parts[2]), "acknowledged");
+                std::mem::forget(core);
+                std::process::abort();
+            }
+            other => panic!("unknown child role {other}"),
+        }
+    }
+
+    /// Writes a file another process reads, whole or not at all.
+    fn publish(path: &Path, text: &str) {
+        let temp = path.with_extension("partial");
+        fs::write(&temp, text).unwrap();
+        fs::rename(temp, path).unwrap();
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn files_of(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), out);
+                } else {
+                    out.insert(entry.path(), fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, &mut out);
+        out
+    }
+
+    /// Asserts that the folder holds a whole workspace: its row, its first person and its
+    /// default workflow.
+    fn assert_complete(dir: &Path) {
+        let core = Core::open(dir, config(1, 200)).unwrap();
+        assert_eq!(people(&core, true).len(), 1);
+        match core.query(&Query::Workspace).unwrap() {
+            QueryResult::Workspace(Some(row)) => assert_eq!(row.name, "Home"),
+            other => panic!("no workspace row: {other:?}"),
+        }
+        drop(core);
+        assert_eq!(workflows(dir).len(), 1);
+    }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
         let vars: BTreeMap<String, OsString> = pairs
@@ -185,10 +312,88 @@ mod workspace {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         drop(create(&dir));
+        let before = files_of(&dir);
         let error = Core::create(&dir, "Again", &first_person(), config(1, 2)).unwrap_err();
         assert!(matches!(error, KeelError::Storage(_)), "{error:?}");
-        // The workspace that was there is untouched.
+        // Not a file of the workspace that was there is changed, and it opens as it was.
+        assert_eq!(files_of(&dir), before);
         let core = Core::open(&dir, config(1, 3)).unwrap();
         assert_eq!(people(&core, true).len(), 1);
+
+        // The same while the workspace is open in this process.
+        let error = Core::create(&dir, "Again", &first_person(), config(1, 4)).unwrap_err();
+        assert!(matches!(error, KeelError::Storage(_)), "{error:?}");
+        drop(core);
+        assert_eq!(files_of(&dir), before);
+    }
+
+    #[test]
+    fn killed_during_creation() {
+        let tmp = TempDir::new();
+        for run in 0..20 {
+            let dir = tmp.path(&format!("ws-{run}"));
+            // Two creations in a row are killed, at different points: the second starts from
+            // what the first left.
+            for stage in [STAGES[run % 5], STAGES[(run + 2) % 5]] {
+                let mut child =
+                    spawn_child(&["abort_at", dir.to_str().unwrap(), &format!("{stage:?}")]);
+                let status = wait_exit(&mut child);
+                assert!(
+                    !status.success(),
+                    "run {run}: the child was meant to abort at {stage:?}"
+                );
+                // What is left is not a usable-but-empty workspace: it does not open.
+                let opened = Core::open(&dir, config(1, 200));
+                assert!(
+                    matches!(opened, Err(KeelError::Storage(_))),
+                    "run {run}: a creation killed at {stage:?} left a folder that opens"
+                );
+            }
+            // Creating again at the same place gives a complete workspace.
+            drop(Core::create(&dir, "Home", &first_person(), config(1, 100)).unwrap());
+            assert_complete(&dir);
+        }
+    }
+
+    #[test]
+    fn an_acknowledged_creation_survives_a_kill() {
+        let tmp = TempDir::new();
+        for run in 0..20 {
+            let dir = tmp.path(&format!("ws-{run}"));
+            let ack = tmp.path(&format!("ack-{run}"));
+            let mut child = spawn_child(&[
+                "create_then_abort",
+                dir.to_str().unwrap(),
+                ack.to_str().unwrap(),
+            ]);
+            assert!(
+                !wait_exit(&mut child).success(),
+                "the child was meant to abort"
+            );
+            assert_eq!(fs::read_to_string(&ack).unwrap(), "acknowledged");
+            // A fresh process finds the workspace row, the first person and the workflow.
+            assert_complete(&dir);
+        }
+    }
+
+    #[test]
+    fn a_creation_that_is_running_holds_the_folder() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let refused = Cell::new(0);
+        let hook = |stage: CreateStage| {
+            // From the moment the folder is held until the creation is over, another creation
+            // is refused and the folder does not open; neither changes what the first wrote.
+            let again = Core::create(&dir, "Other", &first_person(), config(1, 7));
+            assert!(
+                matches!(again, Err(KeelError::Storage(_))),
+                "{stage:?}: {again:?}"
+            );
+            assert!(Core::open(&dir, config(1, 8)).is_err(), "{stage:?}");
+            refused.set(refused.get() + 1);
+        };
+        drop(Core::create_hooked(&dir, "Home", &first_person(), config(1, 100), &hook).unwrap());
+        assert_eq!(refused.get(), STAGES.len());
+        assert_complete(&dir);
     }
 }

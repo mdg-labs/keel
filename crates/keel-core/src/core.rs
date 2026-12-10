@@ -58,7 +58,7 @@ use std::sync::mpsc;
 use keel_domain::{
     AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Timestamp, WorkspaceId,
 };
-use keel_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
+use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
 
 use crate::commands::{self, Command, Env, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
@@ -119,29 +119,57 @@ impl Core {
     /// Creates the workspace folder `dir`. One commit, made as the author of the config's peer
     /// policy, names the workspace and writes its first person, `first_person`, whose ID is that
     /// author's person, and its default workflow. Everything is checked before anything is
-    /// written, and a creation that fails after the folder exists leaves a folder that does not
-    /// open as a workspace, so creating again at the same place works.
+    /// written.
+    ///
+    /// Creation is all or nothing across a crash or a failure. The folder becomes a workspace
+    /// (`workspace.json` appears) only after that commit is flushed, so a folder either opens
+    /// with its workspace row, first person and default workflow, or does not open at all
+    /// ([`Core::open`] then refuses it) and creating again at the same place removes what the
+    /// interrupted creation left and starts over. Only what is recognised as the leftovers of an
+    /// unfinished creation is removed; a folder that holds a workspace is refused and not
+    /// touched, and so is one that holds files this creation does not recognise. The creation
+    /// holds the folder exclusively, so another process that creates or opens it meanwhile is
+    /// refused. The `keel-store` persistence docs have the sequence.
     ///
     /// # Errors
     ///
     /// [`KeelError::Validation`] for a blank workspace or person name or for the system person
-    /// as author, [`KeelError::Storage`] when the folder cannot be created or already holds a
-    /// workspace.
+    /// as author, [`KeelError::Storage`] when the folder cannot be created, already holds a
+    /// workspace or is held by another process.
     pub fn create(
         dir: &Path,
         name: &str,
         first_person: &NewPerson,
         config: CoreConfig,
     ) -> Result<Self, KeelError> {
-        Self::create_failing_after(dir, name, first_person, config, None)
+        Self::create_with(dir, name, first_person, config, None, &|_| {})
     }
 
-    fn create_failing_after(
+    /// [`create`](Self::create) that calls `hook` at each stage of the creation, so that a test
+    /// can stop it, for instance by aborting the process, at a point it chooses. Not part of
+    /// the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create`](Self::create).
+    #[doc(hidden)]
+    pub fn create_hooked(
+        dir: &Path,
+        name: &str,
+        first_person: &NewPerson,
+        config: CoreConfig,
+        hook: &dyn Fn(CreateStage),
+    ) -> Result<Self, KeelError> {
+        Self::create_with(dir, name, first_person, config, None, hook)
+    }
+
+    fn create_with(
         dir: &Path,
         name: &str,
         first_person: &NewPerson,
         config: CoreConfig,
         fail_after: Option<usize>,
+        hook: &dyn Fn(CreateStage),
     ) -> Result<Self, KeelError> {
         let workspace_id: WorkspaceId = config.ids.next_id();
         let author = config.peer_policy.author;
@@ -153,25 +181,27 @@ impl Core {
             ids: &ids,
         };
         let plan = commands::plan_create(&env, workspace_id, name, first_person)?;
-        Store::create(dir, workspace_id, &ids, &SharedClock(config.clock.clone()))?;
-        let created = Self::open(dir, config).and_then(|mut core| {
-            core.fail_after = fail_after;
-            core.commit(&author, &plan, at)?;
-            Ok(core)
-        });
-        created.map_err(|err| Self::discard_unfinished(dir, err))
-    }
-
-    /// Makes a folder whose creation failed not a workspace, by removing `workspace.json`, the
-    /// file the store writes last and opens a folder by. Returns the error to report.
-    fn discard_unfinished(dir: &Path, err: KeelError) -> KeelError {
-        match std::fs::remove_file(dir.join("workspace.json")) {
-            Ok(()) => err,
-            Err(io) if io.kind() == std::io::ErrorKind::NotFound => err,
-            Err(io) => KeelError::Storage(format!(
-                "{err}; the unfinished workspace folder could not be reset: {io}"
-            )),
-        }
+        let store = Store::begin_create_hooked(
+            dir,
+            workspace_id,
+            &ids,
+            &SharedClock(config.clock.clone()),
+            &config.store_policy(),
+            hook,
+        )?;
+        let mut core = Self {
+            dir: dir.to_path_buf(),
+            store: Some(store),
+            config,
+            subscribers: Vec::new(),
+            fail_after,
+            retry_compaction_at: 0,
+        };
+        core.commit_plan(&author, &plan, at)?;
+        hook(CreateStage::CommandDurable);
+        core.store.as_mut().ok_or_else(closed)?.finish_create()?;
+        core.compact_if_due();
+        Ok(core)
     }
 
     /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
@@ -284,12 +314,14 @@ impl Core {
             ids: &ids,
         };
         let plan = commands::plan(command, store.doc(), &env)?;
-        self.commit(author, &plan, at)
+        let executed = self.commit_plan(author, &plan, at)?;
+        self.compact_if_due();
+        Ok(executed)
     }
 
     /// Commits a checked plan as one command of `author`: writes it, flushes it, tells the
     /// subscribers. `at` is the time the plan was made with.
-    fn commit(
+    fn commit_plan(
         &mut self,
         author: &AuthorContext,
         plan: &Plan,
@@ -332,7 +364,6 @@ impl Core {
                 version: version.clone(),
             });
         }
-        self.compact_if_due();
         Ok(Executed {
             command_id,
             change: change.map(ChangeRef::from),
@@ -505,7 +536,7 @@ mod tests {
         for steps in 1..=3 {
             let parent = scratch(&format!("create-{steps}"));
             let dir = parent.join("ws");
-            let failed = Core::create_failing_after(&dir, "Home", &ada(), config(), Some(steps));
+            let failed = Core::create_with(&dir, "Home", &ada(), config(), Some(steps), &|_| {});
             assert!(
                 matches!(failed, Err(KeelError::Storage(_))),
                 "failing after {steps} steps: {failed:?}"
