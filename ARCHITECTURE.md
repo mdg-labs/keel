@@ -158,11 +158,11 @@ erDiagram
 
 | Key | Content |
 |---|---|
-| `meta` | `schema_version`, `workspace_id`, `name`, `created_at`, `created_by` |
-| `people` | map `PersonId → { kind: human \| agent, display_name, email?, deleted_at? }` |
-| `peers` | map `PeerId → { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
-| `workflows` | map `WorkflowId → { name, statuses: ordered list of { id, name, category: todo \| in_progress \| done, color }, transitions: optional allow-list }` |
-| `fields` | map `FieldId → { name, type, options (ordered), required, deleted_at }` |
+| `meta` | `schema_version`, `workspace_id`, `name`, `created_at/by`, `updated_at/by` |
+| `people` | map `PersonId → { kind: human \| agent, display_name, email?, created_at/by, updated_at/by, deleted_at/by? }` |
+| `peers` | map `PeerId` (decimal) `→ { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
+| `workflows` | map `WorkflowId → { name, statuses, transitions?, created_at/by, updated_at/by, deleted_at/by? }`; `statuses` is a map `StatusId → { name, category: todo \| in_progress \| done, color, rank, deleted_at/by? }`, read in `rank` order with ties broken by status ID; `transitions` is the optional allow-list, a list of `[from, to]` status ID pairs, absent when every move is allowed |
+| `fields` | map `FieldId → { name, type, options, required, created_at/by, updated_at/by, deleted_at/by? }`; `options` is a map `OptionId → { name, rank, deleted_at/by? }`, read in `rank` order with ties broken by option ID |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
 | `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter AST, sort, group_by, columns }` (M2, added by a migration) |
 | `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4, added by a migration) |
@@ -171,21 +171,29 @@ erDiagram
 
 | Field | Notes |
 |---|---|
-| `id` | UUIDv7; the tree node ID maps to it |
+| `id` | UUIDv7; Loro's tree node IDs are not Keel IDs, so the store keeps a runtime map from this `id` to the tree node, rebuilt by scanning the tree after a load or an import |
 | `kind` | `project \| epic \| task \| subtask` |
 | `title` | plain text |
-| `description` | Markdown in a plain CRDT text container (task, epic, project); see Q9 |
+| `description` | Markdown in a plain CRDT text container (task, epic, project); created on the first edit, absent while the description is empty; see Q9 |
 | `key` | display key, e.g. `KEEL-42` (projects carry the prefix and counter; see Q6) |
-| `key_aliases` | earlier keys of an item that was renumbered after a merge; they still resolve to it (Q6) |
+| `next_item_number` | projects only: the number the project's next item gets (Q6) |
+| `key_aliases` | earlier keys of an item that was renumbered after a merge; they still resolve to it (Q6). A map from alias to `true`, merged as a set and read in key order |
 | `status_id` | items only; must exist in the project's workflow (see normalization) |
-| `workflow_id`, `field_ids` | projects only: the workflow and enabled custom fields |
-| `assignee_ids` | set of person IDs |
+| `workflow_id`, `field_ids` | projects only: the workflow and the enabled custom fields, a list of field IDs in display order |
+| `assignee_ids` | set of person IDs: a map from person ID to `true` |
 | `start_date`, `due_date` | ISO dates (date-only, no time zone) |
 | `priority` | small enum |
 | `rank` | fractional index string for manual order in lists and boards, independent of tree sibling order |
-| `fields` | map `FieldId → value` (typed by the field definition) |
+| `fields` | map `FieldId → { "type": <field type>, "value": <payload> }`, the type-tagged form `keel_domain::FieldValue::to_json` produces. One map entry per field, so concurrent edits to different fields both survive; a value written as another type than the field's current one is ignored when read (see 4.1) |
 | `attachments` | list of `{ sha256, file_name, size, media_type, added_by, added_at }` |
 | `created_at/by`, `updated_at/by`, `deleted_at/by` | authorship and tombstone |
+
+An optional field (`status_id`, `priority`, a date, `deleted_at/by`, ...) is absent from the map
+while it is unset. Nodes are never removed from the tree: a deleted node keeps its place and its
+fields and carries `deleted_at/by` (ADR-0003 explains why Loro's own delete is not used).
+Containers a map creates lazily (the description, and the collections above) are created as
+mergeable children, so two peers that create one at the same time share a single container and
+their later edits merge.
 
 **Hierarchy rules** (domain, enforced by commands): projects are roots; epics live under projects;
 tasks under projects or epics; subtasks under tasks. An item cannot move to another project in M1.

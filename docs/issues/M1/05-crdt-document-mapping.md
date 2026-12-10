@@ -41,8 +41,7 @@ Nothing yet. The library and its exact version come from the accepted ADR-0003.
 - Use the library chosen in ADR-0003 (Loro expected: `LoroTree` for the hierarchy with node
   metadata maps for node fields, `LoroMap` for `meta`, `people`, `peers`, `workflows`, `fields`,
   a plain text container per node for `description`, holding Markdown). The `views` and
-  `dependencies` root keys are not created here; M2 and M4 add them with a migration. With Automerge the tree is a map of nodes
-  with `parent` and `rank` fields; the public API stays the same either way.
+  `dependencies` root keys are not created here; M2 and M4 add them with a migration.
 - `WorkspaceDoc::new(workspace_id, ids, clock)` writes `meta.schema_version = 1`.
 - Typed accessors: `get_node`, `put_node_fields`, `create_node`, `move_node(node, parent, rank)`,
   `set_tombstone`, people/peers/workflows/fields equivalents, `description_text(node)`.

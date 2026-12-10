@@ -8,6 +8,14 @@ repository.workspace = true
 
 [dependencies]
 keel-domain = { path = "../keel-domain" }
+# The CRDT library (ADR-0003): the workspace document, its movable tree and its text containers.
+# Pinned to an exact version because Loro has changed behaviour within 1.x; upgrades are
+# deliberate, gated by the convergence tests, and `import` relies on how this version lays out
+# its blob header. MIT. Only this crate depends on it.
+loro = "=1.20.0"
+serde = "1.0.230"
+serde_json = "1.0.157"
+thiserror = "2.0.21"
 
 [lints]
 workspace = true

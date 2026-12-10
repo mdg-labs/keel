@@ -6,11 +6,14 @@
 //! the audit, tombstone and attachment-reference fields. On top of them sit the workspace,
 //! person, peer and node entities, their display keys, the hierarchy rules for the tree, and the
 //! status workflows with their transition, fallback and switching rules, and the custom field
-//! definitions with their typed values, validation and type-change conversions.
+//! definitions with their typed values, validation and type-change conversions. The commit
+//! metadata every command records and the read trait the document implements close the layer the
+//! store and the index share.
 
 pub mod attachment;
 pub mod audit;
 pub mod author;
+pub mod commit;
 pub mod fields;
 pub mod hierarchy;
 pub mod ids;
@@ -18,6 +21,7 @@ pub mod keys;
 pub mod node;
 pub mod person;
 pub mod rank;
+pub mod read;
 pub mod time;
 pub mod workflow;
 pub mod workspace;
@@ -25,6 +29,7 @@ pub mod workspace;
 pub use attachment::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use audit::{Audit, Tombstone};
 pub use author::{AuthorContext, Client};
+pub use commit::{CommitMeta, CommitMetaError};
 pub use fields::{
     Completeness, Conversion, DropReason, FieldDef, FieldError, FieldLookup, FieldOption,
     FieldRead, FieldType, FieldValue, MAX_TEXT_CHARS, Write, check_name, check_required,
@@ -40,6 +45,7 @@ pub use keys::{ItemKey, KeyError, NodeKey, ProjectKey};
 pub use node::{Node, NodeError, NodeKind, NodeLookup, Priority};
 pub use person::{PeerInfo, Person, PersonError, PersonKind};
 pub use rank::{Rank, RankError};
+pub use read::{NodeEntry, ReadError, WorkspaceRead};
 pub use time::{Clock, DateError, FixedClock, LocalDate, SteppingClock, SystemClock, Timestamp};
 pub use workflow::{
     Status, StatusCategory, Workflow, WorkflowError, check_transition, default_workflow_template,

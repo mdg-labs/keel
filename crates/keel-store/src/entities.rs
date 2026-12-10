@@ -1,0 +1,341 @@
+//! People, peers, workflows and custom field definitions as document rows.
+//!
+//! Each is a map from the entity's ID to a row map, and rows that hold further collections (a
+//! workflow's statuses, a field's options) keep them as child maps keyed by their own IDs, so
+//! concurrent edits to different members merge. Nothing here removes a row: deletion is the
+//! `deleted_at` and `deleted_by` fields (ADR-0005, rule 4).
+//!
+//! The `put_*` writers store every field of the entity they are given and skip the ones the
+//! document already holds. They never remove a member the entity no longer lists (a status, an
+//! option): the stored members of a workflow or a field only grow.
+
+use std::collections::BTreeMap;
+
+use keel_domain::{
+    FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person, PersonId, Rank, Status,
+    StatusId, Workflow, WorkflowId,
+};
+use loro::{LoroMap, LoroValue, ValueOrContainer};
+
+use crate::codec::{Reader, Result, Writer, enum_name};
+use crate::doc::{FIELDS, PEERS, PEOPLE, WORKFLOWS, WorkspaceDoc};
+use crate::error::StoreError;
+
+fn row_map(root: &LoroMap, id: impl std::fmt::Display) -> Result<LoroMap> {
+    root.ensure_mergeable_map(&id.to_string())
+        .map_err(StoreError::crdt)
+}
+
+/// Every row of a root map, in key order.
+fn rows(root: &LoroMap, entity: &'static str) -> Result<BTreeMap<String, LoroMap>> {
+    let mut found = BTreeMap::new();
+    for key in root.keys() {
+        match root.get(&key) {
+            Some(ValueOrContainer::Container(loro::Container::Map(row))) => {
+                found.insert(key.to_string(), row);
+            }
+            _ => return Err(StoreError::malformed(entity, key, "not a map")),
+        }
+    }
+    Ok(found)
+}
+
+fn row_of(root: &LoroMap, id: impl std::fmt::Display) -> Option<LoroMap> {
+    match root.get(&id.to_string()) {
+        Some(ValueOrContainer::Container(loro::Container::Map(row))) => Some(row),
+        _ => None,
+    }
+}
+
+fn parse_key<T: std::str::FromStr>(entity: &'static str, key: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    key.parse()
+        .map_err(|err| StoreError::malformed(entity, key, err))
+}
+
+fn read_person(row: LoroMap, id: PersonId) -> Result<Person> {
+    let row = Reader::new(row, "person", id);
+    Ok(Person {
+        id,
+        kind: row.named("kind")?,
+        display_name: row.str("display_name")?,
+        email: row.opt_str("email")?,
+        audit: row.audit()?,
+        tombstone: row.tombstone()?,
+    })
+}
+
+fn read_peer(row: LoroMap, peer: PeerId) -> Result<PeerInfo> {
+    let row = Reader::new(row, "peer", peer);
+    Ok(PeerInfo {
+        peer,
+        person: row.person("person_id")?,
+        client: row.named("client")?,
+        device_label: row.str("device_label")?,
+        first_seen: row.timestamp("first_seen")?,
+    })
+}
+
+fn transitions_value(transitions: &[(StatusId, StatusId)]) -> LoroValue {
+    let pairs: Vec<LoroValue> = transitions
+        .iter()
+        .map(|(from, to)| LoroValue::from(vec![from.to_string(), to.to_string()]))
+        .collect();
+    LoroValue::from(pairs)
+}
+
+fn read_transitions(row: &Reader) -> Result<Option<Vec<(StatusId, StatusId)>>> {
+    let Some(value) = row.value("transitions") else {
+        return Ok(None);
+    };
+    let LoroValue::List(pairs) = value else {
+        return Err(row.bad("transitions", "not a list"));
+    };
+    let mut transitions = Vec::with_capacity(pairs.len());
+    for pair in pairs.iter() {
+        let ends: Vec<&LoroValue> = match pair {
+            LoroValue::List(ends) if ends.len() == 2 => ends.iter().collect(),
+            _ => return Err(row.bad("transitions", "an entry is not a pair")),
+        };
+        let mut parsed = ends.into_iter().map(|end| match end {
+            LoroValue::String(text) => text
+                .parse::<StatusId>()
+                .map_err(|err| row.bad("transitions", err)),
+            _ => Err(row.bad("transitions", "an entry is not text")),
+        });
+        if let (Some(from), Some(to)) = (parsed.next(), parsed.next()) {
+            transitions.push((from?, to?));
+        }
+    }
+    Ok(Some(transitions))
+}
+
+fn read_workflow(row: LoroMap, id: WorkflowId) -> Result<Workflow> {
+    let row = Reader::new(row, "workflow", id);
+    let mut statuses = Vec::new();
+    for (key, status_row) in row.rows("statuses")? {
+        let status_id: StatusId = parse_key("status", &key)?;
+        let status = Reader::new(status_row, "status", status_id);
+        statuses.push(Status {
+            id: status_id,
+            name: status.str("name")?,
+            category: status.named("category")?,
+            color: status.str("color")?,
+            rank: status.parse::<Rank>("rank")?,
+            tombstone: status.tombstone()?,
+        });
+    }
+    statuses.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    Ok(Workflow {
+        id,
+        name: row.str("name")?,
+        statuses,
+        transitions: read_transitions(&row)?,
+        audit: row.audit()?,
+        tombstone: row.tombstone()?,
+    })
+}
+
+fn read_field(row: LoroMap, id: FieldId) -> Result<FieldDef> {
+    let row = Reader::new(row, "field", id);
+    let mut options = Vec::new();
+    for (key, option_row) in row.rows("options")? {
+        let option_id = parse_key("option", &key)?;
+        let option = Reader::new(option_row, "option", option_id);
+        options.push(FieldOption {
+            id: option_id,
+            name: option.str("name")?,
+            rank: option.parse::<Rank>("rank")?,
+            tombstone: option.tombstone()?,
+        });
+    }
+    options.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let field_type: FieldType = row.named("type")?;
+    Ok(FieldDef {
+        id,
+        name: row.str("name")?,
+        field_type,
+        options,
+        required: row.bool("required")?,
+        audit: row.audit()?,
+        tombstone: row.tombstone()?,
+    })
+}
+
+impl WorkspaceDoc {
+    /// Writes a person.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library refuses a write.
+    pub fn put_person(&mut self, person: &Person) -> Result<()> {
+        let row = row_map(&self.doc.get_map(PEOPLE), person.id)?;
+        let row = Writer::new(&row);
+        row.set("kind", enum_name(&person.kind))?;
+        row.set("display_name", person.display_name.as_str())?;
+        row.set_opt("email", person.email.as_deref().map(LoroValue::from))?;
+        row.audit(&person.audit)?;
+        row.tombstone(person.tombstone.as_ref())
+    }
+
+    /// The person with this ID, live or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a person.
+    pub fn get_person(&self, id: PersonId) -> Result<Option<Person>> {
+        row_of(&self.doc.get_map(PEOPLE), id)
+            .map(|row| read_person(row, id))
+            .transpose()
+    }
+
+    pub(crate) fn read_people(&self) -> Result<Vec<Person>> {
+        let mut people = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(PEOPLE), "person")? {
+            people.push(read_person(row, parse_key("person", &key)?)?);
+        }
+        people.sort_by_key(|person| person.id);
+        Ok(people)
+    }
+
+    /// Writes a peer: which person and client a CRDT peer ID belongs to.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library refuses a write.
+    pub fn put_peer(&mut self, peer: &PeerInfo) -> Result<()> {
+        let row = row_map(&self.doc.get_map(PEERS), peer.peer)?;
+        let row = Writer::new(&row);
+        row.set("person_id", peer.person.to_string())?;
+        row.set("client", enum_name(&peer.client))?;
+        row.set("device_label", peer.device_label.as_str())?;
+        row.set("first_seen", peer.first_seen.as_millis())
+    }
+
+    /// The peer with this ID.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a peer.
+    pub fn get_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>> {
+        row_of(&self.doc.get_map(PEERS), peer)
+            .map(|row| read_peer(row, peer))
+            .transpose()
+    }
+
+    pub(crate) fn read_peers(&self) -> Result<Vec<PeerInfo>> {
+        let mut peers = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(PEERS), "peer")? {
+            peers.push(read_peer(row, parse_key("peer", &key)?)?);
+        }
+        peers.sort_by_key(|peer| peer.peer);
+        Ok(peers)
+    }
+
+    /// Writes a workflow and the statuses it lists.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library refuses a write.
+    pub fn put_workflow(&mut self, workflow: &Workflow) -> Result<()> {
+        let row = row_map(&self.doc.get_map(WORKFLOWS), workflow.id)?;
+        let row = Writer::new(&row);
+        row.set("name", workflow.name.as_str())?;
+        row.set_opt(
+            "transitions",
+            workflow.transitions.as_deref().map(transitions_value),
+        )?;
+        row.audit(&workflow.audit)?;
+        row.tombstone(workflow.tombstone.as_ref())?;
+        let statuses = row.child_map("statuses")?;
+        for status in &workflow.statuses {
+            let status_row = row_map(&statuses, status.id)?;
+            let status_row = Writer::new(&status_row);
+            status_row.set("name", status.name.as_str())?;
+            status_row.set("category", enum_name(&status.category))?;
+            status_row.set("color", status.color.as_str())?;
+            status_row.set("rank", status.rank.as_str())?;
+            status_row.tombstone(status.tombstone.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// The workflow with this ID, live or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a workflow.
+    pub fn get_workflow(&self, id: WorkflowId) -> Result<Option<Workflow>> {
+        row_of(&self.doc.get_map(WORKFLOWS), id)
+            .map(|row| read_workflow(row, id))
+            .transpose()
+    }
+
+    pub(crate) fn read_workflows(&self) -> Result<Vec<Workflow>> {
+        let mut workflows = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(WORKFLOWS), "workflow")? {
+            workflows.push(read_workflow(row, parse_key("workflow", &key)?)?);
+        }
+        workflows.sort_by_key(|workflow| workflow.id);
+        Ok(workflows)
+    }
+
+    /// Writes a custom field definition and the options it lists.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library refuses a write.
+    pub fn put_field(&mut self, field: &FieldDef) -> Result<()> {
+        let row = row_map(&self.doc.get_map(FIELDS), field.id)?;
+        let row = Writer::new(&row);
+        row.set("name", field.name.as_str())?;
+        row.set("type", enum_name(&field.field_type))?;
+        row.set("required", field.required)?;
+        row.audit(&field.audit)?;
+        row.tombstone(field.tombstone.as_ref())?;
+        let options = row.child_map("options")?;
+        for option in &field.options {
+            let option_row = row_map(&options, option.id)?;
+            let option_row = Writer::new(&option_row);
+            option_row.set("name", option.name.as_str())?;
+            option_row.set("rank", option.rank.as_str())?;
+            option_row.tombstone(option.tombstone.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// The field definition with this ID, live or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a field definition.
+    pub fn get_field(&self, id: FieldId) -> Result<Option<FieldDef>> {
+        row_of(&self.doc.get_map(FIELDS), id)
+            .map(|row| read_field(row, id))
+            .transpose()
+    }
+
+    pub(crate) fn read_fields(&self) -> Result<Vec<FieldDef>> {
+        let mut fields = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(FIELDS), "field")? {
+            fields.push(read_field(row, parse_key("field", &key)?)?);
+        }
+        fields.sort_by_key(|field| field.id);
+        Ok(fields)
+    }
+}
+
+pub(crate) fn read_workspace_row(doc: &WorkspaceDoc) -> Result<Option<keel_domain::Workspace>> {
+    let meta = Reader::new(doc.doc.get_map(crate::doc::META), "workspace", "meta");
+    if meta.opt_str("name")?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(keel_domain::Workspace {
+        id: doc.workspace_id()?,
+        name: meta.str("name")?,
+        schema_version: doc.schema_version()?,
+        audit: meta.audit()?,
+    }))
+}
