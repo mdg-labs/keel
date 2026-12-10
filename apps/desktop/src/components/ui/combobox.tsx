@@ -2,7 +2,9 @@
 // Source: cosscom/ui commit 30e2d2bc4fdfa71087dd9d14cb309323023e7fd2,
 //   path apps/ui/registry/default/ui/combobox.tsx (registry item @coss/combobox).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
-// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
+//   ComboboxChip and ComboboxChipRemove merge a caller's className with their default classes
+//   through cn instead of replacing them.
 
 "use client";
 
@@ -407,6 +409,7 @@ export function ComboboxChips({
 
 export function ComboboxChip({
   children,
+  className,
   removeProps,
   ...props
 }: ComboboxPrimitive.Chip.Props & {
@@ -414,7 +417,10 @@ export function ComboboxChip({
 }): React.ReactElement {
   return (
     <ComboboxPrimitive.Chip
-      className="flex items-center rounded-[calc(var(--radius-md)-1px)] bg-accent ps-2 font-medium text-accent-foreground text-sm outline-none sm:text-xs/(--text-xs--line-height) [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5"
+      className={cn(
+        "flex items-center rounded-[calc(var(--radius-md)-1px)] bg-accent ps-2 font-medium text-accent-foreground text-sm outline-none sm:text-xs/(--text-xs--line-height) [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
+        className,
+      )}
       data-slot="combobox-chip"
       {...props}
     >
@@ -424,12 +430,16 @@ export function ComboboxChip({
   );
 }
 
-export function ComboboxChipRemove(
-  props: ComboboxPrimitive.ChipRemove.Props,
-): React.ReactElement {
+export function ComboboxChipRemove({
+  className,
+  ...props
+}: ComboboxPrimitive.ChipRemove.Props): React.ReactElement {
   return (
     <ComboboxPrimitive.ChipRemove
-      className="h-full shrink-0 cursor-pointer px-1.5 opacity-80 hover:opacity-100 [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5"
+      className={cn(
+        "h-full shrink-0 cursor-pointer px-1.5 opacity-80 hover:opacity-100 [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
+        className,
+      )}
       data-slot="combobox-chip-remove"
       {...props}
     >
