@@ -5,11 +5,13 @@
 //! time sources, the author context, timestamps and date-only values, fractional rank keys, and
 //! the audit, tombstone and attachment-reference fields. On top of them sit the workspace,
 //! person, peer and node entities, their display keys, the hierarchy rules for the tree, and the
-//! status workflows with their transition, fallback and switching rules.
+//! status workflows with their transition, fallback and switching rules, and the custom field
+//! definitions with their typed values, validation and type-change conversions.
 
 pub mod attachment;
 pub mod audit;
 pub mod author;
+pub mod fields;
 pub mod hierarchy;
 pub mod ids;
 pub mod keys;
@@ -23,6 +25,11 @@ pub mod workspace;
 pub use attachment::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use audit::{Audit, Tombstone};
 pub use author::{AuthorContext, Client};
+pub use fields::{
+    Completeness, Conversion, DropReason, FieldDef, FieldError, FieldLookup, FieldOption,
+    FieldRead, FieldType, FieldValue, MAX_TEXT_CHARS, Write, check_name, check_required,
+    completeness, convert_value, read_value, validate, validate_raw,
+};
 pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
 pub use ids::{
     CommandId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId, PeerId,

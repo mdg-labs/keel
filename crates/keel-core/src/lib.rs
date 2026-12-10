@@ -59,16 +59,55 @@
 //!     .unwrap();
 //! assert_eq!(check_transition(&workflow, start, done.id), Ok(()));
 //! ```
+//!
+//! And the custom field definitions, with the validation commands run before they store a value
+//! and the read that treats a value of an outdated type as invalid:
+//!
+//! ```
+//! use keel_core::{
+//!     Audit, FieldDef, FieldError, FieldLookup, FieldRead, FieldType, FieldValue, IdSourceExt,
+//!     PersonId, SeededIdSource, Timestamp, read_value, validate,
+//! };
+//!
+//! struct NoPersons;
+//! impl FieldLookup for NoPersons {
+//!     fn is_live_person(&self, _: PersonId) -> bool {
+//!         false
+//!     }
+//! }
+//!
+//! let ids = SeededIdSource::new(9);
+//! let audit = Audit::created(Timestamp::from_millis(0), ids.next_id::<PersonId>());
+//! let estimate = FieldDef {
+//!     id: ids.next_id(),
+//!     name: "Estimate".to_owned(),
+//!     field_type: FieldType::Number,
+//!     options: Vec::new(),
+//!     required: false,
+//!     audit,
+//!     tombstone: None,
+//! };
+//! assert_eq!(validate(&estimate, Some(&FieldValue::Number(3.0)), &NoPersons), Ok(()));
+//! assert_eq!(
+//!     validate(&estimate, Some(&FieldValue::Number(f64::NAN)), &NoPersons),
+//!     Err(FieldError::NonFiniteNumber)
+//! );
+//! let stored_as_text = FieldValue::Text("3".to_owned()).to_json();
+//! assert_eq!(read_value(&estimate, &stored_as_text), FieldRead::Invalid);
+//! ```
 
 pub use keel_domain::{
-    Audit, AuthorContext, Client, Clock, CommandId, DateError, EntityId, FieldId, FixedClock,
-    IdError, IdSource, IdSourceExt, ItemKey, KeyError, LocalDate, Node, NodeError, NodeId, NodeKey,
-    NodeKind, NodeLookup, OptionId, PeerId, PeerInfo, Person, PersonError, PersonId, PersonKind,
-    Priority, ProjectKey, Rank, RankError, SYSTEM_PERSON, SeededIdSource, Status, StatusCategory,
-    StatusId, SteppingClock, SystemClock, SystemIdSource, Timestamp, Tombstone, TreeView, ViewId,
-    Workflow, WorkflowError, WorkflowId, Workspace, WorkspaceError, WorkspaceId, allowed_parent,
-    check_transition, default_workflow_template, fallback_status, initial_status,
-    validate_status_mapping, would_create_cycle,
+    Audit, AuthorContext, Client, Clock, CommandId, Completeness, Conversion, DateError,
+    DropReason, EntityId, FieldDef, FieldError, FieldId, FieldLookup, FieldOption, FieldRead,
+    FieldType, FieldValue, FixedClock, IdError, IdSource, IdSourceExt, ItemKey, KeyError,
+    LocalDate, MAX_TEXT_CHARS, Node, NodeError, NodeId, NodeKey, NodeKind, NodeLookup, OptionId,
+    PeerId, PeerInfo, Person, PersonError, PersonId, PersonKind, Priority, ProjectKey, Rank,
+    RankError, SYSTEM_PERSON, SeededIdSource, Status, StatusCategory, StatusId, SteppingClock,
+    SystemClock, SystemIdSource, Timestamp, Tombstone, TreeView, ViewId, Workflow, WorkflowError,
+    WorkflowId, Workspace, WorkspaceError, WorkspaceId, Write, allowed_parent, check_name,
+    check_required, check_transition, completeness, convert_value, default_workflow_template,
+    fallback_status, initial_status, read_value, validate, validate_raw, validate_status_mapping,
+    would_create_cycle,
 };
 
 #[cfg(test)]
