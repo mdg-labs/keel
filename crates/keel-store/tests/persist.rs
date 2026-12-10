@@ -999,7 +999,7 @@ mod persist {
             let held = {
                 use std::os::unix::fs::PermissionsExt;
                 let before = fs::metadata(path).unwrap().permissions();
-                fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
                 Self(None, path.to_path_buf(), Some(before))
             };
             assert!(
