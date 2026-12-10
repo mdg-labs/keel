@@ -1,6 +1,8 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
-use keel_domain::{Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace, WorkspaceRead};
+use keel_domain::{
+    FieldDef, Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace, WorkspaceRead,
+};
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +33,17 @@ pub enum Query {
     /// `include_deleted`. Each carries every status it ever had: the live ones in display order
     /// are `Workflow::live_statuses`.
     ListWorkflows {
+        #[serde(default)]
+        include_deleted: bool,
+    },
+    /// The custom fields; deleted ones only with `include_deleted`. Without `project`, every
+    /// field, oldest first (by creation time, then ID). With `project`, only the fields enabled
+    /// for that project, in the project's order: a deleted field is left out of them unless
+    /// `include_deleted`, and a restored one is back in the same place. `GetProject` does not
+    /// filter: its `enabled_fields` still lists a deleted field.
+    ListFields {
+        #[serde(default)]
+        project: Option<NodeId>,
         #[serde(default)]
         include_deleted: bool,
     },
@@ -73,6 +86,7 @@ pub enum QueryResult {
     Peers(Vec<PeerInfo>),
     People(Vec<Person>),
     Workflows(Vec<Workflow>),
+    Fields(Vec<FieldDef>),
     Projects(Vec<Node>),
     /// `None` when there is no project with that ID.
     Project(Option<Box<Node>>),
@@ -100,6 +114,10 @@ pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, Keel
             workflows.sort_by_key(|workflow| (workflow.audit.created_at, workflow.id));
             QueryResult::Workflows(workflows)
         }
+        Query::ListFields {
+            project,
+            include_deleted,
+        } => QueryResult::Fields(list_fields(doc, *project, *include_deleted)?),
         Query::ListProjects { include_deleted } => QueryResult::Projects(
             project_nodes(doc)?
                 .into_iter()
@@ -120,4 +138,34 @@ pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, Keel
             include_deleted,
         } => QueryResult::Items(list_children(doc, *parent, *include_deleted)?),
     })
+}
+
+fn list_fields(
+    doc: &WorkspaceDoc,
+    project: Option<NodeId>,
+    include_deleted: bool,
+) -> Result<Vec<FieldDef>, KeelError> {
+    let all = doc.fields()?;
+    let mut fields: Vec<FieldDef> = match project {
+        None => all,
+        Some(id) => {
+            let project = doc
+                .get_node(id)?
+                .filter(|node| node.kind == NodeKind::Project)
+                .ok_or_else(|| KeelError::NotFound {
+                    entity: "project",
+                    id: id.to_string(),
+                })?;
+            project
+                .enabled_fields
+                .iter()
+                .filter_map(|enabled| all.iter().find(|field| field.id == *enabled).cloned())
+                .collect()
+        }
+    };
+    fields.retain(|field| include_deleted || field.is_live());
+    if project.is_none() {
+        fields.sort_by_key(|field| (field.audit.created_at, field.id));
+    }
+    Ok(fields)
 }

@@ -125,7 +125,7 @@ fn deleted_ancestor(draft: &Draft, id: NodeId) -> Result<Option<NodeId>, KeelErr
 }
 
 /// A live item that no deleted ancestor hides: the only kind the edits apply to.
-fn editable(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
+pub(super) fn editable(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
     let item = existing(draft, id)?;
     if !item.is_live() {
         return Err(invalid(ValidationError::EntityDeleted {
@@ -164,7 +164,7 @@ fn visible_parent(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
 }
 
 /// The project the node is in: the root above it.
-fn project_of(draft: &Draft, id: NodeId) -> Result<NodeId, KeelError> {
+pub(super) fn project_of(draft: &Draft, id: NodeId) -> Result<NodeId, KeelError> {
     let mut seen = HashSet::from([id]);
     let mut current = id;
     while let Some(parent) = draft.parent(current) {
@@ -312,7 +312,7 @@ fn field_values(
     }
     let mut stored = BTreeMap::new();
     for field in &project.enabled_fields {
-        let definition = draft.doc.get_field(*field)?;
+        let definition = draft.field(*field)?;
         match (given.get(field), definition) {
             (Some(raw), Some(definition)) => {
                 let value = validate_raw(&definition, raw, draft).map_err(invalid)?;
@@ -356,7 +356,7 @@ pub(super) fn update(
 }
 
 /// Validates `updated`, an edit of `current`, stamps the edit and plans the write.
-fn changed(
+pub(super) fn changed(
     draft: &mut Draft,
     env: &Env,
     current: &Node,

@@ -35,7 +35,13 @@
 //! workflow. A status command names the status and finds the workflow that holds it; deleting a
 //! status and switching a project's workflow move the items that hold the old statuses in the
 //! same plan, so the one commit never leaves an item on a status its workflow no longer has.
+//!
+//! The field commands (`field`) edit custom field definitions, enable them per project, change a
+//! field's type and set or clear the value an item holds. A type change converts or drops, in the
+//! same plan, the value of every item that holds one written as the old type, so the one commit
+//! leaves no item holding a value written as the old type.
 
+mod field;
 mod item;
 mod person;
 mod project;
@@ -45,16 +51,16 @@ mod workspace;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
-    Audit, FieldId, FieldLookup, LocalDate, Node, NodeId, NodeKind, NodeLookup, Person, PersonId,
-    PersonKind, Priority, Rank, Status, StatusCategory, StatusId, Timestamp, TreeView, Workflow,
-    WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
+    Audit, FieldDef, FieldId, FieldLookup, FieldType, LocalDate, Node, NodeId, NodeKind,
+    NodeLookup, OptionId, Person, PersonId, PersonKind, Priority, Rank, Status, StatusCategory,
+    StatusId, Timestamp, TreeView, Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SharedIds;
 use crate::error::{KeelError, ValidationError};
-use crate::event::ChangedEntity;
+use crate::event::{ChangedEntity, DroppedValue};
 
 pub(crate) use item::{get_item, list_children};
 pub(crate) use project::project_nodes;
@@ -252,6 +258,78 @@ pub enum Command {
         workflow: WorkflowId,
         mapping: BTreeMap<StatusId, StatusId>,
     },
+    /// Adds a custom field, with `options` (names, in this order) for a select type. Its name
+    /// must not be the name of another live field, ignoring case and surrounding spaces. The
+    /// field is not enabled for any project, and not required.
+    CreateField {
+        name: String,
+        field_type: FieldType,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    /// Renames a live field.
+    RenameField { field: FieldId, name: String },
+    /// Makes a live field required or optional. No item is written: an item without a value for
+    /// a field that became required reads as incomplete.
+    SetFieldRequired { field: FieldId, required: bool },
+    /// Adds an option to a live select field, right after the live option `after` (last when
+    /// `None`).
+    AddFieldOption {
+        field: FieldId,
+        name: String,
+        after: Option<OptionId>,
+    },
+    /// Renames a live option of a live field.
+    RenameFieldOption {
+        field: FieldId,
+        option: OptionId,
+        name: String,
+    },
+    /// Gives a live option a rank between the ranks of two other live options of its field
+    /// (`None` is the start or the end of the list). An option whose rank is already between
+    /// them is left as it is.
+    ReorderFieldOption {
+        field: FieldId,
+        option: OptionId,
+        between: (Option<OptionId>, Option<OptionId>),
+    },
+    /// Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
+    /// option, and no new value can choose it.
+    DeleteFieldOption { field: FieldId, option: OptionId },
+    /// Gives a live field another type and converts the value of every item that holds one
+    /// written as the old type (deleted and hidden items included) with the domain's conversion
+    /// table; a value with no counterpart in the new type is cleared and reported in the result
+    /// as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
+    /// concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
+    /// again if the field later takes the type it was written as. Asking for the type the field
+    /// has changes nothing.
+    ChangeFieldType { field: FieldId, new_type: FieldType },
+    /// Deletes a live field (a tombstone). The stored rows are not touched: projects keep it in
+    /// their enabled fields (`GetProject` still lists it) and items keep their values (`GetItem`
+    /// still returns them), so restoring the field brings back exactly what was there. Only
+    /// `Query::ListFields` leaves a deleted field out (unless `include_deleted`), and the
+    /// commands refuse to set, clear, enable, disable or edit it; a client that lists a
+    /// project's fields asks `ListFields`.
+    DeleteField { field: FieldId },
+    /// Brings a deleted field back as it was. Refused while another live field has its name.
+    RestoreField { field: FieldId },
+    /// Enables a live field for a live project, at the end of the project's list of fields.
+    /// Enabling a field the project has changes nothing.
+    EnableFieldForProject { field: FieldId, project: NodeId },
+    /// Takes a live field out of the enabled fields of a live project. The items keep their
+    /// values, which show again when the field is enabled again. Disabling a field the project
+    /// does not have changes nothing.
+    DisableFieldForProject { field: FieldId, project: NodeId },
+    /// Sets the value a live item holds for a field enabled for its project, or clears it with
+    /// `None` (or JSON `null`). `value` is the plain JSON value of `CreateItem.fields`, read as
+    /// the field's type and validated like it, so a client sends one form for both. Clearing the
+    /// value of a required field that has one is refused. Setting what the item holds, or
+    /// clearing what it does not hold, changes nothing.
+    SetFieldValue {
+        item: NodeId,
+        field: FieldId,
+        value: Option<serde_json::Value>,
+    },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -289,6 +367,19 @@ impl Command {
             Self::SetTransitions { .. } => "set_transitions",
             Self::DeleteStatus { .. } => "delete_status",
             Self::SetProjectWorkflow { .. } => "set_project_workflow",
+            Self::CreateField { .. } => "create_field",
+            Self::RenameField { .. } => "rename_field",
+            Self::SetFieldRequired { .. } => "set_field_required",
+            Self::AddFieldOption { .. } => "add_field_option",
+            Self::RenameFieldOption { .. } => "rename_field_option",
+            Self::ReorderFieldOption { .. } => "reorder_field_option",
+            Self::DeleteFieldOption { .. } => "delete_field_option",
+            Self::ChangeFieldType { .. } => "change_field_type",
+            Self::DeleteField { .. } => "delete_field",
+            Self::RestoreField { .. } => "restore_field",
+            Self::EnableFieldForProject { .. } => "enable_field_for_project",
+            Self::DisableFieldForProject { .. } => "disable_field_for_project",
+            Self::SetFieldValue { .. } => "set_field_value",
             Self::Batch { .. } => "batch",
         }
     }
@@ -316,6 +407,7 @@ enum Step {
     },
     PutPerson(Person),
     PutWorkflow(Workflow),
+    PutField(FieldDef),
     PutProject(Node),
     /// A new item, placed under `parent` right after `after` (last when `None`).
     CreateItem {
@@ -325,6 +417,12 @@ enum Step {
     },
     /// The fields of an existing item.
     PutItem(Node),
+    /// The fields of an existing item whose value of a field a type change cleared; `dropped`
+    /// is reported when the write changes the item.
+    PutItemDropping {
+        item: Node,
+        dropped: Option<DroppedValue>,
+    },
     MoveItem {
         id: NodeId,
         parent: NodeId,
@@ -366,6 +464,7 @@ pub(crate) struct Draft<'a> {
     pub doc: &'a WorkspaceDoc,
     people: BTreeMap<PersonId, Person>,
     workflows: BTreeMap<WorkflowId, Workflow>,
+    fields: BTreeMap<FieldId, FieldDef>,
     projects: BTreeMap<NodeId, Node>,
     /// The items the commands so far created or changed, and the parents of those they created
     /// or moved.
@@ -385,6 +484,7 @@ impl<'a> Draft<'a> {
             doc,
             people: BTreeMap::new(),
             workflows: BTreeMap::new(),
+            fields: BTreeMap::new(),
             projects: BTreeMap::new(),
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -476,6 +576,26 @@ impl<'a> Draft<'a> {
         Ok(found.into_values().collect())
     }
 
+    /// The field with this ID, live or deleted.
+    fn field(&self, id: FieldId) -> Result<Option<FieldDef>, KeelError> {
+        match self.fields.get(&id) {
+            Some(field) => Ok(Some(field.clone())),
+            None => Ok(self.doc.get_field(id)?),
+        }
+    }
+
+    /// Every field, live and deleted.
+    fn fields(&self) -> Result<Vec<FieldDef>, KeelError> {
+        let mut found: BTreeMap<FieldId, FieldDef> = self
+            .doc
+            .fields()?
+            .into_iter()
+            .map(|field| (field.id, field))
+            .collect();
+        found.extend(self.fields.clone());
+        Ok(found.into_values().collect())
+    }
+
     /// The project with this ID, live or deleted.
     fn project(&self, id: NodeId) -> Result<Option<Node>, KeelError> {
         match self.projects.get(&id) {
@@ -507,6 +627,10 @@ impl<'a> Draft<'a> {
 
     fn set_workflow(&mut self, workflow: Workflow) {
         self.workflows.insert(workflow.id, workflow);
+    }
+
+    fn set_field(&mut self, field: FieldDef) {
+        self.fields.insert(field.id, field);
     }
 }
 
@@ -715,6 +839,45 @@ fn plan_one(
             workflow,
             mapping,
         } => workflow::set_project_workflow(draft, env, project, workflow, &mapping, steps)?,
+        Command::CreateField {
+            name,
+            field_type,
+            options,
+        } => field::create(draft, env, &name, field_type, &options, steps)?,
+        Command::RenameField { field, name } => field::rename(draft, env, field, &name, steps)?,
+        Command::SetFieldRequired { field, required } => {
+            field::set_required(draft, env, field, required, steps)?;
+        }
+        Command::AddFieldOption { field, name, after } => {
+            field::add_option(draft, env, field, &name, after, steps)?;
+        }
+        Command::RenameFieldOption {
+            field,
+            option,
+            name,
+        } => field::rename_option(draft, env, field, option, &name, steps)?,
+        Command::ReorderFieldOption {
+            field,
+            option,
+            between,
+        } => field::reorder_option(draft, env, field, option, between, steps)?,
+        Command::DeleteFieldOption { field, option } => {
+            field::delete_option(draft, env, field, option, steps)?;
+        }
+        Command::ChangeFieldType { field, new_type } => {
+            field::change_type(draft, env, field, new_type, steps)?;
+        }
+        Command::DeleteField { field } => field::delete(draft, env, field, steps)?,
+        Command::RestoreField { field } => field::restore(draft, field, steps)?,
+        Command::EnableFieldForProject { field, project } => {
+            field::enable_for_project(draft, env, field, project, steps)?;
+        }
+        Command::DisableFieldForProject { field, project } => {
+            field::disable_for_project(draft, env, field, project, steps)?;
+        }
+        Command::SetFieldValue { item, field, value } => {
+            field::set_value(draft, env, item, field, value, steps)?;
+        }
         Command::Batch { .. } => return Err(ValidationError::NestedBatch.into()),
     }
     Ok(())
@@ -767,6 +930,7 @@ fn unreadable(err: &keel_domain::ReadError) -> StoreError {
 
 /// Writes the steps of `plan` into `doc`, uncommitted. With `fail_after`, fails once that many
 /// steps have been written, which leaves them pending (a test hook).
+#[allow(clippy::too_many_lines)] // one arm per step
 pub(crate) fn apply(
     doc: &mut WorkspaceDoc,
     plan: &Plan,
@@ -822,6 +986,26 @@ pub(crate) fn apply(
                     }
                 }
             }
+            Step::PutField(field) => {
+                let current = doc.get_field(field.id)?;
+                if current.as_ref() != Some(field) {
+                    doc.put_field(field)?;
+                    let entity = ChangedEntity::Field(field.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
+                    for option in &field.options {
+                        let entity = ChangedEntity::FieldOption(option.id);
+                        match current.as_ref().and_then(|held| held.option(option.id)) {
+                            None => applied.record_created(entity),
+                            Some(held) if held != option => applied.record(entity),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
             Step::PutProject(project) => match put_project(doc, project)? {
                 Written::Created => applied.record_created(ChangedEntity::Project(project.id)),
                 Written::Changed => applied.record(ChangedEntity::Project(project.id)),
@@ -839,6 +1023,14 @@ pub(crate) fn apply(
             Step::PutItem(item) => {
                 if write_node(doc, item)? {
                     applied.record(ChangedEntity::Item(item.id));
+                }
+            }
+            Step::PutItemDropping { item, dropped } => {
+                if write_node(doc, item)? {
+                    applied.record(ChangedEntity::Item(item.id));
+                    if let Some(dropped) = dropped {
+                        applied.record(ChangedEntity::DroppedValue(*dropped));
+                    }
                 }
             }
             Step::MoveItem { id, parent, after } => {

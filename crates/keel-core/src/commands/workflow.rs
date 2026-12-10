@@ -464,7 +464,7 @@ fn move_item_status(
 
 /// Every item of the document as the commands so far would leave it, deleted and hidden ones
 /// included, grouped by the project at the root above it.
-fn items_by_project(draft: &Draft) -> Result<BTreeMap<NodeId, Vec<Node>>, KeelError> {
+pub(super) fn items_by_project(draft: &Draft) -> Result<BTreeMap<NodeId, Vec<Node>>, KeelError> {
     let mut nodes: BTreeMap<NodeId, (Node, Option<NodeId>)> = BTreeMap::new();
     for entry in draft.doc.nodes()? {
         nodes.insert(entry.node.id, (entry.node, entry.parent));

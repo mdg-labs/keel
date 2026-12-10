@@ -3,7 +3,10 @@
 
 use std::sync::mpsc::Receiver;
 
-use keel_domain::{CommandId, NodeId, PeerId, PersonId, StatusId, WorkflowId, WorkspaceId};
+use keel_domain::{
+    CommandId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId, WorkflowId,
+    WorkspaceId,
+};
 use serde::{Deserialize, Serialize};
 
 /// A version of the workspace document: which changes of which peers it holds. Opaque; compare
@@ -36,6 +39,47 @@ impl From<keel_store::ChangeId> for ChangeRef {
     }
 }
 
+/// Why a type change cleared the value an item held: the reasons of the domain's conversion
+/// table (`keel_domain::DropReason`), in a form that can be sent and compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ValueDropReason {
+    /// The table has no conversion between the two types.
+    NotConvertible,
+    /// The value is not a well-formed value of the type it was converted from.
+    NotOfSourceType,
+    /// The text does not parse as the new type.
+    Unparseable,
+    /// The text names no live option of the field.
+    NoMatchingOption,
+    /// The value names no option the field has.
+    UnknownOption,
+    /// The value is empty (a multi select without options).
+    NothingToKeep,
+}
+
+impl From<DropReason> for ValueDropReason {
+    fn from(reason: DropReason) -> Self {
+        match reason {
+            DropReason::NotConvertible => Self::NotConvertible,
+            DropReason::NotOfSourceType => Self::NotOfSourceType,
+            DropReason::Unparseable => Self::Unparseable,
+            DropReason::NoMatchingOption => Self::NoMatchingOption,
+            DropReason::UnknownOption => Self::UnknownOption,
+            DropReason::NothingToKeep => Self::NothingToKeep,
+        }
+    }
+}
+
+/// A value a field's type change cleared from an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DroppedValue {
+    pub item: NodeId,
+    pub field: FieldId,
+    pub reason: ValueDropReason,
+}
+
 /// An entity a command changed. Every command family adds the variants it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
@@ -51,6 +95,14 @@ pub enum ChangedEntity {
     Project(NodeId),
     /// An epic, task or subtask, which is a node of the tree.
     Item(NodeId),
+    /// A custom field definition.
+    Field(FieldId),
+    /// An option of a select field, reported next to the field that holds it so a client can
+    /// read the ID of an option it just added.
+    FieldOption(OptionId),
+    /// A value a type change cleared from an item. It is not an entity of its own: it is
+    /// reported next to the `Item` it was cleared from, which the same command rewrote.
+    DroppedValue(DroppedValue),
 }
 
 /// The document changed. Sent once per command that changed it, after the change is on disk,

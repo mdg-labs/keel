@@ -122,7 +122,9 @@ pub use commands::{Command, NewPerson, NewStatus, Patch, default_data_dir, defau
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
 pub use error::{KeelError, ValidationError};
-pub use event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
+pub use event::{
+    ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
+};
 pub use query::{ItemDetail, Query, QueryResult};
 
 pub use keel_domain::{

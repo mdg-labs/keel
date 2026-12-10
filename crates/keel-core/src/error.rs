@@ -1,8 +1,9 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, FieldError, FieldId, KeyError, NodeError, NodeId, NodeKind, PersonError,
-    ProjectKey, RankError, ReadError, StatusId, WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, FieldError, FieldId, FieldType, KeyError, NodeError, NodeId, NodeKind, OptionId,
+    PersonError, ProjectKey, RankError, ReadError, StatusId, WorkflowError, WorkflowId,
+    WorkspaceError,
 };
 use keel_store::StoreError;
 
@@ -66,6 +67,13 @@ pub enum ValidationError {
     NotANeighbour(NodeId),
     #[error("field {0} is not enabled for the project")]
     FieldNotEnabled(FieldId),
+    #[error("a {0:?} field has no options")]
+    FieldHasNoOptions(FieldType),
+    #[error("an option name is empty")]
+    EmptyOptionName,
+    /// A reorder is relative to other live options of the option's own field.
+    #[error("{0} is not another live option of the same field")]
+    OptionNotANeighbour(OptionId),
     /// A status that is deleted cannot take over the items of the status being deleted.
     #[error("the items of status {0} cannot move to the status being deleted")]
     MoveToDeletedStatus(StatusId),
