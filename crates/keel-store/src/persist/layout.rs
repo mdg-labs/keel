@@ -1,0 +1,275 @@
+//! The workspace folder: its paths, `workspace.json` and the small file helpers the other
+//! persistence modules share.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use keel_domain::{PeerId, Timestamp, WorkspaceId};
+use serde::{Deserialize, Serialize};
+
+use crate::error::StoreError;
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+/// The folder format this Keel writes and reads.
+pub(crate) const FORMAT_VERSION: u32 = 1;
+
+const WORKSPACE_FILE: &str = "workspace.json";
+const WORKSPACE_LOCK: &str = "workspace.lock";
+const SNAPSHOT_PREFIX: &str = "snapshot-";
+const SNAPSHOT_SUFFIX: &str = ".bin";
+const SEGMENT_SUFFIX: &str = ".seg";
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// The only content of `workspace.json`: no business data lives outside the document.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct WorkspaceFile {
+    pub format_version: u32,
+    pub workspace_id: WorkspaceId,
+    pub created_at: Timestamp,
+}
+
+/// The paths of one workspace folder.
+#[derive(Debug, Clone)]
+pub(crate) struct Layout {
+    root: PathBuf,
+}
+
+impl Layout {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn workspace_file(&self) -> PathBuf {
+        self.root.join(WORKSPACE_FILE)
+    }
+
+    pub(crate) fn workspace_lock(&self) -> PathBuf {
+        self.root.join(WORKSPACE_LOCK)
+    }
+
+    pub(crate) fn attachments_dir(&self) -> PathBuf {
+        self.root.join("attachments")
+    }
+
+    pub(crate) fn doc_dir(&self) -> PathBuf {
+        self.root.join("doc")
+    }
+
+    pub(crate) fn updates_dir(&self) -> PathBuf {
+        self.doc_dir().join("updates")
+    }
+
+    pub(crate) fn peer_dir(&self, peer: PeerId) -> PathBuf {
+        self.updates_dir().join(peer.to_string())
+    }
+
+    pub(crate) fn peer_lock(&self, peer: PeerId) -> PathBuf {
+        self.peer_dir(peer).join("peer.lock")
+    }
+
+    pub(crate) fn peer_owner(&self, peer: PeerId) -> PathBuf {
+        self.peer_dir(peer).join("owner")
+    }
+
+    pub(crate) fn peer_retired(&self, peer: PeerId) -> PathBuf {
+        self.peer_dir(peer).join("retired")
+    }
+
+    pub(crate) fn segment(&self, peer: PeerId, number: u64) -> PathBuf {
+        self.peer_dir(peer)
+            .join(format!("{number}{SEGMENT_SUFFIX}"))
+    }
+
+    pub(crate) fn snapshot(&self, number: u64) -> PathBuf {
+        self.doc_dir()
+            .join(format!("{SNAPSHOT_PREFIX}{number}{SNAPSHOT_SUFFIX}"))
+    }
+
+    /// Every peer that has a directory under `doc/updates`, in ascending order.
+    pub(crate) fn peers(&self) -> Result<Vec<PeerId>> {
+        let mut found: Vec<u64> = names(&self.updates_dir(), true)?
+            .iter()
+            .filter_map(|name| canonical_u64(name))
+            .collect();
+        found.sort_unstable();
+        Ok(found.into_iter().map(PeerId::new).collect())
+    }
+
+    /// The segment numbers of one peer, in ascending order.
+    pub(crate) fn segments(&self, peer: PeerId) -> Result<Vec<u64>> {
+        numbered(&self.peer_dir(peer), "", SEGMENT_SUFFIX)
+    }
+
+    /// The snapshot numbers in the folder, in ascending order.
+    pub(crate) fn snapshots(&self) -> Result<Vec<u64>> {
+        numbered(&self.doc_dir(), SNAPSHOT_PREFIX, SNAPSHOT_SUFFIX)
+    }
+
+    /// Removes the temporary files an interrupted write left in `doc/`, and returns how many.
+    /// Only the exclusive writer of a file creates its temporary, so one found here belongs to
+    /// a write that did not finish.
+    pub(crate) fn remove_temp_files(&self) -> Result<usize> {
+        let mut removed = 0;
+        for name in names(&self.doc_dir(), false)? {
+            if name.ends_with(TEMP_SUFFIX) {
+                let path = self.doc_dir().join(&name);
+                fs::remove_file(&path).map_err(|err| io_err(&path, &err))?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// Reads and checks `workspace.json`, writing nothing. The format version is checked before
+/// the rest of the file is read, so a newer Keel's file is refused as such even if its other
+/// fields look different.
+pub(crate) fn read_workspace_file(layout: &Layout) -> Result<WorkspaceFile> {
+    let path = layout.workspace_file();
+    let shown = path.display().to_string();
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(StoreError::NotAWorkspace(
+                layout.root().display().to_string(),
+            ));
+        }
+        Err(err) => return Err(io_err(&path, &err)),
+    };
+    let bad = |reason: String| StoreError::BadWorkspaceFile {
+        path: shown.clone(),
+        reason,
+    };
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|err| bad(err.to_string()))?;
+    let version = value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| bad("no format_version".to_owned()))?;
+    let version = u32::try_from(version).unwrap_or(u32::MAX);
+    if version > FORMAT_VERSION {
+        return Err(StoreError::NewerFormat {
+            found: version,
+            supported: FORMAT_VERSION,
+        });
+    }
+    let file: WorkspaceFile = serde_json::from_value(value).map_err(|err| bad(err.to_string()))?;
+    if file.format_version == 0 {
+        return Err(bad("format_version 0".to_owned()));
+    }
+    Ok(file)
+}
+
+pub(crate) fn io_err(path: &Path, err: &io::Error) -> StoreError {
+    StoreError::Io {
+        path: path.display().to_string(),
+        message: err.to_string(),
+    }
+}
+
+/// The names in `dir` (only directories when `dirs_only`); a missing `dir` has none.
+fn names(dir: &Path, dirs_only: bool) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(io_err(dir, &err)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| io_err(dir, &err))?;
+        let is_dir = entry.file_type().map_err(|err| io_err(dir, &err))?.is_dir();
+        if is_dir == dirs_only
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
+fn numbered(dir: &Path, prefix: &str, suffix: &str) -> Result<Vec<u64>> {
+    let mut found: Vec<u64> = names(dir, false)?
+        .iter()
+        .filter_map(|name| canonical_u64(name.strip_prefix(prefix)?.strip_suffix(suffix)?))
+        .collect();
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// The number in `text`, only when `text` is its canonical decimal spelling.
+fn canonical_u64(text: &str) -> Option<u64> {
+    let value: u64 = text.parse().ok()?;
+    (value.to_string() == text).then_some(value)
+}
+
+/// Writes `bytes` to `path` so that a reader sees the old file or the whole new one: to a
+/// temporary file next to it, flushed, then renamed over it.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(TEMP_SUFFIX);
+    let temp = PathBuf::from(temp);
+    let written = (|| -> io::Result<()> {
+        let mut file = File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if let Err(err) = written {
+        // The temporary is this call's own; the write error is what the caller needs.
+        let _ = fs::remove_file(&temp);
+        return Err(io_err(path, &err));
+    }
+    path.parent().map_or(Ok(()), sync_dir)
+}
+
+/// Makes the directory entries of `dir` (a new or renamed file) durable. Unix syncs the
+/// directory. Windows has no call to flush a directory through the standard library; there the
+/// file system journals the rename and creation itself, and nothing here depends on their
+/// order relative to later file writes except that a snapshot's own contents are flushed
+/// before it is renamed.
+#[cfg(unix)]
+pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+    File::open(dir)
+        .and_then(|handle| handle.sync_all())
+        .map_err(|err| io_err(dir, &err))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// A temporary directory for the unit tests, removed when it drops, also on a failed assertion.
+#[cfg(test)]
+pub(crate) struct ScratchDir(PathBuf);
+
+#[cfg(test)]
+impl ScratchDir {
+    pub(crate) fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("keel-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        // Made by `new`, named for this test and process.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

@@ -2191,6 +2191,7 @@ dependencies = [
 name = "keel-store"
 version = "0.0.0"
 dependencies = [
+ "crc32fast",
  "keel-domain",
  "loro",
  "serde",

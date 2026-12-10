@@ -39,6 +39,41 @@ pub enum StoreError {
     /// A row was written to a workspace it does not belong to.
     #[error("the row belongs to workspace {found}, the document to {expected}")]
     WrongWorkspace { expected: String, found: String },
+    /// A file operation on the workspace folder failed.
+    #[error("{path}: {message}")]
+    Io { path: String, message: String },
+    /// The folder has no `workspace.json`: it is not a workspace folder.
+    #[error("{0} is not a workspace folder")]
+    NotAWorkspace(String),
+    /// [`create`](crate::Store::create) found a workspace in the folder already.
+    #[error("{0} already holds a workspace")]
+    AlreadyExists(String),
+    /// `workspace.json` is not a workspace file of any format version.
+    #[error("{path} is not a valid workspace file: {reason}")]
+    BadWorkspaceFile { path: String, reason: String },
+    /// The folder was written by a newer Keel. It is refused before anything in it is touched.
+    #[error("the workspace folder has format version {found}; this Keel reads up to {supported}")]
+    NewerFormat { found: u32, supported: u32 },
+    /// A compaction holds the workspace exclusively; opening works again once it is done.
+    #[error("the workspace is locked by a compaction in another process")]
+    WorkspaceLocked,
+    /// Other processes have the workspace open, so it cannot be compacted now.
+    #[error("other processes have the workspace open; compaction needs it to itself")]
+    CompactionBusy,
+    /// The folder holds no snapshot that loads and belongs to the workspace.
+    #[error("{0}: no snapshot loads")]
+    NoSnapshot(String),
+    /// A freshly written snapshot did not load back to the document it was written from.
+    #[error("the new snapshot {0} does not load back to the document; the old files are kept")]
+    SnapshotVerify(String),
+    /// An update does not fit the record format.
+    #[error("an update of {0} bytes does not fit one log record")]
+    RecordTooLarge(usize),
+    /// An earlier write did not reach the log, or the workspace lock was lost. The document in
+    /// memory may hold changes the log does not, so nothing more is accepted until the
+    /// workspace is opened again.
+    #[error("the store is unusable after a failed write; open the workspace again")]
+    Unusable,
 }
 
 impl StoreError {

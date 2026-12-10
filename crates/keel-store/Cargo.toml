@@ -7,6 +7,10 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Checksum of each update-log record and segment header: Loro's own blob checksum leaves 12
+# header bytes unchecked (ADR-0014). Already in the lockfile (through flate2, in Tauri's graph),
+# so the graph gains no crate. MIT or Apache-2.0.
+crc32fast = "1.5.6"
 keel-domain = { path = "../keel-domain" }
 # The CRDT library (ADR-0003): the workspace document, its movable tree and its text containers.
 # Pinned to an exact version because Loro has changed behaviour within 1.x; upgrades are
