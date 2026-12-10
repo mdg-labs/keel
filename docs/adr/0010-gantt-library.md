@@ -66,11 +66,13 @@ imperative mount.
 - The Gantt view mounts DHTMLX imperatively inside a React component: `Gantt.getGanttInstance()`
   per mount, `destructor()` on unmount (10 mount/unmount cycles left the DOM clean and retained
   2.0 MB of heap in the spike). The official React wrapper is a paid product and is not used.
-- The spike routed four user edits through a command: a bar move and a resize (cancelled in
-  `onBeforeTaskChanged`), a link creation (`onBeforeLinkAdd`) and a grid row reorder
-  (`onBeforeRowDragEnd`). The view must do the same and write the answer (accepted, corrected or
-  rejected) back with `updateTask` / `addLink`. After a cancelled drag the view shows the dropped
-  dates until the answer arrives, put back in a microtask before the frame is painted.
+- The spike routed three user edits through a command round trip: a bar move and a resize
+  (cancelled in `onBeforeTaskChanged`) and a link creation (`onBeforeLinkAdd`). A grid row reorder
+  was intercepted and vetoed in `onBeforeRowDragEnd` and its proposal recorded, but not sent as a
+  command. The view must route all four edits through a command and write the answer (accepted,
+  corrected or rejected) back with `updateTask` / `addLink`; sending the reorder and applying its
+  answer is still to be built and tested with the Gantt view. After a cancelled drag the view shows
+  the dropped dates until the answer arrives, put back in a microtask before the frame is painted.
 - Those hooks do not cover every edit. With DHTMLX's defaults the spike found four more that change
   the chart's data with no command sent (`spikes/gantt/edit-paths.mjs`, real input in the spike
   window): double-clicking a link and confirming DHTMLX's dialog deletes the link; double-clicking a
