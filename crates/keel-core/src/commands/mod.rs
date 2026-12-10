@@ -458,6 +458,30 @@ impl Applied {
     }
 }
 
+/// The highest rank of any item of each project, at any depth and deleted ones included. A
+/// project without items has no entry.
+pub(crate) type LastRanks = BTreeMap<NodeId, Rank>;
+
+/// Reads [`LastRanks`] from every node of the document.
+pub(crate) fn scan_last_ranks(doc: &WorkspaceDoc) -> Result<LastRanks, KeelError> {
+    let mut last = LastRanks::new();
+    let mut root = None;
+    for entry in doc.nodes()? {
+        if entry.parent.is_none() {
+            root = Some(entry.node.id);
+        } else if let Some(root) = root {
+            last.entry(root)
+                .and_modify(|rank| {
+                    if entry.node.rank > *rank {
+                        rank.clone_from(&entry.node.rank);
+                    }
+                })
+                .or_insert(entry.node.rank);
+        }
+    }
+    Ok(last)
+}
+
 /// The document as the commands planned so far would leave it: the rows they write, over what
 /// the document holds.
 pub(crate) struct Draft<'a> {
@@ -472,14 +496,20 @@ pub(crate) struct Draft<'a> {
     parents: BTreeMap<NodeId, NodeId>,
     descriptions: BTreeMap<NodeId, String>,
     /// The highest rank of any item, deleted ones included, of each project in the document;
-    /// read on first use.
-    last_ranks: Option<BTreeMap<NodeId, Rank>>,
+    /// read on first use unless the draft was given it.
+    last_ranks: Option<LastRanks>,
     /// The highest rank the commands so far gave an item of each project.
     noted_ranks: BTreeMap<NodeId, Rank>,
 }
 
 impl<'a> Draft<'a> {
     pub(crate) fn new(doc: &'a WorkspaceDoc) -> Self {
+        Self::with_last_ranks(doc, None)
+    }
+
+    /// A draft that takes `last_ranks`, when given, for the highest item rank of each project
+    /// in `doc` instead of reading it from the document.
+    pub(crate) fn with_last_ranks(doc: &'a WorkspaceDoc, last_ranks: Option<LastRanks>) -> Self {
         Self {
             doc,
             people: BTreeMap::new(),
@@ -489,7 +519,7 @@ impl<'a> Draft<'a> {
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
             descriptions: BTreeMap::new(),
-            last_ranks: None,
+            last_ranks,
             noted_ranks: BTreeMap::new(),
         }
     }
@@ -509,22 +539,7 @@ impl<'a> Draft<'a> {
     /// The rank after every item of `project`, deleted ones included.
     fn rank_after_last(&mut self, project: NodeId) -> Result<Rank, KeelError> {
         if self.last_ranks.is_none() {
-            let mut last: BTreeMap<NodeId, Rank> = BTreeMap::new();
-            let mut root = None;
-            for entry in self.doc.nodes()? {
-                if entry.parent.is_none() {
-                    root = Some(entry.node.id);
-                } else if let Some(root) = root {
-                    last.entry(root)
-                        .and_modify(|rank| {
-                            if entry.node.rank > *rank {
-                                rank.clone_from(&entry.node.rank);
-                            }
-                        })
-                        .or_insert(entry.node.rank);
-                }
-            }
-            self.last_ranks = Some(last);
+            self.last_ranks = Some(scan_last_ranks(self.doc)?);
         }
         let in_document = self
             .last_ranks
@@ -535,6 +550,44 @@ impl<'a> Draft<'a> {
             .flatten()
             .max();
         Ok(last.map_or_else(Rank::first, Rank::after))
+    }
+
+    /// The highest rank of any item of each project once the commands planned so far are
+    /// written, or `None` when it is not known without reading the document again: the draft
+    /// never needed the ranks of the document, it writes a different rank for an item the
+    /// document already holds (which can lower the highest rank of a project), or it gives
+    /// such an item another parent. The parent check is a precaution: `MoveItem` keeps an item
+    /// in its project and writes no rank today, so a move changes neither, but the ranks are
+    /// not trusted across a change of parent. A move to the parent the item already has keeps
+    /// them.
+    fn last_ranks_after(&self) -> Result<Option<LastRanks>, KeelError> {
+        let Some(held) = &self.last_ranks else {
+            return Ok(None);
+        };
+        for (id, parent) in &self.parents {
+            if self.doc.parent(*id).is_some_and(|held| held != *parent) {
+                return Ok(None);
+            }
+        }
+        let mut after = held.clone();
+        for (id, item) in &self.items {
+            if self.doc.parent(*id).is_some() {
+                match self.doc.get_node(*id)? {
+                    Some(held) if held.rank == item.rank => {}
+                    _ => return Ok(None),
+                }
+            } else {
+                let project = item::project_of(self, *id)?;
+                match after.get_mut(&project) {
+                    Some(last) if *last >= item.rank => {}
+                    Some(last) => last.clone_from(&item.rank),
+                    None => {
+                        after.insert(project, item.rank.clone());
+                    }
+                }
+            }
+        }
+        Ok(Some(after))
     }
 
     /// Notes that an item of `project` holds `rank`.
@@ -685,9 +738,19 @@ pub(crate) fn check_name(
 }
 
 /// Checks `command` against `doc` and the domain rules. Writes nothing.
-pub(crate) fn plan(command: Command, doc: &WorkspaceDoc, env: &Env) -> Result<Plan, KeelError> {
+///
+/// `last_ranks` is [`LastRanks`] of `doc` when the caller holds them for exactly this document
+/// state; creating an item then does not read the document for them. Next to the plan comes
+/// the [`LastRanks`] of the document once the plan is written, when the planning knows them
+/// (see `Draft::last_ranks_after`).
+pub(crate) fn plan(
+    command: Command,
+    doc: &WorkspaceDoc,
+    env: &Env,
+    last_ranks: Option<LastRanks>,
+) -> Result<(Plan, Option<LastRanks>), KeelError> {
     let name = command.name();
-    let mut draft = Draft::new(doc);
+    let mut draft = Draft::with_last_ranks(doc, last_ranks);
     let mut steps = Vec::new();
     match command {
         Command::Batch { commands } => {
@@ -700,7 +763,8 @@ pub(crate) fn plan(command: Command, doc: &WorkspaceDoc, env: &Env) -> Result<Pl
         }
         single => plan_one(single, &mut draft, env, &mut steps)?,
     }
-    Ok(Plan { name, steps })
+    let after = draft.last_ranks_after()?;
+    Ok((Plan { name, steps }, after))
 }
 
 #[allow(clippy::too_many_lines)] // one arm per command

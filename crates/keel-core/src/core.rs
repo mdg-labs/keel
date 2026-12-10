@@ -82,7 +82,7 @@ use keel_domain::{
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
 
-use crate::commands::{self, Command, Env, NewPerson, Plan};
+use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
 use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
@@ -130,6 +130,10 @@ pub struct Core {
     /// The log size (in records) before which a failed compaction is not tried again.
     retry_compaction_at: usize,
     index: IndexPipeline,
+    /// The highest item rank of each project, for the document version it was computed at.
+    /// Used only while the document is at exactly that version, so an import, a reopen or a
+    /// compaction that changes the document makes it unused, never wrong.
+    rank_cache: Option<RankCache>,
     /// A test hook: called right after a command's commit is durable, before the index is
     /// updated.
     after_commit: Option<Box<dyn Fn() + Send>>,
@@ -139,6 +143,11 @@ pub struct Core {
 }
 
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
+
+struct RankCache {
+    version: keel_store::Version,
+    ranks: LastRanks,
+}
 
 fn closed() -> KeelError {
     KeelError::Storage(
@@ -229,6 +238,7 @@ impl Core {
             fail_after,
             retry_compaction_at: 0,
             index: IndexPipeline::off(),
+            rank_cache: None,
             after_commit: None,
             event_probe: None,
         };
@@ -263,6 +273,7 @@ impl Core {
             fail_after: None,
             retry_compaction_at: 0,
             index,
+            rank_cache: None,
             after_commit: None,
             event_probe: None,
         })
@@ -359,10 +370,27 @@ impl Core {
             by: author.person,
             ids: &ids,
         };
-        let plan = commands::plan(command, store.doc(), &env)?;
+        let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
+        let (plan, ranks_after) = commands::plan(command, store.doc(), &env, known)?;
         let executed = self.commit_plan(author, &plan, at)?;
+        if executed.change.is_some() {
+            self.rank_cache = ranks_after.map(|ranks| RankCache {
+                version: executed.version.0.clone(),
+                ranks,
+            });
+        }
         self.compact_if_due();
         Ok(executed)
+    }
+
+    /// The cached item ranks when they were computed for exactly the version `doc` is at.
+    fn rank_cache_for(
+        cache: Option<&RankCache>,
+        doc: &keel_store::WorkspaceDoc,
+    ) -> Option<LastRanks> {
+        let cache = cache?;
+        let now = doc.version().ok()?;
+        (now == cache.version).then(|| cache.ranks.clone())
     }
 
     /// Commits a checked plan as one command of `author`: writes it, flushes it, tells the
@@ -479,6 +507,7 @@ impl Core {
     /// written needs nothing more; any other failure may have left writes pending in the
     /// document, and the workspace is opened again from what is on disk.
     fn failed(&mut self, err: StoreError) -> KeelError {
+        self.rank_cache = None;
         if !matches!(
             err,
             StoreError::ReadOnly { .. } | StoreError::InvalidBlob(_)
@@ -579,6 +608,29 @@ impl Core {
     #[doc(hidden)]
     pub fn set_event_probe(&mut self, probe: impl FnMut(&Core, &ChangeEvent) + Send + 'static) {
         self.event_probe = Some(Box::new(probe));
+    }
+
+    /// The cached highest item rank of each project, when the cache holds it for the current
+    /// document version. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn cached_last_ranks(
+        &self,
+    ) -> Option<std::collections::BTreeMap<keel_domain::NodeId, keel_domain::Rank>> {
+        Self::rank_cache_for(self.rank_cache.as_ref(), self.store.as_ref()?.doc())
+    }
+
+    /// The highest item rank of each project, read from every node of the document. Not part
+    /// of the API.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the document cannot be read.
+    #[doc(hidden)]
+    pub fn scanned_last_ranks(
+        &self,
+    ) -> Result<std::collections::BTreeMap<keel_domain::NodeId, keel_domain::Rank>, KeelError> {
+        commands::scan_last_ranks(self.store()?.doc())
     }
 
     /// A test hook: the next index update fails, and the index stays unavailable until the next

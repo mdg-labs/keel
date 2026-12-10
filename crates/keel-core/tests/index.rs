@@ -842,10 +842,9 @@ mod index {
     /// index update. Run with
     /// `cargo test --release -p keel-core --test index -- --ignored --nocapture benchmark`.
     ///
-    /// The p95 of the commands that edit one item is asserted. `CreateItem` is measured and
-    /// printed but not asserted: its planning reads every node of the document to find the last
-    /// rank of the project (see `Draft::rank_after_last`), which scales with the workspace and
-    /// is not the index's cost.
+    /// The p95 of the commands that edit one item and of `CreateItem` is asserted. `CreateItem`
+    /// finds the rank of the new item from the highest ranks the core kept from the commands
+    /// before it, so it does not read the nodes of the document.
     #[test]
     #[ignore = "benchmark: run with --release -- --ignored"]
     fn benchmark_command_with_10k_items() {
@@ -908,7 +907,10 @@ mod index {
         println!(
             "p95: update {retitle_p95:?}, description {describe_p95:?}, assignees {assign_p95:?}, create {create_p95:?}"
         );
-        let slowest = retitle_p95.max(describe_p95).max(assign_p95);
+        let slowest = retitle_p95
+            .max(describe_p95)
+            .max(assign_p95)
+            .max(create_p95);
         assert!(
             slowest <= Duration::from_millis(20),
             "a command on 10,000 items took {slowest:?} at p95"
