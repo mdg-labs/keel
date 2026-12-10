@@ -1,8 +1,9 @@
 # ADR-0012: Agent access: CLI and stdio MCP server, process model
 
-- Status: proposed (CLI + MCP on the shared core is accepted; the process model is decided by the spike)
+- Status: accepted
 - Date: 2026-12-09
-- Settled by: M0 spike "Decide the process model for the CLI and MCP server" (`docs/issues/M0/10-spike-agent-process-model.md`)
+- Settled by: M0 spike "Decide the process model for the CLI and MCP server"
+  ([report](../spikes/agent-process-model.md), code in `spikes/agent-process/`)
 
 ## Context
 
@@ -52,22 +53,57 @@ with WAL and a single "index owner".
 Prefer A when the app runs (fast, single writer); fall back to B (own peer, own log) when it does
 not, and let the app merge the log on next start.
 
-## Decision (proposed)
+## Decision
 
-Lean towards **B (independent peer)**, as long as it meets the cold-start targets: it is one code
-path whether or not the app runs, it has no IPC surface to secure, and it uses the multi-peer merge
-that sync needs anyway and the convergence tests already cover. **C (hybrid)** is the fallback when
-B misses the targets: IPC to the app while it runs, an independent peer otherwise. The spike
-prototypes the pipe round trip and a second-process peer writing while the app runs, and measures
-CLI cold-start time against a 10,000-task workspace (target: a read command under 1 s, a write
-command under 1.5 s on the maintainer's machine).
+**B, independent peer.** The app, the CLI and the MCP server each open the workspace folder
+themselves as their own CRDT peer, write their own per-peer update log
+([ADR-0014](0014-persistence-on-disk.md)) and import the other peers' logs. There is no IPC channel
+between them.
+
+The spike measured B against the 10,000-item workspace on the maintainer's machine, in fresh
+processes, two runs of 30 each: cold start to first read p50 110 to 222 ms, max 292.7 ms (target
+1 s); cold start to a flushed write p50 143 to 223 ms, max 448.3 ms (target 1.5 s); with 10,000 more
+logged updates, max 247.8 ms and 285.6 ms. The three failure scenarios pass as tests: a second
+process with a held peer id refuses to write, a concurrent edit of one field converges after the
+host imports the peer's log, and a half-written log record is not imported until it is complete.
+That meets this ADR's rule for B, so C (hybrid) is not needed. A was faster per command (a client
+process over a named pipe took 7 to 17 ms) but brings an IPC surface to secure and a second code path
+for "app not running"; both A and B are far inside the targets.
+
+- **Peer id allocation:** a peer id slot belongs to one person and one client kind (`app`, `cli`,
+  `mcp`) for its whole life, and one running process holds it at a time. Each slot is a peer
+  directory that records its owner (client kind and person, the person being the author of every
+  command the process commits) and has an OS file lock held for the process's lifetime. A process
+  takes the first free slot whose client kind and person are its own, and creates a new one with a
+  random 64-bit peer id when none is free; it never takes another person's slot or a slot of
+  another client kind. So the document's `peers` map (ARCHITECTURE.md §4, written at a peer's first
+  commit by #27) keeps one person per peer id, as ADR-0005 requires, and an agent's changes are
+  never attributed to a human through it. Before its first write a process imports its own log, so
+  its op counters continue after everything it wrote before. A process that cannot take a lock, or
+  gets an error taking it, does not write as that peer.
+- **Picking up other processes' writes:** the running app polls the other peers' logs (100 ms gave
+  a median pickup of 61 to 88 ms at 0.1 ms per idle scan); every process reads all logs when it
+  opens the workspace. The M3 epic (#4) makes the running app do this, through the
+  `Core::import_updates` entry point of the command layer (#27).
+- **IPC security measure:** none needed, because there is no IPC channel. If one is added later, it
+  starts from what the spike prototyped and tested for a named pipe (a protected DACL granting the
+  current user only, `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE`, a token in the
+  first frame) and closes the gaps the report lists (other logon sessions of the same user, the
+  client checking the server's owner, the `unsafe` Windows calls).
 
 ## Consequences
 
-- Peer IDs are allocated per process and never shared concurrently (a lock file per peer ID, or a
-  fresh peer ID per process with a mapping to the same person).
-- The local IPC channel, if used, is restricted to the current user (named-pipe ACL or token file
-  readable only by the user).
+- Each CLI or MCP call loads the snapshot and the logs (32 to 56 ms to decode the 18.8 MB snapshot,
+  54 to 122 ms to import 11,180 log records) and takes the item lookup from the index.
+- Concurrent writers on one machine are normal: domain-invariant conflicts become visible locally and
+  are handled by merge normalization (#35); the multi-peer merge path that sync needs is exercised
+  from the start.
+- Every open process holds the workspace lock shared, so a compactor that holds it exclusively knows
+  that no other local process is running ([ADR-0014](0014-persistence-on-disk.md)).
+- Peer ids are never shared by two running processes, and never by two persons (ADR-0005). A
+  workspace accumulates one peer id per person, per client kind and per process of that pair that
+  ran at the same time; the count grows with how many processes of one pair overlapped, not with
+  the number of calls.
 - MCP tool definitions map 1:1 to core commands and queries; write tools are a risk path.
 
 ## References

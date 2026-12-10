@@ -22,3 +22,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+# Local databases and environment files
+*.sqlite*
+!**/fixtures/**/*.sqlite*
+.env*

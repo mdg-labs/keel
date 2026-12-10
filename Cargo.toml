@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/keel-domain",
+    "crates/keel-store",
+    "crates/keel-index",
+    "crates/keel-core",
+    "apps/desktop/src-tauri",
+]
+exclude = ["spikes"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/mdg-labs/keel"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,33 @@
+[package]
+name = "keel-agent-process-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: process model for the CLI and MCP server (ADR-0012). Windows only. Not part of the Keel workspace build."
+
+# Standalone project: an empty [workspace] table keeps cargo from attaching it to a parent workspace.
+[workspace]
+
+[[bin]]
+name = "host"
+path = "src/bin/host.rs"
+
+[[bin]]
+name = "client"
+path = "src/bin/client.rs"
+
+[[bin]]
+name = "peer"
+path = "src/bin/peer.rs"
+
+[[bin]]
+name = "bench"
+path = "src/bin/bench.rs"
+
+[dependencies]
+crc32fast = "1.5.6"
+keel-crdt-spike = { version = "0.0.0", path = "../crdt" }
+loro = "=1.20.0"
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt", "net", "io-util", "time", "macros", "sync"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Threading"] }

@@ -1,0 +1,197 @@
+# Development setup (Windows)
+
+How to set up a Windows 11 machine for Keel from scratch, run the app, the gate and the tests, and
+use the vendored agent workflow. Keel is developed natively on Windows (not WSL); the decision is
+in [ADR-0001](adr/0001-app-shell-tauri.md) and the short form in [CLAUDE.md](../CLAUDE.md)
+("Windows development").
+
+## Where the repository lives
+
+Clone the repository to a plain local folder such as `C:\Users\<you>\src\keel`. **Never put the
+repository, or a Keel data folder, in OneDrive** (or Dropbox or any other synced folder): file sync
+tools can create conflicting copies of the files Keel writes
+([ADR-0014](adr/0014-persistence-on-disk.md)). In Git Bash, `echo "$OneDrive"` prints your OneDrive
+folder; the clone must not be inside it.
+
+## Prerequisites
+
+| Tool | Why |
+|------|-----|
+| Windows 11 | Primary target; ships the WebView2 runtime |
+| Git for Windows | Provides Git Bash, which runs `scripts/*.sh` and the agent workflow |
+| Rust stable, MSVC target | The core crates and the Tauri shell; `rust-toolchain.toml` selects `stable` with `rustfmt` and `clippy` |
+| Visual Studio Build Tools, C++ workload | The MSVC linker and Windows SDK that Rust's MSVC target needs |
+| Node and pnpm | The React + TypeScript frontend |
+| `jq`, `actionlint`, `shellcheck` | The agent workflow scripts and the CI checks |
+| `cargo-deny` | The license check in the gate |
+
+### Install with winget
+
+Run these in PowerShell. The IDs are the ones used on the maintainer's machine; each was checked
+with `winget show --id <id> --exact`.
+
+```powershell
+winget install --id Rustlang.Rustup
+winget install --id Microsoft.VisualStudio.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Schniz.fnm
+winget install --id pnpm.pnpm
+winget install --id jqlang.jq
+winget install --id rhysd.actionlint
+winget install --id koalaman.shellcheck
+```
+
+The Build Tools installer is large and takes a while; `--passive` shows its progress window.
+Open a new terminal afterwards so the new `PATH` entries are picked up.
+
+`cargo-deny` is not on winget; install it with Cargo:
+
+```powershell
+cargo install cargo-deny --locked
+```
+
+CI pins `cargo-deny` 0.22.3 (`.github/workflows/ci.yml`), the version the gate was run with on
+the maintainer's machine. If a license check disagrees with CI, compare versions first.
+
+### Node
+
+The Node version is pinned in `apps/desktop/.node-version`, and the pnpm version through
+`packageManager` in `apps/desktop/package.json`. Install and select the Node version with fnm,
+from the repository root:
+
+```bash
+cd apps/desktop
+fnm install    # reads .node-version
+fnm use
+```
+
+`fnm use` only works in a shell that evaluated `fnm env` (see [Git Bash setup](#git-bash-setup)).
+In any other shell it fails with "We can't find the necessary environment variables".
+
+### Check the toolchain
+
+In Git Bash, every one of these should print a version:
+
+```bash
+cargo --version; rustc --version; node --version; pnpm --version
+jq --version; actionlint -version; shellcheck --version | head -2; cargo deny --version
+```
+
+### WebView2
+
+Windows 11 ships the WebView2 runtime. To check it, read its version from the registry (in Git
+Bash `//v` stops Git Bash from rewriting the switch into a path):
+
+```bash
+reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' //v pv
+```
+
+A `pv` value such as `158.0.4370.61` means the runtime is present. If the key does not exist,
+install the runtime from <https://developer.microsoft.com/microsoft-edge/webview2/>.
+
+## Smart App Control must be off
+
+Windows **Smart App Control** must be off on a development machine. While it enforces, Windows
+refuses to run locally compiled, unsigned binaries, so every Cargo build script and every test
+binary fails with "os error 4551", and nothing in the workspace builds or tests.
+
+The setting is in Windows Security, under App & browser control, "Smart App Control settings".
+Turning it off is the maintainer's decision about their own machine; an agent or a script never
+changes it. Check Microsoft's documentation before turning it off, since it may not be possible to
+turn it on again without resetting Windows.
+
+## Git Bash setup
+
+`scripts/gate.sh` and the vendored agent workflow (`.claude/scripts/*.sh`) are bash scripts, and
+they run in Git Bash. Two things in your Git Bash profile matter.
+
+**Node through fnm.** Put this in `~/.bashrc`:
+
+```bash
+# Node via fnm (Git Bash)
+if command -v fnm >/dev/null 2>&1; then
+  eval "$(fnm env --shell bash)"
+fi
+```
+
+Without `--use-on-cd`, a new shell has the default fnm Node on `PATH` and `fnm use` works in it.
+Do not add `--use-on-cd` for shells that are driven by a tool: it installs an alias that makes
+`cd` run `fnm use` in every directory that has a `.node-version` or `package.json`. In the Claude
+Code Bash tool, where the alias is inherited but the `FNM_*` variables that `fnm env` exports are
+not, every `cd` into such a directory prints "We can't find the necessary environment variables"
+and returns 1, which stops a `cd dir && command` chain before the command runs. If you keep
+`--use-on-cd` for interactive use, scripts and agents should avoid `cd`: use `git -C`,
+`pnpm --dir` or `cargo --manifest-path`.
+
+**A `jq` wrapper that prints LF.** The Windows `jq.exe` prints CRLF line endings. Bash keeps the
+trailing carriage return as part of every value read from `jq -r`, which breaks the vendored
+scripts (for example file names with a trailing carriage return). Create `~/bin/jq`, which Git
+Bash puts ahead of the winget `PATH` entries:
+
+```bash
+mkdir -p ~/bin
+cat > ~/bin/jq <<'EOF'
+#!/usr/bin/env bash
+# Windows jq prints CRLF; --binary makes it print LF so bash scripts can read its output.
+exec "$LOCALAPPDATA/Microsoft/WinGet/Packages/jqlang.jq_Microsoft.Winget.Source_8wekyb3d8bbwe/jq.exe" --binary "$@"
+EOF
+chmod +x ~/bin/jq
+```
+
+Open a new Git Bash and check both that `command -v jq` prints `~/bin/jq` and that the output has
+no carriage return:
+
+```bash
+echo '{"a":"x"}' | jq -r .a | od -c    # expect: x \n, with no \r
+```
+
+## Everyday commands
+
+All commands run from the repository root in Git Bash.
+
+Install the frontend dependencies once after cloning, and again whenever
+`apps/desktop/pnpm-lock.yaml` changes, before you run the app or the frontend check:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+```
+
+| Purpose | Command |
+|---------|---------|
+| Full gate (before any push) | `bash scripts/gate.sh` |
+| Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
+| Rust tests | `cargo test --workspace` |
+| Rust format check | `cargo fmt --all --check` |
+| Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Frontend typecheck, lint, tests | `pnpm --dir apps/desktop run check` |
+
+The gate runs, in order and stopping at the first failure: the frontend dependency install
+(`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
+`scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
+`keel-store` or `keel-index`), `cargo fmt`,
+`cargo clippy`, `cargo test`, the frontend check, `cargo deny check licenses` and
+`scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
+`PATH`. The first run compiles the whole dependency tree, which takes several minutes.
+
+`pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
+Vite uses `strictPort`, so the command fails when something else already holds port 1420. The
+first build compiles the Tauri shell and its dependencies; later runs rebuild only what changed.
+Stop it with Ctrl+C.
+
+## Workspace data
+
+Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by `keel-core` (not
+Tauri's identifier-based app data directory), and `KEEL_DATA_DIR` overrides the location for tests
+and development runs ([ADR-0014](adr/0014-persistence-on-disk.md), `docs/open-questions.md` Q22).
+The app does not read or write this folder yet: persistence arrives with the M1 milestone. Keep it
+out of OneDrive for the reason given [above](#where-the-repository-lives).
+
+While you develop, never point a test, a spike or an agent at the folder you use for real
+projects. Tests and spikes use temporary directories only.
+
+## The agent workflow
+
+The repository carries a vendored agent workflow under `.claude/` (skills, agents, scripts and the
+rules in `.claude/rules/`). Its configuration is `.claude/workflow.json`: branch names, the gate
+and the per-path checks. Its scripts need the Git Bash setup above (`jq` in particular) and the
+GitHub CLI (`gh`) signed in. Work lands on `dev`; `main` moves only through the promotion pull
+request. See [CLAUDE.md](../CLAUDE.md) for the rules that bind every change.

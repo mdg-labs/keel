@@ -1,0 +1,16 @@
+[package]
+name = "keel-gantt-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike: Tauri shell that loads the Gantt library comparison (ADR-0010). Not part of the Keel workspace build."
+
+# Standalone project: an empty [workspace] table keeps cargo from attaching it to a parent workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+serde_json = "1.0.157"
+tauri = { version = "2.13", features = [] }

@@ -7,8 +7,11 @@ through a CLI and an MCP server.
 
 ## Status
 
-**Planning (M0 – Foundation).** The repository holds the architecture, decisions and plan; no
-product code yet. See the [roadmap](docs/roadmap.md).
+**M0 – Foundation.** The repository holds the Cargo workspace with placeholder core crates, the
+Tauri desktop app showing a themed sample screen, CI on Linux and Windows, and the M0 spikes with
+their reports in [docs/spikes/](docs/spikes/) and their decisions in accepted ADRs. There are no
+product features yet: no data model, storage, views, CLI or MCP server. See the
+[roadmap](docs/roadmap.md).
 
 ## Vision
 
@@ -45,5 +48,7 @@ product code yet. See the [roadmap](docs/roadmap.md).
 ## Development
 
 Developed natively on Windows 11. Prerequisites: Rust stable (MSVC) via rustup, Visual Studio
-Build Tools with the C++ workload, Node (LTS, via fnm) and pnpm, WebView2 (preinstalled on
-Windows 11). Build and test commands arrive with the M0 scaffold; see CLAUDE.md.
+Build Tools with the C++ workload, Node (via fnm) and pnpm, WebView2 (preinstalled on
+Windows 11). The full setup (install commands, Git Bash configuration, running the app, the gate
+and the tests) is in [docs/development.md](docs/development.md); the rules that bind every change
+are in [CLAUDE.md](CLAUDE.md).

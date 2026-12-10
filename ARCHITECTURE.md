@@ -5,8 +5,11 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: planning (M0). Nothing below is implemented yet. Library choices marked *proposed* are
-settled by M0 spikes.
+Status: M0 (foundation). The Cargo workspace with placeholder core crates, the Tauri shell with
+generated bindings, and CI exist; the data model, storage, core commands, views, the CLI and the
+MCP server described below are not implemented yet. Persistence on disk
+([ADR-0014](docs/adr/0014-persistence-on-disk.md)) is still *proposed* and is confirmed when the M1
+persistence item lands.
 
 ## 1. Goals and constraints
 
@@ -129,9 +132,9 @@ sequenceDiagram
 
 ## 4. Data model sketch
 
-One CRDT document per **workspace** ([ADR-0014](docs/adr/0014-persistence-on-disk.md)). Exact
-container mapping depends on the CRDT library ([ADR-0003](docs/adr/0003-crdt-library.md)); the
-sketch below assumes Loro (tree + maps), with the Automerge alternative noted.
+One CRDT document per **workspace** ([ADR-0014](docs/adr/0014-persistence-on-disk.md)). The CRDT
+library is Loro ([ADR-0003](docs/adr/0003-crdt-library.md)); the sketch below maps the document
+onto Loro containers (tree + maps).
 
 ```mermaid
 erDiagram
@@ -157,7 +160,7 @@ erDiagram
 |---|---|
 | `meta` | `schema_version`, `workspace_id`, `name`, `created_at`, `created_by` |
 | `people` | map `PersonId → { kind: human \| agent, display_name, email?, deleted_at? }` |
-| `peers` | map `PeerId → { person_id, client: ui \| cli \| mcp, device_label, first_seen }` |
+| `peers` | map `PeerId → { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
 | `workflows` | map `WorkflowId → { name, statuses: ordered list of { id, name, category: todo \| in_progress \| done, color }, transitions: optional allow-list }` |
 | `fields` | map `FieldId → { name, type, options (ordered), required, deleted_at }` |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
@@ -253,8 +256,11 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   later). Each tool maps to one core command or query, with the same validation.
 - **Identity:** each agent client runs as a person of kind `agent` (e.g. "Claude via MCP"), created
   on first use, so history shows who did what.
-- **Process model:** single-writer app with local IPC, independent CRDT peer, or a hybrid —
-  decided by the M0 spike ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+- **Process model:** independent peers ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+  The app, the CLI and the MCP server each open the workspace folder themselves as their own CRDT
+  peer, write their own per-peer update log and import the other peers' logs; there is no IPC
+  channel between them. A peer id belongs to one person and one client kind (`app`, `cli`, `mcp`),
+  and one running process holds it at a time.
 
 ## 7. Frontend
 

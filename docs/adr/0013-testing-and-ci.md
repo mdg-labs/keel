@@ -20,12 +20,18 @@ WebView2 on Windows. CI must be fast for everyday changes and still prove the re
    with `mockIPC` from `@tauri-apps/api/mocks`. Screenshot tests with Vitest's
    `toMatchScreenshot`; baselines are per platform, so they are recorded on the Linux CI image and
    compared there only.
-3. **E2E against the real app on Windows:** WebDriver against the built Tauri app. Tauri documents
-   `tauri-driver` with `msedgedriver` matching the installed Edge version (Windows and Linux only;
-   a version mismatch makes the run hang), and WebdriverIO's `@wdio/tauri-service` (1.5.x) as the
-   maintained integration that keeps Edge WebDriver in sync. The M0 Windows CI item proves one of
-   them on `windows-latest` with a smoke test; any app-side WebDriver plugin is enabled in test
-   builds only.
+3. **E2E against the real app on Windows:** WebDriver against the built Tauri app, with
+   WebdriverIO and `@wdio/tauri-service` on its `embedded` provider (Q5). The shell crate's `e2e`
+   Cargo feature compiles `tauri-plugin-wdio-webdriver` into a test build of the app; the plugin
+   serves W3C WebDriver from inside the app and drives WebView2 directly, so neither `tauri-driver`
+   nor a version-matched `msedgedriver` is involved. Release builds never enable the feature. The
+   service and the plugin are pinned exactly to `2.0.0-next.1`: the stable 1.x plugin depends on
+   `gtk` 0.18, which Cargo cannot resolve next to Tauri 2.13's `gtk` 0.19 even as an optional
+   dependency; move to the stable 2.x line once it is released. `pnpm --dir apps/desktop run e2e`
+   builds the test app (`tauri build --debug --no-bundle --features e2e`) and runs the specs in
+   `apps/desktop/e2e/` against it, with a WebView2 profile of its own under `target/e2e/`.
+   `tauri-driver` with a matching `msedgedriver` (Windows and Linux only; a version mismatch makes
+   the run hang) remains the fallback.
 
 **CI (GitHub Actions)**
 
@@ -43,8 +49,8 @@ WebView2 on Windows. CI must be fast for everyday changes and still prove the re
 
 - Most feedback comes from Linux in minutes; Windows-specific breakage shows up on the `dev` push
   that introduced it.
-- WebView2 presence on the `windows-latest` image is not listed in its README; the M0 item verifies
-  it (Tauri's own CI example runs there).
+- WebView2 presence on the `windows-latest` image is not listed in its README, so the Windows job
+  prints the WebView2 runtime version it finds and fails when there is none.
 - The agent workflow's `act` support is off (no Docker on the development machine); workflows are
   checked with `actionlint` and by running them on GitHub.
 

@@ -1,0 +1,222 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+/*
+ * Keel's light and dark token sets, copied unchanged from apps/desktop/src/styles/globals.css at
+ * commit fa1cfcf62400e2a7d4b867c90810c76e40b7e1b9 (the `:root` and `.dark` blocks), so the spike
+ * stays standalone.
+ */
+/* Keel's light token set (coss neutral). */
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: var(--color-white);
+  --foreground: var(--color-neutral-800);
+  --card: var(--color-white);
+  --card-foreground: var(--color-neutral-800);
+  --popover: var(--color-white);
+  --popover-foreground: var(--color-neutral-800);
+  --primary: var(--color-neutral-800);
+  --primary-foreground: var(--color-neutral-50);
+  --secondary: --alpha(var(--color-black) / 4%);
+  --secondary-foreground: var(--color-neutral-800);
+  --muted: --alpha(var(--color-black) / 4%);
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-black));
+  --accent: --alpha(var(--color-black) / 4%);
+  --accent-foreground: var(--color-neutral-800);
+  --destructive: var(--color-red-500);
+  --destructive-foreground: var(--color-red-700);
+  --info: var(--color-blue-500);
+  --info-foreground: var(--color-blue-700);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-700);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-700);
+  --border: --alpha(var(--color-black) / 8%);
+  --input: --alpha(var(--color-black) / 10%);
+  --ring: var(--color-neutral-400);
+  --chart-1: var(--color-orange-600);
+  --chart-2: var(--color-teal-600);
+  --chart-3: var(--color-cyan-900);
+  --chart-4: var(--color-amber-400);
+  --chart-5: var(--color-amber-500);
+  --code: var(--color-white);
+  --code-foreground: var(--foreground);
+  --code-highlight: --alpha(var(--color-black) / 4%);
+  --sidebar: var(--color-neutral-50);
+  --sidebar-foreground: color-mix(in srgb, var(--color-neutral-800) 64%, var(--sidebar));
+  --sidebar-primary: var(--color-neutral-800);
+  --sidebar-primary-foreground: var(--color-neutral-50);
+  --sidebar-accent: --alpha(var(--color-black) / 4%);
+  --sidebar-accent-foreground: var(--color-neutral-800);
+  --sidebar-border: --alpha(var(--color-black) / 6%);
+  --sidebar-ring: var(--color-neutral-400);
+}
+
+/* Keel's dark token set (coss neutral); applied by the `dark` class on <html>. */
+.dark {
+  color-scheme: dark;
+  --background: color-mix(in srgb, var(--color-neutral-950) 95%, var(--color-white));
+  --foreground: var(--color-neutral-100);
+  --card: color-mix(in srgb, var(--background) 98%, var(--color-white));
+  --card-foreground: var(--color-neutral-100);
+  --popover: color-mix(in srgb, var(--background) 98%, var(--color-white));
+  --popover-foreground: var(--color-neutral-100);
+  --primary: var(--color-neutral-100);
+  --primary-foreground: var(--color-neutral-800);
+  --secondary: --alpha(var(--color-white) / 4%);
+  --secondary-foreground: var(--color-neutral-100);
+  --muted: --alpha(var(--color-white) / 4%);
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-white));
+  --accent: --alpha(var(--color-white) / 4%);
+  --accent-foreground: var(--color-neutral-100);
+  --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
+  --destructive-foreground: var(--color-red-400);
+  --info: var(--color-blue-500);
+  --info-foreground: var(--color-blue-400);
+  --success: var(--color-emerald-500);
+  --success-foreground: var(--color-emerald-400);
+  --warning: var(--color-amber-500);
+  --warning-foreground: var(--color-amber-400);
+  --border: --alpha(var(--color-white) / 6%);
+  --input: --alpha(var(--color-white) / 8%);
+  --ring: var(--color-neutral-500);
+  --chart-1: var(--color-blue-700);
+  --chart-2: var(--color-emerald-500);
+  --chart-3: var(--color-amber-500);
+  --chart-4: var(--color-purple-500);
+  --chart-5: var(--color-rose-500);
+  --code: color-mix(in srgb, var(--background) 98%, var(--color-white));
+  --code-foreground: var(--foreground);
+  --code-highlight: --alpha(var(--color-white) / 4%);
+  --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+  --sidebar-foreground: color-mix(in srgb, var(--color-neutral-100) 64%, var(--sidebar));
+  --sidebar-primary: var(--color-neutral-100);
+  --sidebar-primary-foreground: var(--color-neutral-800);
+  --sidebar-accent: --alpha(var(--color-white) / 4%);
+  --sidebar-accent-foreground: var(--color-neutral-100);
+  --sidebar-border: --alpha(var(--color-white) / 5%);
+  --sidebar-ring: var(--color-neutral-400);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.toolbar button {
+  border: 1px solid var(--input);
+  border-radius: calc(var(--radius) * 0.8);
+  padding: 0.25rem 0.75rem;
+}
+
+.chart,
+.chart-root {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+/*
+ * Keel tokens mapped to SVAR's Willow variables. The selector beats Willow's own `.wx-willow-theme`
+ * block; every value is a Keel token, so toggling `.dark` on <html> restyles the chart.
+ */
+.chart-root .wx-willow-theme {
+  --wx-background: var(--background);
+  --wx-background-alt: var(--muted);
+  --wx-background-hover: var(--accent);
+  --wx-color-font: var(--foreground);
+  --wx-color-font-alt: var(--muted-foreground);
+  --wx-color-font-disabled: var(--muted-foreground);
+  --wx-color-primary: var(--primary);
+  --wx-color-primary-font: var(--primary-foreground);
+  --wx-color-danger: var(--destructive);
+  --wx-border-color: var(--border);
+  --wx-border: 1px solid var(--border);
+  --wx-icon-color: var(--muted-foreground);
+  --wx-font-family: var(--font-sans);
+  --wx-gantt-border-color: var(--border);
+  --wx-gantt-border: 1px solid var(--border);
+  --wx-gantt-icon-color: var(--muted-foreground);
+  --wx-gantt-bar-border-radius: calc(var(--radius) * 0.6);
+  --wx-gantt-bar-shadow: none;
+  --wx-gantt-task-color: var(--primary);
+  --wx-gantt-task-fill-color: var(--primary);
+  --wx-gantt-task-border-color: var(--primary);
+  --wx-gantt-task-font-color: var(--primary-foreground);
+  --wx-gantt-select-color: var(--accent);
+  --wx-gantt-link-color: var(--muted-foreground);
+  --wx-gantt-link-color-hovered: var(--foreground);
+  --wx-gantt-link-marker-background: var(--accent);
+  --wx-gantt-link-marker-color: var(--muted-foreground);
+  --wx-gantt-progress-border-color: var(--border);
+  --wx-gantt-holiday-background: var(--muted);
+  --wx-gantt-critical-color: var(--destructive);
+  --wx-grid-body-row-border: 1px solid var(--border);
+  --wx-timescale-border: 1px solid var(--border);
+}
+
+/*
+ * SVAR paints the chart's cell grid on a canvas with the colour it reads once, at mount, from
+ * `--wx-gantt-border` (the text after the first "#"), so this one needs a hex colour and cannot
+ * follow a runtime theme switch. A neutral grey that reads on both backgrounds.
+ */
+.chart-root .wx-chart .wx-area {
+  --wx-gantt-border: 1px solid #80808033;
+}
+
+/*
+ * Keel tokens mapped to DHTMLX's variables. DHTMLX derives most of its variables on :root from the
+ * base colors, so the overrides sit on :root too (`html:root` beats its `:root` block); `.dark` is on
+ * <html>, so the tokens they read switch with it.
+ */
+html:root {
+  --dhx-gantt-font-family: var(--font-sans);
+  --dhx-gantt-base-colors-background: var(--background);
+  --dhx-gantt-base-colors-background-alt: var(--muted);
+  --dhx-gantt-base-colors-text-base: var(--foreground);
+  --dhx-gantt-base-colors-text-light: var(--muted-foreground);
+  --dhx-gantt-base-colors-text-on-fill: var(--primary-foreground);
+  --dhx-gantt-base-colors-border: var(--border);
+  --dhx-gantt-base-colors-border-light: var(--border);
+  --dhx-gantt-base-colors-select: var(--accent);
+  --dhx-gantt-base-colors-hover-color: var(--accent);
+  --dhx-gantt-base-colors-icons: var(--muted-foreground);
+  --dhx-gantt-base-colors-neutral: var(--muted-foreground);
+  --dhx-gantt-base-colors-primary: var(--primary);
+  --dhx-gantt-base-colors-error: var(--destructive);
+  --dhx-gantt-border-radius: calc(var(--radius) * 0.6);
+  --dhx-gantt-task-background: var(--primary);
+  --dhx-gantt-task-color: var(--primary-foreground);
+  --dhx-gantt-link-background: var(--muted-foreground);
+  --dhx-gantt-link-background-hover: var(--foreground);
+}

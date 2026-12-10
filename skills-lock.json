@@ -1,0 +1,21 @@
+{
+  "skills": {
+    "coss": {
+      "commit": "30e2d2bc4fdfa71087dd9d14cb309323023e7fd2",
+      "computedHash": "b8ce9e8aa0db086eaf21aee001726cb129f9927267b1bf6e1e688dfbb4fb9b6f",
+      "installMode": "copy",
+      "skillPath": "apps/ui/skills/coss/SKILL.md",
+      "source": "cosscom/ui",
+      "sourceType": "github"
+    },
+    "coss-particles": {
+      "commit": "30e2d2bc4fdfa71087dd9d14cb309323023e7fd2",
+      "computedHash": "d8dc7fa3991fc7d62d7f47dc1535091388f33ee282915ba46d7bef517c80ecef",
+      "installMode": "copy",
+      "skillPath": "apps/ui/skills/coss-particles/SKILL.md",
+      "source": "cosscom/ui",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

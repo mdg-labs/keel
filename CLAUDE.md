@@ -62,7 +62,7 @@ docs/
   roadmap.md, open-questions.md
 ```
 
-The layout is created by the M0 scaffold items; until then only `docs/` exists.
+Everything in the layout exists except the crates marked (M3), `keel-cli` and `keel-mcp`.
 
 ## Commands
 
@@ -76,11 +76,11 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Rust tests (incl. convergence tests) | `cargo test --workspace` |
 | Frontend typecheck, lint, unit/component tests | `pnpm --dir apps/desktop run check` |
 | Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
-| Regenerate TS bindings | decided by the type-generation spike (ADR-0008) |
+| Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
-`scripts/gate.sh` and the `check` script are created by the M0 scaffold and CI items; until they
-exist the gate cannot run, and docs-only changes are checked by reading.
+`scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
+it. The `check` script is defined in `apps/desktop/package.json`.
 
 ## Windows development
 
@@ -112,12 +112,17 @@ UI components without data logic are verified by Sonnet.
 
 ## UI work
 
-- Components come from the coss ui registry (`@coss/<name>` through the shadcn CLI) and are copied
-  into `apps/desktop/src/components/ui/`. Read the `coss` skill (`.claude/skills/coss/`, installed
-  by the coss setup spike) before writing UI; its catalog and rules (Base UI `render` instead of
-  Radix `asChild`, Drawer instead of Sheet for new edge panels) apply.
-- Theme tokens are CSS variables in the coss naming scheme, with light and dark sets; dark mode is
-  class-based (`.dark`).
+- Components come from the coss ui registry (`@coss/<name>` through the shadcn CLI, run as
+  `pnpm --dir apps/desktop dlx shadcn@latest add @coss/<name>`; `apps/desktop/components.json` maps
+  `@coss`) and are copied into `apps/desktop/src/components/ui/`.
+- Before writing UI, read the installed coss skills: `.claude/skills/coss/` (primitives, composition
+  and styling rules) and `.claude/skills/coss-particles/` (composed examples). The docs map for
+  agents is <https://coss.com/ui/llms.txt>. Their rules (Base UI `render` instead of Radix
+  `asChild`, Drawer instead of Sheet for new edge panels) apply. The skills are pinned in
+  `skills-lock.json`; how they were installed is in `docs/spikes/coss-setup.md`.
+- Theme tokens are CSS variables in the coss naming scheme, with light and dark sets, in
+  `apps/desktop/src/styles/globals.css`; dark mode is class-based (`.dark` on `<html>`, set by
+  `ThemeProvider` in `apps/desktop/src/components/theme-provider.tsx`).
 - Every view handles its loading, empty and error states.
 
 ## Commits and branches
