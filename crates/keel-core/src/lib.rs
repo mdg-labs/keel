@@ -37,14 +37,38 @@
 //! let key: ItemKey = "KEEL-42".parse().unwrap();
 //! assert_eq!(key.project(), &"KEEL".parse::<ProjectKey>().unwrap());
 //! ```
+//!
+//! And the status workflows, with the transition check commands run before they move an item:
+//!
+//! ```
+//! use keel_core::{
+//!     Audit, IdSourceExt, PersonId, SeededIdSource, StatusCategory, Timestamp,
+//!     check_transition, default_workflow_template, initial_status,
+//! };
+//!
+//! let ids = SeededIdSource::new(7);
+//! let audit = Audit::created(Timestamp::from_millis(0), ids.next_id::<PersonId>());
+//! let workflow = default_workflow_template(ids.next_id(), &ids, audit);
+//! assert_eq!(workflow.validate(), Ok(()));
+//!
+//! let start = initial_status(&workflow).unwrap();
+//! let done = workflow
+//!     .statuses
+//!     .iter()
+//!     .find(|status| status.category == StatusCategory::Done)
+//!     .unwrap();
+//! assert_eq!(check_transition(&workflow, start, done.id), Ok(()));
+//! ```
 
 pub use keel_domain::{
     Audit, AuthorContext, Client, Clock, CommandId, DateError, EntityId, FieldId, FixedClock,
     IdError, IdSource, IdSourceExt, ItemKey, KeyError, LocalDate, Node, NodeError, NodeId, NodeKey,
     NodeKind, NodeLookup, OptionId, PeerId, PeerInfo, Person, PersonError, PersonId, PersonKind,
-    Priority, ProjectKey, Rank, RankError, SYSTEM_PERSON, SeededIdSource, StatusId, SteppingClock,
-    SystemClock, SystemIdSource, Timestamp, Tombstone, TreeView, ViewId, WorkflowId, Workspace,
-    WorkspaceError, WorkspaceId, allowed_parent, would_create_cycle,
+    Priority, ProjectKey, Rank, RankError, SYSTEM_PERSON, SeededIdSource, Status, StatusCategory,
+    StatusId, SteppingClock, SystemClock, SystemIdSource, Timestamp, Tombstone, TreeView, ViewId,
+    Workflow, WorkflowError, WorkflowId, Workspace, WorkspaceError, WorkspaceId, allowed_parent,
+    check_transition, default_workflow_template, fallback_status, initial_status,
+    validate_status_mapping, would_create_cycle,
 };
 
 #[cfg(test)]

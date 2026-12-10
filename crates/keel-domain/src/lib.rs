@@ -4,7 +4,8 @@
 //! The primitives every entity and command uses are typed `UUIDv7` IDs with injectable ID and
 //! time sources, the author context, timestamps and date-only values, fractional rank keys, and
 //! the audit, tombstone and attachment-reference fields. On top of them sit the workspace,
-//! person, peer and node entities, their display keys, and the hierarchy rules for the tree.
+//! person, peer and node entities, their display keys, the hierarchy rules for the tree, and the
+//! status workflows with their transition, fallback and switching rules.
 
 pub mod attachment;
 pub mod audit;
@@ -16,6 +17,7 @@ pub mod node;
 pub mod person;
 pub mod rank;
 pub mod time;
+pub mod workflow;
 pub mod workspace;
 
 pub use attachment::{AttachmentRef, Sha256Error, Sha256Hex};
@@ -32,6 +34,10 @@ pub use node::{Node, NodeError, NodeKind, NodeLookup, Priority};
 pub use person::{PeerInfo, Person, PersonError, PersonKind};
 pub use rank::{Rank, RankError};
 pub use time::{Clock, DateError, FixedClock, LocalDate, SteppingClock, SystemClock, Timestamp};
+pub use workflow::{
+    Status, StatusCategory, Workflow, WorkflowError, check_transition, default_workflow_template,
+    fallback_status, initial_status, validate_status_mapping,
+};
 pub use workspace::{Workspace, WorkspaceError};
 
 #[cfg(test)]
