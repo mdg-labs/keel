@@ -156,6 +156,20 @@
 //! compaction imports is a newer schema than this process understands, it stops before it
 //! writes anything: the store becomes read-only (its peer slot is let go) and the call returns
 //! [`StoreError::ReadOnly`].
+//!
+//! # Waiting for `workspace.lock`
+//!
+//! A lock that is released a moment late is waited for, not refused at once: on Unix a child
+//! process forked while a lock is held keeps it alive until it execs. An open waits up to
+//! `SHARED_WAIT` (2 s) for a creation or compaction in another process to end, then returns
+//! [`StoreError::WorkspaceLocked`]. A compaction and a creation wait up to `EXCLUSIVE_WAIT`
+//! (250 ms) for the other shares of the lock to go, then return
+//! [`StoreError::CompactionBusy`] / [`StoreError::CreationBusy`]; it is short because the usual
+//! holder is a process that has the workspace open for as long as it runs, so a refusal is the
+//! common answer and the wait is spent inside the command that triggered the compaction.
+//! Taking the share back after a compaction or a creation waits up to `RETAKE_WAIT` (5 s).
+//! Peer slots are never waited for. Nothing is written before a refusal, and no wait changes
+//! which lock is taken when. The `peer_lock` module docs have the details.
 
 mod create;
 mod layout;
@@ -181,12 +195,9 @@ use layout::{Layout, io_err, sync_dir};
 use log::{LogWriter, Tail};
 
 pub use create::CreateStage;
+pub use peer_lock::LockWaits;
 
 type Result<T> = std::result::Result<T, StoreError>;
-
-/// How long [`Store::compact`] waits to take the shared workspace lock back.
-const RELOCK_ATTEMPTS: u32 = 100;
-const RELOCK_WAIT: Duration = Duration::from_millis(50);
 
 /// Where a process takes the peer ID of a new slot from. The default is random; a source can
 /// be injected so that equal inputs give equal documents (the peer ID breaks ties between
@@ -333,6 +344,8 @@ pub struct Store {
     unflushed_foreign: Vec<PathBuf>,
     /// The shared workspace lock; `None` only inside [`compact`](Self::compact).
     shared: Option<File>,
+    /// How long [`compact`](Self::compact) waits for the other shares of the lock to go.
+    waits: LockWaits,
     usable: bool,
     /// What the logs hold that the snapshot does not: what this process read and appended.
     log: LogStats,
@@ -377,7 +390,8 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::AlreadyExists`] when `dir` holds a workspace,
-    /// [`StoreError::CreationBusy`] when another process holds the folder,
+    /// [`StoreError::CreationBusy`] when another process still holds the folder after
+    /// [`EXCLUSIVE_WAIT`](peer_lock::EXCLUSIVE_WAIT),
     /// [`StoreError::UnrecognisedFolder`] when it holds files that are not a workspace and not
     /// an unfinished creation, [`StoreError::Io`] for a file operation, [`StoreError::Crdt`]
     /// when the library refuses a write.
@@ -387,7 +401,24 @@ impl Store {
         ids: &impl IdSource,
         clock: &impl Clock,
     ) -> Result<()> {
-        let prepared = create::prepare(dir, workspace_id, ids, clock, &|_| {})?;
+        Self::create_with_lock_waits(dir, workspace_id, ids, clock, LockWaits::default())
+    }
+
+    /// [`create`](Self::create) with other waits for the workspace lock than the defaults, for
+    /// tests. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`create`](Self::create).
+    #[doc(hidden)]
+    pub fn create_with_lock_waits(
+        dir: &Path,
+        workspace_id: WorkspaceId,
+        ids: &impl IdSource,
+        clock: &impl Clock,
+        waits: LockWaits,
+    ) -> Result<()> {
+        let prepared = create::prepare(dir, workspace_id, ids, clock, waits.exclusive, &|_| {})?;
         create::commit(&prepared.layout)
     }
 
@@ -427,7 +458,14 @@ impl Store {
     ) -> Result<Self> {
         let registry = Registry::shipped();
         registry.check()?;
-        let prepared = create::prepare(dir, workspace_id, ids, clock, hook)?;
+        let prepared = create::prepare(
+            dir,
+            workspace_id,
+            ids,
+            clock,
+            LockWaits::default().exclusive,
+            hook,
+        )?;
         let (store, _report) = Self::load(
             prepared.layout,
             workspace_id,
@@ -484,13 +522,37 @@ impl Store {
     ///
     /// [`StoreError::NotAWorkspace`], [`StoreError::BadWorkspaceFile`] and
     /// [`StoreError::NewerFormat`] for a folder that is not one this Keel can read,
-    /// [`StoreError::WorkspaceLocked`] while another process compacts,
+    /// [`StoreError::WorkspaceLocked`] when a creation or a compaction in another process still
+    /// holds the workspace after [`SHARED_WAIT`](peer_lock::SHARED_WAIT),
     /// [`StoreError::NoSnapshot`] when no snapshot loads, [`StoreError::Io`] for a file
     /// operation, [`StoreError::Migration`] when a pending migration fails (the document on
     /// disk is as it was before that step). Damage in logs is not an error: it is in the
     /// [`OpenReport`].
     pub fn open(dir: &Path, policy: &PeerPolicy) -> Result<(Self, OpenReport)> {
         Self::open_with_registry(dir, policy, &Registry::shipped(), &SystemClock)
+    }
+
+    /// [`open`](Self::open) with other waits for the workspace lock than the defaults, for the
+    /// open and for this store's later compactions, for tests. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`open`](Self::open).
+    #[doc(hidden)]
+    pub fn open_with_lock_waits(
+        dir: &Path,
+        policy: &PeerPolicy,
+        waits: LockWaits,
+    ) -> Result<(Self, OpenReport)> {
+        let (mut store, report) = Self::open_waiting(
+            dir,
+            policy,
+            &Registry::shipped(),
+            &SystemClock,
+            waits.shared,
+        )?;
+        store.waits = waits;
+        Ok((store, report))
     }
 
     /// [`open`](Self::open) with another migration registry and clock than this build's, for
@@ -508,10 +570,20 @@ impl Store {
         registry: &Registry,
         clock: &impl Clock,
     ) -> Result<(Self, OpenReport)> {
+        Self::open_waiting(dir, policy, registry, clock, peer_lock::SHARED_WAIT)
+    }
+
+    fn open_waiting(
+        dir: &Path,
+        policy: &PeerPolicy,
+        registry: &Registry,
+        clock: &impl Clock,
+        shared_wait: Duration,
+    ) -> Result<(Self, OpenReport)> {
         registry.check()?;
         let layout = Layout::new(dir);
         let file = layout::read_workspace_file(&layout)?;
-        let shared = peer_lock::lock_shared(&layout.workspace_lock())?;
+        let shared = peer_lock::lock_shared(&layout.workspace_lock(), shared_wait)?;
         Self::load(
             layout,
             file.workspace_id,
@@ -615,6 +687,7 @@ impl Store {
             supported: registry.current(),
             unflushed_foreign: loaded.foreign_to_flush,
             shared: Some(shared),
+            waits: LockWaits::default(),
             usable: true,
             log: LogStats {
                 records: loaded.records,
@@ -672,6 +745,7 @@ impl Store {
             supported,
             unflushed_foreign: Vec::new(),
             shared: Some(shared),
+            waits: LockWaits::default(),
             usable: true,
             log: LogStats {
                 records: loaded.records,
@@ -951,8 +1025,9 @@ impl Store {
     /// [`StoreError::ReadOnly`] for a document newer than this client, also when the compaction
     /// itself finds one: it imports what other processes wrote since this one loaded, and when
     /// that is a newer schema the store becomes read-only and the compaction writes nothing,
-    /// [`StoreError::CompactionBusy`] when another process has the workspace open (and for a
-    /// store that is an unfinished creation),
+    /// [`StoreError::CompactionBusy`] when another process still has the workspace open after
+    /// [`EXCLUSIVE_WAIT`](peer_lock::EXCLUSIVE_WAIT) (and for a store that is an unfinished
+    /// creation),
     /// [`StoreError::SnapshotVerify`] when the new snapshot does not load back to the document
     /// (it is removed and nothing else is), [`StoreError::UncommittedWrites`],
     /// [`StoreError::Unusable`], [`StoreError::Io`].
@@ -968,17 +1043,19 @@ impl Store {
         self.doc.require_committed("compacting")?;
         // Locking exclusively on a second handle while this one holds a share would never
         // succeed, so the share is let go first. In that gap another process may open the
-        // workspace (compaction then waits for a later try) or compact it itself.
+        // workspace (compaction then waits for a later try) or compact it itself. Shares that
+        // are let go within `waits.exclusive` are waited for; others refuse the compaction.
         self.shared = None;
-        let outcome = match peer_lock::try_lock_exclusive(&self.layout.workspace_lock()) {
-            Ok(Some(exclusive)) => {
-                let outcome = self.compact_exclusive();
-                drop(exclusive);
-                outcome
-            }
-            Ok(None) => Err(StoreError::CompactionBusy),
-            Err(err) => Err(err),
-        };
+        let outcome =
+            match peer_lock::lock_exclusive(&self.layout.workspace_lock(), self.waits.exclusive) {
+                Ok(Some(exclusive)) => {
+                    let outcome = self.compact_exclusive();
+                    drop(exclusive);
+                    outcome
+                }
+                Ok(None) => Err(StoreError::CompactionBusy),
+                Err(err) => Err(err),
+            };
         let restored = self.retake_shared().and_then(|()| self.ensure_writer());
         if let Err(err) = restored {
             self.usable = false;
@@ -987,21 +1064,12 @@ impl Store {
         outcome
     }
 
+    /// Takes the shared lock back, waiting up to [`RETAKE_WAIT`](peer_lock::RETAKE_WAIT) for
+    /// another process's compaction or creation to be over.
     fn retake_shared(&mut self) -> Result<()> {
-        let mut attempt = 0;
-        loop {
-            match peer_lock::lock_shared(&self.layout.workspace_lock()) {
-                Ok(file) => {
-                    self.shared = Some(file);
-                    return Ok(());
-                }
-                Err(StoreError::WorkspaceLocked) if attempt < RELOCK_ATTEMPTS => {
-                    attempt += 1;
-                    std::thread::sleep(RELOCK_WAIT);
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        let file = peer_lock::lock_shared(&self.layout.workspace_lock(), peer_lock::RETAKE_WAIT)?;
+        self.shared = Some(file);
+        Ok(())
     }
 
     /// Another process that compacted while this one let go of the lock removed this peer's

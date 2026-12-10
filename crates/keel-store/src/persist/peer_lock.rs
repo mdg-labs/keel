@@ -16,11 +16,32 @@
 //! is skipped and the source asked again, and after 16 proposals that were not usable the call
 //! fails. A lock that cannot be taken, or an error taking it, means "do not write as this
 //! peer"; nothing falls back to writing.
+//!
+//! # Waiting for a lock
+//!
+//! A lock that is released a moment late is waited for. On Unix a child process that is forked
+//! while a lock is held keeps a duplicate of the lock's open file description until it execs,
+//! so the lock outlives the handle that took it by a few milliseconds. The workspace lock is
+//! therefore taken with a bounded wait, polling every [`POLL`] until the budget
+//! of the caller has passed, and always with at least one attempt:
+//!
+//! * Shared (an open): [`SHARED_WAIT`], because what holds it exclusively is another
+//!   process's creation or compaction, which is short.
+//! * Exclusive (a compaction, a creation): [`EXCLUSIVE_WAIT`], much shorter, because the
+//!   usual holder is another process that has the workspace open and keeps its share for as
+//!   long as it is open, so a refusal is the common answer and the wait is only the price of
+//!   the release that is late. It is spent inside the command that triggered a compaction.
+//! * The share a compaction or a finished creation takes back: [`RETAKE_WAIT`].
+//!
+//! The peer slots are never waited for: a busy slot is skipped, as a slot held by a live
+//! process is, and the next one is tried. [`LockWaits`] lets a test shorten or lengthen the
+//! first two.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use keel_domain::{AuthorContext, Client, PeerId, WorkspaceId};
 
@@ -41,25 +62,73 @@ fn open_lock_file(path: &Path) -> Result<File> {
         .map_err(|err| io_err(path, &err))
 }
 
-/// Takes the workspace lock shared, without waiting. Every open process holds it, so a process
-/// that holds it exclusively knows that no other one has the workspace open.
-pub(crate) fn lock_shared(path: &Path) -> Result<File> {
-    let file = open_lock_file(path)?;
-    match file.try_lock_shared() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(StoreError::WorkspaceLocked),
-        Err(TryLockError::Error(err)) => Err(io_err(path, &err)),
+/// How long an open waits for the workspace lock to be released by a creation or a compaction.
+pub(crate) const SHARED_WAIT: Duration = Duration::from_secs(2);
+/// How long a compaction or a creation waits for the other shares of the workspace lock to go.
+pub(crate) const EXCLUSIVE_WAIT: Duration = Duration::from_millis(250);
+/// How long the share a compaction or a finished creation let go of is waited for.
+pub(crate) const RETAKE_WAIT: Duration = Duration::from_secs(5);
+/// The pause between two attempts to take a lock that is held.
+const POLL: Duration = Duration::from_millis(5);
+
+/// How long the workspace lock is waited for, by what takes it. Not part of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockWaits {
+    /// An open takes the lock shared.
+    pub shared: Duration,
+    /// A compaction and a creation take it exclusively.
+    pub exclusive: Duration,
+}
+
+impl Default for LockWaits {
+    fn default() -> Self {
+        Self {
+            shared: SHARED_WAIT,
+            exclusive: EXCLUSIVE_WAIT,
+        }
     }
+}
+
+/// Opens `path` and calls `attempt` on it until it takes the lock or `wait` has passed;
+/// `None` when the lock is still held then. There is always one attempt.
+fn lock_for(
+    path: &Path,
+    wait: Duration,
+    attempt: impl Fn(&File) -> std::result::Result<(), TryLockError>,
+) -> Result<Option<File>> {
+    let file = open_lock_file(path)?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match attempt(&file) {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(None);
+                }
+                std::thread::sleep(left.min(POLL));
+            }
+            Err(TryLockError::Error(err)) => return Err(io_err(path, &err)),
+        }
+    }
+}
+
+/// Takes the workspace lock shared, waiting up to `wait` for it. Every open process holds it, so
+/// a process that holds it exclusively knows that no other one has the workspace open.
+pub(crate) fn lock_shared(path: &Path, wait: Duration) -> Result<File> {
+    lock_for(path, wait, File::try_lock_shared)?.ok_or(StoreError::WorkspaceLocked)
+}
+
+/// Takes `path` exclusively, waiting up to `wait` for it; `None` when another handle still
+/// holds it then.
+pub(crate) fn lock_exclusive(path: &Path, wait: Duration) -> Result<Option<File>> {
+    lock_for(path, wait, File::try_lock)
 }
 
 /// Takes `path` exclusively without waiting; `None` when another handle holds it.
 pub(crate) fn try_lock_exclusive(path: &Path) -> Result<Option<File>> {
-    let file = open_lock_file(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(err)) => Err(io_err(path, &err)),
-    }
+    lock_exclusive(path, Duration::ZERO)
 }
 
 /// A peer ID this process holds the lock of.
@@ -196,7 +265,7 @@ mod tests {
         let first = try_lock_exclusive(&path).unwrap().expect("free");
         assert!(try_lock_exclusive(&path).unwrap().is_none());
         assert!(matches!(
-            lock_shared(&path),
+            lock_shared(&path, Duration::ZERO),
             Err(StoreError::WorkspaceLocked)
         ));
         drop(first);
@@ -207,8 +276,8 @@ mod tests {
     fn shared_locks_coexist_and_exclude_the_exclusive_one() {
         let dir = ScratchDir::new("ws-lock");
         let path = dir.path().join("workspace.lock");
-        let first = lock_shared(&path).unwrap();
-        let second = lock_shared(&path).unwrap();
+        let first = lock_shared(&path, Duration::ZERO).unwrap();
+        let second = lock_shared(&path, Duration::ZERO).unwrap();
         assert!(try_lock_exclusive(&path).unwrap().is_none());
         drop((first, second));
         assert!(try_lock_exclusive(&path).unwrap().is_some());

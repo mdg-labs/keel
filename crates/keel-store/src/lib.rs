@@ -39,6 +39,7 @@ pub use tree::Position;
 #[doc(hidden)]
 pub mod test_support {
     pub use crate::migrate::{Migration, MigrationContext, Registry};
+    pub use crate::persist::LockWaits;
 }
 
 #[cfg(test)]

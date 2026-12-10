@@ -5,9 +5,11 @@
 //! brings into being. Until then the folder holds `workspace.creating`, which has the content
 //! `workspace.json` will have, and the creation is made under it:
 //!
-//! 1. The folder is made and `workspace.lock` is taken exclusively, without waiting. The process
-//!    holds it until the creation is over, so no other process creates, opens or compacts the
-//!    folder meanwhile, and one that tries is refused with [`StoreError::CreationBusy`].
+//! 1. The folder is made and `workspace.lock` is taken exclusively, waiting up to
+//!    [`EXCLUSIVE_WAIT`](super::peer_lock::EXCLUSIVE_WAIT) for a hold that is let go late. The
+//!    process holds it until the creation is over, so no other process creates, opens or
+//!    compacts the folder meanwhile, and one that tries is refused with
+//!    [`StoreError::CreationBusy`]. A creation that is refused has written nothing.
 //! 2. Under the lock the folder is checked again. A folder with `workspace.json` is refused with
 //!    [`StoreError::AlreadyExists`] and left as it is. The leftovers of an unfinished creation
 //!    are removed (see below).
@@ -35,6 +37,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use keel_domain::{Clock, IdSource, WorkspaceId};
 
@@ -72,13 +75,14 @@ pub(super) struct Prepared {
     pub lock: File,
 }
 
-/// Steps 1 to 3 above. Everything that can fail before the first write (the document) is built
-/// first.
+/// Steps 1 to 3 above, taking the lock within `lock_wait`. Everything that can fail before the
+/// first write (the document) is built first.
 pub(super) fn prepare(
     dir: &Path,
     workspace_id: WorkspaceId,
     ids: &impl IdSource,
     clock: &impl Clock,
+    lock_wait: Duration,
     hook: &dyn Fn(CreateStage),
 ) -> Result<Prepared> {
     let layout = Layout::new(dir);
@@ -94,7 +98,7 @@ pub(super) fn prepare(
         serde_json::to_vec_pretty(&file).map_err(|err| StoreError::Crdt(err.to_string()))?;
 
     fs::create_dir_all(dir).map_err(|err| io_err(dir, &err))?;
-    let lock = peer_lock::try_lock_exclusive(&layout.workspace_lock())?
+    let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), lock_wait)?
         .ok_or_else(|| StoreError::CreationBusy(dir.display().to_string()))?;
     // Another creation may have finished between the first check and the lock.
     refuse_existing(&layout)?;

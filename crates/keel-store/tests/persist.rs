@@ -18,7 +18,7 @@ mod persist {
         AuthorContext, Client, FixedClock, PeerId, Person, PersonId, PersonKind, SeededIdSource,
         Timestamp,
     };
-    use keel_store::test_support::{Migration, MigrationContext, Registry};
+    use keel_store::test_support::{LockWaits, Migration, MigrationContext, Registry};
     use keel_store::{
         CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Source,
         Store, StoreError, Version, WorkspaceDoc,
@@ -1669,5 +1669,200 @@ mod persist {
         assert_eq!(report.peer, PeerId::new(201));
         assert!(has(&store, 1));
         drop(store);
+    }
+
+    /// Takes `workspace.lock` of `dir` on a handle of this test (exclusively, or shared) and
+    /// lets it go from another thread after `delay`, as a duplicate of the lock that outlives
+    /// its owner by a moment would. `None` never lets it go; the returned guard holds it until
+    /// it drops.
+    struct LateLock(Option<std::thread::JoinHandle<()>>);
+
+    impl LateLock {
+        fn take(dir: &Path, exclusive: bool, delay: Option<Duration>) -> (Self, Option<fs::File>) {
+            fs::create_dir_all(dir).unwrap();
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(dir.join("workspace.lock"))
+                .unwrap();
+            if exclusive {
+                file.lock().unwrap();
+            } else {
+                file.lock_shared().unwrap();
+            }
+            match delay {
+                Some(delay) => {
+                    let handle = std::thread::spawn(move || {
+                        std::thread::sleep(delay);
+                        drop(file);
+                    });
+                    (Self(Some(handle)), None)
+                }
+                None => (Self(None), Some(file)),
+            }
+        }
+    }
+
+    impl Drop for LateLock {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.join().unwrap();
+            }
+        }
+    }
+
+    fn waits(wait: Duration) -> LockWaits {
+        LockWaits {
+            shared: wait,
+            exclusive: wait,
+        }
+    }
+
+    /// Every file under `dir` with its bytes, to show that a refusal wrote nothing.
+    fn folder_bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(path) = pending.pop() {
+            for entry in fs::read_dir(&path).unwrap() {
+                let entry = entry.unwrap().path();
+                if entry.is_dir() {
+                    pending.push(entry);
+                } else if entry.extension().is_some_and(|ext| ext == "lock") {
+                    // Lock files hold no data, and a locked one cannot be read on Windows.
+                    found.push((entry, Vec::new()));
+                } else {
+                    let bytes = fs::read(&entry).unwrap();
+                    found.push((entry, bytes));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    const LATE: Duration = Duration::from_millis(150);
+    const LONG: Duration = Duration::from_secs(60);
+    const SHORT: Duration = Duration::from_millis(150);
+    /// How much longer than its budget a refusal may take; generous, to hold on a loaded runner.
+    const SLACK: Duration = Duration::from_secs(2);
+    /// Well inside the production budgets of open (2 s) and compact and create (250 ms).
+    const SOON: Duration = Duration::from_millis(30);
+
+    #[test]
+    fn a_lock_released_late_is_waited_for() {
+        // The open: a lock held exclusively that is let go late.
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let late = LateLock::take(&dir, true, Some(LATE));
+        let started = Instant::now();
+        let (store, _) = Store::open_with_lock_waits(&dir, &policy(1), waits(LONG)).unwrap();
+        assert!(started.elapsed() >= LATE / 2, "the lock was held");
+        drop((store, late));
+        // Still held after the wait: the open is refused, and has waited as long as it may.
+        let (held, file) = LateLock::take(&dir, true, None);
+        let started = Instant::now();
+        let refused = Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT));
+        assert!(
+            matches!(refused, Err(StoreError::WorkspaceLocked)),
+            "{:?}",
+            refused.map(|(_, report)| report)
+        );
+        assert!((SHORT..SHORT + SLACK).contains(&started.elapsed()));
+        drop((held, file));
+        drop(open(&dir, 1));
+
+        // The compaction: a share another handle holds and lets go late.
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = Store::open_with_lock_waits(&dir, &policy(1), waits(LONG)).unwrap();
+        add(&mut store, 0);
+        let late = LateLock::take(&dir, false, Some(LATE));
+        store.compact().unwrap();
+        drop(late);
+        // Still held after the wait: refused, nothing written, and the store still writes.
+        let (held, file) = LateLock::take(&dir, false, None);
+        drop(store);
+        let (mut store, _) = Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT)).unwrap();
+        add(&mut store, 1);
+        let before = folder_bytes(&dir);
+        let started = Instant::now();
+        assert_eq!(store.compact().unwrap_err(), StoreError::CompactionBusy);
+        assert!((SHORT..SHORT + SLACK).contains(&started.elapsed()));
+        assert_eq!(folder_bytes(&dir), before);
+        add(&mut store, 2);
+        drop((held, file));
+        store.compact().unwrap();
+        drop(store);
+        let (store, _) = open(&dir, 1);
+        assert!((0..3).all(|n| has(&store, n)));
+        drop(store);
+
+        // The creation: a folder whose lock is held and let go late.
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let late = LateLock::take(&dir, false, Some(LATE));
+        Store::create_with_lock_waits(&dir, id(1), &SeededIdSource::new(7), &clock(), waits(LONG))
+            .unwrap();
+        drop(late);
+        drop(open(&dir, 1));
+        // Still held after the wait: refused, and nothing but the lock file is in the folder.
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let (held, file) = LateLock::take(&dir, false, None);
+        let started = Instant::now();
+        let refused = Store::create_with_lock_waits(
+            &dir,
+            id(1),
+            &SeededIdSource::new(7),
+            &clock(),
+            waits(SHORT),
+        );
+        assert!(
+            matches!(refused, Err(StoreError::CreationBusy(_))),
+            "{refused:?}"
+        );
+        assert!((SHORT..SHORT + SLACK).contains(&started.elapsed()));
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["workspace.lock"]);
+        drop((held, file));
+    }
+
+    #[test]
+    fn a_lock_released_late_is_waited_for_with_the_production_waits() {
+        assert_eq!(
+            LockWaits::default(),
+            LockWaits {
+                shared: Duration::from_secs(2),
+                exclusive: Duration::from_millis(250),
+            }
+        );
+
+        // `Store::open`, `Store::compact` on a store that `Store::open` returned, and
+        // `Store::create` wait for a lock that is let go soon, with no budget injected.
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let late = LateLock::take(&dir, true, Some(SOON));
+        let (mut store, _) = Store::open(&dir, &policy(1)).unwrap();
+        drop(late);
+        add(&mut store, 0);
+        let late = LateLock::take(&dir, false, Some(SOON));
+        store.compact().unwrap();
+        drop(late);
+        drop(store);
+        let (store, _) = open(&dir, 1);
+        assert!(has(&store, 0));
+        drop(store);
+
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let late = LateLock::take(&dir, false, Some(SOON));
+        Store::create(&dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
+        drop(late);
+        drop(open(&dir, 1));
     }
 }
