@@ -1,6 +1,6 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
-use keel_domain::{Node, NodeId, NodeKind, PeerInfo, Person, Workspace, WorkspaceRead};
+use keel_domain::{Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace, WorkspaceRead};
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,13 @@ pub enum Query {
     },
     /// The projects, in list order; deleted ones only with `include_deleted`.
     ListProjects {
+        #[serde(default)]
+        include_deleted: bool,
+    },
+    /// The workflows, oldest first (by creation time, then ID); deleted ones only with
+    /// `include_deleted`. Each carries every status it ever had: the live ones in display order
+    /// are `Workflow::live_statuses`.
+    ListWorkflows {
         #[serde(default)]
         include_deleted: bool,
     },
@@ -65,6 +72,7 @@ pub enum QueryResult {
     Workspace(Option<Workspace>),
     Peers(Vec<PeerInfo>),
     People(Vec<Person>),
+    Workflows(Vec<Workflow>),
     Projects(Vec<Node>),
     /// `None` when there is no project with that ID.
     Project(Option<Box<Node>>),
@@ -83,6 +91,15 @@ pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, Keel
                 .filter(|person| *include_deleted || person.is_live())
                 .collect(),
         ),
+        Query::ListWorkflows { include_deleted } => {
+            let mut workflows: Vec<Workflow> = doc
+                .workflows()?
+                .into_iter()
+                .filter(|workflow| *include_deleted || workflow.is_live())
+                .collect();
+            workflows.sort_by_key(|workflow| (workflow.audit.created_at, workflow.id));
+            QueryResult::Workflows(workflows)
+        }
         Query::ListProjects { include_deleted } => QueryResult::Projects(
             project_nodes(doc)?
                 .into_iter()

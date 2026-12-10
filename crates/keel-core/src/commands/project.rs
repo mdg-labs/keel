@@ -5,7 +5,8 @@
 //! A deleted project stays in the tree with its prefix and counter, so the keys of its items
 //! remain resolvable: its prefix stays reserved and no live project can take it. The workspace's
 //! default workflow, which a project without an explicit one gets, is the oldest live workflow
-//! by `(created_at, id)`, the same on every replica.
+//! by `(created_at, id)`, the same on every replica. No command deletes a workflow, so that
+//! workflow does not change once a newer one is added.
 
 use std::collections::BTreeSet;
 
@@ -60,7 +61,7 @@ pub(super) fn create(
         key: wanted,
         key_aliases: Vec::new(),
         status: None,
-        workflow: Some(workflow_for(draft.doc, workflow)?),
+        workflow: Some(workflow_for(draft, workflow)?),
         enabled_fields: Vec::new(),
         next_item_number: Some(1),
         assignees: BTreeSet::new(),
@@ -158,13 +159,13 @@ pub(super) fn restore(
 }
 
 /// The workflow a new project gets: the one asked for, which must be live, or the default.
-fn workflow_for(doc: &WorkspaceDoc, wanted: Option<WorkflowId>) -> Result<WorkflowId, KeelError> {
+fn workflow_for(draft: &Draft, wanted: Option<WorkflowId>) -> Result<WorkflowId, KeelError> {
     match wanted {
-        Some(id) => match doc.get_workflow(id)? {
+        Some(id) => match draft.workflow(id)? {
             Some(workflow) if workflow.is_live() => Ok(id),
             _ => Err(ValidationError::UnknownWorkflow(id).into()),
         },
-        None => doc
+        None => draft
             .workflows()?
             .into_iter()
             .filter(Workflow::is_live)

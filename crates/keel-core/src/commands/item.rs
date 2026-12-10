@@ -181,13 +181,12 @@ fn project_of(draft: &Draft, id: NodeId) -> Result<NodeId, KeelError> {
     }
 }
 
-fn workflow_of(draft: &Draft, project: &Node) -> Result<Workflow, KeelError> {
+pub(super) fn workflow_of(draft: &Draft, project: &Node) -> Result<Workflow, KeelError> {
     let id = project
         .workflow
         .ok_or_else(|| invalid(ValidationError::ProjectWithoutWorkflow(project.id)))?;
     draft
-        .doc
-        .get_workflow(id)?
+        .workflow(id)?
         .ok_or_else(|| invalid(ValidationError::UnknownWorkflow(id)))
 }
 
@@ -290,7 +289,7 @@ pub(super) fn create(
 }
 
 /// Checks that `status` is a live status of `workflow`.
-fn live_status(workflow: &Workflow, status: StatusId) -> Result<(), KeelError> {
+pub(super) fn live_status(workflow: &Workflow, status: StatusId) -> Result<(), KeelError> {
     match workflow.status(status) {
         None => Err(invalid(WorkflowError::UnknownStatus(status))),
         Some(found) if !found.is_live() => Err(invalid(WorkflowError::StatusNotLive(status))),

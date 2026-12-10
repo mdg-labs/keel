@@ -30,18 +30,24 @@
 //! whole subtree without writing to it: a descendant keeps its own state, and the item commands
 //! refuse every write to a descendant of a deleted node (edit, move, delete, restore, and a
 //! move or create under one) until the ancestor is restored.
+//!
+//! The workflow commands (`workflow`) edit a workflow's statuses and switch a project to another
+//! workflow. A status command names the status and finds the workflow that holds it; deleting a
+//! status and switching a project's workflow move the items that hold the old statuses in the
+//! same plan, so the one commit never leaves an item on a status its workflow no longer has.
 
 mod item;
 mod person;
 mod project;
+mod workflow;
 mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
     Audit, FieldId, FieldLookup, LocalDate, Node, NodeId, NodeKind, NodeLookup, Person, PersonId,
-    PersonKind, Priority, Rank, Status, StatusId, Timestamp, TreeView, Workflow, WorkflowId,
-    Workspace, WorkspaceId, WorkspaceRead,
+    PersonKind, Priority, Rank, Status, StatusCategory, StatusId, Timestamp, TreeView, Workflow,
+    WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -52,6 +58,7 @@ use crate::event::ChangedEntity;
 
 pub(crate) use item::{get_item, list_children};
 pub(crate) use project::project_nodes;
+pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
 pub use workspace::{NewPerson, default_data_dir, default_data_dir_with};
 
@@ -185,6 +192,66 @@ pub enum Command {
     /// Brings a deleted item back as it was, and with it its descendants that were not deleted
     /// themselves; restoring an item that is not deleted is refused.
     RestoreItem { id: NodeId },
+    /// Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
+    /// needs at least one `todo` and one `done` status, and no two names that are the same
+    /// ignoring case and surrounding spaces.
+    CreateWorkflow {
+        name: String,
+        statuses: Vec<NewStatus>,
+    },
+    /// Renames a live workflow.
+    RenameWorkflow { id: WorkflowId, name: String },
+    /// Adds a status to a live workflow, right after the live status `after` (last when `None`).
+    AddStatus {
+        workflow: WorkflowId,
+        name: String,
+        category: StatusCategory,
+        color: String,
+        after: Option<StatusId>,
+    },
+    /// Renames a live status.
+    RenameStatus { status: StatusId, name: String },
+    /// Gives a live status a rank between the ranks of two other live statuses of its workflow
+    /// (`None` is the start or the end of the list). A status whose rank is already between them
+    /// is left as it is.
+    ReorderStatus {
+        status: StatusId,
+        between: (Option<StatusId>, Option<StatusId>),
+    },
+    /// Puts a live status in another category. The workflow keeps a live `todo` and a live `done`
+    /// status.
+    SetStatusCategory {
+        status: StatusId,
+        category: StatusCategory,
+    },
+    /// Replaces the allow-list of a live workflow: `None` allows every move between live
+    /// statuses, `Some` exactly the listed `(from, to)` pairs, whose ends must be live statuses
+    /// of the workflow.
+    SetTransitions {
+        workflow: WorkflowId,
+        transitions: Option<Vec<(StatusId, StatusId)>>,
+    },
+    /// Deletes a live status (a tombstone) of a live workflow, which keeps a live `todo` and a
+    /// live `done` status, and moves every item that holds it, in every project that follows the
+    /// workflow, to `move_items_to`: a live status of the same workflow other than the one
+    /// deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
+    /// one never brings back an item on a deleted status. The allow-list does not apply to this
+    /// move.
+    DeleteStatus {
+        status: StatusId,
+        move_items_to: StatusId,
+    },
+    /// Makes a live project follow another live workflow and moves every item of the project,
+    /// deleted and hidden ones included, to `mapping[status it is shown with]`. The mapping must
+    /// name a live status of the new workflow for every status the items are shown with (a
+    /// status that was deleted from the old workflow resolves as `fallback_status` says). The
+    /// project already following the workflow is refused. The new workflow's allow-list does not
+    /// apply to this move.
+    SetProjectWorkflow {
+        project: NodeId,
+        workflow: WorkflowId,
+        mapping: BTreeMap<StatusId, StatusId>,
+    },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -213,6 +280,15 @@ impl Command {
             Self::ReorderItem { .. } => "reorder_item",
             Self::DeleteItem { .. } => "delete_item",
             Self::RestoreItem { .. } => "restore_item",
+            Self::CreateWorkflow { .. } => "create_workflow",
+            Self::RenameWorkflow { .. } => "rename_workflow",
+            Self::AddStatus { .. } => "add_status",
+            Self::RenameStatus { .. } => "rename_status",
+            Self::ReorderStatus { .. } => "reorder_status",
+            Self::SetStatusCategory { .. } => "set_status_category",
+            Self::SetTransitions { .. } => "set_transitions",
+            Self::DeleteStatus { .. } => "delete_status",
+            Self::SetProjectWorkflow { .. } => "set_project_workflow",
             Self::Batch { .. } => "batch",
         }
     }
@@ -289,6 +365,7 @@ impl Applied {
 pub(crate) struct Draft<'a> {
     pub doc: &'a WorkspaceDoc,
     people: BTreeMap<PersonId, Person>,
+    workflows: BTreeMap<WorkflowId, Workflow>,
     projects: BTreeMap<NodeId, Node>,
     /// The items the commands so far created or changed, and the parents of those they created
     /// or moved.
@@ -307,6 +384,7 @@ impl<'a> Draft<'a> {
         Self {
             doc,
             people: BTreeMap::new(),
+            workflows: BTreeMap::new(),
             projects: BTreeMap::new(),
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -378,6 +456,26 @@ impl<'a> Draft<'a> {
         }
     }
 
+    /// The workflow with this ID, live or deleted.
+    fn workflow(&self, id: WorkflowId) -> Result<Option<Workflow>, KeelError> {
+        match self.workflows.get(&id) {
+            Some(workflow) => Ok(Some(workflow.clone())),
+            None => Ok(self.doc.get_workflow(id)?),
+        }
+    }
+
+    /// Every workflow, live and deleted.
+    fn workflows(&self) -> Result<Vec<Workflow>, KeelError> {
+        let mut found: BTreeMap<WorkflowId, Workflow> = self
+            .doc
+            .workflows()?
+            .into_iter()
+            .map(|workflow| (workflow.id, workflow))
+            .collect();
+        found.extend(self.workflows.clone());
+        Ok(found.into_values().collect())
+    }
+
     /// The project with this ID, live or deleted.
     fn project(&self, id: NodeId) -> Result<Option<Node>, KeelError> {
         match self.projects.get(&id) {
@@ -406,6 +504,10 @@ impl<'a> Draft<'a> {
     fn set_project(&mut self, project: Node) {
         self.projects.insert(project.id, project);
     }
+
+    fn set_workflow(&mut self, workflow: Workflow) {
+        self.workflows.insert(workflow.id, workflow);
+    }
 }
 
 impl TreeView for Draft<'_> {
@@ -433,7 +535,7 @@ impl NodeLookup for Draft<'_> {
     }
 
     fn is_live_status(&self, status: keel_domain::StatusId) -> bool {
-        self.doc.workflows().is_ok_and(|workflows| {
+        self.workflows().is_ok_and(|workflows| {
             workflows.iter().any(|workflow| {
                 workflow.is_live() && workflow.status(status).is_some_and(Status::is_live)
             })
@@ -477,6 +579,7 @@ pub(crate) fn plan(command: Command, doc: &WorkspaceDoc, env: &Env) -> Result<Pl
     Ok(Plan { name, steps })
 }
 
+#[allow(clippy::too_many_lines)] // one arm per command
 fn plan_one(
     command: Command,
     draft: &mut Draft,
@@ -568,6 +671,50 @@ fn plan_one(
         Command::ReorderItem { id, between } => item::reorder(draft, id, between, steps)?,
         Command::DeleteItem { id } => item::delete(draft, env, id, steps)?,
         Command::RestoreItem { id } => item::restore(draft, id, steps)?,
+        Command::CreateWorkflow { name, statuses } => {
+            workflow::create(draft, env, name, statuses, steps)?;
+        }
+        Command::RenameWorkflow { id, name } => workflow::rename(draft, env, id, name, steps)?,
+        Command::AddStatus {
+            workflow,
+            name,
+            category,
+            color,
+            after,
+        } => workflow::add_status(
+            draft,
+            env,
+            workflow,
+            NewStatus {
+                name,
+                category,
+                color,
+            },
+            after,
+            steps,
+        )?,
+        Command::RenameStatus { status, name } => {
+            workflow::rename_status(draft, env, status, name, steps)?;
+        }
+        Command::ReorderStatus { status, between } => {
+            workflow::reorder_status(draft, env, status, between, steps)?;
+        }
+        Command::SetStatusCategory { status, category } => {
+            workflow::set_category(draft, env, status, category, steps)?;
+        }
+        Command::SetTransitions {
+            workflow,
+            transitions,
+        } => workflow::set_transitions(draft, env, workflow, transitions, steps)?,
+        Command::DeleteStatus {
+            status,
+            move_items_to,
+        } => workflow::delete_status(draft, env, status, move_items_to, steps)?,
+        Command::SetProjectWorkflow {
+            project,
+            workflow,
+            mapping,
+        } => workflow::set_project_workflow(draft, env, project, workflow, &mapping, steps)?,
         Command::Batch { .. } => return Err(ValidationError::NestedBatch.into()),
     }
     Ok(())
@@ -664,6 +811,14 @@ pub(crate) fn apply(
                         applied.record(entity);
                     } else {
                         applied.record_created(entity);
+                    }
+                    for status in &workflow.statuses {
+                        let entity = ChangedEntity::Status(status.id);
+                        match current.as_ref().and_then(|held| held.status(status.id)) {
+                            None => applied.record_created(entity),
+                            Some(held) if held != status => applied.record(entity),
+                            Some(_) => {}
+                        }
                     }
                 }
             }

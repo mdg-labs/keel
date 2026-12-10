@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use keel_domain::{CommandId, NodeId, PeerId, PersonId, WorkflowId, WorkspaceId};
+use keel_domain::{CommandId, NodeId, PeerId, PersonId, StatusId, WorkflowId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// A version of the workspace document: which changes of which peers it holds. Opaque; compare
@@ -44,6 +44,9 @@ pub enum ChangedEntity {
     Workspace(WorkspaceId),
     Person(PersonId),
     Workflow(WorkflowId),
+    /// A status of a workflow, reported next to the workflow that holds it so a client can read
+    /// the ID of a status it just added.
+    Status(StatusId),
     /// A project, which is a node of the tree.
     Project(NodeId),
     /// An epic, task or subtask, which is a node of the tree.

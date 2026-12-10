@@ -118,7 +118,7 @@ mod error;
 mod event;
 mod query;
 
-pub use commands::{Command, NewPerson, Patch, default_data_dir, default_data_dir_with};
+pub use commands::{Command, NewPerson, NewStatus, Patch, default_data_dir, default_data_dir_with};
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
 pub use error::{KeelError, ValidationError};

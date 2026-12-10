@@ -276,3 +276,14 @@ pub fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+/// The workflows of the workspace, oldest first.
+pub fn list_workflows(core: &Core, include_deleted: bool) -> Vec<Workflow> {
+    match core
+        .query(&Query::ListWorkflows { include_deleted })
+        .unwrap()
+    {
+        QueryResult::Workflows(workflows) => workflows,
+        other => panic!("not workflows: {other:?}"),
+    }
+}
