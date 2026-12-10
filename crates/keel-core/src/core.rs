@@ -2,17 +2,30 @@
 //!
 //! # One command, one commit
 //!
-//! [`Core::execute`] checks the command against the document (`command::plan`, no writes),
+//! [`Core::execute`] checks the command against the document (`commands::plan`, no writes),
 //! then hands the writes to the store as one command: the store commits them once, with the
 //! command's ID, author, client, name and timestamp as the commit's metadata, and returns only
 //! after the update is flushed to this peer's log. Only then are the subscribers told. Every
 //! failure before that point leaves the document and the logs as they were.
 //!
+//! # Who a command runs as
+//!
+//! A core writes as one person and client, the author of its [`PeerPolicy`](crate::PeerPolicy):
+//! the peer slot it holds belongs to that pair for its whole life, and the document's `peers`
+//! row credits the peer's changes to that person. [`Core::execute`] therefore refuses a command
+//! run as any other author ([`ValidationError::ForeignAuthor`]): it would put one person in the
+//! commit's metadata under a peer the document credits to another, and history could not tell
+//! an agent's commit from a human's. To act as another identity (an agent), open the workspace
+//! with a [`CoreConfig`] for that identity; it writes as its own peer. That the author is a live
+//! person of the workspace is not checked by `execute`: the rule above is about which peer
+//! writes, and the first commit of a peer records the person behind it.
+//!
 //! # A command that changes nothing
 //!
 //! A valid command whose writes the document already holds (renaming the workspace to the name it
-//! has) succeeds without a commit: [`Executed::change`] is `None`, no event is sent, nothing is
-//! written to disk, and the command's ID is recorded nowhere, so it has no history entry. The
+//! has, updating a person to the values it has) succeeds without a commit:
+//! [`Executed::change`] is `None`, no event is sent, nothing is written to disk, and the
+//! command's ID is recorded nowhere, so it has no history entry. The
 //! caller who needs to know can read `change`; one who does not can ignore it. Rejecting such a
 //! command would make a form that saves unchanged values an error, and recording it would fill
 //! history with entries that changed nothing.
@@ -43,13 +56,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
-    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, WorkspaceId,
+    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Timestamp, WorkspaceId,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 
-use crate::command::{self, Command};
+use crate::commands::{self, Command, Env, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
-use crate::error::KeelError;
+use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, Subscription, Version};
 use crate::query::{self, Query, QueryResult};
 
@@ -97,31 +110,62 @@ fn closed() -> KeelError {
 }
 
 impl Core {
-    /// Creates the workspace folder `dir` and names it: the first command of the workspace
-    /// writes its row. A blank name is refused before anything is written.
+    /// Creates the workspace folder `dir`. One commit, made as the author of the config's peer
+    /// policy, names the workspace and writes its first person, `first_person`, whose ID is that
+    /// author's person, and its default workflow. Everything is checked before anything is
+    /// written, and a creation that fails after the folder exists leaves a folder that does not
+    /// open as a workspace, so creating again at the same place works.
     ///
     /// # Errors
     ///
-    /// [`KeelError::Validation`] for a blank name, [`KeelError::Storage`] when the folder cannot
-    /// be created or already holds a workspace.
-    pub fn create(dir: &Path, name: &str, config: CoreConfig) -> Result<Self, KeelError> {
+    /// [`KeelError::Validation`] for a blank workspace or person name or for the system person
+    /// as author, [`KeelError::Storage`] when the folder cannot be created or already holds a
+    /// workspace.
+    pub fn create(
+        dir: &Path,
+        name: &str,
+        first_person: &NewPerson,
+        config: CoreConfig,
+    ) -> Result<Self, KeelError> {
+        Self::create_failing_after(dir, name, first_person, config, None)
+    }
+
+    fn create_failing_after(
+        dir: &Path,
+        name: &str,
+        first_person: &NewPerson,
+        config: CoreConfig,
+        fail_after: Option<usize>,
+    ) -> Result<Self, KeelError> {
         let workspace_id: WorkspaceId = config.ids.next_id();
         let author = config.peer_policy.author;
-        command::check_name(workspace_id, name, config.clock.now(), author.person)?;
-        Store::create(
-            dir,
-            workspace_id,
-            &SharedIds(config.ids.clone()),
-            &SharedClock(config.clock.clone()),
-        )?;
-        let mut core = Self::open(dir, config)?;
-        core.execute(
-            &author,
-            Command::RenameWorkspace {
-                name: name.to_owned(),
-            },
-        )?;
-        Ok(core)
+        let ids = SharedIds(config.ids.clone());
+        let at = config.clock.now();
+        let env = Env {
+            at,
+            by: author.person,
+            ids: &ids,
+        };
+        let plan = commands::plan_create(&env, workspace_id, name, first_person)?;
+        Store::create(dir, workspace_id, &ids, &SharedClock(config.clock.clone()))?;
+        let created = Self::open(dir, config).and_then(|mut core| {
+            core.fail_after = fail_after;
+            core.commit(&author, &plan, at)?;
+            Ok(core)
+        });
+        created.map_err(|err| Self::discard_unfinished(dir, err))
+    }
+
+    /// Makes a folder whose creation failed not a workspace, by removing `workspace.json`, the
+    /// file the store writes last and opens a folder by. Returns the error to report.
+    fn discard_unfinished(dir: &Path, err: KeelError) -> KeelError {
+        match std::fs::remove_file(dir.join("workspace.json")) {
+            Ok(()) => err,
+            Err(io) if io.kind() == std::io::ErrorKind::NotFound => err,
+            Err(io) => KeelError::Storage(format!(
+                "{err}; the unfinished workspace folder could not be reset: {io}"
+            )),
+        }
     }
 
     /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
@@ -218,8 +262,34 @@ impl Core {
                 supported: CURRENT_SCHEMA_VERSION,
             });
         }
+        let expected = self.config.peer_policy.author;
+        if *author != expected {
+            return Err(ValidationError::ForeignAuthor {
+                expected,
+                given: *author,
+            }
+            .into());
+        }
         let at = self.config.clock.now();
-        let plan = command::plan(command, store.doc(), at, author.person)?;
+        let ids = SharedIds(self.config.ids.clone());
+        let env = Env {
+            at,
+            by: author.person,
+            ids: &ids,
+        };
+        let plan = commands::plan(command, store.doc(), &env)?;
+        self.commit(author, &plan, at)
+    }
+
+    /// Commits a checked plan as one command of `author`: writes it, flushes it, tells the
+    /// subscribers. `at` is the time the plan was made with.
+    fn commit(
+        &mut self,
+        author: &AuthorContext,
+        plan: &Plan,
+        at: Timestamp,
+    ) -> Result<Executed, KeelError> {
+        let store = self.store.as_mut().ok_or_else(closed)?;
         let command_id: CommandId = self.config.ids.next_id();
         let meta = CommitMeta::new(command_id, *author, plan.name, at);
         let peer = PeerInfo {
@@ -232,7 +302,7 @@ impl Core {
         let fail_after = self.fail_after.take();
         let mut applied = None;
         let committed = store.command(&meta, |doc| {
-            let done = command::apply(doc, &plan, at, author.person, fail_after)?;
+            let done = commands::apply(doc, plan, at, author.person, fail_after)?;
             // The peer is recorded by the first commit it makes.
             if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
                 doc.put_peer(&peer)?;
@@ -389,5 +459,63 @@ impl std::fmt::Debug for Core {
             .field("folder", &self.dir)
             .field("store", &self.store)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use keel_domain::{AuthorContext, Client, IdSourceExt, PersonId, SeededIdSource};
+
+    use super::*;
+
+    /// A folder name of this test's own under the system's temporary directory; nothing exists
+    /// there yet.
+    fn scratch(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("keel-core-unit-{}-{tag}", std::process::id()))
+    }
+
+    fn config() -> CoreConfig {
+        let person: PersonId = SeededIdSource::new(1).next_id();
+        CoreConfig::new(AuthorContext::new(person, Client::Cli)).with_ids(SeededIdSource::new(2))
+    }
+
+    fn ada() -> NewPerson {
+        NewPerson {
+            display_name: "Ada".to_owned(),
+            email: None,
+        }
+    }
+
+    #[test]
+    fn a_creation_that_fails_leaves_no_workspace() {
+        for steps in 1..=3 {
+            let parent = scratch(&format!("create-{steps}"));
+            let dir = parent.join("ws");
+            let failed = Core::create_failing_after(&dir, "Home", &ada(), config(), Some(steps));
+            assert!(
+                matches!(failed, Err(KeelError::Storage(_))),
+                "failing after {steps} steps: {failed:?}"
+            );
+            // What is left does not open as a workspace, so no workspace without its first
+            // person or default workflow exists ...
+            assert!(
+                Core::open(&dir, config()).is_err(),
+                "a folder left by a failed creation opens (after {steps} steps)"
+            );
+            // ... and creating again at the same place gives a complete one.
+            let core = Core::create(&dir, "Home", &ada(), config()).unwrap();
+            let people = core
+                .query(&Query::ListPeople {
+                    include_deleted: true,
+                })
+                .unwrap();
+            assert!(matches!(people, QueryResult::People(ref found) if found.len() == 1));
+            drop(core);
+            // The folder is this test's own: made under its own scratch name just above.
+            fs::remove_dir_all(&parent).unwrap();
+        }
     }
 }

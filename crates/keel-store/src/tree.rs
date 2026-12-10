@@ -467,6 +467,18 @@ impl WorkspaceDoc {
         let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
         Writer::new(&meta).tombstone(Some(tombstone))
     }
+
+    /// Brings a deleted node back: removes its tombstone and leaves everything else as it is,
+    /// including its place in the tree. Writes nothing when the node is not deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when the node does not exist.
+    pub fn clear_tombstone(&mut self, node: NodeId) -> Result<()> {
+        let tree_id = self.tree_id(node)?;
+        let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
+        Writer::new(&meta).tombstone(None)
+    }
 }
 
 fn write_row(meta: &loro::LoroMap, node: &Node, row: &NodeRow) -> Result<()> {

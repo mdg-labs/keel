@@ -3,7 +3,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use keel_domain::{CommandId, PeerId, WorkspaceId};
+use keel_domain::{CommandId, NodeId, PeerId, PersonId, WorkflowId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 /// A version of the workspace document: which changes of which peers it holds. Opaque; compare
@@ -42,6 +42,10 @@ impl From<keel_store::ChangeId> for ChangeRef {
 #[non_exhaustive]
 pub enum ChangedEntity {
     Workspace(WorkspaceId),
+    Person(PersonId),
+    Workflow(WorkflowId),
+    /// A project, which is a node of the tree.
+    Project(NodeId),
 }
 
 /// The document changed. Sent once per command that changed it, after the change is on disk,

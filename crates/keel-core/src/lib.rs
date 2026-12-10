@@ -111,14 +111,14 @@
 //! assert_eq!(read_value(&estimate, &stored_as_text), FieldRead::Invalid);
 //! ```
 
-mod command;
+mod commands;
 mod config;
 mod core;
 mod error;
 mod event;
 mod query;
 
-pub use command::Command;
+pub use commands::{Command, NewPerson, default_data_dir, default_data_dir_with};
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
 pub use error::{KeelError, ValidationError};

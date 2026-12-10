@@ -16,9 +16,9 @@ mod command {
 
     use keel_core::{
         AuthorContext, ChangeEvent, ChangedEntity, Client, Command, CompactionPolicy, Core,
-        CoreConfig, Executed, KeelError, PeerId, PeerInfo, Person, PersonId, PersonKind, Query,
-        QueryResult, SYSTEM_PERSON, SeededIdSource, SeededPeerIds, SteppingClock, Subscription,
-        Timestamp, ValidationError, Version, Workspace,
+        CoreConfig, Executed, KeelError, NewPerson, PeerId, PeerInfo, Person, PersonId, PersonKind,
+        Query, QueryResult, SYSTEM_PERSON, SeededIdSource, SeededPeerIds, SteppingClock,
+        Subscription, Timestamp, ValidationError, Version, Workspace,
     };
     use keel_domain::CommitMeta;
     use keel_store::test_support::{Migration, Registry};
@@ -81,8 +81,15 @@ mod command {
             .with_peer_ids(SeededPeerIds::new(seed))
     }
 
+    fn first_person() -> NewPerson {
+        NewPerson {
+            display_name: "Ada".to_owned(),
+            email: None,
+        }
+    }
+
     fn create(dir: &Path, name: &str) -> Core {
-        Core::create(dir, name, config(1, 100)).unwrap()
+        Core::create(dir, name, &first_person(), config(1, 100)).unwrap()
     }
 
     fn rename(name: &str) -> Command {
@@ -599,8 +606,13 @@ mod command {
         let tmp = TempDir::new();
         let a_dir = tmp.path("a");
         let mut a = create(&a_dir, "Home");
-        let mut other =
-            Core::create(&tmp.path("other"), "Another workspace", config(2, 7)).unwrap();
+        let mut other = Core::create(
+            &tmp.path("other"),
+            "Another workspace",
+            &first_person(),
+            config(2, 7),
+        )
+        .unwrap();
         let subscription = a.subscribe();
         let version = a.version().unwrap();
         let export = a.canonical_export().unwrap();
@@ -820,8 +832,13 @@ mod command {
     fn compaction_follows_the_threshold_and_keeps_the_state() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
-        let mut core =
-            Core::create(&dir, "Home", config(1, 3).with_compaction(small_log())).unwrap();
+        let mut core = Core::create(
+            &dir,
+            "Home",
+            &first_person(),
+            config(1, 3).with_compaction(small_log()),
+        )
+        .unwrap();
         let subscription = core.subscribe();
         assert_eq!(newest_snapshot(&dir), 1);
         for name in names(25) {
@@ -847,8 +864,13 @@ mod command {
     fn a_compaction_that_cannot_run_never_fails_the_command() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
-        let mut core =
-            Core::create(&dir, "Home", config(1, 3).with_compaction(small_log())).unwrap();
+        let mut core = Core::create(
+            &dir,
+            "Home",
+            &first_person(),
+            config(1, 3).with_compaction(small_log()),
+        )
+        .unwrap();
         // Another process (a second core) has the workspace open, so it cannot be compacted.
         let other = Core::open(&dir, config(2, 4)).unwrap();
         for name in names(25) {
@@ -882,7 +904,19 @@ mod command {
         for (file, source) in [
             ("lib.rs", include_str!("../src/lib.rs")),
             ("core.rs", include_str!("../src/core.rs")),
-            ("command.rs", include_str!("../src/command.rs")),
+            ("commands/mod.rs", include_str!("../src/commands/mod.rs")),
+            (
+                "commands/person.rs",
+                include_str!("../src/commands/person.rs"),
+            ),
+            (
+                "commands/project.rs",
+                include_str!("../src/commands/project.rs"),
+            ),
+            (
+                "commands/workspace.rs",
+                include_str!("../src/commands/workspace.rs"),
+            ),
             ("config.rs", include_str!("../src/config.rs")),
             ("error.rs", include_str!("../src/error.rs")),
             ("event.rs", include_str!("../src/event.rs")),

@@ -303,6 +303,79 @@ mod tree {
     }
 
     #[test]
+    fn clearing_a_tombstone_restores_the_node_unchanged() {
+        let mut doc = seeded();
+        let before = doc.get_node(node_id(2)).unwrap().unwrap();
+        let tombstone = Tombstone::new(Timestamp::from_millis(5_000), id(0x10));
+        doc.set_tombstone(node_id(2), &tombstone).unwrap();
+        commit(&mut doc, 2);
+        assert!(
+            doc.get_node(node_id(2))
+                .unwrap()
+                .unwrap()
+                .tombstone
+                .is_some()
+        );
+
+        doc.clear_tombstone(node_id(2)).unwrap();
+        commit(&mut doc, 3);
+        assert_eq!(doc.get_node(node_id(2)).unwrap().unwrap(), before);
+        assert_eq!(doc.parent(node_id(5)), Some(node_id(2)));
+        assert_eq!(
+            children(&doc, Some(1)),
+            [node_id(2), node_id(3), node_id(4)]
+        );
+
+        // Clearing a tombstone that is not set writes nothing.
+        let export = doc.canonical_export();
+        doc.clear_tombstone(node_id(2)).unwrap();
+        assert_eq!(doc.commit(&crate::common::meta(4)).unwrap(), None);
+        assert_eq!(doc.canonical_export(), export);
+
+        // The restored node survives a round trip through a snapshot.
+        let other = fork(&mut doc, 11);
+        assert_eq!(other.get_node(node_id(2)).unwrap().unwrap(), before);
+        assert_eq!(other.canonical_export(), doc.canonical_export());
+    }
+
+    #[test]
+    fn a_restore_and_a_concurrent_edit_of_another_field_both_survive() {
+        let mut base = seeded();
+        base.set_tombstone(
+            node_id(2),
+            &Tombstone::new(Timestamp::from_millis(5_000), id(0x10)),
+        )
+        .unwrap();
+        commit(&mut base, 2);
+        let mut a = fork(&mut base, 11);
+        let mut b = fork(&mut base, 12);
+
+        a.clear_tombstone(node_id(2)).unwrap();
+        commit(&mut a, 3);
+        let mut renamed = b.get_node(node_id(2)).unwrap().unwrap();
+        renamed.title = "Renamed".to_owned();
+        b.put_node_fields(&renamed).unwrap();
+        commit(&mut b, 4);
+        sync(&mut a, &mut b);
+
+        assert_eq!(a.canonical_export(), b.canonical_export());
+        for doc in [&a, &b] {
+            let epic = doc.get_node(node_id(2)).unwrap().unwrap();
+            assert_eq!(epic.tombstone, None);
+            assert_eq!(epic.title, "Renamed");
+        }
+    }
+
+    #[test]
+    fn clearing_the_tombstone_of_an_unknown_node_is_refused() {
+        let mut doc = seeded();
+        assert_eq!(
+            doc.clear_tombstone(node_id(9)).unwrap_err(),
+            StoreError::UnknownNode(node_id(9))
+        );
+    }
+
+    #[test]
     fn a_child_moved_into_a_concurrently_deleted_parent_stays_there() {
         let mut base = seeded();
         let mut a = fork(&mut base, 11);
