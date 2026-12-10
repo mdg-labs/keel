@@ -88,6 +88,13 @@ the pipe surface of A and the multi-writer handling of B.
 
 ## Failure scenarios and what Keel must do
 
+> **Superseded by the implementation (#25).** What the spike describes here as the owner cutting a
+> torn tail, and as the owner's cut-or-refuse rule, is not what Keel does: `keel-store` never cuts
+> a log and writes under a fresh peer id instead, and at open time it reports an invalid record
+> as `Damaged` rather than treating it as an append in flight. The passages affected are marked
+> below; the measurements and test results stay as recorded. The rules Keel implements are in
+> [ADR-0014](../adr/0014-persistence-on-disk.md).
+
 All in `spikes/agent-process/tests/failure_scenarios.rs`; peers and the host are the spike's own
 binaries, started as child processes. Each child is killed and waited for when its guard drops, also
 when an assertion fails.
@@ -115,7 +122,12 @@ when an assertion fails.
    a real peer process between two writes of one record at five points (inside the length, after the
    header, mid-blob, before the last byte, and a file first extended with zeros to the record's size)
    and scans three times: nothing is imported and the reader's state is unchanged; after the peer
-   finishes, the next scan imports exactly that record.
+   finishes, the next scan imports exactly that record. *Superseded by the
+   implementation: this scan rule is the spike's live scan of the host. Keel does not import other
+   processes' new records while a workspace is open yet (M3). At open time an invalid record is
+   reported as `Damaged`, and only a file that ends inside a record, with no complete record inside
+   it, is an `IncompleteTail` (see [ADR-0014](../adr/0014-persistence-on-disk.md), "Loading and
+   damage").*
 
 Related cases, also tested:
 
@@ -125,7 +137,9 @@ Related cases, also tested:
   and the reader then imports the new record. A writer process that dies mid-append while the OS
   keeps running leaves a prefix of the record it was writing (the test's writer dies after half a
   record), and no reader imports a record that is not all there, so cutting that prefix removes
-  nothing anyone imported.
+  nothing anyone imported. *Superseded by the implementation: Keel's `keel-store` never cuts a log;
+  the next process of that person and client kind writes under a fresh peer id and the log stays as
+  it is (see [ADR-0014](../adr/0014-persistence-on-disk.md), "A log is never cut").*
 - **What the owner cuts and what it refuses** (`classify_own` in `src/log.rs`, unit tests in the
   same file). The owner cuts the end of its log only when it is a strict prefix of one record
   (fewer than 8 bytes, or a header with a length from 1 byte to 64 MiB followed by fewer bytes than
@@ -139,6 +153,9 @@ Related cases, also tested:
   a tail of zeros, which is what a file extended before its data lands shows
   (`a_zero_filled_tail_is_refused_by_the_owner`). A process choosing its slot by person and client
   kind skips a refused slot and creates a new one (`allocate` in `src/workspace.rs`; not tested).
+  *Superseded by the implementation: the cut and the distinction between a cuttable tail and a
+  refused one do not exist in Keel; every log that does not end cleanly is refused for writing
+  (see [ADR-0014](../adr/0014-persistence-on-disk.md), point 5).*
 - **What the bytes cannot tell apart.** With this record framing, some later damage to records that
   readers already imported leaves exactly the bytes a torn append leaves, and the owner cuts it:
   bytes lost from the end of the file (if the loss ends inside a record; at a record boundary it is
@@ -149,7 +166,9 @@ Related cases, also tested:
   (`same_peer_id_in_two_writers_makes_their_changes_unmergeable` shows that rejection). Telling
   these cases apart needs something the log records do not carry; #25 decides what, for example a
   durable committed length kept apart from the log, refusing instead of cutting (the process then
-  takes a new peer id), or another mechanism.
+  takes a new peer id), or another mechanism. *Settled by #25: refusing instead of cutting. A log
+  is never cut, and a slot whose log does not end cleanly is not written as (see
+  [ADR-0014](../adr/0014-persistence-on-disk.md), "A log is never cut").*
 - **A lock held by a process that crashed** (`a_killed_holder_releases_the_peer_id`): after the
   holder is killed, the next process takes the peer id at once. Microsoft documents that the system
   releases the locks of a terminated process, but that the time this takes "depends upon available
@@ -209,6 +228,9 @@ Each mutation was applied to a throwaway copy of the spike, and the named tests 
 The record framing has three independent checks, so removing one alone is caught by its unit test
 and not by the end-to-end scenario; removing all three is caught by the scenario.
 
+M5 and M7a to M7c mutate the spike's owner cut rule, which Keel's implementation does not have
+(superseded, see the note under "Failure scenarios").
+
 ## Pipe security (option A)
 
 Prototyped in `src/pipe.rs` and `src/winsec.rs`, tested in `tests/pipe_security.rs`:
@@ -258,7 +280,8 @@ allow in product crates. Under B none of this applies, because there is no chann
    the same time: the maintainer's CLI and Claude Code's CLI each get their own, and the count grows
    with how many processes of one pair overlapped, not with the number of calls. Before its first
    write a process imports its own log, to continue its counters, after the owner's tail rule
-   ("What the owner cuts and what it refuses" above). Each command's author is also in its commit
+   ("What the owner cuts and what it refuses" above; superseded, see the note under "Failure
+   scenarios"). Each command's author is also in its commit
    message. The spike's `--peer <id>` option, which the tests use to put two processes on one id,
    bypasses the slot choice.
 3. **Workspace lock.** Every open process holds `<workspace>/workspace.lock` shared; an exclusive
@@ -270,6 +293,7 @@ allow in product crates. Under B none of this applies, because there is no chann
    files; a record is `len u32 LE | crc32(len bytes + blob) u32 LE | blob` with `len > 0`; readers
    never skip a record; the owner cuts only a strict prefix of one record at the end and refuses on
    any other damage. Telling a torn append from damage that leaves the same bytes is open for #25.
+   *Superseded by the implementation: no cut; see [ADR-0014](../adr/0014-persistence-on-disk.md).*
 
 ### History compaction (ADR-0014's open point)
 
@@ -535,7 +559,8 @@ All licenses are on the `deny.toml` allow list. `interprocess` (2.4.11, `0BSD OR
 - **ADR-0014:** stays `proposed` until #25 lands; the per-peer layout is confirmed and adjusted (lock
   and owner files, record framing, workspace lock, the reader rule and the owner's cut-or-refuse
   rule), the cases the owner cannot tell from a torn append are left open for #25, and the
-  compaction question is narrowed to remote peers.
+  compaction question is narrowed to remote peers. (#25 settled those cases by never cutting a log
+  and implemented the persistence layer; the ADR now describes it, and its status is unchanged.)
 - **open-questions.md Q2:** answered, B.
 - **Not updated (outside this item's scope):** the status column of `docs/adr/README.md` and the
   "Process model" line of ARCHITECTURE.md §6 still describe the decision as open.
@@ -546,7 +571,8 @@ All licenses are on the `deny.toml` allow list. `interprocess` (2.4.11, `0BSD OR
 - No file watcher; no compaction code; no failing-disk test of the poisoned-workspace path.
 - The owner cuts some damage to records that readers already imported, because its bytes are
   those of a torn append ("What the bytes cannot tell apart" above); what Keel does instead is open
-  for #25.
+  for #25. *Settled by #25: a log is never cut (see
+  [ADR-0014](../adr/0014-persistence-on-disk.md)).*
 - The prototype's `scan` returns at the first peer whose record fails to import, so one log that
   Loro rejects also holds up the peers listed after it. No test produced such a record. Keel's
   reader must keep importing the other peers' logs and report the one that fails.
@@ -555,6 +581,9 @@ All licenses are on the `deny.toml` allow list. `interprocess` (2.4.11, `0BSD OR
   because nothing orders a reader's read after the writer's flush, and after an OS crash or power
   loss such a record could be missing from disk while another process has imported it and written
   changes that depend on it. A process crash does not lose it, because the
-  data is already in the OS cache. Whether Keel needs a guard for this is open for #25.
+  data is already in the OS cache. Whether Keel needs a guard for this is open for #25. *Settled by
+  #25: a store that imported records from another peer's segment flushes that segment before its
+  own next append (see [ADR-0014](../adr/0014-persistence-on-disk.md), "Foreign segments are
+  flushed before the own append").*
 - The item lookup by Keel id in the prototype is a scan of the Loro tree (59 to 131 ms in the last
   runs); Keel's index replaces it, so that part of the measured cold starts is an upper bound.
