@@ -67,8 +67,14 @@ the load time and the missing tree.
 - Authorship needs Keel's own mapping: a `peers` map in the document (peer ID to person ID, client)
   plus the command's metadata (author, client, command name, command id, millisecond timestamp) in
   the commit message as compact JSON (about 150 bytes, 3.0 MB of the 18.0 MB snapshot). Every command
-  carries a distinct message (the command id) so Loro never merges two commands into one Change;
-  confirmed by test (`identical_commit_messages_merge_into_one_change`).
+  that writes at least one operation carries a distinct message (the command id) so Loro never
+  merges two commands into one Change; confirmed by test
+  (`identical_commit_messages_merge_into_one_change`). A command whose writes change nothing, such
+  as `SetFields` with the value the field already holds, adds no operation in Loro 1.20.0, so its
+  commit creates no Change and the command has no history entry (confirmed with the spike: the
+  Change count and the field history were the same before and after, while a changed value added
+  one Change). The core's command layer must decide whether to reject or skip such commands or to
+  record them another way.
 - Timestamps: Loro stores whole seconds, and a loaded document records no wall-clock time until
   `set_record_timestamp(true)` is called again (confirmed by test). The core sets it on every load
   and passes `set_next_commit_timestamp` per command; the millisecond time lives in the message.
