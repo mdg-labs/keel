@@ -65,6 +65,10 @@ pub const MAX_SORT_KEYS: usize = 8;
 pub const MAX_PAGE_LIMIT: u32 = 1_000;
 /// The page size of a query that names none.
 pub const DEFAULT_PAGE_LIMIT: u32 = 100;
+/// The most characters (Unicode scalar values, not bytes) in the text of a search.
+pub const MAX_SEARCH_TEXT_CHARS: usize = 256;
+/// The most terms in the text of a search (see [`search_terms`]).
+pub const MAX_SEARCH_TERMS: usize = 16;
 
 /// Why an item query is refused. Nothing was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -81,6 +85,10 @@ pub enum FilterError {
     TooManySortKeys,
     #[error("the page size must be from 1 to {MAX_PAGE_LIMIT}")]
     PageLimit,
+    #[error("the search text is longer than {MAX_SEARCH_TEXT_CHARS} characters")]
+    SearchTextTooLong,
+    #[error("the search text has more than {MAX_SEARCH_TERMS} terms")]
+    TooManySearchTerms,
 }
 
 /// A condition on a node: a tree over [`Predicate`]s.
@@ -318,6 +326,81 @@ impl ItemQuery {
     }
 }
 
+/// The terms of a search text: the pieces between whitespace and control characters (a NUL
+/// included) that hold at least one letter or digit (`char::is_alphanumeric`). A piece without
+/// one, such as `-`, `:`, `)` or `--`, is not a term and is dropped; it never narrows a search.
+/// Everything else in a piece, quotes, `*`, `NEAR(` and `NOT` included, is ordinary text: how it
+/// is read is the full-text index's tokenizer's business, never a query language's.
+///
+/// One exception: a piece whose only alphanumeric characters are ones that Unicode calls
+/// alphabetic but the tokenizer does not treat as letters or digits (a circled letter such as
+/// `Ⓐ`, a lone Indic vowel sign) is a term that matches nothing, so the search holding it finds
+/// nothing.
+pub fn search_terms(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|piece| piece.chars().any(char::is_alphanumeric))
+}
+
+/// A full-text search over the titles and descriptions of nodes: the words typed, a filter that
+/// narrows the matches and a page of the ranked result.
+///
+/// # Meaning
+///
+/// * **Terms.** The text is split into [`search_terms`]. A node matches when every term is found
+///   in its title or its description (the terms may be found in different ones). A term is found
+///   when the tokens it is made of (the tokenizer splits `foo-bar` into `foo` and `bar`) follow
+///   one another in the title or in the description and the last of them begins a token
+///   there: `grö` finds `Größe`, `foo-ba` finds `foo-bar`. Terms are not ordered with
+///   respect to each other. A text with no term, empty or only punctuation, matches nothing and
+///   its page is empty.
+/// * **Case and diacritics.** Letters match whatever their case, and the accents of Latin
+///   letters are ignored (`uber` finds `Über`, composed or decomposed), as the tokenizer folds
+///   them. That is the tokenizer's rule and no more: `ß` is a letter of its own and is not read
+///   as `ss`, and text in a script without spaces (Chinese, Japanese) is not split into words.
+/// * **Order.** Best match first (the FTS5 `bm25` score), then the node's `rank`, then its ID,
+///   so the order is total.
+/// * **Candidates.** The filter and `include_deleted` are those of [`ItemQuery`]: a node that
+///   is deleted, or lies below a deleted one, is a candidate only with `include_deleted`, and the
+///   filter's read-time rules apply to the matches.
+///
+/// # Limits
+///
+/// At most [`MAX_SEARCH_TEXT_CHARS`] characters and [`MAX_SEARCH_TERMS`] terms, besides the
+/// limits of the filter and the page. [`SearchQuery::validate`] refuses a query beyond them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SearchQuery {
+    pub text: String,
+    #[serde(default)]
+    pub filter: Filter,
+    #[serde(default)]
+    pub page: Page,
+    #[serde(default)]
+    pub include_deleted: bool,
+}
+
+impl SearchQuery {
+    /// Checks the query against the limits in this module.
+    ///
+    /// # Errors
+    ///
+    /// The [`FilterError`] of the first limit the query exceeds: the text's length and term
+    /// count first, then those of the filter, then the page.
+    pub fn validate(&self) -> Result<(), FilterError> {
+        if self.text.chars().take(MAX_SEARCH_TEXT_CHARS + 1).count() > MAX_SEARCH_TEXT_CHARS {
+            return Err(FilterError::SearchTextTooLong);
+        }
+        if search_terms(&self.text).take(MAX_SEARCH_TERMS + 1).count() > MAX_SEARCH_TERMS {
+            return Err(FilterError::TooManySearchTerms);
+        }
+        let mut nodes = 0;
+        self.filter.check(1, &mut nodes)?;
+        if self.page.limit == 0 || self.page.limit > MAX_PAGE_LIMIT {
+            return Err(FilterError::PageLimit);
+        }
+        Ok(())
+    }
+}
+
 impl Filter {
     /// `depth` is this node's level; the walk stops at the first limit it exceeds, so it
     /// recurses at most [`MAX_FILTER_DEPTH`] levels however deep the filter is.
@@ -520,6 +603,94 @@ mod tests {
                 paged(MAX_PAGE_LIMIT + 1).validate(),
                 Err(FilterError::PageLimit)
             );
+        }
+    }
+
+    mod search {
+        use super::*;
+
+        fn terms(text: &str) -> Vec<&str> {
+            search_terms(text).collect()
+        }
+
+        fn text(text: &str) -> SearchQuery {
+            SearchQuery {
+                text: text.to_owned(),
+                ..SearchQuery::default()
+            }
+        }
+
+        #[test]
+        fn a_term_is_a_piece_between_separators_with_a_letter_or_a_digit() {
+            assert_eq!(terms("  foo\tbar\u{a0}baz\n"), ["foo", "bar", "baz"]);
+            assert_eq!(terms("foo-bar a:b"), ["foo-bar", "a:b"]);
+            assert_eq!(terms("NOT NEAR( title:x"), ["NOT", "NEAR(", "title:x"]);
+            assert_eq!(terms("Größe 42 ü"), ["Größe", "42", "ü"]);
+            // A NUL separates, so that no term holds one.
+            assert_eq!(terms("foo\0bar"), ["foo", "bar"]);
+            // Pieces with no letter or digit are no terms.
+            let none: [&str; 0] = [];
+            for empty in [
+                "", " ", "-", ":", ")", "--", "'", "\"", "*", ";", "- : ) *", "\0",
+            ] {
+                assert_eq!(terms(empty), none, "{empty:?}");
+            }
+            assert_eq!(terms("foo - bar"), ["foo", "bar"]);
+        }
+
+        #[test]
+        fn the_text_and_its_terms_are_bounded() {
+            assert_eq!(text("").validate(), Ok(()));
+            let long = |chars: usize| text(&"é".repeat(chars));
+            assert_eq!(long(MAX_SEARCH_TEXT_CHARS).validate(), Ok(()));
+            assert_eq!(
+                long(MAX_SEARCH_TEXT_CHARS + 1).validate(),
+                Err(FilterError::SearchTextTooLong)
+            );
+            // The bound counts characters, not bytes: 256 two-byte letters are fine.
+            assert!(long(MAX_SEARCH_TEXT_CHARS).text.len() > MAX_SEARCH_TEXT_CHARS);
+            let many = |n: usize| text(&vec!["a"; n].join(" "));
+            assert_eq!(many(MAX_SEARCH_TERMS).validate(), Ok(()));
+            assert_eq!(
+                many(MAX_SEARCH_TERMS + 1).validate(),
+                Err(FilterError::TooManySearchTerms)
+            );
+            // Pieces that are no term are not counted.
+            let dashes = format!("a {}", vec!["-"; MAX_SEARCH_TERMS * 2].join(" "));
+            assert_eq!(text(&dashes).validate(), Ok(()));
+        }
+
+        #[test]
+        fn the_filter_and_the_page_are_bounded_too() {
+            let deep = SearchQuery {
+                filter: nested(MAX_FILTER_DEPTH + 1),
+                ..text("a")
+            };
+            assert_eq!(deep.validate(), Err(FilterError::TooDeep));
+            for limit in [0, MAX_PAGE_LIMIT + 1] {
+                let paged = SearchQuery {
+                    page: Page { limit, offset: 0 },
+                    ..text("a")
+                };
+                assert_eq!(paged.validate(), Err(FilterError::PageLimit));
+            }
+        }
+
+        #[test]
+        fn a_query_round_trips_and_missing_parts_take_their_defaults() {
+            let query = SearchQuery {
+                text: "foo bar".to_owned(),
+                filter: leaf(),
+                page: Page {
+                    limit: 7,
+                    offset: 14,
+                },
+                include_deleted: true,
+            };
+            let json = serde_json::to_value(&query).unwrap();
+            assert_eq!(serde_json::from_value::<SearchQuery>(json).unwrap(), query);
+            let bare: SearchQuery = serde_json::from_str(r#"{"text":"x"}"#).unwrap();
+            assert_eq!(bare, text("x"));
         }
     }
 

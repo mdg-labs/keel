@@ -15,7 +15,7 @@
 //! An index update that fails after a durable commit never fails the command (it happened, and
 //! a caller that retried it would do it twice) and never leaves the index quietly stale. The
 //! core tries a full rebuild at once; if that fails too, the index is *unavailable*: queries
-//! are answered from the document (`Query::Items`, `Query::History` and
+//! are answered from the document (`Query::Items`, `Query::Search`, `Query::History` and
 //! `Query::Activity` through a temporary index built from it, the others by reading it), so they
 //! are right, only without the index (what the history of a change log that other clients wrote
 //! cannot describe is a record of its own, see `keel_domain::history`; the derivation returns an

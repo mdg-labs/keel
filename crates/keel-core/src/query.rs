@@ -2,11 +2,11 @@
 
 use keel_domain::{
     FieldDef, HistoryEntity, HistoryPage, ItemQuery, Node, NodeId, NodeKind, Page, PeerInfo,
-    Person, Timestamp, Workflow, Workspace, WorkspaceRead, check_page,
+    Person, SearchQuery, Timestamp, Workflow, Workspace, WorkspaceRead, check_page, search_terms,
 };
 use keel_index::{
     HistoryList, HistoryScope, Index, IndexError, ItemList, Listing, history_in_document,
-    query_items_in_document,
+    query_items_in_document, search_items_in_document,
 };
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,24 @@ pub enum Query {
         #[serde(default)]
         page: Page,
     },
+    /// One page of the nodes (projects, epics, tasks and subtasks) whose title or description
+    /// holds the words of a search text, best match first, then by `rank`, then by ID. How the
+    /// text is read (every term must be found, a term matches the start of a word, case and
+    /// the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
+    /// and the limits are
+    /// documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+    /// has an empty page. A text or a query beyond the limits is refused with
+    /// [`ValidationError::Filter`].
+    ///
+    /// Deleted nodes, and nodes below a deleted one, are not candidates unless
+    /// `include_deleted`, as for [`Query::Items`], and the filter's read-time rules (the status
+    /// an item is shown with, custom values of an outdated type reading as empty) apply to the
+    /// matches as they do there. A `Deleted` predicate in the filter only picks among the
+    /// candidates: it does not make deleted nodes candidates. Every page is its own query
+    /// against the document as it is then: pages are consistent with each other only while the
+    /// document does not change, and a change in between can move a node to the other side of
+    /// a page boundary (shown twice or not at all), or change the scores that order the nodes.
+    Search(SearchQuery),
 }
 
 /// An item with the parts that are not on its node row.
@@ -141,13 +159,14 @@ pub enum QueryResult {
     History(HistoryPage),
 }
 
-/// Answers `query` from the document, and from `index` for three queries: `Items`,
-/// `ListProjects`, and `ListChildren` without `include_deleted`. `index` is the index with the
-/// document version it should record. When the index cannot answer for exactly that version
+/// Answers `query` from the document, and from `index` for `Items`, `Search`, `ListProjects`,
+/// `ListChildren` without `include_deleted`, `History` and `Activity`. `index` is the index with
+/// the document version it should record. When the index cannot answer for exactly that version
 /// (another version in the file, a read that fails, a node the document lacks, no index at
-/// all), `ListChildren` and `ListProjects` are answered from the document directly, and `Items`
-/// by the same query on a temporary index built from the document in memory. Every other query,
-/// and `ListChildren` with `include_deleted`, reads the document.
+/// all), `ListChildren` and `ListProjects` are answered from the document directly, `Items` and
+/// `Search` by the same query on a temporary index built from the document in memory, and
+/// `History` and `Activity` by the same read on a temporary index of its people and history. Every
+/// other query, and `ListChildren` with `include_deleted`, reads the document.
 pub(crate) fn run(
     doc: &WorkspaceDoc,
     index: Option<(&Index, &[u8])>,
@@ -212,6 +231,7 @@ pub(crate) fn run(
             })
         }
         Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
+        Query::Search(search) => QueryResult::Items(search_page(doc, index, search)?),
         Query::History { entity, page } => QueryResult::History(history_page(
             doc,
             index,
@@ -274,6 +294,46 @@ fn items_page(
         return Ok(nodes);
     }
     let ids = query_items_in_document(&DocSource(doc), items).map_err(|err| match err {
+        IndexError::Query(refused) => ValidationError::from(refused).into(),
+        other => KeelError::Storage(other.to_string()),
+    })?;
+    nodes_by_id(doc, &ids)?.ok_or_else(|| {
+        KeelError::Storage("the document lacks a node its own index lists".to_owned())
+    })
+}
+
+/// The page `search` asks for. The index answers when it records exactly `version`; otherwise
+/// (another version in the file, a read that fails, a node the document lacks, no index at all)
+/// the same search runs on an index built from the document in memory, which reads the whole
+/// document and tokenizes every title and description, so that the answer is the document's in
+/// every case. A text with no term is answered with an empty page without either.
+///
+/// # Errors
+///
+/// [`ValidationError::Filter`] (inside [`KeelError::Validation`]) for a text or a query beyond
+/// the limits. [`KeelError::Storage`] when the document cannot be read, when the temporary index
+/// fails (a SQLite error or a failed read of the document), or when the document lacks a node
+/// that index lists. A search of the index file that fails is not an error by itself: the
+/// temporary index answers instead, and its failure, if it fails too, is the error.
+fn search_page(
+    doc: &WorkspaceDoc,
+    index: Option<(&Index, &[u8])>,
+    search: &SearchQuery,
+) -> Result<Vec<Node>, KeelError> {
+    search.validate().map_err(ValidationError::from)?;
+    if search_terms(&search.text).next().is_none() {
+        return Ok(Vec::new());
+    }
+    let indexed = index.and_then(|(index, version)| {
+        let Ok(ItemList::Items(ids)) = index.search_items(search, version) else {
+            return None;
+        };
+        nodes_by_id(doc, &ids).ok().flatten()
+    });
+    if let Some(nodes) = indexed {
+        return Ok(nodes);
+    }
+    let ids = search_items_in_document(&DocSource(doc), search).map_err(|err| match err {
         IndexError::Query(refused) => ValidationError::from(refused).into(),
         other => KeelError::Storage(other.to_string()),
     })?;

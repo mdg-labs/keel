@@ -40,8 +40,9 @@ pub use fields::{
 };
 pub use filter::{
     Compare, CustomOp, DEFAULT_PAGE_LIMIT, DateFilter, Direction, Filter, FilterError, ItemQuery,
-    MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_LIST_VALUES, MAX_PAGE_LIMIT, MAX_SORT_KEYS, Page,
-    Predicate, SortKey, SortSpec, TextOp,
+    MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_LIST_VALUES, MAX_PAGE_LIMIT, MAX_SEARCH_TERMS,
+    MAX_SEARCH_TEXT_CHARS, MAX_SORT_KEYS, Page, Predicate, SearchQuery, SortKey, SortSpec, TextOp,
+    search_terms,
 };
 pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
 pub use history::{

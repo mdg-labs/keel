@@ -32,12 +32,15 @@
 //! `LIMIT`/`OFFSET` of that total order.
 
 mod compile;
+mod fts;
 
 use keel_domain::{ItemQuery, NodeId, ReadError, WorkspaceRead};
 use rusqlite::params_from_iter;
 
 use crate::error::IndexError;
 use crate::open::Index;
+
+pub use fts::search_items_in_document;
 
 /// What [`Index::query_items`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]

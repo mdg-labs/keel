@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use keel_domain::{
     Compare, CustomOp, DateFilter, Direction, FieldId, FieldType, Filter, ItemQuery, Predicate,
-    SortKey, TextOp,
+    SearchQuery, SortKey, TextOp,
 };
 use rusqlite::{Connection, OptionalExtension, types::Value};
 
@@ -130,6 +130,55 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         selected.join(", "),
         wanted.join(" AND "),
         order.join(", "),
+    );
+    Ok(Compiled {
+        sql,
+        params: compiler.params,
+    })
+}
+
+/// The statement of a search: the nodes the full-text index finds for `expression` (the match
+/// expression `fts::match_expression` built, bound as one parameter), narrowed by the query's
+/// filter with the rules of an item query, best match first. The matches are materialized
+/// first, so the full-text index is read once and every other condition is looked up per match.
+pub(crate) fn compile_search(
+    conn: &Connection,
+    query: &SearchQuery,
+    expression: &str,
+) -> Result<Compiled, IndexError> {
+    let mut compiler = Compiler {
+        conn,
+        params: Vec::new(),
+        fields: HashMap::new(),
+        uses_shown_status: false,
+    };
+    let condition = compiler.filter(&query.filter)?;
+    let found = compiler.bind(Value::Text(expression.to_owned()));
+    let matches = format!(
+        "found AS MATERIALIZED (SELECT node_id, bm25(nodes_fts) AS score \
+         FROM nodes_fts WHERE nodes_fts MATCH {found})"
+    );
+
+    let mut wanted = vec!["n.id = found.node_id".to_owned(), condition];
+    let with = if query.include_deleted {
+        format!("WITH {matches} ")
+    } else {
+        wanted.push("n.deleted = 0".to_owned());
+        wanted.push("n.id NOT IN (SELECT id FROM hidden)".to_owned());
+        format!("{}, {matches} ", HIDDEN.trim_end())
+    };
+    let from = if compiler.uses_shown_status {
+        SHOWN_STATUS
+    } else {
+        "nodes n"
+    };
+    let limit = compiler.bind(Value::Integer(i64::from(query.page.limit)));
+    let offset = compiler.bind(Value::Integer(i64::from(query.page.offset)));
+    // Lower `bm25` is the better match; `rank` and the ID make the order total.
+    let sql = format!(
+        "{with}SELECT n.id FROM found CROSS JOIN {from} WHERE {} \
+         ORDER BY found.score ASC, n.rank ASC, n.id ASC LIMIT {limit} OFFSET {offset}",
+        wanted.join(" AND "),
     );
     Ok(Compiled {
         sql,

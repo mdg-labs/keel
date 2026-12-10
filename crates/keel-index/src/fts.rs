@@ -1,6 +1,6 @@
 //! Full-text search over title and description (Q12): FTS5 with the `unicode61` tokenizer,
 //! diacritics folded (`remove_diacritics 2`), prefix indexes for 2 to 4 characters so `grö*`
-//! style queries stay cheap. The queries themselves arrive with the search item.
+//! style queries stay cheap. The search over this table is in `query::fts`.
 
 /// Creates the FTS table. `node_id` is stored but not tokenized.
 pub(crate) const CREATE: &str = "
