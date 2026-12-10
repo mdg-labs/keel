@@ -8,6 +8,11 @@ repository.workspace = true
 
 [dependencies]
 keel-domain = { path = "../keel-domain" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+thiserror = "2.0.21"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+keel-store = { path = "../keel-store" }
