@@ -69,4 +69,35 @@ impl WorkspaceDoc {
             .map(|_| ())
             .map_err(StoreError::crdt)
     }
+
+    /// Makes the description hold `text`, writing only what differs: the library diffs the old
+    /// text against the new one and applies the changed spans, so an edit of one paragraph does
+    /// not overwrite a concurrent edit of another. Returns whether anything was written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when the node does not exist, [`StoreError::Crdt`] when the
+    /// library refuses the edit.
+    pub fn set_description(&mut self, node: NodeId, text: &str) -> Result<bool> {
+        let existing = self.description(node)?;
+        let current = existing
+            .as_ref()
+            .map_or_else(String::new, loro::LoroText::to_string);
+        if current == text {
+            return Ok(false);
+        }
+        let container = if let Some(container) = existing {
+            container
+        } else {
+            let tree_id = self.by_id.get(&node).ok_or(StoreError::UnknownNode(node))?;
+            self.tree
+                .get_meta(*tree_id)
+                .and_then(|meta| meta.ensure_mergeable_text("description"))
+                .map_err(StoreError::crdt)?
+        };
+        container
+            .update(text, loro::UpdateOptions::default())
+            .map_err(StoreError::crdt)?;
+        Ok(true)
+    }
 }

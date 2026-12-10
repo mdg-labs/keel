@@ -1,8 +1,8 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, KeyError, NodeError, PersonError, ProjectKey, ReadError, WorkflowId,
-    WorkspaceError,
+    AuthorContext, FieldError, FieldId, KeyError, NodeError, NodeId, NodeKind, PersonError,
+    ProjectKey, RankError, ReadError, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 
@@ -18,6 +18,12 @@ pub enum ValidationError {
     Node(#[from] NodeError),
     #[error(transparent)]
     Key(#[from] KeyError),
+    #[error(transparent)]
+    Workflow(#[from] WorkflowError),
+    #[error(transparent)]
+    Field(#[from] FieldError),
+    #[error(transparent)]
+    Rank(#[from] RankError),
     /// The command runs as an author this handle does not write as. A peer belongs to one person
     /// and one client for its whole life, so another author needs a core opened as that author.
     #[error("the command runs as {given:?}, but this core writes as {expected:?}")]
@@ -41,6 +47,29 @@ pub enum ValidationError {
     AlreadyDeleted { entity: &'static str, id: String },
     #[error("{entity} {id} is not deleted")]
     NotDeleted { entity: &'static str, id: String },
+    /// An edit of an item whose ancestor is deleted: the item is hidden with it, and the
+    /// ancestor has to be restored first.
+    #[error("{id} is hidden: its ancestor {ancestor} is deleted")]
+    AncestorDeleted { id: String, ancestor: NodeId },
+    #[error("a {kind:?} cannot be placed under a {parent:?}")]
+    ParentKind { kind: NodeKind, parent: NodeKind },
+    #[error("moving {id} under {parent} would put it inside its own subtree")]
+    MoveIntoOwnSubtree { id: NodeId, parent: NodeId },
+    /// Items stay in the project they were created in: their key and status belong to it.
+    #[error("{node} is not in the same project as {other}")]
+    OtherProject { node: NodeId, other: NodeId },
+    /// The sibling a position is relative to is not a child of the parent.
+    #[error("{anchor} is not a child of {parent}")]
+    NotASibling { anchor: NodeId, parent: NodeId },
+    /// A reorder is relative to other items of the item's own project.
+    #[error("{0} is not another item of the same project")]
+    NotANeighbour(NodeId),
+    #[error("field {0} is not enabled for the project")]
+    FieldNotEnabled(FieldId),
+    #[error("project {0} has no workflow")]
+    ProjectWithoutWorkflow(NodeId),
+    #[error("the project has used up its item numbers")]
+    ItemNumbersExhausted,
     #[error("a batch holds no command")]
     EmptyBatch,
     #[error("a batch holds another batch")]

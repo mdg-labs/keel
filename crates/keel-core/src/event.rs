@@ -46,6 +46,8 @@ pub enum ChangedEntity {
     Workflow(WorkflowId),
     /// A project, which is a node of the tree.
     Project(NodeId),
+    /// An epic, task or subtask, which is a node of the tree.
+    Item(NodeId),
 }
 
 /// The document changed. Sent once per command that changed it, after the change is on disk,

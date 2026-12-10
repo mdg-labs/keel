@@ -118,12 +118,12 @@ mod error;
 mod event;
 mod query;
 
-pub use commands::{Command, NewPerson, default_data_dir, default_data_dir_with};
+pub use commands::{Command, NewPerson, Patch, default_data_dir, default_data_dir_with};
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
 pub use error::{KeelError, ValidationError};
 pub use event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
-pub use query::{Query, QueryResult};
+pub use query::{ItemDetail, Query, QueryResult};
 
 pub use keel_domain::{
     Audit, AuthorContext, Client, Clock, CommandId, Completeness, Conversion, DateError,

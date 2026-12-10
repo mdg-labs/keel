@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use keel_core::{
-    AuthorContext, Client, Command, Core, CoreConfig, Executed, NewPerson, Node, NodeId, Person,
-    PersonId, PersonKind, Query, QueryResult, SeededIdSource, SeededPeerIds, SteppingClock,
-    Timestamp, Workflow,
+    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Executed, ItemDetail,
+    NewPerson, Node, NodeId, NodeKind, Patch, Person, PersonId, PersonKind, Query, QueryResult,
+    SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, Workflow,
 };
 use keel_domain::{CommitMeta, WorkspaceRead};
 use keel_store::{ChangeId, PeerPolicy, Store};
@@ -179,4 +179,100 @@ pub fn assert_commits(
 pub fn workflows(dir: &Path) -> Vec<Workflow> {
     let (store, _) = Store::open(dir, &PeerPolicy::new(author(1))).unwrap();
     store.doc().workflows().unwrap()
+}
+
+/// A `CreateItem` with only what every item needs.
+pub fn create_item(kind: NodeKind, parent: NodeId, title: &str) -> Command {
+    Command::CreateItem {
+        kind,
+        parent,
+        title: title.to_owned(),
+        after: None,
+        status: None,
+        assignees: std::collections::BTreeSet::new(),
+        start_date: None,
+        due_date: None,
+        priority: None,
+        fields: std::collections::BTreeMap::new(),
+    }
+}
+
+/// An `UpdateItem` that only changes the title.
+pub fn retitle(id: NodeId, title: &str) -> Command {
+    Command::UpdateItem {
+        id,
+        title: Some(title.to_owned()),
+        start_date: Patch::Keep,
+        due_date: Patch::Keep,
+        priority: Patch::Keep,
+    }
+}
+
+/// The ID of the one item an execution created.
+pub fn created_item(done: &Executed) -> NodeId {
+    match done.created.as_slice() {
+        [ChangedEntity::Item(id)] => *id,
+        other => panic!("not exactly one created item: {other:?}"),
+    }
+}
+
+/// Creates an item and returns its ID.
+pub fn make(core: &mut Core, kind: NodeKind, parent: NodeId, title: &str) -> NodeId {
+    let done = core
+        .execute(&author(1), create_item(kind, parent, title))
+        .unwrap();
+    created_item(&done)
+}
+
+pub fn get_item(core: &Core, id: NodeId, include_deleted: bool) -> Option<ItemDetail> {
+    match core
+        .query(&Query::GetItem {
+            id,
+            include_deleted,
+        })
+        .unwrap()
+    {
+        QueryResult::Item(item) => item.map(|item| *item),
+        other => panic!("not an item: {other:?}"),
+    }
+}
+
+/// The live item with this ID.
+pub fn item(core: &Core, id: NodeId) -> Node {
+    get_item(core, id, false)
+        .unwrap_or_else(|| panic!("no live item {id}"))
+        .node
+}
+
+pub fn children(core: &Core, parent: NodeId, include_deleted: bool) -> Vec<Node> {
+    match core
+        .query(&Query::ListChildren {
+            parent,
+            include_deleted,
+        })
+        .unwrap()
+    {
+        QueryResult::Items(items) => items,
+        other => panic!("not items: {other:?}"),
+    }
+}
+
+pub fn child_ids(core: &Core, parent: NodeId) -> Vec<NodeId> {
+    children(core, parent, false)
+        .into_iter()
+        .map(|node| node.id)
+        .collect()
+}
+
+pub fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }

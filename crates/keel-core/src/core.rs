@@ -25,10 +25,10 @@
 //! A valid command whose writes the document already holds (renaming the workspace to the name it
 //! has, updating a person to the values it has) succeeds without a commit:
 //! [`Executed::change`] is `None`, no event is sent, nothing is written to disk, and the
-//! command's ID is recorded nowhere, so it has no history entry. The
-//! caller who needs to know can read `change`; one who does not can ignore it. Rejecting such a
-//! command would make a form that saves unchanged values an error, and recording it would fill
-//! history with entries that changed nothing.
+//! command's ID is recorded nowhere, so it has no history entry. The caller who needs to know can
+//! read `change`; one who does not can ignore it. Such a result reports no created and no changed
+//! entity either. Rejecting such a command would make a form that saves unchanged values an
+//! error, and recording it would fill history with entries that changed nothing.
 //!
 //! # A write that fails half-way
 //!
@@ -63,7 +63,7 @@ use keel_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use crate::commands::{self, Command, Env, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
 use crate::error::{KeelError, ValidationError};
-use crate::event::{ChangeEvent, ChangeRef, Subscription, Version};
+use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
 use crate::query::{self, Query, QueryResult};
 
 /// What [`Core::execute`] did.
@@ -76,6 +76,12 @@ pub struct Executed {
     pub change: Option<ChangeRef>,
     /// The document version after the command.
     pub version: Version,
+    /// The entities the command created, in the order it wrote them: what a client reads to
+    /// find the ID of the project or item it just made. Empty when `change` is `None`.
+    pub created: Vec<ChangedEntity>,
+    /// Every entity the command wrote, the created ones included: what the change event
+    /// carries. Empty when `change` is `None`.
+    pub changed: Vec<ChangedEntity>,
 }
 
 /// What [`Core::import_updates`] did.
@@ -315,11 +321,14 @@ impl Core {
             Err(err) => return Err(self.failed(err)),
         };
         let version = self.version()?;
+        let (created, changed) = match applied {
+            Some(done) if change.is_some() => (done.created, done.entities),
+            _ => (Vec::new(), Vec::new()),
+        };
         if change.is_some() {
-            let entities = applied.map_or_else(Vec::new, |done| done.entities);
             self.emit(&ChangeEvent {
                 command_id: Some(command_id),
-                entities,
+                entities: changed.clone(),
                 version: version.clone(),
             });
         }
@@ -328,6 +337,8 @@ impl Core {
             command_id,
             change: change.map(ChangeRef::from),
             version,
+            created,
+            changed,
         })
     }
 

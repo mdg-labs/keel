@@ -555,6 +555,69 @@ mod doc {
     }
 
     #[test]
+    fn set_description_writes_only_the_difference() {
+        let mut doc = new_doc(1);
+        doc.create_node(&project(1, "KEEL"), None, Position::Last)
+            .unwrap();
+        commit(&mut doc, 1);
+
+        // An empty text on a node without a description writes nothing.
+        assert!(!doc.set_description(node_id(1), "").unwrap());
+        assert_eq!(doc.commit(&meta(2)).unwrap(), None);
+
+        assert!(
+            doc.set_description(node_id(1), "one\n\ntwo\n\nthree")
+                .unwrap()
+        );
+        commit(&mut doc, 3);
+        // The same text again is not a write.
+        assert!(
+            !doc.set_description(node_id(1), "one\n\ntwo\n\nthree")
+                .unwrap()
+        );
+        assert_eq!(doc.commit(&meta(4)).unwrap(), None);
+
+        assert!(
+            doc.set_description(node_id(1), "one\n\n2\n\nthree \u{1f980}")
+                .unwrap()
+        );
+        assert_eq!(
+            doc.description_text(node_id(1)).unwrap(),
+            "one\n\n2\n\nthree \u{1f980}"
+        );
+        assert!(doc.set_description(node_id(1), "").unwrap());
+        assert_eq!(doc.description_text(node_id(1)).unwrap(), "");
+        assert_eq!(
+            doc.set_description(node_id(2), "x").unwrap_err(),
+            StoreError::UnknownNode(node_id(2))
+        );
+    }
+
+    #[test]
+    fn set_description_edits_of_different_paragraphs_merge() {
+        let mut base = new_doc(1);
+        base.create_node(&project(1, "KEEL"), None, Position::Last)
+            .unwrap();
+        base.set_description(node_id(1), "first\n\nsecond\n\nthird")
+            .unwrap();
+        commit(&mut base, 1);
+        let mut a = fork(&mut base, 11);
+        let mut b = fork(&mut base, 12);
+        a.set_description(node_id(1), "FIRST\n\nsecond\n\nthird")
+            .unwrap();
+        commit(&mut a, 2);
+        b.set_description(node_id(1), "first\n\nsecond\n\nTHIRD")
+            .unwrap();
+        commit(&mut b, 3);
+        sync(&mut a, &mut b);
+        assert_eq!(a.canonical_export(), b.canonical_export());
+        assert_eq!(
+            a.description_text(node_id(1)).unwrap(),
+            "FIRST\n\nsecond\n\nTHIRD"
+        );
+    }
+
+    #[test]
     fn description_edits_check_their_range() {
         let mut doc = new_doc(1);
         doc.create_node(&project(1, "KEEL"), None, Position::Last)

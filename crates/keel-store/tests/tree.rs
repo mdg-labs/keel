@@ -411,4 +411,67 @@ mod tree {
             );
         }
     }
+
+    #[test]
+    fn children_lists_the_siblings_in_order_with_deleted_ones() {
+        let mut doc = seeded();
+        assert_eq!(
+            doc.children(Some(node_id(1))).unwrap(),
+            [2, 3, 4].map(node_id)
+        );
+        assert_eq!(doc.children(Some(node_id(2))).unwrap(), [node_id(5)]);
+        assert_eq!(doc.children(Some(node_id(3))).unwrap(), []);
+        assert_eq!(doc.children(None).unwrap(), [node_id(1)]);
+
+        doc.set_tombstone(
+            node_id(3),
+            &Tombstone::new(Timestamp::from_millis(5_000), id(0x10)),
+        )
+        .unwrap();
+        doc.move_node(node_id(4), Some(node_id(1)), Position::First)
+            .unwrap();
+        assert_eq!(
+            doc.children(Some(node_id(1))).unwrap(),
+            [4, 2, 3].map(node_id),
+            "a deleted node keeps its place"
+        );
+        assert_eq!(
+            doc.children(Some(node_id(99))).unwrap_err(),
+            StoreError::UnknownNode(node_id(99))
+        );
+    }
+
+    #[test]
+    fn is_placed_says_whether_a_move_would_change_nothing() {
+        let doc = seeded();
+        let project = Some(node_id(1));
+        // Epics 2, 3, 4 under project 1.
+        for (node, position, placed) in [
+            (2, Position::First, true),
+            (2, Position::Before(node_id(3)), true),
+            (2, Position::After(node_id(3)), false),
+            (3, Position::After(node_id(2)), true),
+            (3, Position::Last, false),
+            (4, Position::Last, true),
+            (4, Position::After(node_id(3)), true),
+            (4, Position::First, false),
+        ] {
+            assert_eq!(
+                doc.is_placed(node_id(node), project, position).unwrap(),
+                placed,
+                "{node} at {position:?}"
+            );
+        }
+        // Another parent is never the place a node already holds.
+        assert!(!doc.is_placed(node_id(5), project, Position::Last).unwrap());
+        assert!(
+            doc.is_placed(node_id(5), Some(node_id(2)), Position::Last)
+                .unwrap()
+        );
+        assert_eq!(
+            doc.is_placed(node_id(2), project, Position::After(node_id(2)))
+                .unwrap_err(),
+            StoreError::BadAnchor { anchor: node_id(2) }
+        );
+    }
 }

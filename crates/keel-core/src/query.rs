@@ -4,7 +4,7 @@ use keel_domain::{Node, NodeId, NodeKind, PeerInfo, Person, Workspace, Workspace
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
 
-use crate::commands::project_nodes;
+use crate::commands::{get_item, list_children, project_nodes};
 use crate::error::KeelError;
 
 /// A read. Every query family adds the variants it needs.
@@ -30,6 +30,30 @@ pub enum Query {
     /// One project, live or deleted: its key prefix and item counter stay readable after a
     /// delete.
     GetProject { id: NodeId },
+    /// One epic, task or subtask with its description. A deleted item, and one hidden by a
+    /// deleted ancestor, is absent unless `include_deleted`; a project is never an item.
+    GetItem {
+        id: NodeId,
+        #[serde(default)]
+        include_deleted: bool,
+    },
+    /// The children of a project or item in the tree's sibling order. Without `include_deleted`
+    /// the deleted children are left out, and a project or item that is deleted or hidden by a
+    /// deleted ancestor has no children.
+    ListChildren {
+        parent: NodeId,
+        #[serde(default)]
+        include_deleted: bool,
+    },
+}
+
+/// An item with the parts that are not on its node row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemDetail {
+    pub node: Node,
+    pub parent: NodeId,
+    /// The Markdown description, empty when none was written.
+    pub description: String,
 }
 
 /// What a [`Query`] returns.
@@ -44,6 +68,9 @@ pub enum QueryResult {
     Projects(Vec<Node>),
     /// `None` when there is no project with that ID.
     Project(Option<Box<Node>>),
+    /// `None` when there is no such item, or it is hidden.
+    Item(Option<Box<ItemDetail>>),
+    Items(Vec<Node>),
 }
 
 pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, KeelError> {
@@ -67,5 +94,13 @@ pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, Keel
                 .filter(|node| node.kind == NodeKind::Project)
                 .map(Box::new),
         ),
+        Query::GetItem {
+            id,
+            include_deleted,
+        } => QueryResult::Item(get_item(doc, *id, *include_deleted)?.map(Box::new)),
+        Query::ListChildren {
+            parent,
+            include_deleted,
+        } => QueryResult::Items(list_children(doc, *parent, *include_deleted)?),
     })
 }

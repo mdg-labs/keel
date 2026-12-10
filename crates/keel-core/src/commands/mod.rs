@@ -25,16 +25,23 @@
 //! Deleting and restoring set and clear the tombstone and leave the audit fields alone, so a
 //! restored entity is the row it was before it was deleted; the commit's metadata says who
 //! deleted or restored it and when.
+//!
+//! The item commands (`item`) follow the same split. They add that a deleted item hides its
+//! whole subtree without writing to it: a descendant keeps its own state, and the item commands
+//! refuse every write to a descendant of a deleted node (edit, move, delete, restore, and a
+//! move or create under one) until the ancestor is restored.
 
+mod item;
 mod person;
 mod project;
 mod workspace;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
-    Audit, Node, NodeId, NodeKind, NodeLookup, Person, PersonId, PersonKind, Status, Timestamp,
-    Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
+    Audit, FieldId, FieldLookup, LocalDate, Node, NodeId, NodeKind, NodeLookup, Person, PersonId,
+    PersonKind, Priority, Rank, Status, StatusId, Timestamp, TreeView, Workflow, WorkflowId,
+    Workspace, WorkspaceId, WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -43,9 +50,31 @@ use crate::config::SharedIds;
 use crate::error::{KeelError, ValidationError};
 use crate::event::ChangedEntity;
 
+pub(crate) use item::{get_item, list_children};
 pub(crate) use project::project_nodes;
 pub(crate) use workspace::plan_create;
 pub use workspace::{NewPerson, default_data_dir, default_data_dir_with};
+
+/// What an update does to a field that may be empty: leaves it, sets it or clears it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Patch<T> {
+    #[default]
+    Keep,
+    Set(T),
+    Clear,
+}
+
+impl<T> Patch<T> {
+    /// What the field holds after the update, given what it holds now.
+    fn apply(self, current: Option<T>) -> Option<T> {
+        match self {
+            Self::Keep => current,
+            Self::Set(value) => Some(value),
+            Self::Clear => None,
+        }
+    }
+}
 
 /// A write. Every command family adds the variants it needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +117,74 @@ pub enum Command {
     /// Brings a deleted project back as it was; restoring a project that is not deleted is
     /// refused.
     RestoreProject { id: NodeId },
+    /// Adds an epic, task or subtask under `parent`, which must be live and not hidden by a
+    /// deleted ancestor, and of a kind the hierarchy allows (an epic or task under a project,
+    /// a task also under an epic, a subtask under a task). The item takes the project's next
+    /// display key, goes right after the child `after` of `parent` (last when `None`), and
+    /// takes the project's last rank. `status` defaults to the workflow's initial status and
+    /// otherwise must be a live status of the project's workflow. `fields` holds the custom
+    /// field values as JSON, keyed by field; every field must be enabled for the project, and
+    /// every live enabled field that is required needs a value.
+    CreateItem {
+        kind: NodeKind,
+        parent: NodeId,
+        title: String,
+        after: Option<NodeId>,
+        status: Option<StatusId>,
+        #[serde(default)]
+        assignees: BTreeSet<PersonId>,
+        start_date: Option<LocalDate>,
+        due_date: Option<LocalDate>,
+        priority: Option<Priority>,
+        #[serde(default)]
+        fields: BTreeMap<FieldId, serde_json::Value>,
+    },
+    /// Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
+    /// the item already holds changes nothing.
+    UpdateItem {
+        id: NodeId,
+        title: Option<String>,
+        #[serde(default)]
+        start_date: Patch<LocalDate>,
+        #[serde(default)]
+        due_date: Patch<LocalDate>,
+        #[serde(default)]
+        priority: Patch<Priority>,
+    },
+    /// Makes the Markdown description of a live item `text`, writing only the difference to the
+    /// text it has, so edits of different parts merge.
+    SetDescription { id: NodeId, text: String },
+    /// Moves a live item to a live status of its project's workflow, if the workflow allows the
+    /// move from its current status. Setting the status the item has changes nothing.
+    SetStatus { id: NodeId, status: StatusId },
+    /// Makes `persons` the assignees of a live item. Each must be a live person unless the item
+    /// already has them.
+    SetAssignees {
+        id: NodeId,
+        persons: BTreeSet<PersonId>,
+    },
+    /// Moves a live item under `new_parent`, a live node of the same project that the hierarchy
+    /// allows and that is not the item or inside its subtree, right after its child `after`
+    /// (last when `None`). Putting an item where it already is changes nothing. The item keeps
+    /// its key, status and rank.
+    MoveItem {
+        id: NodeId,
+        new_parent: NodeId,
+        after: Option<NodeId>,
+    },
+    /// Gives a live item a rank between the ranks of two other items of its project (`None` is
+    /// the start or the end of the list), for flat views and board columns. The tree's order
+    /// does not change. An item whose rank is already between them is left as it is.
+    ReorderItem {
+        id: NodeId,
+        between: (Option<NodeId>, Option<NodeId>),
+    },
+    /// Deletes an item (a tombstone on it). Its descendants are hidden with it and stay as they
+    /// are. Deleting a deleted item is refused.
+    DeleteItem { id: NodeId },
+    /// Brings a deleted item back as it was, and with it its descendants that were not deleted
+    /// themselves; restoring an item that is not deleted is refused.
+    RestoreItem { id: NodeId },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -107,6 +204,15 @@ impl Command {
             Self::RenameProject { .. } => "rename_project",
             Self::DeleteProject { .. } => "delete_project",
             Self::RestoreProject { .. } => "restore_project",
+            Self::CreateItem { .. } => "create_item",
+            Self::UpdateItem { .. } => "update_item",
+            Self::SetDescription { .. } => "set_description",
+            Self::SetStatus { .. } => "set_status",
+            Self::SetAssignees { .. } => "set_assignees",
+            Self::MoveItem { .. } => "move_item",
+            Self::ReorderItem { .. } => "reorder_item",
+            Self::DeleteItem { .. } => "delete_item",
+            Self::RestoreItem { .. } => "restore_item",
             Self::Batch { .. } => "batch",
         }
     }
@@ -129,22 +235,51 @@ pub(crate) struct Plan {
 
 #[derive(Debug)]
 enum Step {
-    RenameWorkspace { name: String },
+    RenameWorkspace {
+        name: String,
+    },
     PutPerson(Person),
     PutWorkflow(Workflow),
     PutProject(Node),
+    /// A new item, placed under `parent` right after `after` (last when `None`).
+    CreateItem {
+        node: Node,
+        parent: NodeId,
+        after: Option<NodeId>,
+    },
+    /// The fields of an existing item.
+    PutItem(Node),
+    MoveItem {
+        id: NodeId,
+        parent: NodeId,
+        after: Option<NodeId>,
+    },
+    SetDescription {
+        id: NodeId,
+        text: String,
+    },
 }
 
 /// What [`apply`] wrote.
 #[derive(Debug, Default)]
 pub(crate) struct Applied {
+    /// Every entity the steps changed, in the order they first did.
     pub entities: Vec<ChangedEntity>,
+    /// The entities among them that did not exist before.
+    pub created: Vec<ChangedEntity>,
 }
 
 impl Applied {
     fn record(&mut self, entity: ChangedEntity) {
         if !self.entities.contains(&entity) {
             self.entities.push(entity);
+        }
+    }
+
+    fn record_created(&mut self, entity: ChangedEntity) {
+        self.record(entity);
+        if !self.created.contains(&entity) {
+            self.created.push(entity);
         }
     }
 }
@@ -155,14 +290,83 @@ pub(crate) struct Draft<'a> {
     pub doc: &'a WorkspaceDoc,
     people: BTreeMap<PersonId, Person>,
     projects: BTreeMap<NodeId, Node>,
+    /// The items the commands so far created or changed, and the parents of those they created
+    /// or moved.
+    items: BTreeMap<NodeId, Node>,
+    parents: BTreeMap<NodeId, NodeId>,
+    descriptions: BTreeMap<NodeId, String>,
+    /// The highest rank of any item, deleted ones included, of each project in the document;
+    /// read on first use.
+    last_ranks: Option<BTreeMap<NodeId, Rank>>,
+    /// The highest rank the commands so far gave an item of each project.
+    noted_ranks: BTreeMap<NodeId, Rank>,
 }
 
 impl<'a> Draft<'a> {
-    fn new(doc: &'a WorkspaceDoc) -> Self {
+    pub(crate) fn new(doc: &'a WorkspaceDoc) -> Self {
         Self {
             doc,
             people: BTreeMap::new(),
             projects: BTreeMap::new(),
+            items: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            descriptions: BTreeMap::new(),
+            last_ranks: None,
+            noted_ranks: BTreeMap::new(),
+        }
+    }
+
+    /// The node with this ID, a project or an item, live or deleted.
+    fn node(&self, id: NodeId) -> Result<Option<Node>, KeelError> {
+        if let Some(node) = self.items.get(&id).or_else(|| self.projects.get(&id)) {
+            return Ok(Some(node.clone()));
+        }
+        Ok(self.doc.get_node(id)?)
+    }
+
+    fn set_item(&mut self, item: Node) {
+        self.items.insert(item.id, item);
+    }
+
+    /// The rank after every item of `project`, deleted ones included.
+    fn rank_after_last(&mut self, project: NodeId) -> Result<Rank, KeelError> {
+        if self.last_ranks.is_none() {
+            let mut last: BTreeMap<NodeId, Rank> = BTreeMap::new();
+            let mut root = None;
+            for entry in self.doc.nodes()? {
+                if entry.parent.is_none() {
+                    root = Some(entry.node.id);
+                } else if let Some(root) = root {
+                    last.entry(root)
+                        .and_modify(|rank| {
+                            if entry.node.rank > *rank {
+                                rank.clone_from(&entry.node.rank);
+                            }
+                        })
+                        .or_insert(entry.node.rank);
+                }
+            }
+            self.last_ranks = Some(last);
+        }
+        let in_document = self
+            .last_ranks
+            .as_ref()
+            .and_then(|ranks| ranks.get(&project));
+        let last = [in_document, self.noted_ranks.get(&project)]
+            .into_iter()
+            .flatten()
+            .max();
+        Ok(last.map_or_else(Rank::first, Rank::after))
+    }
+
+    /// Notes that an item of `project` holds `rank`.
+    fn note_rank(&mut self, project: NodeId, rank: &Rank) {
+        match self.noted_ranks.get_mut(&project) {
+            Some(last) if *last >= *rank => {}
+            Some(last) => last.clone_from(rank),
+            None => {
+                self.noted_ranks.insert(project, rank.clone());
+            }
         }
     }
 
@@ -201,6 +405,21 @@ impl<'a> Draft<'a> {
 
     fn set_project(&mut self, project: Node) {
         self.projects.insert(project.id, project);
+    }
+}
+
+impl TreeView for Draft<'_> {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.parents
+            .get(&node)
+            .copied()
+            .or_else(|| self.doc.parent(node))
+    }
+}
+
+impl FieldLookup for Draft<'_> {
+    fn is_live_person(&self, person: PersonId) -> bool {
+        NodeLookup::is_live_person(self, person)
     }
 }
 
@@ -290,6 +509,65 @@ fn plan_one(
         Command::RenameProject { id, name } => project::rename(draft, env, id, name, steps)?,
         Command::DeleteProject { id } => project::delete(draft, env, id, steps)?,
         Command::RestoreProject { id } => project::restore(draft, id, steps)?,
+        Command::CreateItem {
+            kind,
+            parent,
+            title,
+            after,
+            status,
+            assignees,
+            start_date,
+            due_date,
+            priority,
+            fields,
+        } => item::create(
+            draft,
+            env,
+            item::NewItem {
+                kind,
+                parent,
+                title,
+                after,
+                status,
+                assignees,
+                start_date,
+                due_date,
+                priority,
+                fields,
+            },
+            steps,
+        )?,
+        Command::UpdateItem {
+            id,
+            title,
+            start_date,
+            due_date,
+            priority,
+        } => item::update(
+            draft,
+            env,
+            id,
+            item::Edit {
+                title,
+                start_date,
+                due_date,
+                priority,
+            },
+            steps,
+        )?,
+        Command::SetDescription { id, text } => item::set_description(draft, env, id, text, steps)?,
+        Command::SetStatus { id, status } => item::set_status(draft, env, id, status, steps)?,
+        Command::SetAssignees { id, persons } => {
+            item::set_assignees(draft, env, id, persons, steps)?;
+        }
+        Command::MoveItem {
+            id,
+            new_parent,
+            after,
+        } => item::move_item(draft, id, new_parent, after, steps)?,
+        Command::ReorderItem { id, between } => item::reorder(draft, id, between, steps)?,
+        Command::DeleteItem { id } => item::delete(draft, env, id, steps)?,
+        Command::RestoreItem { id } => item::restore(draft, id, steps)?,
         Command::Batch { .. } => return Err(ValidationError::NestedBatch.into()),
     }
     Ok(())
@@ -353,27 +631,71 @@ pub(crate) fn apply(
     for (written, step) in plan.steps.iter().enumerate() {
         match step {
             Step::RenameWorkspace { name } => {
+                let existed = doc.workspace().map_err(|err| unreadable(&err))?.is_some();
                 let (row, changes) = rename(doc, name, at, by)?;
                 if changes {
                     doc.put_workspace(&row)?;
-                    applied.record(ChangedEntity::Workspace(row.id));
+                    let entity = ChangedEntity::Workspace(row.id);
+                    if existed {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
                 }
             }
             Step::PutPerson(person) => {
-                if doc.get_person(person.id)?.as_ref() != Some(person) {
+                let current = doc.get_person(person.id)?;
+                if current.as_ref() != Some(person) {
                     doc.put_person(person)?;
-                    applied.record(ChangedEntity::Person(person.id));
+                    let entity = ChangedEntity::Person(person.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
                 }
             }
             Step::PutWorkflow(workflow) => {
-                if doc.get_workflow(workflow.id)?.as_ref() != Some(workflow) {
+                let current = doc.get_workflow(workflow.id)?;
+                if current.as_ref() != Some(workflow) {
                     doc.put_workflow(workflow)?;
-                    applied.record(ChangedEntity::Workflow(workflow.id));
+                    let entity = ChangedEntity::Workflow(workflow.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
                 }
             }
-            Step::PutProject(project) => {
-                if put_project(doc, project)? {
-                    applied.record(ChangedEntity::Project(project.id));
+            Step::PutProject(project) => match put_project(doc, project)? {
+                Written::Created => applied.record_created(ChangedEntity::Project(project.id)),
+                Written::Changed => applied.record(ChangedEntity::Project(project.id)),
+                Written::Unchanged => {}
+            },
+            Step::CreateItem {
+                node,
+                parent,
+                after,
+            } => {
+                let position = after.map_or(Position::Last, Position::After);
+                doc.create_node(node, Some(*parent), position)?;
+                applied.record_created(ChangedEntity::Item(node.id));
+            }
+            Step::PutItem(item) => {
+                if write_node(doc, item)? {
+                    applied.record(ChangedEntity::Item(item.id));
+                }
+            }
+            Step::MoveItem { id, parent, after } => {
+                let position = after.map_or(Position::Last, Position::After);
+                if !doc.is_placed(*id, Some(*parent), position)? {
+                    doc.move_node(*id, Some(*parent), position)?;
+                    applied.record(ChangedEntity::Item(*id));
+                }
+            }
+            Step::SetDescription { id, text } => {
+                if doc.set_description(*id, text)? {
+                    applied.record(ChangedEntity::Item(*id));
                 }
             }
         }
@@ -384,13 +706,32 @@ pub(crate) fn apply(
     Ok(applied)
 }
 
-/// Makes the document hold `wanted` as a root node, and says whether that wrote anything. A new
-/// project goes last among the roots.
-fn put_project(doc: &mut WorkspaceDoc, wanted: &Node) -> Result<bool, StoreError> {
-    let Some(current) = doc.get_node(wanted.id)? else {
+/// What writing a node did to the document.
+enum Written {
+    Created,
+    Changed,
+    Unchanged,
+}
+
+/// Makes the document hold `wanted` as a root node. A new project goes last among the roots.
+fn put_project(doc: &mut WorkspaceDoc, wanted: &Node) -> Result<Written, StoreError> {
+    if doc.get_node(wanted.id)?.is_none() {
         doc.create_node(wanted, None, Position::Last)?;
-        return Ok(true);
-    };
+        return Ok(Written::Created);
+    }
+    Ok(if write_node(doc, wanted)? {
+        Written::Changed
+    } else {
+        Written::Unchanged
+    })
+}
+
+/// Makes the document hold the fields and the tombstone of `wanted`, which must exist, and says
+/// whether that wrote anything. The node's place in the tree is not touched.
+fn write_node(doc: &mut WorkspaceDoc, wanted: &Node) -> Result<bool, StoreError> {
+    let current = doc
+        .get_node(wanted.id)?
+        .ok_or(StoreError::UnknownNode(wanted.id))?;
     if current == *wanted {
         return Ok(false);
     }

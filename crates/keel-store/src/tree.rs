@@ -306,6 +306,49 @@ impl WorkspaceDoc {
         Ok(())
     }
 
+    /// The children of `parent` (the roots when `None`) in their resolved order, deleted ones
+    /// included.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when `parent` does not exist.
+    pub fn children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>> {
+        let parent_tree = parent.map(|parent| self.tree_id(parent)).transpose()?;
+        Ok(self
+            .tree
+            .children(Self::parent_param(parent_tree))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|child| self.by_tree.get(&child).copied())
+            .collect())
+    }
+
+    /// Whether `node` already sits under `parent` (a root when `None`) at `position`, so that
+    /// [`move_node`](Self::move_node) with the same arguments would change nothing.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`move_node`](Self::move_node) for a missing node, parent or anchor and for
+    /// a bad anchor.
+    pub fn is_placed(
+        &self,
+        node: NodeId,
+        parent: Option<NodeId>,
+        position: Position,
+    ) -> Result<bool> {
+        let tree_id = self.tree_id(node)?;
+        let parent_tree = parent.map(|parent| self.tree_id(parent)).transpose()?;
+        let index = self.index_for(parent_tree, Some(tree_id), position)?;
+        if self.parent(node) != parent {
+            return Ok(false);
+        }
+        let siblings = self
+            .tree
+            .children(Self::parent_param(parent_tree))
+            .unwrap_or_default();
+        Ok(siblings.iter().position(|sibling| *sibling == tree_id) == Some(index))
+    }
+
     /// The node with this ID, live or deleted.
     ///
     /// # Errors

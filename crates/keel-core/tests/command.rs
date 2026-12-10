@@ -462,6 +462,96 @@ mod command {
     }
 
     #[test]
+    fn execute_returns_the_entities_it_wrote() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir, "Home");
+        let workspace_id = workspace(&core).id;
+        let seen = core.subscribe();
+        let new_person = |name: &str| Command::CreatePerson {
+            kind: PersonKind::Human,
+            display_name: name.to_owned(),
+            email: None,
+        };
+        let new_project = |name: &str, prefix: &str| Command::CreateProject {
+            name: name.to_owned(),
+            key_prefix: prefix.to_owned(),
+            workflow: None,
+        };
+
+        // A client finds what it created without looking it up by name.
+        let done = core.execute(&author(1), new_person("Bob")).unwrap();
+        let [ChangedEntity::Person(bob)] = done.created.as_slice() else {
+            panic!("not one created person: {:?}", done.created);
+        };
+        assert_eq!(done.changed, done.created);
+        let listed = match core
+            .query(&Query::ListPeople {
+                include_deleted: false,
+            })
+            .unwrap()
+        {
+            QueryResult::People(people) => people,
+            other => panic!("not people: {other:?}"),
+        };
+        assert!(listed.iter().any(|person| person.id == *bob));
+
+        let done = core
+            .execute(&author(1), new_project("Alpha", "ABC"))
+            .unwrap();
+        let [ChangedEntity::Project(alpha)] = done.created.as_slice() else {
+            panic!("not one created project: {:?}", done.created);
+        };
+        assert!(matches!(
+            core.query(&Query::GetProject { id: *alpha }).unwrap(),
+            QueryResult::Project(Some(_))
+        ));
+
+        // A batch reports each created entity, in the order its commands made them.
+        let done = core
+            .execute(
+                &author(1),
+                batch(vec![
+                    new_person("Cy"),
+                    new_project("Beta", "DEF"),
+                    new_person("Di"),
+                ]),
+            )
+            .unwrap();
+        let kinds: Vec<&str> = done
+            .created
+            .iter()
+            .map(|entity| match entity {
+                ChangedEntity::Person(_) => "person",
+                ChangedEntity::Project(_) => "project",
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["person", "project", "person"]);
+        assert_eq!(done.changed, done.created);
+
+        // Changing an entity that exists reports it as changed and not as created, and the
+        // event carries what the result carries.
+        events(&seen);
+        let done = core.execute(&author(1), rename("Renamed")).unwrap();
+        assert_eq!(done.created.len(), 0);
+        assert_eq!(done.changed, [ChangedEntity::Workspace(workspace_id)]);
+        let done = core
+            .execute(&author(1), Command::DeletePerson { id: *bob })
+            .unwrap();
+        assert_eq!(done.created.len(), 0);
+        assert_eq!(done.changed, [ChangedEntity::Person(*bob)]);
+        let received = events(&seen);
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[1].entities, done.changed);
+
+        // A command that changes nothing reports nothing, and says so by having no commit.
+        let none = core.execute(&author(1), rename("Renamed")).unwrap();
+        assert!(none.change.is_none() && none.created.is_empty() && none.changed.is_empty());
+        assert_eq!(events(&seen).len(), 0);
+    }
+
+    #[test]
     fn events_after_success_only() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
