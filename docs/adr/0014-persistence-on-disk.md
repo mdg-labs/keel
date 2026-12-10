@@ -27,8 +27,11 @@ history grows, and updates remain discrete units that a future relay can carry
 
    ```text
    <workspace-id>/
-     workspace.json          # format version, workspace id, created_at (no business data)
+     workspace.json          # format version, workspace id, created_at (no business data);
+                             # the folder is a workspace once it exists (point 8)
+     workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
      workspace.lock          # held shared by every open process, exclusively by a compactor
+                             # and by a creation until it has committed (point 8)
      doc/
        snapshot-<n>.bin      # whole-document snapshots; the newest that loads is the base of a load
        updates/
@@ -46,12 +49,20 @@ history grows, and updates remain discrete units that a future relay can carry
 3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
    the segment is flushed (`sync_all`). A snapshot is written to a temporary file, flushed and
    renamed, so a file named `snapshot-<n>.bin` is whole or absent; the temporary files an
-   interrupted write left are removed when the workspace is opened. After a file is created or
-   renamed, Unix flushes the directory. Windows has no directory flush through the standard
-   library, so there the file system's own journal orders the directory entries and nothing relies
-   on more than that. When a write fails after the document in memory changed, the store refuses
-   every further command with `StoreError::Unusable`; opening the workspace again rebuilds the
-   document from what is on disk.
+   interrupted write left in `doc/` are removed when the workspace is opened. After a file is
+   created or renamed, Unix flushes the directory. Windows has no directory flush through the
+   standard library, so there the file system's own journal orders the directory entries and
+   nothing relies on more than that, with one exception: the rename that finishes a creation
+   (point 8) is acknowledged right after it, with no later flush to carry it, so the renamed
+   `workspace.json` is itself flushed (`sync_all` on a handle opened for writing, which on
+   Windows is `FlushFileBuffers`) before the creation returns. That relies on the file system
+   honouring `FlushFileBuffers`; a power loss cannot be simulated here, so no test shows the
+   durability itself. A test shows that a flush that fails after the rename is returned as an
+   error, with the workspace whole on disk
+   (`a_flush_that_fails_after_the_rename_is_returned_and_leaves_a_whole_workspace`, a unit test in
+   `crates/keel-store/src/persist/create.rs`). When a write fails after the document in memory
+   changed, the store refuses every further command with `StoreError::Unusable`; opening the
+   workspace again rebuilds the document from what is on disk.
 4. **Compaction:** `Store::compact()` writes the whole document, history included, as the next
    snapshot and removes the log segments and older snapshots that snapshot makes redundant. It is
    explicit: `keel-store` has no size or count threshold. The automatic trigger, run after an
@@ -76,6 +87,11 @@ history grows, and updates remain discrete units that a future relay can carry
    - A crash at any point leaves either the previous snapshot with every segment, or the new
      snapshot with some segments that the next compaction removes
      (`crash_during_compaction` in `crates/keel-store/tests/persist.rs`).
+   - Compaction is the only path that removes the segments and older snapshots of a workspace.
+     Clearing an unfinished creation (point 8) removes files only from a folder that is not a
+     workspace yet. A store that is an unfinished creation does not compact: `Store::compact`
+     returns `StoreError::CompactionBusy` for it
+     (`a_finished_creation_has_what_its_command_wrote`).
 5. **Per-peer logs** mean two processes never append to the same file. Under the process model of
    ADR-0012 (independent peers) the app, the CLI and the MCP server write at the same time, each to
    its own log, and each reads the others' logs. A process writes as a peer id only while it holds
@@ -119,6 +135,51 @@ history grows, and updates remain discrete units that a future relay can carry
      in the library and is not part of the document. The load reports it as orphaned, the
      workspace opens without it, and compaction keeps its segment, so the only copy is not
      destroyed (`dependent_update_without_prerequisite`).
+8. **Creating a workspace is all or nothing across a crash (#45).** `workspace.json` is what makes
+   a folder a workspace, and a creation brings it into being last. Until then the folder holds
+   `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
+   module docs of `crates/keel-store/src/persist/create.rs`:
+   - **Lock.** The creation makes the folder and takes `workspace.lock` exclusively, without
+     waiting, and holds it until it has committed. Another process that creates the folder
+     meanwhile is refused with `StoreError::CreationBusy`, and one that opens it is refused too
+     (`a_creation_holds_the_folder_until_it_is_over`).
+   - **Check.** A folder with `workspace.json` is refused with `StoreError::AlreadyExists` and
+     left as it is, before anything is written or locked. The check is repeated under the lock,
+     because another creation may have finished in between. Otherwise the leftovers of an
+     unfinished creation are cleared (below).
+   - **Write.** `workspace.creating` is written through a temporary file
+     (`workspace.creating.tmp`, flushed and renamed), then `doc/`, `doc/updates/`, `attachments/`
+     and the first snapshot. The caller runs the creation command against the store opened on
+     that folder (`Store::begin_create`), and the command is flushed like any other.
+     `Core::create` does this, so one commit names the workspace and writes its first person and
+     default workflow; `Store::create` is the same sequence without a command.
+   - **Commit point.** `Store::finish_create` renames `workspace.creating` to `workspace.json`
+     and flushes the renamed file (point 3), and the creation is acknowledged only then. A folder
+     with `workspace.json` has everything the creation command wrote. If the flush fails after
+     the rename, the error is returned although the folder is a whole workspace that opens and
+     that creating again refuses with `AlreadyExists`.
+   - **Before the commit point** the folder is not a workspace: `Store::open` refuses it with
+     `StoreError::NotAWorkspace`, whether the creating process was killed or the creation failed
+     without a crash, and creating again at the same place makes it whole
+     (`an_unfinished_creation_is_not_a_workspace_and_is_created_again` in
+     `crates/keel-store/tests/persist.rs`; `killed_during_creation` and
+     `an_acknowledged_creation_survives_a_kill` in `crates/keel-core/tests/workspace.rs`, which
+     kill a real process at each stage).
+   - **Clearing an unfinished creation** removes only what is positively recognised as the
+     leftovers of one: it runs only when `workspace.creating` is present and reads as a marker of
+     a format this Keel understands, and `workspace.json` is absent. It then removes `doc/`
+     (the snapshot, the logs and the peer slots the creation made), an empty `attachments/`, the
+     marker's temporary file and, last, the marker, so that a clearing that is interrupted is
+     recognised again. What the creation command wrote goes with it, because a creation is
+     acknowledged only after the rename. Everything else is refused, and neither `doc/`,
+     `attachments/` nor the marker is removed: `doc/` or `attachments/` without a marker
+     (`StoreError::UnrecognisedFolder`), a marker that is unreadable
+     (`StoreError::BadWorkspaceFile`) or of a newer format (`StoreError::NewerFormat`), and a
+     non-empty `attachments/` (`StoreError::Io`). Files this code does not know are not touched,
+     and neither is anything outside the folder
+     (`creating_removes_only_what_it_recognises_as_its_own`). `workspace.creating.tmp` lies in
+     the folder's root, not in `doc/`, so opening a workspace does not remove it; the next
+     creation does.
 
 ## Consequences
 
@@ -229,7 +290,9 @@ Adjusted:
   **Local peers (process-model spike):** every process that has the workspace open holds
   `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
   process is running and that every local change that was acknowledged is in a log on disk (it
-  was flushed before it was acknowledged). Holding it, a compactor that dropped history would
+  was flushed before it was acknowledged). A creation also holds it exclusively, from taking it
+  until it has committed (point 8), so another process that opens or creates the folder
+  meanwhile is refused. Holding it, a compactor that dropped history would
   import every log, commit once (a single head) and only then take a shallow snapshot; no local
   peer could hold an undelivered concurrent change, and none could open the workspace until the
   lock is released. The spike tested the lock and that a shallow snapshot rejects a change
