@@ -58,6 +58,27 @@ impl Version {
     pub fn empty() -> Self {
         Self(VersionVector::default())
     }
+
+    /// The version as bytes, the same for equal versions: every peer that has made a change,
+    /// in ascending order of peer ID, with the number of its changes the version holds (8 bytes
+    /// of peer ID and 4 of count, big endian). Whoever stores a version to compare it with a
+    /// later one compares these bytes; they cannot be turned back into a version.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut entries: Vec<(u64, i32)> = self
+            .0
+            .iter()
+            .filter(|(_, counter)| **counter > 0)
+            .map(|(peer, counter)| (*peer, *counter))
+            .collect();
+        entries.sort_unstable();
+        let mut bytes = Vec::with_capacity(entries.len() * 12);
+        for (peer, counter) in entries {
+            bytes.extend_from_slice(&peer.to_be_bytes());
+            bytes.extend_from_slice(&counter.to_be_bytes());
+        }
+        bytes
+    }
 }
 
 /// What one import did.

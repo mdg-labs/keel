@@ -131,6 +131,13 @@ impl Index {
         )?)
     }
 
+    /// An index in memory, complete and empty, for comparing a rebuild with the file's content.
+    pub(crate) fn in_memory() -> Result<Self, IndexError> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(&conn)?;
+        Ok(Self { conn })
+    }
+
     fn create(path: &Path) -> Result<Self, IndexError> {
         let conn = connect(path)?;
         Self::init(&conn)?;

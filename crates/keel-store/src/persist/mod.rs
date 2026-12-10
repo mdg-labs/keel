@@ -791,6 +791,14 @@ impl Store {
         }
     }
 
+    /// Where the workspace's SQLite index file belongs: `index.sqlite` in the workspace folder.
+    /// The store never creates, reads or removes it; the file is derived data that the index
+    /// crate owns.
+    #[must_use]
+    pub fn index_path(&self) -> PathBuf {
+        self.layout.index_file()
+    }
+
     /// The document, for reading.
     #[must_use]
     pub const fn doc(&self) -> &WorkspaceDoc {

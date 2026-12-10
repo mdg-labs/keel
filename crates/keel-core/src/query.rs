@@ -3,6 +3,7 @@
 use keel_domain::{
     FieldDef, Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace, WorkspaceRead,
 };
+use keel_index::{Index, Listing};
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
 
@@ -95,7 +96,15 @@ pub enum QueryResult {
     Items(Vec<Node>),
 }
 
-pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, KeelError> {
+/// Answers `query` from the document, and from `index` where it can answer: the default listing
+/// of children. `index` is the index with the document version it should record. When the index
+/// cannot give a listing for exactly that version (another version in the file, a read that
+/// fails, a child the document lacks), the document answers.
+pub(crate) fn run(
+    doc: &WorkspaceDoc,
+    index: Option<(&Index, &[u8])>,
+    query: &Query,
+) -> Result<QueryResult, KeelError> {
     Ok(match query {
         Query::Workspace => QueryResult::Workspace(doc.workspace()?),
         Query::Peers => QueryResult::Peers(doc.peers()?),
@@ -136,8 +145,38 @@ pub(crate) fn run(doc: &WorkspaceDoc, query: &Query) -> Result<QueryResult, Keel
         Query::ListChildren {
             parent,
             include_deleted,
-        } => QueryResult::Items(list_children(doc, *parent, *include_deleted)?),
+        } => {
+            let indexed = match index {
+                Some((index, version)) if !*include_deleted => {
+                    children_from_index(doc, index, version, *parent)
+                }
+                _ => None,
+            };
+            QueryResult::Items(match indexed {
+                Some(children) => children,
+                None => list_children(doc, *parent, *include_deleted)?,
+            })
+        }
     })
+}
+
+/// The default listing of the children of `parent` as the index has it at `version`: which nodes
+/// are shown, and in which order, comes from the index; the nodes themselves are read from the
+/// document. `None` when the index cannot say, so that the document answers (and gives the
+/// not-found error for a node that does not exist): the file records another version, it does
+/// not hold `parent`, its read failed, or it lists a node the document lacks.
+fn children_from_index(
+    doc: &WorkspaceDoc,
+    index: &Index,
+    version: &[u8],
+    parent: NodeId,
+) -> Option<Vec<Node>> {
+    let Ok(Listing::Children(ids)) = index.visible_children(parent, version) else {
+        return None;
+    };
+    ids.into_iter()
+        .map(|id| doc.get_node(id).ok().flatten())
+        .collect()
 }
 
 fn list_fields(

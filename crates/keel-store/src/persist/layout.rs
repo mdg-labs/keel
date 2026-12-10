@@ -18,6 +18,7 @@ pub(crate) const FORMAT_VERSION: u32 = 1;
 const WORKSPACE_FILE: &str = "workspace.json";
 const CREATING_FILE: &str = "workspace.creating";
 const WORKSPACE_LOCK: &str = "workspace.lock";
+const INDEX_FILE: &str = "index.sqlite";
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const SNAPSHOT_SUFFIX: &str = ".bin";
 const SEGMENT_SUFFIX: &str = ".seg";
@@ -66,6 +67,11 @@ impl Layout {
 
     pub(crate) fn workspace_lock(&self) -> PathBuf {
         self.root.join(WORKSPACE_LOCK)
+    }
+
+    /// The SQLite index of the workspace: derived data, not part of the document.
+    pub(crate) fn index_file(&self) -> PathBuf {
+        self.root.join(INDEX_FILE)
     }
 
     pub(crate) fn attachments_dir(&self) -> PathBuf {

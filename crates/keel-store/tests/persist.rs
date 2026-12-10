@@ -720,6 +720,26 @@ mod persist {
     }
 
     #[test]
+    fn the_index_path_is_in_the_workspace_folder_and_the_store_never_creates_the_file() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        assert_eq!(store.index_path(), dir.join("index.sqlite"));
+        add(&mut store, 1);
+        store.compact().unwrap();
+        assert!(!store.index_path().exists());
+        drop(store);
+
+        // A file at that place is not the store's business: opening, writing and compacting
+        // leave it as it is.
+        fs::write(dir.join("index.sqlite"), b"derived data").unwrap();
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 2);
+        store.compact().unwrap();
+        assert_eq!(fs::read(store.index_path()).unwrap(), b"derived data");
+    }
+
+    #[test]
     fn a_creation_holds_the_folder_until_it_is_over() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");

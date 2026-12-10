@@ -116,6 +116,7 @@ mod config;
 mod core;
 mod error;
 mod event;
+mod pipeline;
 mod query;
 
 pub use commands::{Command, NewPerson, NewStatus, Patch, default_data_dir, default_data_dir_with};

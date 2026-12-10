@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use keel_domain::fields::{FieldRead, FieldValue, read_value};
 use keel_domain::{
-    FieldDef, FieldId, FieldType, NodeEntry, NodeId, NodeKind, PersonKind, Priority,
+    FieldDef, FieldId, FieldType, NodeEntry, NodeId, NodeKind, Person, PersonKind, Priority,
     StatusCategory, Workflow, WorkflowId, WorkspaceRead,
 };
 use rusqlite::{Transaction, params};
@@ -99,7 +99,7 @@ const fn priority_tag(priority: Priority) -> &'static str {
     }
 }
 
-const fn category_tag(category: StatusCategory) -> &'static str {
+pub(crate) const fn category_tag(category: StatusCategory) -> &'static str {
     match category {
         StatusCategory::Todo => "todo",
         StatusCategory::InProgress => "in_progress",
@@ -114,7 +114,7 @@ const fn person_kind_tag(kind: PersonKind) -> &'static str {
     }
 }
 
-const fn field_type_tag(field_type: FieldType) -> &'static str {
+pub(crate) const fn field_type_tag(field_type: FieldType) -> &'static str {
     match field_type {
         FieldType::Text => "text",
         FieldType::Number => "number",
@@ -128,47 +128,66 @@ const fn field_type_tag(field_type: FieldType) -> &'static str {
 }
 
 fn write_people(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexError> {
-    let mut insert = tx.prepare_cached(
-        "INSERT INTO people (id, kind, display_name, email, deleted) VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
     for person in &snapshot.people {
-        insert.execute(params![
-            person.id.to_string(),
-            person_kind_tag(person.kind),
-            person.display_name,
-            person.email,
-            !person.is_live(),
-        ])?;
+        insert_person(tx, person)?;
     }
     Ok(())
 }
 
+pub(crate) fn insert_person(tx: &Transaction<'_>, person: &Person) -> Result<(), IndexError> {
+    tx.prepare_cached(
+        "INSERT INTO people (id, kind, display_name, email, deleted) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?
+    .execute(params![
+        person.id.to_string(),
+        person_kind_tag(person.kind),
+        person.display_name,
+        person.email,
+        !person.is_live(),
+    ])?;
+    Ok(())
+}
+
 fn write_workflows(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexError> {
+    for flow in &snapshot.workflows {
+        insert_workflow(tx, flow)?;
+    }
+    Ok(())
+}
+
+/// Inserts a workflow and its statuses, each with its place in the workflow's list.
+pub(crate) fn insert_workflow(tx: &Transaction<'_>, flow: &Workflow) -> Result<(), IndexError> {
     let mut workflow =
         tx.prepare_cached("INSERT INTO workflows (id, name, deleted) VALUES (?1, ?2, ?3)")?;
     let mut status = tx.prepare_cached(
         "INSERT INTO statuses (workflow_id, id, name, category, rank, position, deleted) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
-    for flow in &snapshot.workflows {
-        let flow_id = flow.id.to_string();
-        workflow.execute(params![flow_id, flow.name, !flow.is_live()])?;
-        for (position, item) in flow.statuses.iter().enumerate() {
-            status.execute(params![
-                flow_id,
-                item.id.to_string(),
-                item.name,
-                category_tag(item.category),
-                item.rank.as_str(),
-                sql_int(position),
-                !item.is_live(),
-            ])?;
-        }
+    let flow_id = flow.id.to_string();
+    workflow.execute(params![flow_id, flow.name, !flow.is_live()])?;
+    for (position, item) in flow.statuses.iter().enumerate() {
+        status.execute(params![
+            flow_id,
+            item.id.to_string(),
+            item.name,
+            category_tag(item.category),
+            item.rank.as_str(),
+            sql_int(position),
+            !item.is_live(),
+        ])?;
     }
     Ok(())
 }
 
 fn write_fields(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexError> {
+    for def in &snapshot.fields {
+        insert_field(tx, def)?;
+    }
+    Ok(())
+}
+
+/// Inserts a field definition and its options, each with its place in the field's list.
+pub(crate) fn insert_field(tx: &Transaction<'_>, def: &FieldDef) -> Result<(), IndexError> {
     let mut field = tx.prepare_cached(
         "INSERT INTO fields (id, name, field_type, required, deleted) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
@@ -176,25 +195,23 @@ fn write_fields(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexEr
         "INSERT INTO field_options (field_id, id, name, rank, position, deleted) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
-    for def in &snapshot.fields {
-        let field_id = def.id.to_string();
-        field.execute(params![
+    let field_id = def.id.to_string();
+    field.execute(params![
+        field_id,
+        def.name,
+        field_type_tag(def.field_type),
+        def.required,
+        !def.is_live(),
+    ])?;
+    for (position, item) in def.options.iter().enumerate() {
+        option.execute(params![
             field_id,
-            def.name,
-            field_type_tag(def.field_type),
-            def.required,
-            !def.is_live(),
+            item.id.to_string(),
+            item.name,
+            item.rank.as_str(),
+            sql_int(position),
+            !item.is_live(),
         ])?;
-        for (position, item) in def.options.iter().enumerate() {
-            option.execute(params![
-                field_id,
-                item.id.to_string(),
-                item.name,
-                item.rank.as_str(),
-                sql_int(position),
-                !item.is_live(),
-            ])?;
-        }
     }
     Ok(())
 }
@@ -233,32 +250,15 @@ fn write_nodes(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexErr
         .iter()
         .map(|flow| (flow.id, flow))
         .collect();
-    let fields: HashMap<FieldId, &FieldDef> =
-        snapshot.fields.iter().map(|def| (def.id, def)).collect();
-
-    let mut node = tx.prepare_cached(
-        "INSERT INTO nodes (id, kind, key, title, parent_id, project_id, position, workflow_id, \
-         status_id, status_category, start_date, due_date, priority, rank, deleted, deleted_at, \
-         deleted_by, created_at, created_by, updated_at, updated_by) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, \
-         ?19, ?20, ?21)",
-    )?;
-    let mut alias =
-        tx.prepare_cached("INSERT INTO key_aliases (node_id, ordinal, alias) VALUES (?1, ?2, ?3)")?;
-    let mut assignee =
-        tx.prepare_cached("INSERT INTO assignees (node_id, person_id) VALUES (?1, ?2)")?;
-    let mut value_row = tx.prepare_cached(
-        "INSERT INTO field_values (node_id, field_id, ordinal, field_type, value_text,          value_number, value_date, value_bool, value_option, value_person)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-    )?;
-    let mut search = tx.prepare_cached(
-        "INSERT INTO nodes_fts (node_id, title, description) VALUES (?1, ?2, ?3)",
-    )?;
-
+    let fields: HashMap<FieldId, FieldDef> = snapshot
+        .fields
+        .iter()
+        .map(|def| (def.id, def.clone()))
+        .collect();
+    let mut writer = NodeWriter::new(tx)?;
     for (entry, description) in snapshot.nodes.iter().zip(&snapshot.descriptions) {
-        let item = &entry.node;
-        let id = item.id.to_string();
         let project = tree.project_of(entry);
-        let category = item.status.and_then(|status| {
+        let category = entry.node.status.and_then(|status| {
             let own = project
                 .and_then(|project| tree.by_id.get(&project))
                 .and_then(|project| project.node.workflow)
@@ -272,7 +272,62 @@ fn write_nodes(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexErr
             })
             .map(|found| category_tag(found.category))
         });
-        node.execute(params![
+        writer.write(entry, description, project, category, &fields)?;
+    }
+    Ok(())
+}
+
+/// The statements that write the rows one node owns: its row, aliases, assignees, field values
+/// and search entry.
+pub(crate) struct NodeWriter<'t> {
+    node: rusqlite::CachedStatement<'t>,
+    alias: rusqlite::CachedStatement<'t>,
+    assignee: rusqlite::CachedStatement<'t>,
+    value_row: rusqlite::CachedStatement<'t>,
+    search: rusqlite::CachedStatement<'t>,
+}
+
+impl<'t> NodeWriter<'t> {
+    pub(crate) fn new(tx: &'t Transaction<'_>) -> Result<Self, IndexError> {
+        Ok(Self {
+            node: tx.prepare_cached(
+                "INSERT INTO nodes (id, kind, key, title, parent_id, project_id, position, \
+                 workflow_id, status_id, status_category, start_date, due_date, priority, rank, \
+                 deleted, deleted_at, deleted_by, created_at, created_by, updated_at, updated_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                 ?17, ?18, ?19, ?20, ?21)",
+            )?,
+            alias: tx.prepare_cached(
+                "INSERT INTO key_aliases (node_id, ordinal, alias) VALUES (?1, ?2, ?3)",
+            )?,
+            assignee: tx
+                .prepare_cached("INSERT INTO assignees (node_id, person_id) VALUES (?1, ?2)")?,
+            value_row: tx.prepare_cached(
+                "INSERT INTO field_values (node_id, field_id, ordinal, field_type, value_text, \
+                 value_number, value_date, value_bool, value_option, value_person) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?,
+            search: tx.prepare_cached(
+                "INSERT INTO nodes_fts (node_id, title, description) VALUES (?1, ?2, ?3)",
+            )?,
+        })
+    }
+
+    /// Writes the rows of one node. `project` is the project at the root of its tree and
+    /// `category` the tag of the category of its status, as the caller resolved them; `fields`
+    /// holds the definitions its values are read against (a value of a field it does not hold
+    /// has no row).
+    pub(crate) fn write(
+        &mut self,
+        entry: &NodeEntry,
+        description: &str,
+        project: Option<NodeId>,
+        category: Option<&str>,
+        fields: &HashMap<FieldId, FieldDef>,
+    ) -> Result<(), IndexError> {
+        let item = &entry.node;
+        let id = item.id.to_string();
+        self.node.execute(params![
             id,
             kind_tag(item.kind),
             item.key.to_string(),
@@ -296,22 +351,23 @@ fn write_nodes(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<(), IndexErr
             item.audit.updated_by.to_string(),
         ])?;
         for (ordinal, key) in item.key_aliases.iter().enumerate() {
-            alias.execute(params![id, sql_int(ordinal), key.to_string()])?;
+            self.alias
+                .execute(params![id, sql_int(ordinal), key.to_string()])?;
         }
         for person in &item.assignees {
-            assignee.execute(params![id, person.to_string()])?;
+            self.assignee.execute(params![id, person.to_string()])?;
         }
-        search.execute(params![id, item.title, description])?;
+        self.search.execute(params![id, item.title, description])?;
         for (field_id, raw) in &item.field_values {
             let Some(def) = fields.get(field_id) else {
                 continue;
             };
             if let FieldRead::Value(value) = read_value(def, raw) {
-                write_value(&mut value_row, &id, def, &value)?;
+                write_value(&mut self.value_row, &id, def, &value)?;
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The typed columns of one `field_values` row; the ones the value's type does not use stay
@@ -409,6 +465,6 @@ fn write_value(
 
 /// A position or ordinal as a `SQLite` integer. These counts come from in-memory lists, so the
 /// conversion cannot overflow in practice.
-fn sql_int(n: usize) -> i64 {
+pub(crate) fn sql_int(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }

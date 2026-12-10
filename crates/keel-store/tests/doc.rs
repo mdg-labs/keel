@@ -910,6 +910,38 @@ mod doc {
     }
 
     #[test]
+    fn version_bytes_are_equal_for_equal_versions_and_differ_with_every_change() {
+        let mut doc = new_doc(1);
+        let empty = doc.version().unwrap().to_bytes();
+        doc.create_node(&project(1, "KEEL"), None, Position::Last)
+            .unwrap();
+        commit(&mut doc, 1);
+        let one = doc.version().unwrap().to_bytes();
+        assert_ne!(empty, one);
+
+        // The same version read twice, and the version of a replica that holds the same
+        // changes, give the same bytes however the replica came by them.
+        assert_eq!(one, doc.version().unwrap().to_bytes());
+        let mut other = fork(&mut doc, 2);
+        assert_eq!(one, other.version().unwrap().to_bytes());
+
+        // A change by another peer, and a further change by the first, each give new bytes.
+        other
+            .create_node(&task(3, 1), Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut other, 2);
+        let two = other.version().unwrap().to_bytes();
+        assert_ne!(one, two);
+        sync(&mut doc, &mut other);
+        assert_eq!(two, doc.version().unwrap().to_bytes());
+        doc.create_node(&task(4, 2), Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut doc, 3);
+        let three = doc.version().unwrap().to_bytes();
+        assert!(three != two && three != one);
+    }
+
+    #[test]
     fn workflow_members_merge_and_are_never_removed() {
         let mut base = new_doc(1);
         let mut workflow =

@@ -24,7 +24,8 @@
 //!
 //! A valid command whose writes the document already holds (renaming the workspace to the name it
 //! has, updating a person to the values it has) succeeds without a commit:
-//! [`Executed::change`] is `None`, no event is sent, nothing is written to disk, and the
+//! [`Executed::change`] is `None`, no event is sent, nothing is written to the document or its
+//! logs (an index that is unavailable is tried again, see the index section), and the
 //! command's ID is recorded nowhere, so it has no history entry. The caller who needs to know can
 //! read `change`; one who does not can ignore it. Such a result reports no created and no changed
 //! entity either. Rejecting such a command would make a form that saves unchanged values an
@@ -45,6 +46,21 @@
 //! replica of the workspace (another local process now, the relay later). An import is made
 //! durable by the store before it returns, and sends a change event without a command ID.
 //!
+//! # The index
+//!
+//! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
+//! command that made a commit updates the index with the entities it changed before the
+//! subscribers are told, so a query issued on an event sees the change; an import and a
+//! compaction that took in changes rebuild it, because the changes they bring are not itemised.
+//! [`Core::open`] brings the index current before it returns: a file that is missing, damaged,
+//! of another schema or recorded at another document version is rebuilt. The `pipeline` module
+//! docs say what a failing index does (queries use the document until the index is rebuilt,
+//! and no command fails for it, so an index that could not be built does not stop a workspace
+//! from opening) and what a workspace that is read-only or still being created has.
+//!
+//! Only the default (non-deleted) listing of [`Query::ListChildren`] is answered by the index
+//! so far; every other query reads the document.
+//!
 //! # Compaction
 //!
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
@@ -64,6 +80,7 @@ use crate::commands::{self, Command, Env, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
 use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
+use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
 
 /// What [`Core::execute`] did.
@@ -106,7 +123,16 @@ pub struct Core {
     fail_after: Option<usize>,
     /// The log size (in records) before which a failed compaction is not tried again.
     retry_compaction_at: usize,
+    index: IndexPipeline,
+    /// A test hook: called right after a command's commit is durable, before the index is
+    /// updated.
+    after_commit: Option<Box<dyn Fn() + Send>>,
+    /// A test hook: called with the core as a subscriber could see it, right before an event is
+    /// sent.
+    event_probe: Option<EventProbe>,
 }
+
+type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
 
 fn closed() -> KeelError {
     KeelError::Storage(
@@ -196,10 +222,17 @@ impl Core {
             subscribers: Vec::new(),
             fail_after,
             retry_compaction_at: 0,
+            index: IndexPipeline::off(),
+            after_commit: None,
+            event_probe: None,
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
         core.store.as_mut().ok_or_else(closed)?.finish_create()?;
+        // The folder is a workspace now, and only now gets an index file.
+        if let Some(store) = &core.store {
+            core.index.start(&store.index_path(), store.doc());
+        }
         core.compact_if_due();
         Ok(core)
     }
@@ -212,6 +245,10 @@ impl Core {
     /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open.
     pub fn open(dir: &Path, config: CoreConfig) -> Result<Self, KeelError> {
         let (store, _report) = Store::open(dir, &config.store_policy())?;
+        let mut index = IndexPipeline::off();
+        if !store.is_read_only() {
+            index.start(&store.index_path(), store.doc());
+        }
         Ok(Self {
             dir: dir.to_path_buf(),
             store: Some(store),
@@ -219,6 +256,9 @@ impl Core {
             subscribers: Vec::new(),
             fail_after: None,
             retry_compaction_at: 0,
+            index,
+            after_commit: None,
+            event_probe: None,
         })
     }
 
@@ -266,7 +306,7 @@ impl Core {
     ///
     /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
-        query::run(self.store()?.doc(), query)
+        query::run(self.store()?.doc(), self.index.reader(), query)
     }
 
     /// Subscribes to the changes of the document: one event per command that changed it, and one
@@ -358,11 +398,21 @@ impl Core {
             _ => (Vec::new(), Vec::new()),
         };
         if change.is_some() {
+            if let Some(hook) = &self.after_commit {
+                hook();
+            }
+            if let Some(store) = &self.store {
+                self.index
+                    .after_command(&store.index_path(), store.doc(), &changed);
+            }
             self.emit(&ChangeEvent {
                 command_id: Some(command_id),
                 entities: changed.clone(),
                 version: version.clone(),
             });
+        } else {
+            // Nothing was committed, and an index that is unavailable gets its retry.
+            self.sync_index();
         }
         Ok(Executed {
             command_id,
@@ -403,6 +453,7 @@ impl Core {
             Err(err) => return Err(self.failed(err)),
         };
         let version = self.version()?;
+        self.sync_index();
         if report.changed {
             self.emit(&ChangeEvent {
                 command_id: None,
@@ -437,9 +488,24 @@ impl Core {
         self.store = Store::open(&self.dir, &self.config.store_policy())
             .ok()
             .map(|(store, _report)| store);
+        // What is on disk may hold a record the failed command did append: the index is
+        // checked against it.
+        self.sync_index();
+    }
+
+    /// Brings the index current with the document when something other than a command may have
+    /// changed it. Never fails (see the `pipeline` module docs).
+    fn sync_index(&mut self) {
+        if let Some(store) = &self.store {
+            self.index.sync(&store.index_path(), store.doc());
+        }
     }
 
     fn emit(&mut self, event: &ChangeEvent) {
+        if let Some(mut probe) = self.event_probe.take() {
+            probe(self, event);
+            self.event_probe = Some(probe);
+        }
         self.subscribers
             .retain(|subscriber| subscriber.send(event.clone()).is_ok());
     }
@@ -479,6 +545,7 @@ impl Core {
         if let (Some(before), Some(after)) = (before, after)
             && before != after
         {
+            self.sync_index();
             self.emit(&ChangeEvent {
                 command_id: None,
                 entities: Vec::new(),
@@ -492,6 +559,59 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: `hook` runs after every command's commit is durable and before the index
+    /// is updated for it, so that a test can stop the process between the two.
+    #[doc(hidden)]
+    pub fn set_after_commit_hook(&mut self, hook: impl Fn() + Send + 'static) {
+        self.after_commit = Some(Box::new(hook));
+    }
+
+    /// A test hook: `probe` runs right before each change event is sent, with the core as a
+    /// subscriber would find it, and may query it.
+    #[doc(hidden)]
+    pub fn set_event_probe(&mut self, probe: impl FnMut(&Core, &ChangeEvent) + Send + 'static) {
+        self.event_probe = Some(Box::new(probe));
+    }
+
+    /// A test hook: the next index update fails, and the index stays unavailable until the next
+    /// command, import or reopen brings it current.
+    #[doc(hidden)]
+    pub fn fail_next_index_update(&mut self) {
+        self.index.fail_next_update();
+    }
+
+    /// Whether the index is usable and the file records the version of this document right now.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn index_is_current(&self) -> bool {
+        self.index.current().is_some()
+    }
+
+    /// The content of the index table by table, or `None` when it is not current.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the index cannot be read.
+    #[doc(hidden)]
+    pub fn index_dump(&self) -> Result<Option<keel_index::Dump>, KeelError> {
+        self.index
+            .current()
+            .map(keel_index::Index::canonical_dump)
+            .transpose()
+            .map_err(|err| KeelError::Storage(err.to_string()))
+    }
+
+    /// The content an index rebuilt from the document right now would have.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the document cannot be read.
+    #[doc(hidden)]
+    pub fn rebuilt_index_dump(&self) -> Result<keel_index::Dump, KeelError> {
+        keel_index::dump_of_rebuild(&crate::pipeline::DocSource(self.store()?.doc()))
+            .map_err(|err| KeelError::Storage(err.to_string()))
     }
 }
 
