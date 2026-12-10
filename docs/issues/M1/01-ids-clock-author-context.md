@@ -46,7 +46,7 @@ Nothing yet: M0-01 scaffolds `crates/keel-domain` as an empty library crate.
   value that a `u64` can produce), so the domain needs no CRDT dependency.
 - `IdSource` and `Clock` traits with system implementations and deterministic test implementations
   (`SeededIdSource`, `FixedClock` / `SteppingClock`).
-- `AuthorContext { person: PersonId, client: Client }` with `Client::{Ui, Cli, Mcp, System}`; a
+- `AuthorContext { person: PersonId, client: Client }` with `Client::{App, Cli, Mcp, System}`; a
   well-known `SYSTEM_PERSON` ID for migrations and normalization.
 - `Timestamp` (UTC milliseconds, `i64`) and `LocalDate` (ISO `YYYY-MM-DD`, date-only).
 - `Rank`: fractional index keys (`before`, `after`, `between`), built on a maintained fractional

@@ -73,7 +73,7 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Full gate (before any push) | `bash scripts/gate.sh` |
 | Rust format check | `cargo fmt --all --check` |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Rust tests (incl. convergence tests) | `cargo test --workspace` |
+| Rust tests | `cargo test --workspace` |
 | Frontend typecheck, lint, unit/component tests | `pnpm --dir apps/desktop run check` |
 | Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
 | Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |

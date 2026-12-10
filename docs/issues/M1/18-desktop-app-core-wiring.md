@@ -45,7 +45,7 @@ sample command; M0-04 adds the Windows E2E smoke test this item extends.
   "Me"), hold `Core` in managed state, and register the commands.
 - Tauri commands (thin): `workspace_info`, `projects_list`, `project_create`, `items_query`,
   `item_create`, `item_update`; each builds the `keel-core` command/query with the app's author
-  context (the human person, client `ui`).
+  context (the human person, client `app`).
 - Core change events are forwarded as one typed Tauri event (`core-changed`).
 - Bindings in `apps/desktop/src/lib/bindings.gen.ts` from the ADR-0008 generator; the freshness
   check from M0-09 runs in CI.

@@ -1,4 +1,4 @@
-# ADR-0003: CRDT library: Loro or Automerge
+# ADR-0003: CRDT library: Loro
 
 - Status: accepted (Loro 1.20.0, pinned `=1.20.0`)
 - Date: 2026-12-09

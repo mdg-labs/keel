@@ -18,7 +18,7 @@ the UI never could.
    - is a typed value (a Rust enum variant with a serializable payload), so the UI, CLI and MCP
      server can build the same commands;
    - runs with an **author context**: the person (human or agent identity) and the client it came
-     through (`ui`, `cli`, `mcp`) ([ADR-0005](0005-sync-ready-data-model.md));
+     through (`app`, `cli`, `mcp`) ([ADR-0005](0005-sync-ready-data-model.md));
    - validates against the current document state and domain rules, and fails without side effects
      if they do not hold;
    - becomes **exactly one CRDT commit** carrying the author, client, command name and timestamp as

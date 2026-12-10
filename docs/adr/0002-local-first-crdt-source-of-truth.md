@@ -16,8 +16,8 @@ full-text search, and views over thousands of tasks.
 
 ## Decision
 
-1. **The source of truth is a CRDT document** held and written only by the Rust core. Which library
-   (Loro or Automerge) is decided in [ADR-0003](0003-crdt-library.md).
+1. **The source of truth is a CRDT document** held and written only by the Rust core. The library is
+   Loro, decided in [ADR-0003](0003-crdt-library.md).
 2. **SQLite is only an index.** It is derived from the document, holds nothing that is not in the
    document, and can be deleted and rebuilt at any time without data loss. It serves queries,
    filters, sorting and full-text search.
