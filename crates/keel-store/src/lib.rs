@@ -11,8 +11,8 @@
 //! the newest snapshot and the per-peer update logs, runs the document migrations that are
 //! pending (the `migrate` module docs have the rules), appends each command's update to the log
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
-//! newer than this client understands opens read-only. The commands that write the document are
-//! another layer's work.
+//! newer than this client understands opens read-only. It also takes in updates another replica
+//! exported and logs them durably. The commands that write the document are another layer's work.
 
 mod codec;
 mod doc;
@@ -29,7 +29,8 @@ pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, Workspace
 pub use error::StoreError;
 pub use migrate::AppliedMigration;
 pub use persist::{
-    CompactReport, LogPosition, OpenReport, PeerPolicy, SkipKind, Skipped, Source, Store,
+    CompactReport, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Skipped,
+    Source, Store,
 };
 pub use tree::Position;
 

@@ -1,0 +1,393 @@
+//! [`Core`]: one open workspace and the only way to change or read it.
+//!
+//! # One command, one commit
+//!
+//! [`Core::execute`] checks the command against the document (`command::plan`, no writes),
+//! then hands the writes to the store as one command: the store commits them once, with the
+//! command's ID, author, client, name and timestamp as the commit's metadata, and returns only
+//! after the update is flushed to this peer's log. Only then are the subscribers told. Every
+//! failure before that point leaves the document and the logs as they were.
+//!
+//! # A command that changes nothing
+//!
+//! A valid command whose writes the document already holds (renaming the workspace to the name it
+//! has) succeeds without a commit: [`Executed::change`] is `None`, no event is sent, nothing is
+//! written to disk, and the command's ID is recorded nowhere, so it has no history entry. The
+//! caller who needs to know can read `change`; one who does not can ignore it. Rejecting such a
+//! command would make a form that saves unchanged values an error, and recording it would fill
+//! history with entries that changed nothing.
+//!
+//! # A write that fails half-way
+//!
+//! The CRDT library has no rollback: a write that fails after the command's first write leaves
+//! that command's writes pending in the document, and the next commit would include them. After
+//! any failure inside the store the core therefore drops the store and opens the workspace again,
+//! so the document in memory is what is on disk, and the command left nothing behind. If opening
+//! again fails too, the core is closed: every call returns [`KeelError::Storage`] until the
+//! workspace is opened anew.
+//!
+//! # Updates from other replicas
+//!
+//! [`Core::export_updates_since`] and [`Core::import_updates`] exchange changes with another
+//! replica of the workspace (another local process now, the relay later). An import is made
+//! durable by the store before it returns, and sends a change event without a command ID.
+//!
+//! # Compaction
+//!
+//! After an acknowledged command (or import) the core compacts when the update log has gathered
+//! as many records or bytes as [`CompactionPolicy`] allows. A compaction that cannot run (another
+//! process has the workspace open) or fails never fails the command that triggered it; it is
+//! tried again after the log has grown by a quarter of the record threshold.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+use keel_domain::{
+    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, WorkspaceId,
+};
+use keel_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
+
+use crate::command::{self, Command};
+use crate::config::{CoreConfig, SharedClock, SharedIds};
+use crate::error::KeelError;
+use crate::event::{ChangeEvent, ChangeRef, Subscription, Version};
+use crate::query::{self, Query, QueryResult};
+
+/// What [`Core::execute`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Executed {
+    /// Names this execution. The commit records it, so history can name the command; when
+    /// `change` is `None` it is recorded nowhere.
+    pub command_id: CommandId,
+    /// The commit the command made, or `None` when it changed nothing and so made none.
+    pub change: Option<ChangeRef>,
+    /// The document version after the command.
+    pub version: Version,
+}
+
+/// What [`Core::import_updates`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    /// Whether the document holds changes it did not hold before.
+    pub changed: bool,
+    /// Whether some of the imported changes wait for changes the document does not have yet.
+    pub pending: bool,
+    /// The document version after the import.
+    pub version: Version,
+}
+
+/// One open workspace.
+pub struct Core {
+    dir: PathBuf,
+    /// `None` when reopening after a failure did not work.
+    store: Option<Store>,
+    config: CoreConfig,
+    subscribers: Vec<mpsc::Sender<ChangeEvent>>,
+    /// A test hook: the next command fails after this many of its steps were written.
+    fail_after: Option<usize>,
+    /// The log size (in records) before which a failed compaction is not tried again.
+    retry_compaction_at: usize,
+}
+
+fn closed() -> KeelError {
+    KeelError::Storage(
+        "the workspace was closed after a failed write and could not be opened again; open it anew"
+            .to_owned(),
+    )
+}
+
+impl Core {
+    /// Creates the workspace folder `dir` and names it: the first command of the workspace
+    /// writes its row. A blank name is refused before anything is written.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] for a blank name, [`KeelError::Storage`] when the folder cannot
+    /// be created or already holds a workspace.
+    pub fn create(dir: &Path, name: &str, config: CoreConfig) -> Result<Self, KeelError> {
+        let workspace_id: WorkspaceId = config.ids.next_id();
+        let author = config.peer_policy.author;
+        command::check_name(workspace_id, name, config.clock.now(), author.person)?;
+        Store::create(
+            dir,
+            workspace_id,
+            &SharedIds(config.ids.clone()),
+            &SharedClock(config.clock.clone()),
+        )?;
+        let mut core = Self::open(dir, config)?;
+        core.execute(
+            &author,
+            Command::RenameWorkspace {
+                name: name.to_owned(),
+            },
+        )?;
+        Ok(core)
+    }
+
+    /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
+    /// queries work, and every command returns [`KeelError::ReadOnly`].
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open.
+    pub fn open(dir: &Path, config: CoreConfig) -> Result<Self, KeelError> {
+        let (store, _report) = Store::open(dir, &config.store_policy())?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            store: Some(store),
+            config,
+            subscribers: Vec::new(),
+            fail_after: None,
+            retry_compaction_at: 0,
+        })
+    }
+
+    fn store(&self) -> Result<&Store, KeelError> {
+        self.store.as_ref().ok_or_else(closed)
+    }
+
+    /// Whether the workspace was written by a newer Keel, so nothing can be written to it.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.store.as_ref().is_some_and(Store::is_read_only)
+    }
+
+    /// The peer ID this process writes as.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed.
+    pub fn peer_id(&self) -> Result<PeerId, KeelError> {
+        Ok(self.store()?.peer_id())
+    }
+
+    /// The current document version.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the document cannot be read.
+    pub fn version(&self) -> Result<Version, KeelError> {
+        Ok(Version(self.store()?.doc().version()?))
+    }
+
+    /// The whole document as sorted-key JSON, equal for equal documents. For tests and
+    /// diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed.
+    pub fn canonical_export(&self) -> Result<serde_json::Value, KeelError> {
+        Ok(self.store()?.doc().canonical_export())
+    }
+
+    /// Runs a read.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
+    pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
+        query::run(self.store()?.doc(), query)
+    }
+
+    /// Subscribes to the changes of the document: one event per command that changed it, and one
+    /// per import that did. Events sent before the call are not replayed.
+    pub fn subscribe(&mut self) -> Subscription {
+        let (sender, receiver) = mpsc::channel();
+        self.subscribers.push(sender);
+        Subscription(receiver)
+    }
+
+    /// Runs `command` as `author`: checks it, makes one commit, flushes it and tells the
+    /// subscribers. See the module docs for what happens when it changes nothing or fails.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] when the command breaks a rule (nothing is written),
+    /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
+    /// [`KeelError::Storage`] when writing fails; the workspace is then opened again, so the
+    /// failed command left nothing behind.
+    pub fn execute(
+        &mut self,
+        author: &AuthorContext,
+        command: Command,
+    ) -> Result<Executed, KeelError> {
+        let store = self.store.as_mut().ok_or_else(closed)?;
+        if store.is_read_only() {
+            return Err(KeelError::ReadOnly {
+                doc_version: store.doc().schema_version()?,
+                supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+        let at = self.config.clock.now();
+        let plan = command::plan(command, store.doc(), at, author.person)?;
+        let command_id: CommandId = self.config.ids.next_id();
+        let meta = CommitMeta::new(command_id, *author, plan.name, at);
+        let peer = PeerInfo {
+            peer: store.peer_id(),
+            person: self.config.peer_policy.author.person,
+            client: self.config.peer_policy.author.client,
+            device_label: self.config.device_label.clone(),
+            first_seen: at,
+        };
+        let fail_after = self.fail_after.take();
+        let mut applied = None;
+        let committed = store.command(&meta, |doc| {
+            let done = command::apply(doc, &plan, at, author.person, fail_after)?;
+            // The peer is recorded by the first commit it makes.
+            if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
+                doc.put_peer(&peer)?;
+            }
+            applied = Some(done);
+            Ok(())
+        });
+        let change = match committed {
+            Ok(change) => change,
+            Err(err) => return Err(self.failed(err)),
+        };
+        let version = self.version()?;
+        if change.is_some() {
+            let entities = applied.map_or_else(Vec::new, |done| done.entities);
+            self.emit(&ChangeEvent {
+                command_id: Some(command_id),
+                entities,
+                version: version.clone(),
+            });
+        }
+        self.compact_if_due();
+        Ok(Executed {
+            command_id,
+            change: change.map(ChangeRef::from),
+            version,
+        })
+    }
+
+    /// The changes made since `since`, as one blob another replica can
+    /// [`import_updates`](Self::import_updates). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the changes cannot be encoded.
+    pub fn export_updates_since(&mut self, since: &Version) -> Result<Vec<u8>, KeelError> {
+        let store = self.store.as_mut().ok_or_else(closed)?;
+        Ok(store.export_updates_since(&since.0)?)
+    }
+
+    /// Takes in changes another replica exported, and makes them durable before returning.
+    /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
+    /// document lacks is refused, and `export_updates_since` of this document's version always
+    /// applies. A change event without a command ID is sent when the document changed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
+    /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
+    /// workspace and for a blob that would raise the schema version past what this Keel
+    /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
+    /// again.
+    pub fn import_updates(&mut self, bytes: &[u8]) -> Result<Imported, KeelError> {
+        let store = self.store.as_mut().ok_or_else(closed)?;
+        let report = match store.import_updates(bytes) {
+            Ok(report) => report,
+            Err(err) => return Err(self.failed(err)),
+        };
+        let version = self.version()?;
+        if report.changed {
+            self.emit(&ChangeEvent {
+                command_id: None,
+                entities: Vec::new(),
+                version: version.clone(),
+            });
+        }
+        self.compact_if_due();
+        Ok(Imported {
+            changed: report.changed,
+            pending: report.pending,
+            version,
+        })
+    }
+
+    /// Maps a store failure to the caller's error. A refusal that happened before anything was
+    /// written needs nothing more; any other failure may have left writes pending in the
+    /// document, and the workspace is opened again from what is on disk.
+    fn failed(&mut self, err: StoreError) -> KeelError {
+        if !matches!(
+            err,
+            StoreError::ReadOnly { .. } | StoreError::InvalidBlob(_)
+        ) {
+            self.reopen();
+        }
+        err.into()
+    }
+
+    fn reopen(&mut self) {
+        // The old store holds the peer slot and the workspace lock; they are let go first.
+        drop(self.store.take());
+        self.store = Store::open(&self.dir, &self.config.store_policy())
+            .ok()
+            .map(|(store, _report)| store);
+    }
+
+    fn emit(&mut self, event: &ChangeEvent) {
+        self.subscribers
+            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+    }
+
+    /// Compacts when the log is past the threshold. Never fails the caller.
+    fn compact_if_due(&mut self) {
+        let Some(store) = self.store.as_mut() else {
+            return;
+        };
+        let stats = store.log_stats();
+        let limits = self.config.compaction;
+        let due = stats.records >= limits.max_records || stats.bytes >= limits.max_bytes;
+        if store.is_read_only() || !due || stats.records < self.retry_compaction_at {
+            return;
+        }
+        let before = store.doc().version().ok();
+        let outcome = store.compact();
+        let mut reopen = false;
+        match outcome {
+            Ok(_) => self.retry_compaction_at = 0,
+            Err(err) => {
+                self.retry_compaction_at = stats.records + (limits.max_records / 4).max(1);
+                reopen = !matches!(
+                    err,
+                    StoreError::CompactionBusy | StoreError::ReadOnly { .. }
+                );
+            }
+        }
+        if reopen {
+            self.reopen();
+        }
+        // A compaction takes in what processes that ended since this one loaded wrote.
+        let after = self
+            .store
+            .as_ref()
+            .and_then(|store| store.doc().version().ok());
+        if let (Some(before), Some(after)) = (before, after)
+            && before != after
+        {
+            self.emit(&ChangeEvent {
+                command_id: None,
+                entities: Vec::new(),
+                version: Version(after),
+            });
+        }
+    }
+
+    /// A test hook: the next command fails once `steps` of its steps are written, as the
+    /// library refusing a write would.
+    #[doc(hidden)]
+    pub fn fail_next_command_after(&mut self, steps: usize) {
+        self.fail_after = Some(steps);
+    }
+}
+
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core")
+            .field("folder", &self.dir)
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
+}

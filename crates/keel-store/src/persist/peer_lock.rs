@@ -10,15 +10,21 @@
 //! never credited to a human through it. A process takes the first slot of its own person and
 //! client whose lock is free, whose log is clean and that is not retired (a `retired` file in
 //! its directory), and makes a new one with a random peer ID
-//! otherwise. A lock that cannot be taken, or an error taking it, means "do not write as this
+//! otherwise. A caller may inject the source the new ID is proposed by (so that equal inputs give
+//! equal documents); a proposal is never trusted: an ID that has a directory (a retired slot
+//! keeps its own), that the document holds operations of, or that the library does not write as
+//! is skipped and the source asked again, and after 16 proposals that were not usable the call
+//! fails. A lock that cannot be taken, or an error taking it, means "do not write as this
 //! peer"; nothing falls back to writing.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::Path;
 
 use keel_domain::{AuthorContext, Client, PeerId, WorkspaceId};
 
+use super::PeerIdSource;
 use super::layout::{Layout, io_err, write_atomic};
 use super::log::{self, Tail};
 use crate::error::StoreError;
@@ -74,14 +80,22 @@ fn owner_text(author: AuthorContext) -> String {
     format!("{client}\n{}\n", author.person)
 }
 
-/// Takes the first free slot of `author`'s person and client whose log is clean, or makes a
-/// new one.
+/// Who a slot is for and what the peer ID of a new one has to avoid.
+pub(crate) struct NewPeers<'a> {
+    pub author: AuthorContext,
+    /// Where IDs are proposed from; `None` draws them at random.
+    pub source: Option<&'a dyn PeerIdSource>,
+    /// Peer IDs the document already holds operations of.
+    pub used: BTreeSet<PeerId>,
+}
+
+/// Takes the first free slot of the person and client whose log is clean, or makes a new one.
 pub(crate) fn allocate(
     layout: &Layout,
     workspace: WorkspaceId,
-    author: AuthorContext,
+    new: &NewPeers<'_>,
 ) -> Result<Slot> {
-    let wanted = owner_text(author);
+    let wanted = owner_text(new.author);
     for peer in layout.peers()? {
         if layout.peer_retired(peer).exists() {
             continue;
@@ -105,16 +119,16 @@ pub(crate) fn allocate(
             return Ok(Slot { peer, lock });
         }
     }
-    new_slot(layout, wanted.as_bytes())
+    new_slot(layout, wanted.as_bytes(), new)
 }
 
-/// Retires `slot` for good and makes a new one for `author`. The mark is written before the
+/// Retires `slot` for good and makes a new one. The mark is written before the
 /// new slot is made, so a failure leaves no writer on the retired peer ID; the lock on the
 /// retired slot is released when it drops.
-pub(crate) fn replace(layout: &Layout, slot: Slot, author: AuthorContext) -> Result<Slot> {
+pub(crate) fn replace(layout: &Layout, slot: Slot, new: &NewPeers<'_>) -> Result<Slot> {
     write_atomic(&layout.peer_retired(slot.peer), b"")?;
     drop(slot);
-    new_slot(layout, owner_text(author).as_bytes())
+    new_slot(layout, owner_text(new.author).as_bytes(), new)
 }
 
 fn log_is_clean(layout: &Layout, workspace: WorkspaceId, peer: PeerId) -> Result<bool> {
@@ -128,11 +142,20 @@ fn log_is_clean(layout: &Layout, workspace: WorkspaceId, peer: PeerId) -> Result
     Ok(true)
 }
 
-fn new_slot(layout: &Layout, owner: &[u8]) -> Result<Slot> {
+fn new_slot(layout: &Layout, owner: &[u8], new: &NewPeers<'_>) -> Result<Slot> {
     let updates = layout.updates_dir();
     fs::create_dir_all(&updates).map_err(|err| io_err(&updates, &err))?;
     for _ in 0..16 {
-        let peer = random_peer();
+        let peer = new
+            .source
+            .map_or_else(random_peer, PeerIdSource::next_peer_id);
+        // An ID the document holds operations of is never taken, whether or not its directory
+        // is still there, and the library does not write as 0 or the largest ID. The
+        // directory below is created, not opened, so an ID that has one (a retired slot too)
+        // is skipped as well, whatever the source proposes.
+        if new.used.contains(&peer) || peer.get() == 0 || peer.get() == u64::MAX {
+            continue;
+        }
         let dir = layout.peer_dir(peer);
         match fs::create_dir(&dir) {
             Ok(()) => {}

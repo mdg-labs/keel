@@ -18,9 +18,12 @@ mod persist {
         AuthorContext, Client, FixedClock, PeerId, Person, PersonId, PersonKind, SeededIdSource,
         Timestamp,
     };
+    use keel_store::test_support::{Migration, MigrationContext, Registry};
     use keel_store::{
-        LogPosition, OpenReport, PeerPolicy, SkipKind, Source, Store, StoreError, WorkspaceDoc,
+        LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Source, Store,
+        StoreError, Version, WorkspaceDoc,
     };
+    use std::sync::{Arc, Mutex};
 
     use crate::common::{audit, id, meta};
 
@@ -1012,5 +1015,427 @@ mod persist {
         )));
         assert_eq!(report.records_loaded, 1);
         let _: &WorkspaceDoc = store.doc();
+    }
+
+    // ---- updates handed in by another replica ------------------------------------------------
+
+    /// A second replica of the workspace in `dir`: a copy of the folder, opened as another
+    /// person, so it writes as another peer.
+    fn replica(tmp: &TempDir, dir: &Path, name: &str, person: u32) -> (PathBuf, Store) {
+        let copy = tmp.path(name);
+        copy_dir(dir, &copy);
+        let (store, _) = open(&copy, person);
+        (copy, store)
+    }
+
+    #[test]
+    fn imported_updates_are_in_the_log_before_the_call_returns() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (_, mut remote) = replica(&tmp, &dir, "remote", 2);
+        let (mut local, report) = open(&dir, 1);
+        assert_ne!(report.peer, remote.peer_id());
+
+        let since = remote.doc().version().unwrap();
+        add(&mut remote, 5);
+        let blob = remote.export_updates_since(&since).unwrap();
+
+        let before = local.log_stats();
+        let imported = local.import_updates(&blob).unwrap();
+        assert!(imported.changed);
+        assert!(has(&local, 5));
+        let after = local.log_stats();
+        assert_eq!(after.records, before.records + 1);
+        assert_eq!(after.bytes, before.bytes + blob.len() as u64);
+
+        // The own next command is logged after it; the process then ends without cleanup of
+        // any kind beyond dropping the store.
+        add(&mut local, 6);
+        drop(local);
+        let (store, again) = open(&dir, 1);
+        assert!(again.is_clean(), "{again:?}");
+        assert!(has(&store, 5) && has(&store, 6));
+        assert_eq!(again.peer, report.peer);
+        drop(store);
+    }
+
+    #[test]
+    fn importing_the_same_blob_again_changes_and_writes_nothing() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (_, mut remote) = replica(&tmp, &dir, "remote", 2);
+        let (mut local, report) = open(&dir, 1);
+        let since = remote.doc().version().unwrap();
+        add(&mut remote, 5);
+        let blob = remote.export_updates_since(&since).unwrap();
+        assert!(local.import_updates(&blob).unwrap().changed);
+
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+        let (stats, export) = (local.log_stats(), local.doc().canonical_export());
+        let again = local.import_updates(&blob).unwrap();
+        assert!(!again.changed && !again.pending);
+        assert_eq!(fs::read(&log).unwrap(), written);
+        assert_eq!(local.log_stats(), stats);
+        assert_eq!(local.doc().canonical_export(), export);
+        drop(local);
+    }
+
+    #[test]
+    fn an_update_that_waits_for_changes_the_document_lacks_is_refused_and_not_logged() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (_, mut remote) = replica(&tmp, &dir, "remote", 2);
+        let (mut local, report) = open(&dir, 1);
+        let start = remote.doc().version().unwrap();
+        add(&mut remote, 5);
+        let middle = remote.doc().version().unwrap();
+        add(&mut remote, 6);
+        let first = remote.export_updates_since(&start).unwrap();
+        let second = remote.export_updates_since(&middle).unwrap();
+
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+        let (stats, export) = (local.log_stats(), local.doc().canonical_export());
+        let refused = local.import_updates(&second);
+        assert!(
+            matches!(refused, Err(StoreError::InvalidBlob(_))),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read(&log).unwrap(), written, "nothing is logged");
+        assert_eq!(
+            (local.log_stats(), local.doc().canonical_export()),
+            (stats, export)
+        );
+
+        // In order, both import; the one that waited is complete now and is accepted whole.
+        local.import_updates(&first).unwrap();
+        local.import_updates(&second).unwrap();
+        assert!(has(&local, 5) && has(&local, 6));
+        drop(local);
+        let (store, last) = open(&dir, 1);
+        assert!(last.is_clean(), "{last:?}");
+        assert!(has(&store, 5) && has(&store, 6));
+        drop(store);
+    }
+
+    /// A remote replica's two changes: C1 adds person 5, and a client that knows schema
+    /// version 2 then migrates it, which is C2 and depends on C1. Returns C1 (with all history
+    /// before it), C2 alone, and the folder of the replica.
+    fn schema_raising_chain(tmp: &TempDir, dir: &Path) -> (Vec<u8>, Vec<u8>, PathBuf) {
+        let (remote_dir, mut remote) = replica(tmp, dir, "remote", 2);
+        add(&mut remote, 5);
+        let after_c1 = remote.doc().version().unwrap();
+        let c1 = remote.export_updates_since(&Version::empty()).unwrap();
+        drop(remote);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let (mut newer, report) =
+            Store::open_with_registry(&remote_dir, &policy(2), &Registry::new(TO_V2, 2), &clock)
+                .unwrap();
+        assert_eq!(report.migrated.len(), 1);
+        let c2 = newer.export_updates_since(&after_c1).unwrap();
+        drop(newer);
+        (c1, c2, remote_dir)
+    }
+
+    #[test]
+    fn a_waiting_schema_raising_update_cannot_be_made_effective_by_its_dependency() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (c1, c2, _) = schema_raising_chain(&tmp, &dir);
+        let (mut local, report) = open(&dir, 1);
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+
+        // C2 first: it waits for C1, so it cannot be checked, and it is not accepted.
+        assert!(local.import_updates(&c2).is_err());
+        assert_eq!(fs::read(&log).unwrap(), written, "nothing is logged");
+        // C1 alone is fine, and C2 after it is refused for what it does.
+        assert!(local.import_updates(&c1).unwrap().changed);
+        let expected = StoreError::ReadOnly {
+            doc_version: 2,
+            supported: 1,
+        };
+        assert_eq!(local.import_updates(&c2), Err(expected));
+        assert_eq!(local.doc().schema_version().unwrap(), 1);
+        assert!(!local.is_read_only());
+        add(&mut local, 1);
+        drop(local);
+
+        let (store, again) = open(&dir, 1);
+        assert!(!again.read_only && again.is_clean(), "{again:?}");
+        assert_eq!(store.doc().schema_version().unwrap(), 1);
+        drop(store);
+    }
+
+    #[test]
+    fn a_change_that_waits_in_the_log_is_not_made_effective_by_an_import() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (c1, _, remote_dir) = schema_raising_chain(&tmp, &dir);
+        // The remote peer's log as damage could leave it here: only the record of C2 is in
+        // it, so C2 waits for C1, which is in no log of this workspace.
+        let remote_peer = fs::read_dir(remote_dir.join("doc").join("updates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .next()
+            .unwrap();
+        let remote_log = fs::read(
+            remote_dir
+                .join("doc")
+                .join("updates")
+                .join(&remote_peer)
+                .join("0.seg"),
+        )
+        .unwrap();
+        let offsets = record_offsets(&remote_log);
+        assert_eq!(offsets.len(), 2, "C1 and C2");
+        let mut only_c2 = remote_log[..SEGMENT_HEADER_LEN].to_vec();
+        only_c2.extend_from_slice(&remote_log[offsets[1]..]);
+        let peer: PeerId = PeerId::new(remote_peer.parse().unwrap());
+        fs::create_dir_all(peer_dir(&dir, peer)).unwrap();
+        fs::write(segment(&dir, peer), &only_c2).unwrap();
+
+        let (mut local, report) = open(&dir, 1);
+        assert_eq!(report.orphaned.len(), 1, "{report:?}");
+        assert!(!report.read_only);
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+
+        // C1 is fine on its own, but it would make the waiting C2 effective: the document would
+        // be at schema version 2 in a store that writes.
+        let refused = local.import_updates(&c1);
+        assert!(
+            matches!(refused, Err(StoreError::ImportRejected(_))),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read(&log).unwrap(), written, "nothing is logged");
+        // The document in memory is dropped with the store.
+        let after = local.import_updates(&c1);
+        assert_eq!(after, Err(StoreError::Unusable));
+        drop(local);
+        let (store, again) = open(&dir, 1);
+        assert!(!again.read_only);
+        assert_eq!(store.doc().schema_version().unwrap(), 1);
+        assert!(!has(&store, 5), "C1 was not accepted");
+        drop(store);
+    }
+
+    #[test]
+    fn a_blob_that_must_not_be_merged_is_refused_and_leaves_everything_as_it_was() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (_, mut remote) = replica(&tmp, &dir, "remote", 2);
+        let (mut local, report) = open(&dir, 1);
+        add(&mut local, 1);
+        let since = remote.doc().version().unwrap();
+        add(&mut remote, 5);
+        let good = remote.export_updates_since(&since).unwrap();
+
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+        let (stats, export) = (local.log_stats(), local.doc().canonical_export());
+
+        // Damaged: a flipped byte under the library's checksum, and a blob cut short.
+        let mut flipped = good.clone();
+        flipped[24] ^= 0xff;
+        let mut refused = vec![flipped, good[..good.len() - 3].to_vec(), Vec::new()];
+        // A snapshot is not an update.
+        let mut doc = WorkspaceDoc::new(
+            id(1),
+            &SeededIdSource::new(7),
+            &FixedClock::new(Timestamp::from_millis(1)),
+        )
+        .unwrap();
+        refused.push(doc.export_snapshot().unwrap());
+        // Updates of another workspace.
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        let (mut other, _) = open(&foreign, 3);
+        add(&mut other, 100);
+        refused.push(other.export_updates_since(&Version::empty()).unwrap());
+        drop(other);
+        for (n, blob) in refused.iter().enumerate() {
+            let err = local.import_updates(blob);
+            assert!(
+                matches!(err, Err(StoreError::InvalidBlob(_))),
+                "blob {n}: {err:?}"
+            );
+        }
+        assert_eq!(fs::read(&log).unwrap(), written);
+        assert_eq!(local.log_stats(), stats);
+        assert_eq!(local.doc().canonical_export(), export);
+        assert_eq!(local.workspace_id(), id(1));
+
+        // The store is still usable, and the good blob still imports.
+        assert!(local.import_updates(&good).unwrap().changed);
+        add(&mut local, 2);
+        drop(local);
+    }
+
+    const TO_V2: &[Migration] = &[Migration {
+        from: 1,
+        to: 2,
+        name: "test-add-person",
+        apply: |doc, _: &MigrationContext| doc.put_person(&person(77)),
+    }];
+
+    #[test]
+    fn updates_that_raise_the_schema_version_are_refused_and_a_read_only_store_imports_nothing() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let copy = tmp.path("newer");
+        copy_dir(&dir, &copy);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let (mut newer, migrated) =
+            Store::open_with_registry(&copy, &policy(2), &Registry::new(TO_V2, 2), &clock).unwrap();
+        assert_eq!(migrated.migrated.len(), 1);
+        let blob = newer.export_updates_since(&Version::empty()).unwrap();
+
+        let (mut local, report) = open(&dir, 1);
+        add(&mut local, 1);
+        let log = segment(&dir, report.peer);
+        let written = fs::read(&log).unwrap();
+        let export = local.doc().canonical_export();
+        let expected = StoreError::ReadOnly {
+            doc_version: 2,
+            supported: 1,
+        };
+        assert_eq!(local.import_updates(&blob), Err(expected.clone()));
+        assert_eq!(fs::read(&log).unwrap(), written);
+        assert_eq!(local.doc().canonical_export(), export);
+        drop(local);
+
+        // A store that is read-only for the same reason refuses every import.
+        drop(newer);
+        let (mut read_only, report) = open(&copy, 3);
+        assert!(report.read_only);
+        let before = folder_state(&copy);
+        assert_eq!(read_only.import_updates(&blob), Err(expected));
+        drop(read_only);
+        assert_eq!(folder_state(&copy), before);
+    }
+
+    #[test]
+    fn log_stats_follow_the_records_loaded_and_appended_until_a_compaction() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, report) = open(&dir, 1);
+        assert_eq!(store.log_stats(), LogStats::default());
+        assert_eq!(report.records_loaded, 0);
+        for n in 0..4 {
+            add(&mut store, n);
+            assert_eq!(store.log_stats().records, n as usize + 1);
+        }
+        let stats = store.log_stats();
+        assert!(stats.bytes > 0);
+        drop(store);
+
+        let (mut store, report) = open(&dir, 1);
+        assert_eq!(store.log_stats().records, report.records_loaded);
+        assert_eq!(store.log_stats(), stats);
+        let export = store.doc().canonical_export();
+        store.compact().unwrap();
+        assert_eq!(store.log_stats(), LogStats::default());
+        assert_eq!(store.doc().canonical_export(), export);
+        add(&mut store, 9);
+        assert_eq!(store.log_stats().records, 1);
+        drop(store);
+        let (store, report) = open(&dir, 1);
+        assert_eq!(report.records_loaded, 1);
+        assert_eq!(store.log_stats().records, 1);
+        drop(store);
+    }
+
+    // ---- an injected source of peer IDs ----------------------------------------------------
+
+    /// Proposes the given IDs in order, then the last one for ever.
+    struct Proposals(Mutex<Vec<u64>>);
+
+    impl Proposals {
+        fn new(ids: &[u64]) -> Arc<Self> {
+            Arc::new(Self(Mutex::new(ids.iter().rev().copied().collect())))
+        }
+    }
+
+    impl PeerIdSource for Proposals {
+        fn next_peer_id(&self) -> PeerId {
+            let mut left = self.0.lock().unwrap();
+            let next = if left.len() > 1 {
+                left.pop().unwrap()
+            } else {
+                left[0]
+            };
+            PeerId::new(next)
+        }
+    }
+
+    fn open_with_ids(
+        dir: &Path,
+        person: u32,
+        ids: &Arc<Proposals>,
+    ) -> Result<(Store, OpenReport), StoreError> {
+        Store::open(dir, &policy(person).with_peer_ids(ids.clone()))
+    }
+
+    #[test]
+    fn an_injected_source_gives_the_peer_id_of_a_new_slot() {
+        let tmp = TempDir::new();
+        let (first, second) = (tmp.path("a"), tmp.path("b"));
+        create_in(&first, 1);
+        create_in(&second, 1);
+        for dir in [&first, &second] {
+            let (store, report) = open_with_ids(dir, 1, &Proposals::new(&[4242])).unwrap();
+            assert_eq!(report.peer, PeerId::new(4242));
+            assert_eq!(store.peer_id(), PeerId::new(4242));
+        }
+    }
+
+    #[test]
+    fn a_proposal_that_is_taken_is_skipped_never_shared() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        // Another process holds slot 100; a source that proposes it again gets the next one.
+        let (mut holder, held) = open_with_ids(&dir, 1, &Proposals::new(&[100])).unwrap();
+        assert_eq!(held.peer, PeerId::new(100));
+        add(&mut holder, 1);
+        let (other, report) = open_with_ids(&dir, 2, &Proposals::new(&[100, 100, 101])).unwrap();
+        assert_eq!(report.peer, PeerId::new(101));
+        drop(other);
+
+        // A slot that was retired keeps its directory, so it is not proposed back to anyone.
+        fs::write(peer_dir(&dir, PeerId::new(101)).join("retired"), b"").unwrap();
+        let (third, report) = open_with_ids(&dir, 3, &Proposals::new(&[101, 102])).unwrap();
+        assert_eq!(report.peer, PeerId::new(102));
+        drop((third, holder));
+
+        // A source that never proposes anything usable fails the open instead of being trusted.
+        let refused = open_with_ids(&dir, 4, &Proposals::new(&[100]));
+        assert!(
+            matches!(refused, Err(StoreError::Io { .. })),
+            "{:?}",
+            refused.map(|(_, report)| report)
+        );
+        // IDs that cannot be written as are skipped too.
+        let (zeros, report) = open_with_ids(&dir, 5, &Proposals::new(&[0, u64::MAX, 103])).unwrap();
+        assert_eq!(report.peer, PeerId::new(103));
+        drop(zeros);
+    }
+
+    #[test]
+    fn a_peer_id_the_document_holds_operations_of_is_not_proposed_back() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, report) = open_with_ids(&dir, 1, &Proposals::new(&[200])).unwrap();
+        assert_eq!(report.peer, PeerId::new(200));
+        add(&mut store, 1);
+        store.compact().unwrap();
+        drop(store);
+        // The snapshot holds the operations of peer 200; its folder is gone.
+        fs::remove_dir_all(peer_dir(&dir, PeerId::new(200))).unwrap();
+        let (store, report) = open_with_ids(&dir, 1, &Proposals::new(&[200, 201])).unwrap();
+        assert_eq!(report.peer, PeerId::new(201));
+        assert!(has(&store, 1));
+        drop(store);
     }
 }

@@ -1,6 +1,21 @@
 //! The command and query layer: the only public API for data. Every client (desktop app, CLI,
 //! MCP server) goes through this crate.
 //!
+//! [`Core`] is one open workspace. [`Core::execute`] runs a typed [`Command`] as an
+//! [`AuthorContext`]: it checks the command, makes exactly one CRDT commit that records the
+//! command's ID, author, client, name and time, flushes it, and sends a [`ChangeEvent`] to the
+//! subscribers. [`Core::query`] answers a typed [`Query`]. [`Core::export_updates_since`] and
+//! [`Core::import_updates`] exchange changes with other replicas. Nothing that can write
+//! around the commands is exported: the storage crates' types do not appear in this API.
+//!
+//! ```compile_fail,E0432
+//! use keel_core::Store;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use keel_core::WorkspaceDoc;
+//! ```
+//!
 //! The domain primitives every command takes or returns are re-exported here, so clients never
 //! name `keel-domain` themselves:
 //!
@@ -95,6 +110,20 @@
 //! let stored_as_text = FieldValue::Text("3".to_owned()).to_json();
 //! assert_eq!(read_value(&estimate, &stored_as_text), FieldRead::Invalid);
 //! ```
+
+mod command;
+mod config;
+mod core;
+mod error;
+mod event;
+mod query;
+
+pub use command::Command;
+pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
+pub use core::{Core, Executed, Imported};
+pub use error::{KeelError, ValidationError};
+pub use event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
+pub use query::{Query, QueryResult};
 
 pub use keel_domain::{
     Audit, AuthorContext, Client, Clock, CommandId, Completeness, Conversion, DateError,

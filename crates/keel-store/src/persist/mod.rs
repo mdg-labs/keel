@@ -52,8 +52,30 @@
 //! record of its own ([`Store::command`]), and a command whose flush fails is refused before it
 //! writes anything. This holds for the records imported when the workspace is opened (and for
 //! those a compaction imports). Importing another process's new records while the workspace is
-//! open is not part of this item; whatever does it has to keep the same order: the segments it
-//! imported from are flushed before the next append of its own.
+//! open is not done; whatever does it has to keep the same order: the segments it imported from
+//! are flushed before the next append of its own.
+//!
+//! # Updates handed in by another replica
+//!
+//! [`Store::import_updates`] takes a blob of updates another replica exported (another local
+//! process now, the relay later). A blob that is in no log on this machine would be lost when the
+//! process ends, so the blob is made durable the way a command's update is: it is appended, as
+//! it arrived, to this peer's log and flushed before the call returns, after the foreign segments
+//! the store still has to flush, so the order above holds. Loading imports every record of every
+//! log whoever wrote it, so the record needs no other home. Before the document changes the blob
+//! is checked: it must be an update (a snapshot would merge a whole other document), it must not
+//! hold the creation of another workspace (the library cannot undo an import, and
+//! `meta.workspace_id` would resolve to either workspace's value; the check imports the blob into
+//! a document of its own, where the creation cannot lose), applied to a copy of this document it
+//! must leave `meta.workspace_id` as it is, it must not raise the schema version above what
+//! this client understands, and it must apply whole: a blob whose changes wait for changes this
+//! document lacks is refused, because what it would do once they arrive cannot be checked now,
+//! and nothing is logged for it. (The sender exports the updates since the version of this
+//! document, which always apply.) The copy cannot hold the changes that wait in the logs for the
+//! same reason (see the next section), so a blob that brings them makes them effective and the
+//! result is checked on the real document: if it breaks a rule above the store is unusable,
+//! which drops the document in memory, and nothing was logged, so what is on disk is what it
+//! was before the call.
 //!
 //! # A record whose dependencies are in no log
 //!
@@ -66,8 +88,8 @@
 //! # Which peer a process writes as
 //!
 //! A peer ID is held by one process at a time (see `peer_lock`). A process takes the first free
-//! slot of its own person and client kind whose log is clean, and a fresh random peer ID
-//! otherwise. A slot is also retired once the logs are read if a record that waits for missing
+//! slot of its own person and client kind whose log is clean, and a fresh peer ID otherwise: random
+//! unless the caller injected a source, whose proposals are checked (see `peer_lock`). A slot is also retired once the logs are read if a record that waits for missing
 //! predecessors holds operations of its peer ID or depends on operations of it beyond what the
 //! document holds: the owner of such a slot would otherwise reuse operation IDs of the record
 //! and could never write again. A retired slot is marked and never taken again. **A log is never
@@ -122,12 +144,14 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use keel_domain::{AuthorContext, Clock, CommitMeta, IdSource, PeerId, SystemClock, WorkspaceId};
 use loro::{EncodedBlobMode, Frontiers, LoroDoc, VersionVector};
 
-use crate::doc::{ChangeId, Version, WorkspaceDoc};
+use crate::codec::Reader;
+use crate::doc::{ChangeId, ImportReport, META, Version, WorkspaceDoc};
 use crate::error::StoreError;
 use crate::migrate::{self, AppliedMigration, Registry};
 use layout::{FORMAT_VERSION, Layout, WorkspaceFile, io_err, sync_dir, write_atomic};
@@ -139,19 +163,50 @@ type Result<T> = std::result::Result<T, StoreError>;
 const RELOCK_ATTEMPTS: u32 = 100;
 const RELOCK_WAIT: Duration = Duration::from_millis(50);
 
+/// Where a process takes the peer ID of a new slot from. The default is random; a source can
+/// be injected so that equal inputs give equal documents (the peer ID breaks ties between
+/// concurrent writes). Whatever it returns is only a proposal: an ID that already has a slot
+/// directory (retired slots included), that the document already holds operations of, or that
+/// the library cannot write as is skipped and the source is asked again, so a source that repeats
+/// itself never makes two writers share a peer ID.
+pub trait PeerIdSource: Send + Sync {
+    fn next_peer_id(&self) -> PeerId;
+}
+
 /// Which peer ID a process writes as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct PeerPolicy {
     /// The person and client the process writes for. A peer ID belongs to one such pair for
     /// its whole life.
     pub author: AuthorContext,
+    /// Where the ID of a new slot comes from; `None` draws it at random.
+    pub peer_ids: Option<Arc<dyn PeerIdSource>>,
 }
 
 impl PeerPolicy {
     #[must_use]
-    pub const fn new(author: AuthorContext) -> Self {
-        Self { author }
+    pub fn new(author: AuthorContext) -> Self {
+        Self {
+            author,
+            peer_ids: None,
+        }
+    }
+
+    /// The same policy, with new slots' peer IDs proposed by `peer_ids`.
+    #[must_use]
+    pub fn with_peer_ids(mut self, peer_ids: Arc<dyn PeerIdSource>) -> Self {
+        self.peer_ids = Some(peer_ids);
+        self
+    }
+}
+
+impl std::fmt::Debug for PeerPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerPolicy")
+            .field("author", &self.author)
+            .field("peer_ids", &self.peer_ids.as_ref().map(|_| "injected"))
+            .finish()
     }
 }
 
@@ -254,6 +309,17 @@ pub struct Store {
     /// The shared workspace lock; `None` only inside [`compact`](Self::compact).
     shared: Option<File>,
     usable: bool,
+    /// What the logs hold that the snapshot does not: what this process read and appended.
+    log: LogStats,
+}
+
+/// How much update log the workspace has gathered since its last snapshot, as far as this
+/// process knows: the records it loaded or appended, and their bytes without the record framing.
+/// The core compacts when it passes its threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LogStats {
+    pub records: usize,
+    pub bytes: u64,
 }
 
 /// Whether the store may write.
@@ -382,7 +448,7 @@ impl Store {
         #[cfg(test)]
         tests::between_read_and_slot();
         let removed_temp_files = layout.remove_temp_files()?;
-        let mut slot = peer_lock::allocate(&layout, workspace, policy.author)?;
+        let mut slot = peer_lock::allocate(&layout, workspace, &fresh_ids(policy, &doc))?;
         // With the slot held nobody else appends to its log, so the document must hold every
         // record of it before this process writes: another process may have appended to the
         // log and ended since the first read, and the next operation of this peer ID has to
@@ -401,7 +467,7 @@ impl Store {
         // their IDs: the slot is retired.
         if loaded.blocked.contains(&slot.peer) {
             let retired = slot.peer;
-            slot = peer_lock::replace(&layout, slot, policy.author)?;
+            slot = peer_lock::replace(&layout, slot, &fresh_ids(policy, &doc))?;
             // Records of the retired peer were read as its own; they are another peer's now.
             let held: Vec<PathBuf> = loaded
                 .segments
@@ -432,6 +498,10 @@ impl Store {
             unflushed_foreign: loaded.foreign_to_flush,
             shared: Some(shared),
             usable: true,
+            log: LogStats {
+                records: loaded.records,
+                bytes: loaded.bytes,
+            },
         };
         let migrated = migrate::run_pending(&mut store, registry, clock)?;
         let report = OpenReport {
@@ -484,6 +554,10 @@ impl Store {
             unflushed_foreign: Vec::new(),
             shared: Some(shared),
             usable: true,
+            log: LogStats {
+                records: loaded.records,
+                bytes: loaded.bytes,
+            },
         };
         Ok((store, report))
     }
@@ -579,7 +653,153 @@ impl Store {
         let update = self.doc.export_updates_since(&self.logged)?;
         self.writing()?.writer.append(&update)?;
         self.logged = version;
+        self.log.records += 1;
+        self.log.bytes += update.len() as u64;
         Ok(change)
+    }
+
+    /// How much update log has gathered since the last snapshot, as far as this process knows.
+    #[must_use]
+    pub const fn log_stats(&self) -> LogStats {
+        self.log
+    }
+
+    /// The changes made since `since`, as one blob [`import_updates`](Self::import_updates) of
+    /// another replica takes. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library cannot encode the changes.
+    pub fn export_updates_since(&mut self, since: &Version) -> Result<Vec<u8>> {
+        self.doc.export_updates_since(since)
+    }
+
+    /// Takes in a blob of updates another replica exported and makes it durable, as the module
+    /// docs describe: it is on disk when this returns. A blob that brings nothing new is not
+    /// written. Importing is idempotent; a blob has to apply whole, so one that depends on
+    /// changes this document lacks is refused (the updates since the version the document is
+    /// at always apply).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ReadOnly`] for a store that is read-only, and for a blob that would raise
+    /// the document's schema version above what this client understands (the document is
+    /// unchanged), [`StoreError::InvalidBlob`] for a blob that is damaged, is not an update,
+    /// belongs to another workspace or waits for changes the document lacks (the document is
+    /// unchanged and nothing is logged), [`StoreError::ImportRejected`] when the blob made
+    /// effective changes that waited in the logs and the result broke one of these rules (the
+    /// store is unusable and nothing is logged), [`StoreError::Unusable`],
+    /// [`StoreError::Io`] when a flush or the append fails (the store is then unusable, because
+    /// the document holds changes the log does not).
+    pub fn import_updates(&mut self, bytes: &[u8]) -> Result<ImportReport> {
+        if !self.usable {
+            return Err(StoreError::Unusable);
+        }
+        self.writing()?;
+        self.doc.require_committed("importing")?;
+        self.check_foreign_updates(bytes)?;
+        self.flush_foreign()?;
+        let report = self.doc.import(bytes)?;
+        self.check_imported(report)?;
+        if report.changed {
+            let logged = self
+                .writing()
+                .and_then(|writing| writing.writer.append(bytes))
+                .and_then(|()| self.doc.version());
+            match logged {
+                Ok(version) => {
+                    self.logged = version;
+                    self.log.records += 1;
+                    self.log.bytes += bytes.len() as u64;
+                }
+                Err(err) => {
+                    self.usable = false;
+                    return Err(err);
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// What the import did to the real document. The copy the blob was tried on cannot hold
+    /// the changes that wait in the logs for changes this document lacks (see "A record whose
+    /// dependencies are in no log"), and a blob that brings those changes makes them effective.
+    /// Imported changes cannot be taken back, so when the document ends up in a state the
+    /// checks promised it never would, the store is unusable (the document in memory is
+    /// dropped, and what is on disk is what it was before the call, as nothing was logged) and
+    /// the call fails.
+    fn check_imported(&mut self, report: ImportReport) -> Result<()> {
+        let problem = if report.pending {
+            Some("some changes wait for changes this document lacks".to_owned())
+        } else if self.doc.workspace_id()? != self.workspace {
+            Some("it changes the workspace the document belongs to".to_owned())
+        } else if self.doc.schema_version()? > self.supported {
+            Some(format!(
+                "it raises the schema version above {}",
+                self.supported
+            ))
+        } else {
+            None
+        };
+        match problem {
+            None => Ok(()),
+            Some(why) => {
+                self.usable = false;
+                Err(StoreError::ImportRejected(why))
+            }
+        }
+    }
+
+    /// Refuses a blob that must not be merged, by trying it on a copy of the document.
+    fn check_foreign_updates(&self, bytes: &[u8]) -> Result<()> {
+        let meta = LoroDoc::decode_import_blob_meta(bytes, false)
+            .map_err(|err| StoreError::InvalidBlob(err.to_string()))?;
+        if !matches!(meta.mode, EncodedBlobMode::Updates) {
+            return Err(StoreError::InvalidBlob(format!(
+                "a {} blob is not an update",
+                meta.mode
+            )));
+        }
+        // Which workspace the blob's own history starts in: a blob that holds the creation of
+        // another workspace says so here. On a copy of this document that write could lose to
+        // this workspace's own, so the check needs a document with nothing else in it.
+        let alone = LoroDoc::new();
+        alone
+            .import(bytes)
+            .map_err(|err| StoreError::InvalidBlob(err.to_string()))?;
+        let named: Option<WorkspaceId> = Reader::new(alone.get_map(META), "workspace", "meta")
+            .opt_parse("workspace_id")
+            .map_err(|err| StoreError::InvalidBlob(err.to_string()))?;
+        // The same blob on a copy of this document: what it would do to the document it joins.
+        let probe = self.doc.doc.fork();
+        let status = probe
+            .import(bytes)
+            .map_err(|err| StoreError::InvalidBlob(err.to_string()))?;
+        if status.pending.is_some() {
+            return Err(StoreError::InvalidBlob(
+                "some changes wait for changes this document lacks; export the updates since                  this document's version instead"
+                    .to_owned(),
+            ));
+        }
+        let row = Reader::new(probe.get_map(META), "workspace", "meta");
+        let workspace: WorkspaceId = row.parse("workspace_id")?;
+        for found in named.into_iter().chain([workspace]) {
+            if found != self.workspace {
+                return Err(StoreError::InvalidBlob(format!(
+                    "the updates belong to workspace {found}, not to {}",
+                    self.workspace
+                )));
+            }
+        }
+        let doc_version = u32::try_from(row.i64("schema_version")?)
+            .map_err(|_| StoreError::InvalidBlob("schema_version is not a version".to_owned()))?;
+        if doc_version > self.supported {
+            return Err(StoreError::ReadOnly {
+                doc_version,
+                supported: self.supported,
+            });
+        }
+        Ok(())
     }
 
     fn flush_foreign(&mut self) -> Result<()> {
@@ -762,6 +982,7 @@ impl Store {
         }
         let snapshots_removed = snapshot::remove_older(&self.layout, number, loaded_from, &merged)?;
         self.unflushed_foreign.clear();
+        self.log = LogStats::default();
         Ok(CompactReport {
             snapshot: number,
             segments_removed: removed,
@@ -783,6 +1004,20 @@ impl Store {
     }
 }
 
+/// What a new slot's peer ID must avoid, and where it comes from.
+fn fresh_ids<'a>(policy: &'a PeerPolicy, doc: &WorkspaceDoc) -> peer_lock::NewPeers<'a> {
+    peer_lock::NewPeers {
+        author: policy.author,
+        source: policy.peer_ids.as_deref(),
+        used: doc
+            .doc
+            .oplog_vv()
+            .keys()
+            .map(|peer| PeerId::new(*peer))
+            .collect(),
+    }
+}
+
 struct SegmentInfo {
     peer: PeerId,
     path: PathBuf,
@@ -792,6 +1027,8 @@ struct SegmentInfo {
 
 struct LoadedLogs {
     records: usize,
+    /// The bytes of those records' blobs.
+    bytes: u64,
     segments: Vec<SegmentInfo>,
     orphaned: Vec<LogPosition>,
     /// Segments of other peers with records the document did not hold before.
@@ -822,6 +1059,7 @@ fn load_logs(
     let mut foreign_to_flush = Vec::new();
     // Each record that imported, with its segment and the version it ends at.
     let mut imported: Vec<(usize, LogPosition, RecordSpan)> = Vec::new();
+    let mut blob_bytes = 0_u64;
     for peer in layout.peers()? {
         for number in layout.segments(peer)? {
             let path = layout.segment(peer, number);
@@ -838,6 +1076,7 @@ fn load_logs(
             for record in &parsed.records {
                 match import_record(doc, record.blob) {
                     Ok(span) => {
+                        blob_bytes += record.blob.len() as u64;
                         brings_new |= !baseline.includes_vv(&span.end);
                         imported.push((index, at(record.offset), span));
                     }
@@ -891,6 +1130,7 @@ fn load_logs(
     }
     Ok(LoadedLogs {
         records: imported.len(),
+        bytes: blob_bytes,
         segments,
         orphaned,
         foreign_to_flush,

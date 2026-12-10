@@ -69,6 +69,12 @@ pub enum StoreError {
     /// An update does not fit the record format.
     #[error("an update of {0} bytes does not fit one log record")]
     RecordTooLarge(usize),
+    /// An import made changes effective that the checks before it could not see. The document
+    /// in memory is dropped with the store; nothing of it reached the log.
+    #[error(
+        "the import was rejected after it was applied ({0}); the store is unusable, open the workspace again"
+    )]
+    ImportRejected(String),
     /// The document is newer than this client understands, so the store is read-only.
     #[error(
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
