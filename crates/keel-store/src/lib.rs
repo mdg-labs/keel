@@ -8,15 +8,18 @@
 //! domain validators read it.
 //!
 //! [`Store`] is the workspace folder on disk: it creates and opens it, loads the document from
-//! the newest snapshot and the per-peer update logs, appends each command's update to the log
-//! before the command is acknowledged, and compacts the logs into a new snapshot. Document
-//! migrations and the commands that write the document are other layers' work.
+//! the newest snapshot and the per-peer update logs, runs the document migrations that are
+//! pending (the `migrate` module docs have the rules), appends each command's update to the log
+//! before the command is acknowledged, and compacts the logs into a new snapshot. A document
+//! newer than this client understands opens read-only. The commands that write the document are
+//! another layer's work.
 
 mod codec;
 mod doc;
 mod entities;
 mod error;
 mod export;
+mod migrate;
 mod persist;
 mod read;
 mod text;
@@ -24,10 +27,18 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use error::StoreError;
+pub use migrate::AppliedMigration;
 pub use persist::{
     CompactReport, LogPosition, OpenReport, PeerPolicy, SkipKind, Skipped, Source, Store,
 };
 pub use tree::Position;
+
+/// What a test needs to run a migration the shipped registry does not hold. Not part of the
+/// API: nothing outside tests should open a workspace with another registry.
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::migrate::{Migration, MigrationContext, Registry};
+}
 
 #[cfg(test)]
 mod tests {

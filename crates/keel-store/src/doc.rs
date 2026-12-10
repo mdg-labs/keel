@@ -29,7 +29,9 @@ use loro::{
 use crate::codec::{Reader, Result, Writer};
 use crate::error::StoreError;
 
-/// The schema version a new document is written with.
+/// The schema version a new document is written with and the newest this client opens for
+/// writing. Raising it needs a migration from the previous version in the registry and a
+/// fixture of that version (see the `migrate` module).
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 pub(crate) const META: &str = "meta";
@@ -178,6 +180,13 @@ impl WorkspaceDoc {
         let row = Reader::new(self.doc.get_map(META), "workspace", "meta");
         u32::try_from(row.i64("schema_version")?)
             .map_err(|_| row.bad("schema_version", "not a version number"))
+    }
+
+    /// Records that the document is at schema version `version`. Only the migration runner calls
+    /// it, in the commit of the step that reached it.
+    pub(crate) fn set_schema_version(&mut self, version: u32) -> Result<()> {
+        let meta = self.doc.get_map(META);
+        Writer::new(&meta).set("schema_version", i64::from(version))
     }
 
     /// Writes the workspace row: its name and creation and update fields. The ID must be the

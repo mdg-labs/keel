@@ -69,6 +69,26 @@ pub enum StoreError {
     /// An update does not fit the record format.
     #[error("an update of {0} bytes does not fit one log record")]
     RecordTooLarge(usize),
+    /// The document is newer than this client understands, so the store is read-only.
+    #[error(
+        "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
+    )]
+    ReadOnly { doc_version: u32, supported: u32 },
+    /// A migration failed. The document on disk is as it was before that step; steps before it
+    /// are kept.
+    #[error("migration {name} (schema version {from} to {to}) failed: {reason}")]
+    Migration {
+        name: &'static str,
+        from: u32,
+        to: u32,
+        reason: String,
+    },
+    /// The document is at a schema version no migration starts from.
+    #[error("no migration starts at schema version {from}")]
+    NoMigration { from: u32 },
+    /// The list of migrations has a gap, a duplicate or does not end at the current version.
+    #[error("the migration registry is not contiguous: {0}")]
+    BadRegistry(String),
     /// An earlier write did not reach the log, or the workspace lock was lost. The document in
     /// memory may hold changes the log does not, so nothing more is accepted until the
     /// workspace is opened again.

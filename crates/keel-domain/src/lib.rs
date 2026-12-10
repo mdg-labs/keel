@@ -39,7 +39,7 @@ pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
 pub use ids::{
     CommandId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId, PeerId,
     PersonId, SYSTEM_PERSON, SeededIdSource, StatusId, SystemIdSource, ViewId, WorkflowId,
-    WorkspaceId,
+    WorkspaceId, derived_id,
 };
 pub use keys::{ItemKey, KeyError, NodeKey, ProjectKey};
 pub use node::{Node, NodeError, NodeKind, NodeLookup, Priority};

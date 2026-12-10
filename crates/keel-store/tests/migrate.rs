@@ -1,0 +1,719 @@
+//! Document migrations: the registry, the committed schema fixtures, the migration runner and
+//! the read-only mode for documents newer than this client.
+//!
+//! The shipped registry has no step while the current schema version is 1, so the framework is
+//! proven with a migration that only exists here: version 1 to 2, which writes one person under
+//! an ID derived from the workspace. It reaches the store through `Store::open_with_registry`,
+//! the entry point `keel-store` keeps for tests.
+//!
+//! Every test works in a temporary directory it creates and removes.
+
+mod common;
+
+mod migrate {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use keel_domain::{
+        Audit, AuthorContext, Client, CommandId, FixedClock, PeerId, Person, PersonId, PersonKind,
+        SYSTEM_PERSON, SeededIdSource, Timestamp, Workspace, WorkspaceRead, derived_id,
+    };
+    use keel_store::test_support::{Migration, MigrationContext, Registry};
+    use keel_store::{
+        AppliedMigration, CURRENT_SCHEMA_VERSION, OpenReport, PeerPolicy, Position, Store,
+        StoreError, WorkspaceDoc,
+    };
+
+    use crate::common::{audit, commit, id, meta, new_doc, node_id, project, task};
+
+    const STEP_A: &str = "test-add-person";
+    const STEP_B: &str = "test-add-second-person";
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "keel-migrate-{}-{}-{nanos}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            // The directory was made by `new` and is this test's own.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // The test-only migrations.
+
+    fn person_for(id: PersonId, purpose: &str) -> Person {
+        Person {
+            id,
+            kind: PersonKind::Agent,
+            display_name: purpose.to_owned(),
+            email: None,
+            audit: Audit::created(Timestamp::from_millis(1_000), SYSTEM_PERSON),
+            tombstone: None,
+        }
+    }
+
+    fn migrated_person(ctx: &MigrationContext, purpose: &str) -> Person {
+        person_for(ctx.derived_id(purpose), purpose)
+    }
+
+    fn add_person(doc: &mut WorkspaceDoc, ctx: &MigrationContext) -> Result<(), StoreError> {
+        doc.put_person(&migrated_person(ctx, STEP_A))
+    }
+
+    fn add_second_person(doc: &mut WorkspaceDoc, ctx: &MigrationContext) -> Result<(), StoreError> {
+        doc.put_person(&migrated_person(ctx, STEP_B))
+    }
+
+    /// Writes first and fails after, the case the library cannot roll back.
+    fn write_then_fail(doc: &mut WorkspaceDoc, ctx: &MigrationContext) -> Result<(), StoreError> {
+        doc.put_person(&migrated_person(ctx, STEP_B))?;
+        Err(StoreError::Crdt("the step gave up".to_owned()))
+    }
+
+    const fn step(
+        from: u32,
+        name: &'static str,
+        apply: fn(&mut WorkspaceDoc, &MigrationContext) -> Result<(), StoreError>,
+    ) -> Migration {
+        Migration {
+            from,
+            to: from + 1,
+            name,
+            apply,
+        }
+    }
+
+    const TO_V2: &[Migration] = &[step(1, STEP_A, add_person)];
+    const TO_V3: &[Migration] = &[
+        step(1, STEP_A, add_person),
+        step(2, STEP_B, add_second_person),
+    ];
+    const TO_V3_FAILING: &[Migration] = &[
+        step(1, STEP_A, add_person),
+        step(2, STEP_B, write_then_fail),
+    ];
+
+    fn v2() -> Registry {
+        Registry::new(TO_V2, 2)
+    }
+
+    // The folder and the fixtures.
+
+    fn clock() -> FixedClock {
+        FixedClock::new(Timestamp::from_millis(1_770_000_000_000))
+    }
+
+    fn policy(person: u32) -> PeerPolicy {
+        PeerPolicy::new(AuthorContext::new(
+            id::<PersonId>(0x10 + person),
+            Client::Cli,
+        ))
+    }
+
+    fn open_with(dir: &Path, registry: &Registry, person: u32) -> (Store, OpenReport) {
+        Store::open_with_registry(dir, &policy(person), registry, &clock()).unwrap()
+    }
+
+    fn fixture_path(version: u32) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(format!("schema-v{version}.bin"))
+    }
+
+    /// The document `schema-v1.bin` is a snapshot of: what a version 1 document holds today,
+    /// written with fixed IDs, peer and timestamps so the bytes are the same on every run.
+    fn v1_document() -> WorkspaceDoc {
+        let mut doc = new_doc(1);
+        doc.put_workspace(&Workspace {
+            id: id(1),
+            name: "Home".to_owned(),
+            schema_version: 1,
+            audit: audit(),
+        })
+        .unwrap();
+        doc.put_person(&Person {
+            id: id(0x10),
+            kind: PersonKind::Human,
+            display_name: "Ada".to_owned(),
+            email: Some("ada@example.com".to_owned()),
+            audit: audit(),
+            tombstone: None,
+        })
+        .unwrap();
+        commit(&mut doc, 1);
+        doc.create_node(&project(1, "KEEL"), None, Position::Last)
+            .unwrap();
+        doc.create_node(&task(2, 1), Some(node_id(1)), Position::Last)
+            .unwrap();
+        doc.splice_description(node_id(2), 0, 0, "The first task")
+            .unwrap();
+        commit(&mut doc, 2);
+        doc
+    }
+
+    /// Regenerates `tests/fixtures/schema-v1.bin`. Run it only when the document layout of
+    /// version 1 changes on purpose (which a released version never does):
+    /// `cargo test -p keel-store migrate::regenerate_fixtures -- --ignored`.
+    #[test]
+    #[ignore = "rewrites the committed fixture"]
+    fn regenerate_fixtures() {
+        let bytes = v1_document().export_snapshot().unwrap();
+        fs::create_dir_all(fixture_path(1).parent().unwrap()).unwrap();
+        fs::write(fixture_path(1), bytes).unwrap();
+    }
+
+    fn fixture(version: u32) -> Vec<u8> {
+        fs::read(fixture_path(version))
+            .unwrap_or_else(|err| panic!("no fixture for schema version {version}: {err}"))
+    }
+
+    /// A workspace folder whose document is the snapshot `bytes`, which must belong to workspace
+    /// 1.
+    fn folder_from(dir: &Path, bytes: &[u8]) {
+        Store::create(dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
+        fs::write(dir.join("doc").join("snapshot-1.bin"), bytes).unwrap();
+    }
+
+    fn v1_folder(tmp: &TempDir, name: &str) -> PathBuf {
+        let dir = tmp.path(name);
+        folder_from(&dir, &fixture(1));
+        dir
+    }
+
+    /// Every file of the folder, by path below it.
+    fn folder_state(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(root: &Path, at: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(at).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(root, &entry.path(), into);
+                } else if entry.path().extension().is_none_or(|ext| ext != "lock") {
+                    // The lock files hold nothing and cannot be read while a store holds them.
+                    let relative = entry.path().strip_prefix(root).unwrap().to_path_buf();
+                    into.insert(relative, fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(dir, dir, &mut found);
+        found
+    }
+
+    fn derived_person(purpose: &str) -> PersonId {
+        derived_id(id(1), purpose)
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn peer_dir(dir: &Path, peer: PeerId) -> PathBuf {
+        dir.join("doc").join("updates").join(peer.to_string())
+    }
+
+    // The registry.
+
+    #[test]
+    fn registry_is_contiguous() {
+        let shipped = Registry::shipped();
+        shipped.check().unwrap();
+        assert_eq!(shipped.current(), CURRENT_SCHEMA_VERSION);
+        let steps = shipped.migrations();
+        assert_eq!(
+            steps.len(),
+            usize::try_from(CURRENT_SCHEMA_VERSION - 1).unwrap(),
+            "one step for every version below the current one"
+        );
+        for (index, step) in steps.iter().enumerate() {
+            let from = u32::try_from(index).unwrap() + 1;
+            assert_eq!((step.from, step.to), (from, from + 1), "{}", step.name);
+        }
+        // The registry the tests use is a valid one too, and the check is not vacuous.
+        v2().check().unwrap();
+        Registry::new(TO_V3, 3).check().unwrap();
+    }
+
+    #[test]
+    fn a_registry_with_a_gap_a_duplicate_or_a_wrong_end_is_refused() {
+        const GAP: &[Migration] = &[step(1, "a", add_person), step(3, "b", add_person)];
+        const DUPLICATE_STEP: &[Migration] = &[step(1, "a", add_person), step(1, "b", add_person)];
+        const DUPLICATE_NAME: &[Migration] = &[step(1, "a", add_person), step(2, "a", add_person)];
+        const STARTS_AT_TWO: &[Migration] = &[step(2, "a", add_person)];
+        const SKIPS_A_VERSION: &[Migration] = &[Migration {
+            from: 1,
+            to: 3,
+            name: "a",
+            apply: add_person,
+        }];
+        const ONE: &[Migration] = &[step(1, "a", add_person)];
+
+        for (label, registry) in [
+            ("a gap", Registry::new(GAP, 4)),
+            ("a duplicate step", Registry::new(DUPLICATE_STEP, 2)),
+            ("a duplicate name", Registry::new(DUPLICATE_NAME, 3)),
+            ("a start above 1", Registry::new(STARTS_AT_TWO, 3)),
+            (
+                "a step over two versions",
+                Registry::new(SKIPS_A_VERSION, 3),
+            ),
+            ("an end below the current version", Registry::new(ONE, 3)),
+            ("an end above the current version", Registry::new(ONE, 1)),
+            ("no step for version 2", Registry::new(&[], 2)),
+            ("a current version of 0", Registry::new(&[], 0)),
+        ] {
+            assert!(
+                matches!(registry.check(), Err(StoreError::BadRegistry(_))),
+                "{label}"
+            );
+        }
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let bad = Registry::new(ONE, 3);
+        let refused = Store::open_with_registry(&dir, &policy(1), &bad, &clock());
+        assert!(matches!(refused, Err(StoreError::BadRegistry(_))));
+    }
+
+    // The fixtures.
+
+    #[test]
+    fn the_v1_fixture_holds_what_the_generator_writes() {
+        // The library does not encode a snapshot to the same bytes twice, so the committed bytes
+        // are compared by what they hold, not byte for byte.
+        let committed = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
+        assert_eq!(committed.schema_version().unwrap(), 1);
+        assert_eq!(
+            committed.canonical_export(),
+            v1_document().canonical_export(),
+            "schema-v1.bin differs from what `regenerate_fixtures` writes"
+        );
+        assert_eq!(committed.nodes().unwrap().len(), 2);
+        assert_eq!(committed.people().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fixtures_cover_every_version_below_current() {
+        // A schema change raises the constant and needs the previous version's fixture, which
+        // is the document the new migration is proven on. Version 1 always has one.
+        let last_old = CURRENT_SCHEMA_VERSION.saturating_sub(1).max(1);
+        for version in 1..=last_old {
+            let bytes = fixture(version);
+            let doc = WorkspaceDoc::from_snapshot(&bytes).unwrap();
+            assert_eq!(doc.schema_version().unwrap(), version, "schema-v{version}");
+
+            // Every old document reaches the current version through the shipped registry.
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            folder_from(&dir, &bytes);
+            let (store, _) =
+                Store::open(&dir, &policy(1)).unwrap_or_else(|err| panic!("v{version}: {err}"));
+            assert_eq!(
+                store.doc().schema_version().unwrap(),
+                CURRENT_SCHEMA_VERSION
+            );
+            assert!(!store.is_read_only());
+        }
+    }
+
+    // The runner.
+
+    #[test]
+    fn fixture_upgrades() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let v1_export = WorkspaceDoc::from_snapshot(&fixture(1))
+            .unwrap()
+            .canonical_export();
+        assert_eq!(v1_export["meta"]["schema_version"], serde_json::json!(1));
+
+        let (store, report) = open_with(&dir, &v2(), 1);
+        assert!(!report.read_only);
+        assert_eq!(
+            report.migrated.len(),
+            1,
+            "exactly the one pending migration ran"
+        );
+        let applied: AppliedMigration = report.migrated[0];
+        assert_eq!((applied.name, applied.from, applied.to), (STEP_A, 1, 2));
+        assert_eq!(applied.change.peer, report.peer);
+        assert_eq!(store.doc().schema_version().unwrap(), 2);
+
+        // The commit names the system identity and the migration.
+        let commit_meta = store
+            .doc()
+            .read_commit_meta(applied.change)
+            .unwrap()
+            .expect("the commit is in the document");
+        assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        assert_eq!(commit_meta.client, Client::System);
+        assert_eq!(commit_meta.command, format!("migrate:{STEP_A}"));
+        assert_eq!(
+            commit_meta.command_id,
+            derived_id::<CommandId>(id(1), &format!("command:migrate:{STEP_A}"))
+        );
+
+        // The export is the version 1 export with the new version and the one derived person.
+        let new_person = derived_person(STEP_A);
+        let mut actual = store.doc().canonical_export();
+        let row = actual["people"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&new_person.to_string())
+            .expect("the migration's person is in the document");
+        assert_eq!(row["kind"], serde_json::json!("agent"));
+        let mut expected = v1_export;
+        expected["meta"]["schema_version"] = serde_json::json!(2);
+        assert_eq!(actual, expected);
+        assert_eq!(
+            store.doc().get_person(new_person).unwrap().unwrap(),
+            person_for(new_person, STEP_A)
+        );
+        drop(store);
+
+        // It is on disk: a later open finds the document at version 2.
+        let (store, again) = open_with(&dir, &v2(), 1);
+        assert!(
+            again.migrated.is_empty(),
+            "the document was already at version 2"
+        );
+        assert_eq!(store.doc().schema_version().unwrap(), 2);
+        assert!(store.doc().get_person(new_person).unwrap().is_some());
+    }
+
+    #[test]
+    fn each_pending_migration_is_its_own_commit() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let registry = Registry::new(TO_V3, 3);
+        let (store, report) = open_with(&dir, &registry, 1);
+        let steps: Vec<_> = report
+            .migrated
+            .iter()
+            .map(|step| (step.name, step.from, step.to))
+            .collect();
+        assert_eq!(steps, [(STEP_A, 1, 2), (STEP_B, 2, 3)]);
+        assert_ne!(report.migrated[0].change, report.migrated[1].change);
+        for (applied, name) in report.migrated.iter().zip([STEP_A, STEP_B]) {
+            let commit_meta = store
+                .doc()
+                .read_commit_meta(applied.change)
+                .unwrap()
+                .unwrap();
+            assert_eq!(commit_meta.command, format!("migrate:{name}"));
+            assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        }
+        assert_eq!(store.doc().schema_version().unwrap(), 3);
+    }
+
+    #[test]
+    fn idempotent() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let (store, first) = open_with(&dir, &v2(), 1);
+        assert_eq!(first.migrated.len(), 1);
+        let export = store.doc().canonical_export();
+        drop(store);
+        let after_migration = folder_state(&dir);
+
+        let (store, second) = open_with(&dir, &v2(), 1);
+        assert!(second.migrated.is_empty(), "nothing is pending");
+        assert_eq!(store.doc().canonical_export(), export);
+        drop(store);
+        assert_eq!(
+            folder_state(&dir),
+            after_migration,
+            "an already migrated document is opened without a write"
+        );
+    }
+
+    #[test]
+    fn a_current_document_opens_through_store_open_without_a_migration() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(report.migrated.is_empty() && !report.read_only);
+        assert_eq!(
+            store.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        drop(store);
+        let before = folder_state(&dir);
+        drop(Store::open(&dir, &policy(1)).unwrap());
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn a_failing_migration_leaves_a_folder_that_opens_next_time() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        let failing = Registry::new(TO_V3_FAILING, 3);
+
+        // Step A finishes, step B writes and then fails.
+        let refused = Store::open_with_registry(&dir, &policy(1), &failing, &clock()).unwrap_err();
+        assert!(
+            matches!(&refused, StoreError::Migration { name, from: 2, to: 3, .. } if *name == STEP_B),
+            "{refused:?}"
+        );
+
+        // Step B's write never reached the log; step A's did, whole.
+        let (store, report) = open_with(&dir, &v2(), 1);
+        assert!(report.migrated.is_empty(), "version 2 was already on disk");
+        assert_eq!(store.doc().schema_version().unwrap(), 2);
+        assert!(
+            store
+                .doc()
+                .get_person(derived_person(STEP_A))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .doc()
+                .get_person(derived_person(STEP_B))
+                .unwrap()
+                .is_none()
+        );
+        drop(store);
+
+        // With the step fixed the same folder finishes the upgrade from where it stopped.
+        let (store, report) = open_with(&dir, &Registry::new(TO_V3, 3), 1);
+        let steps: Vec<_> = report.migrated.iter().map(|step| step.name).collect();
+        assert_eq!(steps, [STEP_B]);
+        assert_eq!(store.doc().schema_version().unwrap(), 3);
+        assert!(
+            store
+                .doc()
+                .get_person(derived_person(STEP_B))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_document_below_the_first_version_has_no_migration() {
+        let raw = loro::LoroDoc::new();
+        let meta_map = raw.get_map("meta");
+        meta_map.insert("schema_version", 0_i64).unwrap();
+        meta_map
+            .insert(
+                "workspace_id",
+                id::<keel_domain::WorkspaceId>(1).to_string(),
+            )
+            .unwrap();
+        raw.commit();
+        let bytes = raw.export(loro::ExportMode::Snapshot).unwrap();
+
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &bytes);
+        let refused = Store::open(&dir, &policy(1)).unwrap_err();
+        assert_eq!(refused, StoreError::NoMigration { from: 0 });
+    }
+
+    // Documents newer than the client.
+
+    /// A folder written by a client that knows schema version 2, as a client that knows only
+    /// version 1 sees it. With `compacted` the new version is in a snapshot, otherwise in a log.
+    fn folder_newer_than_the_client(tmp: &TempDir, compacted: bool) -> PathBuf {
+        let dir = v1_folder(tmp, "ws");
+        let (mut store, report) = open_with(&dir, &v2(), 1);
+        assert_eq!(report.migrated.len(), 1);
+        if compacted {
+            store.compact().unwrap();
+        }
+        drop(store);
+        dir
+    }
+
+    #[test]
+    fn newer_document_is_read_only() {
+        for compacted in [false, true] {
+            let tmp = TempDir::new();
+            let dir = folder_newer_than_the_client(&tmp, compacted);
+            let before = folder_state(&dir);
+            assert!(
+                before
+                    .keys()
+                    .any(|path| path.extension().is_some_and(|e| e == "seg")),
+                "the folder has update logs"
+            );
+
+            // Another person than the one that wrote it: a read-only open takes no slot either.
+            let (mut store, report) = Store::open(&dir, &policy(2)).unwrap();
+            assert!(report.read_only, "compacted: {compacted}");
+            assert!(
+                report.migrated.is_empty(),
+                "a newer document is not migrated"
+            );
+            assert!(store.is_read_only());
+
+            // Reads work.
+            assert_eq!(store.doc().schema_version().unwrap(), 2);
+            let migrated = store.doc().get_person(derived_person(STEP_A)).unwrap();
+            assert!(migrated.is_some());
+            assert_eq!(store.doc().nodes().unwrap().len(), 2);
+            assert_eq!(store.doc().people().unwrap().len(), 2);
+
+            // Every write API refuses, and the write closure never runs.
+            let expected = StoreError::ReadOnly {
+                doc_version: 2,
+                supported: CURRENT_SCHEMA_VERSION,
+            };
+            let mut ran = false;
+            let refused = store.command(&meta(1), |_| {
+                ran = true;
+                Ok(())
+            });
+            assert_eq!(refused, Err(expected.clone()));
+            assert!(!ran);
+            assert_eq!(store.compact().unwrap_err(), expected);
+            // Refusing leaves the store as read-only as it was, not unusable.
+            assert_eq!(
+                store.command(&meta(2), |_| Ok(())),
+                Err(expected),
+                "still read-only"
+            );
+            drop(store);
+
+            assert_eq!(
+                folder_state(&dir),
+                before,
+                "no file of the folder changed (compacted: {compacted})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_open_removes_nothing_either() {
+        let tmp = TempDir::new();
+        let dir = folder_newer_than_the_client(&tmp, false);
+        let stale = dir.join("doc").join("snapshot-7.bin.tmp");
+        fs::write(&stale, b"an interrupted write").unwrap();
+        let before = folder_state(&dir);
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(report.read_only);
+        assert_eq!(report.removed_temp_files, 0);
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+        assert!(stale.exists());
+    }
+
+    #[test]
+    fn compaction_that_takes_in_a_newer_schema_makes_the_store_read_only() {
+        let tmp = TempDir::new();
+        let dir = v1_folder(&tmp, "ws");
+        // A client that knows version 1 has the workspace open ...
+        let (mut old, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only);
+        // ... while a client that knows version 2 migrates it and ends.
+        let (newer, migrated) = open_with(&dir, &v2(), 2);
+        assert_eq!(migrated.migrated.len(), 1);
+        drop(newer);
+        let before = folder_state(&dir);
+
+        // Compaction imports the migration. It writes no snapshot (one written here would be
+        // by a client that does not understand its schema) and the store stops writing.
+        let expected = StoreError::ReadOnly {
+            doc_version: 2,
+            supported: CURRENT_SCHEMA_VERSION,
+        };
+        assert_eq!(old.compact().unwrap_err(), expected);
+        assert!(old.is_read_only());
+        assert_eq!(old.doc().schema_version().unwrap(), 2);
+        let mut ran = false;
+        let refused = old.command(&meta(1), |_| {
+            ran = true;
+            Ok(())
+        });
+        assert_eq!(refused, Err(expected.clone()));
+        assert!(!ran);
+        assert_eq!(old.compact().unwrap_err(), expected);
+        drop(old);
+        assert_eq!(folder_state(&dir), before, "the compaction wrote nothing");
+
+        // The newer client's changes are all still there.
+        let (store, report) = open_with(&dir, &v2(), 2);
+        assert!(
+            report.migrated.is_empty(),
+            "the document was already at version 2"
+        );
+        assert!(
+            store
+                .doc()
+                .get_person(derived_person(STEP_A))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    // Concurrent migrations.
+
+    #[test]
+    fn concurrent_migrations_converge() {
+        let tmp = TempDir::new();
+        let a = v1_folder(&tmp, "a");
+        let b = v1_folder(&tmp, "b");
+
+        // Two replicas of the same version 1 document migrate without seeing each other.
+        let (store_a, report_a) = open_with(&a, &v2(), 1);
+        let (store_b, report_b) = open_with(&b, &v2(), 2);
+        assert_ne!(report_a.peer, report_b.peer);
+        assert_eq!(report_a.migrated.len(), 1);
+        assert_eq!(report_b.migrated.len(), 1);
+        let alone = store_a.doc().canonical_export();
+        assert_eq!(alone, store_b.doc().canonical_export());
+        drop((store_a, store_b));
+
+        // They exchange their logs.
+        copy_dir(&peer_dir(&a, report_a.peer), &peer_dir(&b, report_a.peer));
+        copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
+        let (store_a, merged_a) = open_with(&a, &v2(), 1);
+        let (store_b, merged_b) = open_with(&b, &v2(), 2);
+        assert!(merged_a.is_clean() && merged_b.is_clean());
+        assert_eq!(merged_a.records_loaded, 2, "both migration commits arrived");
+        assert_eq!(merged_b.records_loaded, 2);
+        assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
+
+        let export = store_a.doc().canonical_export();
+        assert_eq!(export, store_b.doc().canonical_export());
+        assert_eq!(
+            export, alone,
+            "the same entities, not a second copy of each"
+        );
+        assert_eq!(store_a.doc().people().unwrap().len(), 2);
+        assert_eq!(store_a.doc().nodes().unwrap().len(), 2);
+        assert_eq!(store_a.doc().schema_version().unwrap(), 2);
+    }
+}

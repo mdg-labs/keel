@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 use uuid::{Uuid, Variant};
 
 /// Why a string is not a valid entity ID.
@@ -235,6 +236,36 @@ impl<'de> Deserialize<'de> for PeerId {
         let text = String::deserialize(deserializer)?;
         text.parse().map_err(serde::de::Error::custom)
     }
+}
+
+/// The millisecond field of a derived ID: one millisecond after the epoch, so a derived ID is
+/// recognizable, sorts before every generated one and differs from [`SYSTEM_PERSON`], whose
+/// field is zero.
+const DERIVED_MILLIS: u64 = 1;
+
+/// Separates the hash input of a derived ID from any other use of SHA-256 in Keel.
+const DERIVED_DOMAIN: &[u8] = b"keel/derived-id/1\0";
+
+/// An ID computed from the workspace and a `purpose` instead of drawn from an [`IdSource`], for
+/// the one case ADR-0005 (rule 1) allows: an entity a migration creates. Two replicas that
+/// migrate the same document concurrently derive the same ID and so write the same entity.
+///
+/// The millisecond field is fixed and the 74 payload bits are the leading bits of
+/// `SHA-256(domain || workspace || purpose)`, so the result is a valid `UUIDv7` that parses like
+/// any other. The same inputs give the same ID in every version of Keel: the value is stored in
+/// documents, so this function and its constants never change. Distinct purposes within one
+/// workspace must be spelled differently; the type parameter does not enter the hash.
+#[must_use]
+pub fn derived_id<I: EntityId>(workspace: WorkspaceId, purpose: &str) -> I {
+    let mut hash = Sha256::new();
+    hash.update(DERIVED_DOMAIN);
+    hash.update(workspace.as_uuid().as_bytes());
+    hash.update(purpose.as_bytes());
+    let digest = hash.finalize();
+    let mut leading = [0_u8; 16];
+    leading.copy_from_slice(&digest[..16]);
+    let payload = u128::from_be_bytes(leading) & ((1 << PAYLOAD_BITS) - 1);
+    I::from_v7(join_v7(DERIVED_MILLIS, payload))
 }
 
 /// A source of `UUIDv7` values. Commands take one instead of reading entropy and the clock
@@ -491,5 +522,55 @@ mod tests {
         assert!("01".parse::<PeerId>().is_err());
         assert!("-1".parse::<PeerId>().is_err());
         assert!("18446744073709551616".parse::<PeerId>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod derived {
+    use super::*;
+
+    fn workspace(seed: u64) -> WorkspaceId {
+        SeededIdSource::new(seed).next_id()
+    }
+
+    #[test]
+    fn the_same_inputs_give_the_same_id() {
+        let first: NodeId = derived_id(workspace(1), "migrate:add-inbox");
+        let second: NodeId = derived_id(workspace(1), "migrate:add-inbox");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn the_value_is_pinned() {
+        // Derived IDs are stored in documents: a change here would give the same entity two IDs.
+        let id: PersonId = derived_id(
+            "01900000-0000-7000-8000-000000000001".parse().unwrap(),
+            "pin",
+        );
+        assert_eq!(id.to_string(), "00000000-0001-78b6-8353-765644319235");
+    }
+
+    #[test]
+    fn different_purposes_and_workspaces_give_different_ids() {
+        let base: NodeId = derived_id(workspace(1), "a");
+        assert_ne!(base, derived_id::<NodeId>(workspace(1), "b"));
+        assert_ne!(base, derived_id::<NodeId>(workspace(2), "a"));
+        assert_ne!(
+            derived_id::<NodeId>(workspace(1), "ab"),
+            derived_id::<NodeId>(workspace(1), "a\0b")
+        );
+    }
+
+    #[test]
+    fn every_result_parses_as_a_v7_id_and_never_equals_the_system_person() {
+        for n in 0..200_u64 {
+            let id: NodeId = derived_id(workspace(n % 7), &format!("purpose-{n}"));
+            let text = id.to_string();
+            assert_eq!(text.parse::<NodeId>(), Ok(id), "{text}");
+            assert!(is_v7(&id.as_uuid()), "{text}");
+            assert_ne!(id.as_uuid(), SYSTEM_PERSON.as_uuid());
+            let (millis, _) = split_v7(id.as_uuid());
+            assert_eq!(millis, DERIVED_MILLIS);
+        }
     }
 }
