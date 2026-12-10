@@ -121,7 +121,7 @@ function CommandPalette() {
           <Kbd>K</Kbd>
         </KbdGroup>
       </CommandDialogTrigger>
-      <CommandDialogPopup>
+      <CommandDialogPopup aria-label="Command palette">
         <Command items={PALETTE}>
           <CommandInput placeholder="Type a command…" />
           <CommandPanel>
