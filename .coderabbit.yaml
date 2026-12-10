@@ -30,6 +30,11 @@ reviews:
     - "!apps/desktop/src/lib/bindings.gen.ts"
     - "!Cargo.lock"
     - "!**/pnpm-lock.yaml"
+    # CodeRabbit's built-in defaults, which it applies on top of this list
+    # (lock files and images). Repeated so dev-diff.sh counts what it counts.
+    - "!**/*.lock"
+    - "!**/*.png"
+    - "!**/*.ico"
 
 knowledge_base:
   # Multi-repo analysis: the repos this repo's reviews read for context and
