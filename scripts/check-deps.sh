@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Enforces the adapter dependency rule (ARCHITECTURE.md section 2, ADR-0004): adapter crates depend on
-# keel-core only, never on keel-store or keel-index. Reads `cargo metadata`, so it covers keel-cli and
-# keel-mcp as soon as they join the workspace. Runs in Git Bash on Windows and in bash on Linux.
+# Enforces the adapter dependency rule (ARCHITECTURE.md section 2, ADR-0004): among the workspace's own
+# crates, adapter crates depend on keel-core only, never on keel-domain, keel-store or keel-index.
+# Third-party crates are not checked. Reads `cargo metadata`, so it covers keel-cli and keel-mcp as
+# soon as they join the workspace. Runs in Git Bash on Windows and in bash on Linux.
 # Usage: bash scripts/check-deps.sh
 set -euo pipefail
 
@@ -9,7 +10,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 adapters='["keel-desktop","keel-cli","keel-mcp"]'
-forbidden='["keel-store","keel-index"]'
+forbidden='["keel-domain","keel-store","keel-index"]'
 
 fail() {
   echo "check-deps: FAILED: $*" >&2
@@ -42,7 +43,7 @@ violations="$(jq -er --argjson adapters "$adapters" --argjson forbidden "$forbid
 
 if [[ -n "$violations" ]]; then
   echo "$violations" >&2
-  fail "adapter crates may depend on keel-core only, not on keel-store or keel-index (checked: ${present})"
+  fail "adapter crates may depend on keel-core only, not on keel-domain, keel-store or keel-index (checked: ${present})"
 fi
 
 echo "check-deps: ok (adapters checked: ${present})"
