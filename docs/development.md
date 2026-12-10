@@ -148,6 +148,13 @@ echo '{"a":"x"}' | jq -r .a | od -c    # expect: x \n, with no \r
 
 All commands run from the repository root in Git Bash.
 
+Install the frontend dependencies once after cloning, and again whenever
+`apps/desktop/pnpm-lock.yaml` changes, before you run the app or the frontend check:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+```
+
 | Purpose | Command |
 |---------|---------|
 | Full gate (before any push) | `bash scripts/gate.sh` |
