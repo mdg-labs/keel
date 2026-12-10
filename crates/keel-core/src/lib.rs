@@ -13,12 +13,38 @@
 //! assert_eq!(author.client, Client::Mcp);
 //! assert_ne!(author.person, keel_core::SYSTEM_PERSON);
 //! ```
+//!
+//! So are the workspace, person, peer and node types and the hierarchy rules the commands
+//! enforce:
+//!
+//! ```
+//! use keel_core::{
+//!     IdSourceExt, ItemKey, NodeKind, ProjectKey, TreeView, allowed_parent, would_create_cycle,
+//! };
+//!
+//! assert!(allowed_parent(NodeKind::Task, NodeKind::Epic));
+//! assert!(!allowed_parent(NodeKind::Project, NodeKind::Project));
+//!
+//! struct Flat;
+//! impl TreeView for Flat {
+//!     fn parent(&self, _: keel_core::NodeId) -> Option<keel_core::NodeId> {
+//!         None
+//!     }
+//! }
+//! let node: keel_core::NodeId = keel_core::SystemIdSource::new().next_id();
+//! assert!(would_create_cycle(&Flat, node, node));
+//!
+//! let key: ItemKey = "KEEL-42".parse().unwrap();
+//! assert_eq!(key.project(), &"KEEL".parse::<ProjectKey>().unwrap());
+//! ```
 
 pub use keel_domain::{
     Audit, AuthorContext, Client, Clock, CommandId, DateError, EntityId, FieldId, FixedClock,
-    IdError, IdSource, IdSourceExt, LocalDate, NodeId, OptionId, PeerId, PersonId, Rank, RankError,
-    SYSTEM_PERSON, SeededIdSource, StatusId, SteppingClock, SystemClock, SystemIdSource, Timestamp,
-    Tombstone, ViewId, WorkflowId, WorkspaceId,
+    IdError, IdSource, IdSourceExt, ItemKey, KeyError, LocalDate, Node, NodeError, NodeId, NodeKey,
+    NodeKind, NodeLookup, OptionId, PeerId, PeerInfo, Person, PersonError, PersonId, PersonKind,
+    Priority, ProjectKey, Rank, RankError, SYSTEM_PERSON, SeededIdSource, StatusId, SteppingClock,
+    SystemClock, SystemIdSource, Timestamp, Tombstone, TreeView, ViewId, WorkflowId, Workspace,
+    WorkspaceError, WorkspaceId, allowed_parent, would_create_cycle,
 };
 
 #[cfg(test)]

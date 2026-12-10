@@ -1,27 +1,38 @@
 //! Entities, IDs, validation, and workflow and field rules. Pure logic with no I/O, and the
 //! only keel crate with no keel dependencies.
 //!
-//! This part of the crate holds the primitives every entity and command uses: typed `UUIDv7` IDs
-//! with injectable ID and time sources, the author context, timestamps and date-only values,
-//! fractional rank keys, and the audit, tombstone and attachment-reference fields.
+//! The primitives every entity and command uses are typed `UUIDv7` IDs with injectable ID and
+//! time sources, the author context, timestamps and date-only values, fractional rank keys, and
+//! the audit, tombstone and attachment-reference fields. On top of them sit the workspace,
+//! person, peer and node entities, their display keys, and the hierarchy rules for the tree.
 
 pub mod attachment;
 pub mod audit;
 pub mod author;
+pub mod hierarchy;
 pub mod ids;
+pub mod keys;
+pub mod node;
+pub mod person;
 pub mod rank;
 pub mod time;
+pub mod workspace;
 
 pub use attachment::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use audit::{Audit, Tombstone};
 pub use author::{AuthorContext, Client};
+pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
 pub use ids::{
     CommandId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId, PeerId,
     PersonId, SYSTEM_PERSON, SeededIdSource, StatusId, SystemIdSource, ViewId, WorkflowId,
     WorkspaceId,
 };
+pub use keys::{ItemKey, KeyError, NodeKey, ProjectKey};
+pub use node::{Node, NodeError, NodeKind, NodeLookup, Priority};
+pub use person::{PeerInfo, Person, PersonError, PersonKind};
 pub use rank::{Rank, RankError};
 pub use time::{Clock, DateError, FixedClock, LocalDate, SteppingClock, SystemClock, Timestamp};
+pub use workspace::{Workspace, WorkspaceError};
 
 #[cfg(test)]
 mod tests {
