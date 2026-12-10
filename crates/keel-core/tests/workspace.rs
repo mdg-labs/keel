@@ -132,6 +132,26 @@ mod workspace {
         out
     }
 
+    /// Like `files_of`, for a folder that is open: a lock file is listed without its bytes, as
+    /// it holds nothing and cannot be read on Windows while it is held.
+    fn files_of_open(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), out);
+                } else if entry.path().extension().is_some_and(|ext| ext == "lock") {
+                    out.insert(entry.path(), Vec::new());
+                } else {
+                    out.insert(entry.path(), fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(dir, &mut out);
+        out
+    }
+
     /// Asserts that the folder holds a whole workspace: its row, its first person and its
     /// default workflow.
     fn assert_complete(dir: &Path) {
@@ -321,10 +341,17 @@ mod workspace {
         assert_eq!(people(&core, true).len(), 1);
 
         // The same while the workspace is open in this process.
+        let open_before = files_of_open(&dir);
         let error = Core::create(&dir, "Again", &first_person(), config(1, 4)).unwrap_err();
         assert!(matches!(error, KeelError::Storage(_)), "{error:?}");
+        assert_eq!(files_of_open(&dir), open_before);
         drop(core);
-        assert_eq!(files_of(&dir), before);
+        // Opening takes a peer slot, the one the creation used or a new one, so files may have
+        // been added; nothing that was there is changed or removed.
+        let after = files_of(&dir);
+        for (path, bytes) in &before {
+            assert_eq!(after.get(path), Some(bytes), "{} changed", path.display());
+        }
     }
 
     #[test]

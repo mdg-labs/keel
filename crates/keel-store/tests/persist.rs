@@ -178,14 +178,29 @@ mod persist {
         }
     }
 
+    /// Taken while a child is started, and for as long as a test needs a lock it let go of a
+    /// moment ago to be free at once. A child that is forked holds a copy of every lock the
+    /// process holds until it execs, and `spawn` returns only after that, so while a test holds
+    /// this no child is in that state and none can start.
+    static SPAWN: Mutex<()> = Mutex::new(());
+
+    fn no_spawn_meanwhile() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn spawn_child(spec: &[&str]) -> Guard {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "persist::child_process", "--nocapture"])
-            .env(CHILD_ENV, spec.join("|"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = {
+            let _starting = no_spawn_meanwhile();
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "persist::child_process", "--nocapture"])
+                .env(CHILD_ENV, spec.join("|"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
         Guard(child)
     }
 
@@ -479,6 +494,43 @@ mod persist {
         let (store, report) = open(&dir, 1);
         assert!((0..4).all(|n| has(&store, n)));
         assert!(report.is_clean());
+    }
+
+    #[test]
+    fn a_slot_that_is_free_is_taken_again_and_one_that_is_held_is_skipped() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+
+        let (mut store, first) = open(&dir, 1);
+        add(&mut store, 0);
+        drop(store);
+        let (store, again) = open(&dir, 1);
+        assert_eq!(again.peer, first.peer, "the slot let go of is taken again");
+        assert!(again.is_clean() && has(&store, 0), "{again:?}");
+        drop(store);
+
+        // Another handle on the slot's lock makes it busy: the open skips it and writes as a
+        // new slot.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(peer_dir(&dir, first.peer).join("peer.lock"))
+            .unwrap();
+        held.try_lock().expect("the slot's lock was free");
+        let (mut store, skipped) = open(&dir, 1);
+        assert_ne!(skipped.peer, first.peer);
+        add(&mut store, 1);
+        drop(store);
+
+        // Once it is let go of, both slots are free and the person has no need of a third.
+        drop(held);
+        let (store, last) = open(&dir, 1);
+        assert!([first.peer, skipped.peer].contains(&last.peer), "{last:?}");
+        assert!(
+            last.is_clean() && has(&store, 0) && has(&store, 1),
+            "{last:?}"
+        );
     }
 
     #[test]
@@ -1304,10 +1356,19 @@ mod persist {
         // any kind beyond dropping the store.
         add(&mut local, 6);
         drop(local);
+        // The log of the peer `local` wrote as holds the blob as it was handed in, then the
+        // command.
+        let bytes = fs::read(segment(&dir, report.peer)).unwrap();
+        let offsets = record_offsets(&bytes);
+        assert_eq!(offsets.len(), 2);
+        assert_eq!(
+            &bytes[offsets[0] + RECORD_HEADER_LEN..offsets[1]],
+            blob.as_slice()
+        );
+        // Another store reads both back, whichever slot it takes.
         let (store, again) = open(&dir, 1);
         assert!(again.is_clean(), "{again:?}");
         assert!(has(&store, 5) && has(&store, 6));
-        assert_eq!(again.peer, report.peer);
         drop(store);
     }
 

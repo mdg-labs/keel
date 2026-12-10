@@ -7,7 +7,7 @@
 //! variable names; the child is killed and waited for when its guard drops.
 
 mod command {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command as Process, Stdio};
@@ -640,7 +640,9 @@ mod command {
     fn exchange_updates() {
         let tmp = TempDir::new();
         let a_dir = tmp.path("a");
-        drop(create(&a_dir, "Shared"));
+        let creator = create(&a_dir, "Shared");
+        let created_as = creator.peer_id().unwrap();
+        drop(creator);
         let b_dir = tmp.path("b");
         copy_dir(&a_dir, &b_dir);
 
@@ -665,8 +667,17 @@ mod command {
         assert!(into_a.changed && into_b.changed && !into_a.pending);
         assert_eq!(a.canonical_export().unwrap(), b.canonical_export().unwrap());
         assert_eq!(a.version().unwrap(), b.version().unwrap());
-        assert_eq!(peers(&a).len(), 2, "both peers are recorded");
-        assert_eq!(peers(&a), peers(&b));
+        // The creation's peer, and the peer each core wrote as: `a` takes the creator's slot
+        // again when it is free, and a new one otherwise.
+        let rows = peers(&a);
+        let recorded: BTreeSet<PeerId> = rows.iter().map(|row| row.peer).collect();
+        assert_eq!(rows.len(), recorded.len(), "one row for each peer");
+        assert_eq!(
+            recorded,
+            BTreeSet::from([created_as, a.peer_id().unwrap(), b.peer_id().unwrap()]),
+            "the peers that committed are recorded"
+        );
+        assert_eq!(rows, peers(&b));
 
         // An import sends one event, which names no command.
         let received = events(&seen_by_a);
