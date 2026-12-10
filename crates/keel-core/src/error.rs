@@ -1,9 +1,9 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, FieldError, FieldId, FieldType, KeyError, NodeError, NodeId, NodeKind, OptionId,
-    PersonError, ProjectKey, RankError, ReadError, StatusId, WorkflowError, WorkflowId,
-    WorkspaceError,
+    AuthorContext, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError, NodeId,
+    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, WorkflowError,
+    WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 
@@ -25,6 +25,9 @@ pub enum ValidationError {
     Field(#[from] FieldError),
     #[error(transparent)]
     Rank(#[from] RankError),
+    /// An item query beyond the limits of the filter.
+    #[error(transparent)]
+    Filter(#[from] FilterError),
     /// The command runs as an author this handle does not write as. A peer belongs to one person
     /// and one client for its whole life, so another author needs a core opened as that author.
     #[error("the command runs as {given:?}, but this core writes as {expected:?}")]

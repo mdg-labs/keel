@@ -1,17 +1,19 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace, WorkspaceRead,
+    FieldDef, ItemQuery, Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace,
+    WorkspaceRead,
 };
-use keel_index::{Index, Listing};
-use keel_store::WorkspaceDoc;
+use keel_index::{Index, IndexError, ItemList, Listing, query_items_in_document};
+use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{get_item, list_children, project_nodes};
-use crate::error::KeelError;
+use crate::error::{KeelError, ValidationError};
+use crate::pipeline::DocSource;
 
 /// A read. Every query family adds the variants it needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Query {
@@ -66,6 +68,18 @@ pub enum Query {
         #[serde(default)]
         include_deleted: bool,
     },
+    /// One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
+    /// order the query's sort gives, followed by `rank` and ID so that the order is total. The
+    /// filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
+    /// [`QueryResult::Items`]. A query beyond the limits there is refused with
+    /// [`ValidationError::Filter`].
+    ///
+    /// Deleted nodes, and nodes below a deleted one, are not candidates unless
+    /// `include_deleted`. Every page is its own query against the document as it is then: pages
+    /// of a query are consistent with each other only while the document does not change, and
+    /// a change in between can move a node to the other side of a page boundary (shown twice or
+    /// not at all).
+    Items(ItemQuery),
 }
 
 /// An item with the parts that are not on its node row.
@@ -96,10 +110,13 @@ pub enum QueryResult {
     Items(Vec<Node>),
 }
 
-/// Answers `query` from the document, and from `index` where it can answer: the default listing
-/// of children. `index` is the index with the document version it should record. When the index
-/// cannot give a listing for exactly that version (another version in the file, a read that
-/// fails, a child the document lacks), the document answers.
+/// Answers `query` from the document, and from `index` for three queries: `Items`,
+/// `ListProjects`, and `ListChildren` without `include_deleted`. `index` is the index with the
+/// document version it should record. When the index cannot answer for exactly that version
+/// (another version in the file, a read that fails, a node the document lacks, no index at
+/// all), `ListChildren` and `ListProjects` are answered from the document directly, and `Items`
+/// by the same query on a temporary index built from the document in memory. Every other query,
+/// and `ListChildren` with `include_deleted`, reads the document.
 pub(crate) fn run(
     doc: &WorkspaceDoc,
     index: Option<(&Index, &[u8])>,
@@ -127,12 +144,18 @@ pub(crate) fn run(
             project,
             include_deleted,
         } => QueryResult::Fields(list_fields(doc, *project, *include_deleted)?),
-        Query::ListProjects { include_deleted } => QueryResult::Projects(
-            project_nodes(doc)?
-                .into_iter()
-                .filter(|project| *include_deleted || project.is_live())
-                .collect(),
-        ),
+        Query::ListProjects { include_deleted } => {
+            let indexed = index.and_then(|(index, version)| {
+                projects_from_index(doc, index, version, *include_deleted)
+            });
+            QueryResult::Projects(match indexed {
+                Some(projects) => projects,
+                None => project_nodes(doc)?
+                    .into_iter()
+                    .filter(|project| *include_deleted || project.is_live())
+                    .collect(),
+            })
+        }
         Query::GetProject { id } => QueryResult::Project(
             doc.get_node(*id)?
                 .filter(|node| node.kind == NodeKind::Project)
@@ -157,6 +180,62 @@ pub(crate) fn run(
                 None => list_children(doc, *parent, *include_deleted)?,
             })
         }
+        Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
+    })
+}
+
+/// The nodes with these IDs, read from the document; `None` when it lacks one of them.
+fn nodes_by_id(doc: &WorkspaceDoc, ids: &[NodeId]) -> Result<Option<Vec<Node>>, StoreError> {
+    ids.iter().map(|id| doc.get_node(*id)).collect()
+}
+
+/// The projects as the index has them at `version`, read from the document. `None` when the
+/// index cannot say (another version in the file, a read that fails, a project the document
+/// lacks), so that the document answers.
+fn projects_from_index(
+    doc: &WorkspaceDoc,
+    index: &Index,
+    version: &[u8],
+    include_deleted: bool,
+) -> Option<Vec<Node>> {
+    let Ok(Listing::Children(ids)) = index.root_projects(include_deleted, version) else {
+        return None;
+    };
+    nodes_by_id(doc, &ids).ok().flatten()
+}
+
+/// The page `items` asks for. The index answers when it records exactly `version`; otherwise
+/// (another version in the file, a read that fails, a node the document lacks, no index at all)
+/// the same query runs on an index built from the document in memory, so that the answer is the
+/// document's in every case.
+///
+/// # Errors
+///
+/// [`ValidationError::Filter`] (inside [`KeelError::Validation`]) for a query beyond the limits
+/// of the filter. [`KeelError::Storage`] when the document cannot be read, when the temporary
+/// index fails (a SQLite error or a failed read of the document), or when the document lacks a
+/// node that index lists.
+fn items_page(
+    doc: &WorkspaceDoc,
+    index: Option<(&Index, &[u8])>,
+    items: &ItemQuery,
+) -> Result<Vec<Node>, KeelError> {
+    items.validate().map_err(ValidationError::from)?;
+    let indexed = index.and_then(|(index, version)| {
+        let Ok(ItemList::Items(ids)) = index.query_items(items, version) else {
+            return None;
+        };
+        nodes_by_id(doc, &ids).ok().flatten()
+    });
+    if let Some(nodes) = indexed {
+        return Ok(nodes);
+    }
+    let ids = query_items_in_document(&DocSource(doc), items).map_err(|err| match err {
+        IndexError::Query(refused) => ValidationError::from(refused).into(),
+        other => KeelError::Storage(other.to_string()),
+    })?;
+    nodes_by_id(doc, &ids)?.ok_or_else(|| {
+        KeelError::Storage("the document lacks a node its own index lists".to_owned())
     })
 }
 

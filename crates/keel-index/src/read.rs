@@ -5,12 +5,13 @@ use rusqlite::OptionalExtension;
 
 use crate::error::IndexError;
 use crate::open::Index;
+use crate::query::parse_ids;
 
 /// What [`Index::visible_children`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listing {
     /// The children a default listing shows, in sibling order; empty when `parent` or one of
-    /// its ancestors is deleted.
+    /// its ancestors is deleted. For [`Index::root_projects`], the projects in list order.
     Children(Vec<NodeId>),
     /// The index holds no node `parent`.
     NoSuchNode,
@@ -101,5 +102,37 @@ impl Index {
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Listing::Children)
+    }
+
+    /// The projects, the roots of the tree that are projects, in list order (by rank, then ID):
+    /// the live ones, or every one with `include_deleted`. Answered as
+    /// [`Listing::Children`], or [`Listing::OtherVersion`] unless the file, as one read
+    /// transaction sees it, records `version`; never [`Listing::NoSuchNode`].
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
+    /// holds an ID that is not one.
+    pub fn root_projects(
+        &self,
+        include_deleted: bool,
+        version: &[u8],
+    ) -> Result<Listing, IndexError> {
+        let snapshot = self.conn.unchecked_transaction()?;
+        let recorded: Option<Vec<u8>> = snapshot.query_row(
+            "SELECT doc_version FROM index_meta WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if recorded.as_deref() != Some(version) {
+            return Ok(Listing::OtherVersion);
+        }
+        let mut query = snapshot.prepare_cached(
+            "SELECT id FROM nodes WHERE parent_id IS NULL AND kind = 'project'              AND (?1 OR deleted = 0) ORDER BY rank, id",
+        )?;
+        let ids = query
+            .query_map([include_deleted], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        parse_ids(&ids).map(Listing::Children)
     }
 }

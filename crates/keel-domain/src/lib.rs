@@ -6,7 +6,8 @@
 //! the audit, tombstone and attachment-reference fields. On top of them sit the workspace,
 //! person, peer and node entities, their display keys, the hierarchy rules for the tree, and the
 //! status workflows with their transition, fallback and switching rules, and the custom field
-//! definitions with their typed values, validation and type-change conversions. The commit
+//! definitions with their typed values, validation and type-change conversions. The filter AST
+//! with the sort and page of an item query sits next to them. The commit
 //! metadata every command records and the read trait the document implements close the layer the
 //! store and the index share.
 
@@ -15,6 +16,7 @@ pub mod audit;
 pub mod author;
 pub mod commit;
 pub mod fields;
+pub mod filter;
 pub mod hierarchy;
 pub mod ids;
 pub mod keys;
@@ -34,6 +36,11 @@ pub use fields::{
     Completeness, Conversion, DropReason, FieldDef, FieldError, FieldLookup, FieldOption,
     FieldRead, FieldType, FieldValue, MAX_TEXT_CHARS, Write, check_name, check_required,
     completeness, convert_value, read_value, validate, validate_raw,
+};
+pub use filter::{
+    Compare, CustomOp, DEFAULT_PAGE_LIMIT, DateFilter, Direction, Filter, FilterError, ItemQuery,
+    MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_LIST_VALUES, MAX_PAGE_LIMIT, MAX_SORT_KEYS, Page,
+    Predicate, SortKey, SortSpec, TextOp,
 };
 pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
 pub use ids::{

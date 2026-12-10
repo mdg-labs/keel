@@ -81,7 +81,7 @@ impl Index {
     }
 }
 
-const fn kind_tag(kind: NodeKind) -> &'static str {
+pub(crate) const fn kind_tag(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Project => "project",
         NodeKind::Epic => "epic",
@@ -90,7 +90,7 @@ const fn kind_tag(kind: NodeKind) -> &'static str {
     }
 }
 
-const fn priority_tag(priority: Priority) -> &'static str {
+pub(crate) const fn priority_tag(priority: Priority) -> &'static str {
     match priority {
         Priority::Low => "low",
         Priority::Medium => "medium",

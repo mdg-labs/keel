@@ -58,8 +58,14 @@
 //! and no command fails for it, so an index that could not be built does not stop a workspace
 //! from opening) and what a workspace that is read-only or still being created has.
 //!
-//! Only the default (non-deleted) listing of [`Query::ListChildren`] is answered by the index
-//! so far; every other query reads the document.
+//! [`Query::Items`], [`Query::ListProjects`] and [`Query::ListChildren`] without
+//! `include_deleted` are answered by the index; every other query, and `ListChildren` with
+//! `include_deleted`, reads the document.
+//! Those three answer from the document when the index cannot answer for exactly this core's
+//! document version (it is unavailable, the workspace is read-only and has none, another process
+//! rewrote the file, or a read failed): `ListChildren` and `ListProjects` read the document
+//! directly, `Query::Items` runs the same query on a temporary index built from the document in
+//! memory, which costs a read of the whole document.
 //!
 //! # Compaction
 //!

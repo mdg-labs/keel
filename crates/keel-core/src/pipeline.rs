@@ -15,7 +15,8 @@
 //! An index update that fails after a durable commit never fails the command (it happened, and
 //! a caller that retried it would do it twice) and never leaves the index quietly stale. The
 //! core tries a full rebuild at once; if that fails too, the index is *unavailable*: queries
-//! are answered from the document (so they are right, only without the index), and the next
+//! are answered from the document (`Query::Items` through a temporary index built from it, the
+//! others by reading it), so they are right, only without the index, and the next
 //! command that reaches the commit stage (also one that changes nothing), the next import
 //! (also one that brings nothing new) and the next open try to bring the index current again by
 //! opening the file (a damaged one is replaced) and rebuilding it, as does a compaction that
@@ -42,7 +43,7 @@
 //! Sharing one index file is not supported (ADR-0012 decides what replaces it): SQLite's
 //! locking serialises their writes, and a query reads the version the file records and the rows
 //! in one read transaction, so it uses the index only if the file, as that transaction sees it,
-//! records the version of this process's document; otherwise the document answers. A process
+//! records the version of this process's document; otherwise the document answers (as above). A process
 //! rebuilds the file from its own document at its next update instead of patching rows it does
 //! not know the state of. A locked or busy file is an unavailable index, never a damaged one.
 

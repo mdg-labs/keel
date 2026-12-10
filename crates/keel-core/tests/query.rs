@@ -1,0 +1,1953 @@
+//! Item queries through `Core::query`: filters over built-in and custom fields, sorting with a
+//! total order, paging, the read-time rules (a deleted status falls back, a value of another
+//! type reads as empty), and what a query answers when the index cannot.
+//!
+//! `matches_reference` compares the index-backed answer with an in-memory evaluator written
+//! from the rules alone (`support/reference.rs`) on random workspaces and random queries. Every
+//! test works in a temporary directory it creates and removes.
+
+#![allow(clippy::too_many_lines)]
+
+mod common;
+mod support;
+
+mod query {
+    use std::collections::BTreeMap;
+    use std::fmt::Debug;
+    use std::path::Path;
+    use std::str::FromStr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use keel_core::{
+        ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction, FieldId, FieldRead,
+        FieldType, Filter, FilterError, ItemQuery, KeelError, LocalDate, MAX_FILTER_DEPTH,
+        MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page, Patch, PersonId, Predicate,
+        Priority, Query, QueryResult, SortKey, SortSpec, StatusCategory, StatusId, TextOp,
+        ValidationError, read_value,
+    };
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+    use serde_json::json;
+
+    use crate::common::{
+        TempDir, author, config, copy_dir, create, create_item, create_project, make, project_id,
+        retitle,
+    };
+    use crate::support::generator::{
+        FIELD_TYPES, World, command, date, pick, seed, value_for, world,
+    };
+    use crate::support::reference::Reference;
+
+    // ---- helpers -------------------------------------------------------------------------
+
+    fn run(core: &mut Core, command: Command) -> keel_core::Executed {
+        core.execute(&author(1), command).unwrap()
+    }
+
+    fn nodes(core: &Core, query: ItemQuery) -> Vec<Node> {
+        match core.query(&Query::Items(query)).unwrap() {
+            QueryResult::Items(nodes) => nodes,
+            other => panic!("not items: {other:?}"),
+        }
+    }
+
+    fn ids(core: &Core, query: ItemQuery) -> Vec<NodeId> {
+        nodes(core, query).into_iter().map(|node| node.id).collect()
+    }
+
+    fn titles(core: &Core, query: ItemQuery) -> Vec<String> {
+        nodes(core, query)
+            .into_iter()
+            .map(|node| node.title)
+            .collect()
+    }
+
+    fn all(limit: u32) -> Page {
+        Page { limit, offset: 0 }
+    }
+
+    fn only(filter: Filter) -> ItemQuery {
+        ItemQuery {
+            filter,
+            page: all(MAX_PAGE_LIMIT),
+            ..ItemQuery::default()
+        }
+    }
+
+    fn predicate(predicate: Predicate) -> Filter {
+        Filter::Predicate(predicate)
+    }
+
+    fn sorted(key: SortKey, direction: Direction) -> ItemQuery {
+        ItemQuery {
+            sort: vec![SortSpec { key, direction }],
+            page: all(MAX_PAGE_LIMIT),
+            ..ItemQuery::default()
+        }
+    }
+
+    fn unknown<T: FromStr>() -> T
+    where
+        T::Err: Debug,
+    {
+        "01900000-0000-7000-8000-00000000dead".parse().unwrap()
+    }
+
+    fn created_field(done: &keel_core::Executed) -> FieldId {
+        match done.created.first() {
+            Some(ChangedEntity::Field(field)) => *field,
+            other => panic!("no field created: {other:?}"),
+        }
+    }
+
+    fn item_with(
+        core: &mut Core,
+        parent: NodeId,
+        title: &str,
+        edit: impl FnOnce(&mut Command),
+    ) -> NodeId {
+        let mut create = create_item(NodeKind::Task, parent, title);
+        edit(&mut create);
+        crate::common::created_item(&run(core, create))
+    }
+
+    fn date_of(year: u16, month: u8, day: u8) -> LocalDate {
+        LocalDate::new(year, month, day).unwrap()
+    }
+
+    // ---- the property --------------------------------------------------------------------
+
+    /// What the random generator reached over a whole run, so that the property is known to
+    /// have looked at the cases it is about.
+    static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
+    static STALE: AtomicUsize = AtomicUsize::new(0);
+    static DELETED: AtomicUsize = AtomicUsize::new(0);
+    static NON_EMPTY: AtomicUsize = AtomicUsize::new(0);
+    static SELECTIVE: AtomicUsize = AtomicUsize::new(0);
+    static EMPTY_LISTS: AtomicUsize = AtomicUsize::new(0);
+
+    const TITLES: [&str; 14] = [
+        "item", "Item 1", "RETITLED", "e", "", "task", "Epic", "alpha", "É", "é", "same", "a%b",
+        "a_b", "'",
+    ];
+    const NEW_TITLES: [&str; 8] = ["Éa", "éa", "SAME", "same", "Same", "a%b", "a_b", "O'Brien"];
+    const TEXTS: [&str; 8] = [
+        "v1",
+        "V1",
+        "v",
+        "alpha",
+        "Äpfel",
+        "a%b",
+        "https://example.com/1",
+        "",
+    ];
+    const NUMBERS: [f64; 6] = [-3.0, 0.0, 1.0, 2.5, 7.0, 100.0];
+
+    /// Builds queries from a stream of bytes and the world they are about, so that the values
+    /// they name (statuses, people, options, nodes, fields) mostly exist and sometimes do not.
+    struct Gen<'a> {
+        bytes: &'a [u8],
+        at: usize,
+        world: &'a World,
+    }
+
+    impl Gen<'_> {
+        fn byte(&mut self) -> u8 {
+            let byte = self.bytes[self.at % self.bytes.len()];
+            self.at += 1;
+            byte
+        }
+
+        fn choose<T: Clone>(&mut self, items: &[T]) -> Option<T> {
+            let at = self.byte();
+            pick(items, at).cloned()
+        }
+
+        /// Up to `max` picks, none included: an empty list is a case on its own.
+        fn some<T: Clone>(&mut self, items: &[T], max: u8) -> Vec<T> {
+            let count = self.byte() % (max + 1);
+            (0..count).filter_map(|_| self.choose(items)).collect()
+        }
+
+        /// A date the nodes hold, half of the time, so that the ends of a range meet real dates.
+        fn day(&mut self) -> LocalDate {
+            let (b, c) = (self.byte(), self.byte());
+            let held: Vec<LocalDate> = self
+                .world
+                .everything()
+                .iter()
+                .flat_map(|node| [node.start_date, node.due_date])
+                .flatten()
+                .collect();
+            match self.choose(&held) {
+                Some(day) if b % 2 == 0 => day,
+                _ => date_of(2026 + u16::from(b % 2), 1 + b % 12, 1 + c % 28),
+            }
+        }
+
+        fn date_filter(&mut self) -> DateFilter {
+            match self.byte() % 4 {
+                0 => DateFilter::Before { date: self.day() },
+                1 => DateFilter::After { date: self.day() },
+                2 => DateFilter::Between {
+                    from: self.day(),
+                    to: self.day(),
+                },
+                _ => DateFilter::Empty,
+            }
+        }
+
+        fn text_op(&mut self) -> TextOp {
+            if self.byte().is_multiple_of(2) {
+                TextOp::Contains
+            } else {
+                TextOp::Equals
+            }
+        }
+
+        fn statuses(&self) -> Vec<StatusId> {
+            let mut all: Vec<StatusId> = self
+                .world
+                .workflows
+                .iter()
+                .flat_map(|flow| flow.statuses.iter().map(|status| status.id))
+                .collect();
+            all.push(unknown());
+            all
+        }
+
+        fn people(&self) -> Vec<PersonId> {
+            let mut all: Vec<PersonId> = self.world.people.iter().map(|p| p.id).collect();
+            all.push(unknown());
+            all
+        }
+
+        fn custom_op(&mut self, field_type: FieldType, def: &keel_core::FieldDef) -> CustomOp {
+            let kind = if self.byte().is_multiple_of(6) {
+                // An operator that may not fit the field's type.
+                [
+                    FieldType::Text,
+                    FieldType::Number,
+                    FieldType::Date,
+                    FieldType::SingleSelect,
+                    FieldType::Person,
+                    FieldType::Checkbox,
+                    FieldType::Url,
+                ][usize::from(self.byte()) % 7]
+            } else {
+                field_type
+            };
+            if self.byte().is_multiple_of(7) {
+                return CustomOp::IsEmpty;
+            }
+            match kind {
+                FieldType::Text | FieldType::Url => CustomOp::Text {
+                    op: self.text_op(),
+                    value: self.choose(&TEXTS).unwrap().to_owned(),
+                },
+                FieldType::Number => CustomOp::Number {
+                    op: [
+                        Compare::Equals,
+                        Compare::Greater,
+                        Compare::GreaterOrEqual,
+                        Compare::Less,
+                        Compare::LessOrEqual,
+                    ][usize::from(self.byte()) % 5],
+                    value: if self.byte().is_multiple_of(3) {
+                        f64::from(self.byte())
+                    } else {
+                        self.choose(&NUMBERS).unwrap()
+                    },
+                },
+                FieldType::Date => CustomOp::Date {
+                    date: self.date_filter(),
+                },
+                FieldType::SingleSelect | FieldType::MultiSelect => {
+                    let mut options: Vec<_> = def.options.iter().map(|option| option.id).collect();
+                    options.push(unknown());
+                    CustomOp::Options {
+                        options: self.some(&options, 3),
+                    }
+                }
+                FieldType::Person => CustomOp::People {
+                    people: {
+                        let people = self.people();
+                        self.some(&people, 3)
+                    },
+                },
+                FieldType::Checkbox => CustomOp::Checkbox {
+                    value: self.byte().is_multiple_of(2),
+                },
+            }
+        }
+
+        fn field(&mut self) -> Option<(FieldId, FieldType, keel_core::FieldDef)> {
+            let fields = &self.world.fields;
+            let at = usize::from(self.byte()) % (fields.len() + 1);
+            fields
+                .get(at)
+                .map(|def| (def.id, def.field_type, def.clone()))
+        }
+
+        fn predicate(&mut self) -> Predicate {
+            let world = self.world;
+            let everything: Vec<NodeId> = world.everything().iter().map(|node| node.id).collect();
+            match self.byte() % 19 {
+                0 | 1 => Predicate::Title {
+                    op: self.text_op(),
+                    value: self.choose(&TITLES).unwrap().to_owned(),
+                },
+                2 => Predicate::Kind {
+                    kinds: self.some(
+                        &[
+                            NodeKind::Project,
+                            NodeKind::Epic,
+                            NodeKind::Task,
+                            NodeKind::Subtask,
+                        ],
+                        2,
+                    ),
+                },
+                3 => {
+                    let mut projects: Vec<NodeId> = world.projects.iter().map(|p| p.id).collect();
+                    projects.push(unknown());
+                    Predicate::Project {
+                        projects: self.some(&projects, 2),
+                    }
+                }
+                4 => Predicate::Parent {
+                    parent: if self.byte().is_multiple_of(5) {
+                        None
+                    } else {
+                        self.choose(&everything)
+                    },
+                },
+                5 | 6 => {
+                    let statuses = self.statuses();
+                    Predicate::Status {
+                        statuses: self.some(&statuses, 3),
+                    }
+                }
+                7 => Predicate::StatusCategory {
+                    categories: self.some(
+                        &[
+                            StatusCategory::Todo,
+                            StatusCategory::InProgress,
+                            StatusCategory::Done,
+                        ],
+                        2,
+                    ),
+                },
+                8 => {
+                    let people = self.people();
+                    Predicate::Assignee {
+                        people: self.some(&people, 2),
+                    }
+                }
+                9 => Predicate::Unassigned,
+                10 => Predicate::Priority {
+                    priorities: self.some(
+                        &[
+                            Priority::Low,
+                            Priority::Medium,
+                            Priority::High,
+                            Priority::Urgent,
+                        ],
+                        2,
+                    ),
+                },
+                11 => Predicate::NoPriority,
+                12 => Predicate::StartDate {
+                    date: self.date_filter(),
+                },
+                13 => Predicate::DueDate {
+                    date: self.date_filter(),
+                },
+                14 => Predicate::Deleted {
+                    deleted: self.byte().is_multiple_of(2),
+                },
+                _ => match self.field() {
+                    Some((field, field_type, def)) => Predicate::Custom {
+                        field,
+                        op: self.custom_op(field_type, &def),
+                    },
+                    None => Predicate::Custom {
+                        field: unknown(),
+                        op: if self.byte().is_multiple_of(2) {
+                            CustomOp::IsEmpty
+                        } else {
+                            CustomOp::Checkbox { value: true }
+                        },
+                    },
+                },
+            }
+        }
+
+        fn filter(&mut self, depth: usize) -> Filter {
+            if depth >= 3 {
+                return Filter::Predicate(self.predicate());
+            }
+            match self.byte() % 8 {
+                0 => Filter::And(
+                    (0..self.byte() % 4)
+                        .map(|_| self.filter(depth + 1))
+                        .collect(),
+                ),
+                1 => Filter::Or(
+                    (0..self.byte() % 4)
+                        .map(|_| self.filter(depth + 1))
+                        .collect(),
+                ),
+                2 => Filter::Not(Box::new(self.filter(depth + 1))),
+                _ => Filter::Predicate(self.predicate()),
+            }
+        }
+
+        fn sort(&mut self) -> Vec<SortSpec> {
+            (0..self.byte() % 4)
+                .map(|_| {
+                    let key = match self.byte() % 10 {
+                        0 => SortKey::Title,
+                        1 => SortKey::Status,
+                        2 => SortKey::Priority,
+                        3 => SortKey::StartDate,
+                        4 => SortKey::DueDate,
+                        5 => SortKey::CreatedAt,
+                        6 => SortKey::UpdatedAt,
+                        7 => SortKey::Rank,
+                        _ => match self.field() {
+                            Some((field, ..)) => SortKey::Custom { field },
+                            None => SortKey::Custom { field: unknown() },
+                        },
+                    };
+                    let direction = if self.byte().is_multiple_of(2) {
+                        Direction::Ascending
+                    } else {
+                        Direction::Descending
+                    };
+                    SortSpec { key, direction }
+                })
+                .collect()
+        }
+
+        fn query(&mut self) -> ItemQuery {
+            ItemQuery {
+                filter: self.filter(0),
+                sort: self.sort(),
+                page: Page {
+                    limit: [1, 3, 10, 100, 1_000][usize::from(self.byte()) % 5],
+                    offset: [0, 0, 0, 2, 5, 50][usize::from(self.byte()) % 6],
+                },
+                include_deleted: self.byte().is_multiple_of(3),
+            }
+        }
+    }
+
+    /// The setup every case starts from, after `seed`: a field of every type enabled for the
+    /// project, a second workflow, people on items, dates, priorities and values.
+    fn scaffold(core: &mut Core) {
+        let alpha = project_id(core, "ALPHA");
+        run(
+            core,
+            Command::CreatePerson {
+                kind: keel_core::PersonKind::Agent,
+                display_name: "Robot".to_owned(),
+                email: None,
+            },
+        );
+        for (at, field_type) in FIELD_TYPES.into_iter().enumerate() {
+            let done = run(
+                core,
+                Command::CreateField {
+                    name: format!("Field {at}"),
+                    field_type,
+                    options: if field_type.has_options() {
+                        vec!["Red".to_owned(), "Green".to_owned(), "Blue".to_owned()]
+                    } else {
+                        Vec::new()
+                    },
+                },
+            );
+            run(
+                core,
+                Command::EnableFieldForProject {
+                    field: created_field(&done),
+                    project: alpha,
+                },
+            );
+        }
+        let standard = world(core).workflows[0].id;
+        for (name, category) in [
+            ("Backlog", StatusCategory::Todo),
+            ("Review", StatusCategory::InProgress),
+            ("Shipped", StatusCategory::Done),
+        ] {
+            run(
+                core,
+                Command::AddStatus {
+                    workflow: standard,
+                    name: name.to_owned(),
+                    category,
+                    color: "gray".to_owned(),
+                    after: None,
+                },
+            );
+        }
+        run(
+            core,
+            Command::CreateWorkflow {
+                name: "Alt".to_owned(),
+                statuses: [
+                    ("Open", StatusCategory::Todo),
+                    ("Doing", StatusCategory::InProgress),
+                    ("Closed", StatusCategory::Done),
+                ]
+                .into_iter()
+                .map(|(name, category)| NewStatus {
+                    name: name.to_owned(),
+                    category,
+                    color: "gray".to_owned(),
+                })
+                .collect(),
+            },
+        );
+        for at in 0..4 {
+            make(core, NodeKind::Task, alpha, &format!("Extra {at}"));
+        }
+        let view = world(core);
+        let people: Vec<PersonId> = view.live_people().iter().map(|p| p.id).collect();
+        let mut commands = Vec::new();
+        for (at, (item, _)) in view.nodes.iter().enumerate() {
+            let n = u8::try_from(at).unwrap();
+            commands.push(Command::UpdateItem {
+                id: item.id,
+                title: None,
+                start_date: if at % 3 == 0 {
+                    Patch::Set(date(n, n))
+                } else {
+                    Patch::Keep
+                },
+                due_date: Patch::Set(date_of(2027, 1 + n % 12, 1 + (n * 5) % 28)),
+                priority: match at % 5 {
+                    0 => Patch::Set(Priority::High),
+                    1 => Patch::Set(Priority::Low),
+                    2 => Patch::Set(Priority::Urgent),
+                    _ => Patch::Keep,
+                },
+            });
+            commands.push(Command::SetAssignees {
+                id: item.id,
+                persons: people
+                    .iter()
+                    .skip(at % 3)
+                    .copied()
+                    .take(at % 2 + 1)
+                    .collect(),
+            });
+            for (k, field) in view.fields.iter().enumerate() {
+                if (at + k) % 3 != 0 {
+                    commands.push(Command::SetFieldValue {
+                        item: item.id,
+                        field: field.id,
+                        value: Some(value_for(
+                            &view,
+                            field,
+                            n,
+                            u8::try_from(k).unwrap() + 3,
+                            u32::from(n),
+                        )),
+                    });
+                }
+            }
+        }
+        run(core, Command::Batch { commands });
+    }
+
+    /// Replaces a few titles with ones that differ only in case, in accents or by a wildcard
+    /// character, so that sorts have ties and matching has near misses.
+    fn decorate(core: &mut Core, bytes: &mut Gen<'_>) {
+        let view = world(core);
+        let items: Vec<NodeId> = view.nodes.iter().map(|(node, _)| node.id).collect();
+        for _ in 0..4 {
+            let (Some(id), Some(title)) = (bytes.choose(&items), bytes.choose(&NEW_TITLES)) else {
+                continue;
+            };
+            let _ = core.execute(&author(1), retitle(id, title));
+        }
+    }
+
+    /// Two replicas change the workspace at once and one takes in the other's changes: a
+    /// status is deleted while an item moves onto it, a project switches workflow while an
+    /// item moves to a status of the old one, a field's type changes while an item gets a value
+    /// of the old type. The merged document holds what no command could write.
+    fn fork(core: Core, dir: &Path, replica_dir: &Path, bytes: &mut Gen<'_>) -> Core {
+        drop(core);
+        copy_dir(dir, replica_dir);
+        let mut a = Core::open(dir, config(1, 700)).unwrap();
+        let mut b = Core::open(replica_dir, config(2, 701)).unwrap();
+        let since = b.version().unwrap();
+        let view = world(&a);
+        let alpha = view.projects[0].clone();
+        let items: Vec<&Node> = view
+            .nodes
+            .iter()
+            .filter(|(node, _)| view.project_of(node.id).map(|p| p.id) == Some(alpha.id))
+            .filter(|(node, _)| !view.hidden(node.id))
+            .map(|(node, _)| node)
+            .collect();
+        let mode = bytes.byte() % 3;
+        let item = bytes.choose(&items);
+        if let (Some(item), Some(old)) = (item, view.workflow(Some(&alpha))) {
+            let live = old.live_statuses();
+            match mode {
+                0 => {
+                    let status = bytes.choose(&live);
+                    let to = bytes.choose(&live);
+                    if let (Some(status), Some(to)) = (status, to) {
+                        let _ = b.execute(
+                            &author(2),
+                            Command::SetStatus {
+                                id: item.id,
+                                status: status.id,
+                            },
+                        );
+                        let _ = a.execute(
+                            &author(1),
+                            Command::DeleteStatus {
+                                status: status.id,
+                                move_items_to: to.id,
+                            },
+                        );
+                    }
+                }
+                1 => {
+                    let others: Vec<_> = view
+                        .live_workflows()
+                        .into_iter()
+                        .filter(|flow| flow.id != old.id)
+                        .collect();
+                    if let (Some(new), Some(status)) = (bytes.choose(&others), bytes.choose(&live))
+                    {
+                        let targets = new.live_statuses();
+                        let mapping: BTreeMap<StatusId, StatusId> = old
+                            .statuses
+                            .iter()
+                            .enumerate()
+                            .map(|(at, status)| (status.id, targets[at % targets.len()].id))
+                            .collect();
+                        let _ = b.execute(
+                            &author(2),
+                            Command::SetStatus {
+                                id: item.id,
+                                status: status.id,
+                            },
+                        );
+                        let _ = a.execute(
+                            &author(1),
+                            Command::SetProjectWorkflow {
+                                project: alpha.id,
+                                workflow: new.id,
+                                mapping,
+                            },
+                        );
+                    }
+                }
+                _ => {
+                    let enabled: Vec<_> = view
+                        .live_fields()
+                        .into_iter()
+                        .filter(|field| alpha.enabled_fields.contains(&field.id))
+                        .collect();
+                    if let Some(field) = bytes.choose(&enabled) {
+                        // An item without a value for the field: the type change leaves it
+                        // alone, so the other replica's value is the only write to it.
+                        let bare: Vec<&&Node> = items
+                            .iter()
+                            .filter(|node| !node.field_values.contains_key(&field.id))
+                            .collect();
+                        let item = bytes.choose(&bare).unwrap_or(&item);
+                        let (n, c) = (bytes.byte(), bytes.byte());
+                        let old = FIELD_TYPES
+                            .iter()
+                            .position(|field_type| *field_type == field.field_type)
+                            .unwrap();
+                        let new_type = FIELD_TYPES[(old + 1 + usize::from(c) % 7) % 8];
+                        let _ = b.execute(
+                            &author(2),
+                            Command::SetFieldValue {
+                                item: item.id,
+                                field: field.id,
+                                value: Some(value_for(&view, field, n, c, 9_000)),
+                            },
+                        );
+                        let _ = a.execute(
+                            &author(1),
+                            Command::ChangeFieldType {
+                                field: field.id,
+                                new_type,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let blob = b.export_updates_since(&since).unwrap();
+        a.import_updates(&blob).unwrap();
+        a
+    }
+
+    fn tally(view: &World, queries: &[(ItemQuery, usize)]) {
+        let mut fallback = false;
+        let mut stale = false;
+        let mut deleted = false;
+        for (node, _) in &view.nodes {
+            deleted |= !node.is_live();
+            if let (Some(status), Some(flow)) =
+                (node.status, view.workflow(view.project_of(node.id)))
+            {
+                fallback |= flow.status(status).is_none_or(|found| !found.is_live());
+            }
+            for (field_id, raw) in &node.field_values {
+                if let Some(def) = view.fields.iter().find(|def| def.id == *field_id) {
+                    stale |= read_value(def, raw) == FieldRead::Invalid;
+                }
+            }
+        }
+        FALLBACKS.fetch_add(usize::from(fallback), Ordering::Relaxed);
+        STALE.fetch_add(usize::from(stale), Ordering::Relaxed);
+        DELETED.fetch_add(usize::from(deleted), Ordering::Relaxed);
+        let total = view.everything().len();
+        for (query, found) in queries {
+            NON_EMPTY.fetch_add(usize::from(*found > 0), Ordering::Relaxed);
+            SELECTIVE.fetch_add(usize::from(*found > 0 && *found < total), Ordering::Relaxed);
+            let empty_list = format!("{:?}", query.filter).contains("[]");
+            EMPTY_LISTS.fetch_add(usize::from(empty_list), Ordering::Relaxed);
+        }
+    }
+
+    fn check(ops: &[[u8; 4]], recipe: &[u8]) -> Result<(), TestCaseError> {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        seed(&mut core);
+        scaffold(&mut core);
+        let mut counter = 0;
+        for (at, op) in ops.iter().enumerate() {
+            let Some(next) = command(&world(&core), &mut counter, *op) else {
+                continue;
+            };
+            let name = next.name();
+            match core.execute(&author(1), next) {
+                Ok(_) | Err(KeelError::Validation(_) | KeelError::NotFound { .. }) => {}
+                Err(other) => {
+                    return Err(TestCaseError::fail(format!(
+                        "command {at} ({name}): {other}"
+                    )));
+                }
+            }
+        }
+        let view = world(&core);
+        decorate(
+            &mut core,
+            &mut Gen {
+                bytes: recipe,
+                at: 0,
+                world: &view,
+            },
+        );
+        let mut core = if recipe[0].is_multiple_of(8) {
+            core
+        } else {
+            let view = world(&core);
+            fork(
+                core,
+                &dir,
+                &tmp.path("replica"),
+                &mut Gen {
+                    bytes: recipe,
+                    at: 3,
+                    world: &view,
+                },
+            )
+        };
+        prop_assert!(core.index_is_current());
+        let view = world(&core);
+        let reference = Reference::new(&view);
+        let mut generator = Gen {
+            bytes: recipe,
+            at: 7,
+            world: &view,
+        };
+        let queries: Vec<ItemQuery> = (0..6).map(|_| generator.query()).collect();
+        let mut tallied = Vec::new();
+        for query in &queries {
+            let wanted = reference.run(query);
+            prop_assert_eq!(&ids(&core, query.clone()), &wanted, "indexed {:?}", query);
+            tallied.push((query.clone(), wanted.len()));
+        }
+        tally(&view, &tallied);
+
+        // The index goes unavailable: the document answers, and the answer is the same.
+        core.fail_next_index_update();
+        run(
+            &mut core,
+            Command::RenameWorkspace {
+                name: "Renamed".to_owned(),
+            },
+        );
+        prop_assert!(!core.index_is_current());
+        for query in &queries {
+            prop_assert_eq!(
+                ids(&core, query.clone()),
+                reference.run(query),
+                "from the document {:?}",
+                query
+            );
+        }
+        Ok(())
+    }
+
+    /// `Query::Items` returns exactly the IDs, in exactly the order, of an evaluator written
+    /// from the rules, on random workspaces (deleted nodes and statuses, merged states, changed
+    /// field types with stale values, cleared values, non-ASCII and equal texts) and random
+    /// filters, sorts and pages, both from the index and from the document.
+    #[test]
+    fn matches_reference() {
+        let mut runner = TestRunner::new(Config {
+            cases: 256,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let strategy = (
+            proptest::collection::vec(any::<[u8; 4]>(), 1..24),
+            proptest::collection::vec(any::<u8>(), 64..96),
+        );
+        runner
+            .run(&strategy, |(ops, recipe)| check(&ops, &recipe))
+            .unwrap();
+        let reached = |counter: &AtomicUsize| counter.load(Ordering::Relaxed);
+        println!(
+            "reached over 256 cases: {} with an item on a deleted status, {} with a stale value,              {} with a deleted node; {} non-empty and {} selective answers, {} filters with an empty list",
+            reached(&FALLBACKS),
+            reached(&STALE),
+            reached(&DELETED),
+            reached(&NON_EMPTY),
+            reached(&SELECTIVE),
+            reached(&EMPTY_LISTS),
+        );
+        assert!(
+            reached(&FALLBACKS) > 10,
+            "items on deleted statuses: {}",
+            reached(&FALLBACKS)
+        );
+        assert!(reached(&STALE) > 10, "stale values: {}", reached(&STALE));
+        assert!(
+            reached(&DELETED) > 10,
+            "deleted nodes: {}",
+            reached(&DELETED)
+        );
+        assert!(
+            reached(&NON_EMPTY) > 300,
+            "non-empty answers: {}",
+            reached(&NON_EMPTY)
+        );
+        assert!(
+            reached(&SELECTIVE) > 200,
+            "selective answers: {}",
+            reached(&SELECTIVE)
+        );
+        assert!(
+            reached(&EMPTY_LISTS) > 50,
+            "empty lists: {}",
+            reached(&EMPTY_LISTS)
+        );
+    }
+
+    // ---- built-in fields -----------------------------------------------------------------
+
+    fn workspace_with_items() -> (TempDir, Core, NodeId) {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        (tmp, core, keel)
+    }
+
+    #[test]
+    fn sorting_orders_text_dates_and_ties_totally() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let with_due = |due: Option<LocalDate>| {
+            move |command: &mut Command| {
+                if let Command::CreateItem { due_date, .. } = command {
+                    *due_date = due;
+                }
+            }
+        };
+        item_with(&mut core, keel, "b", with_due(Some(date_of(2026, 3, 1))));
+        item_with(&mut core, keel, "A", with_due(None));
+        item_with(&mut core, keel, "a", with_due(Some(date_of(2026, 1, 1))));
+        item_with(&mut core, keel, "B", with_due(Some(date_of(2026, 1, 1))));
+        let q = |key, direction| titles(&core, sorted(key, direction));
+
+        // ASCII letters fold for the order, then the exact text decides: A before a.
+        assert_eq!(
+            q(SortKey::Title, Direction::Ascending),
+            ["A", "a", "B", "b", "Keel"]
+        );
+        assert_eq!(
+            q(SortKey::Title, Direction::Descending),
+            ["Keel", "b", "B", "a", "A"]
+        );
+        // Nothing sorts before something: the nodes without a due date come last either way,
+        // and equal dates fall back to rank.
+        assert_eq!(
+            q(SortKey::DueDate, Direction::Ascending),
+            ["a", "B", "b", "Keel", "A"]
+        );
+        assert_eq!(
+            q(SortKey::DueDate, Direction::Descending),
+            ["b", "a", "B", "Keel", "A"]
+        );
+        // No keys at all is rank order: the tree's own order of creation here.
+        assert_eq!(
+            titles(&core, ItemQuery::default()),
+            ["Keel", "b", "A", "a", "B"]
+        );
+    }
+
+    #[test]
+    fn built_in_predicates_select_what_they_say() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let ada = crate::common::person_id(&core, "Ada");
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let urgent = item_with(&mut core, epic, "Urgent one", |command| {
+            if let Command::CreateItem {
+                priority,
+                assignees,
+                due_date,
+                ..
+            } = command
+            {
+                *priority = Some(Priority::Urgent);
+                assignees.insert(ada);
+                *due_date = Some(date_of(2026, 5, 1));
+            }
+        });
+        let plain = make(&mut core, NodeKind::Task, keel, "Plain");
+        let find = |filter| ids(&core, only(filter));
+
+        assert_eq!(
+            find(predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Epic]
+            })),
+            [epic]
+        );
+        assert_eq!(
+            find(predicate(Predicate::Kind { kinds: vec![] })),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(
+            find(predicate(Predicate::Parent { parent: Some(epic) })),
+            [urgent]
+        );
+        assert_eq!(find(predicate(Predicate::Parent { parent: None })), [keel]);
+        assert_eq!(
+            find(predicate(Predicate::Project {
+                projects: vec![keel]
+            })),
+            [keel, epic, urgent, plain]
+        );
+        assert_eq!(
+            find(predicate(Predicate::Assignee { people: vec![ada] })),
+            [urgent]
+        );
+        assert_eq!(find(predicate(Predicate::Unassigned)), [keel, epic, plain]);
+        assert_eq!(
+            find(predicate(Predicate::Priority {
+                priorities: vec![Priority::Urgent]
+            })),
+            [urgent]
+        );
+        assert_eq!(find(predicate(Predicate::NoPriority)), [keel, epic, plain]);
+        let between = DateFilter::Between {
+            from: date_of(2026, 5, 1),
+            to: date_of(2026, 5, 1),
+        };
+        assert_eq!(
+            find(predicate(Predicate::DueDate { date: between })),
+            [urgent]
+        );
+        // Not is plain negation: a node without a due date is not "not before" anything.
+        let before = predicate(Predicate::DueDate {
+            date: DateFilter::Before {
+                date: date_of(2026, 6, 1),
+            },
+        });
+        assert_eq!(find(before.clone()), [urgent]);
+        assert_eq!(find(Filter::Not(Box::new(before))), [keel, epic, plain]);
+        assert_eq!(find(Filter::Or(vec![])), Vec::<NodeId>::new());
+        assert_eq!(find(Filter::And(vec![])).len(), 4);
+    }
+
+    // ---- deleted nodes ---------------------------------------------------------------------
+
+    #[test]
+    fn deleted_nodes_and_their_subtrees_are_candidates_only_when_asked_for() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let below = make(&mut core, NodeKind::Task, epic, "Below the epic");
+        let other = make(&mut core, NodeKind::Task, keel, "Other");
+        let sibling = make(&mut core, NodeKind::Task, keel, "Sibling");
+        run(&mut core, Command::DeleteItem { id: epic });
+        run(&mut core, Command::DeleteItem { id: other });
+
+        // By default a deleted node and everything below it is not there.
+        assert_eq!(ids(&core, only(Filter::default())), [keel, sibling]);
+        assert_eq!(
+            ids(&core, only(predicate(Predicate::Deleted { deleted: true }))),
+            Vec::<NodeId>::new()
+        );
+        let with = |filter| ItemQuery {
+            include_deleted: true,
+            ..only(filter)
+        };
+        assert_eq!(
+            ids(&core, with(Filter::default())),
+            [keel, epic, below, other, sibling]
+        );
+        // `Deleted` is the node's own tombstone: the task below the epic is hidden, not deleted.
+        assert_eq!(
+            ids(&core, with(predicate(Predicate::Deleted { deleted: true }))),
+            [epic, other]
+        );
+        assert_eq!(
+            ids(
+                &core,
+                with(predicate(Predicate::Deleted { deleted: false }))
+            ),
+            [keel, below, sibling]
+        );
+
+        run(&mut core, Command::RestoreItem { id: epic });
+        assert_eq!(
+            ids(&core, only(Filter::default())),
+            [keel, epic, below, sibling]
+        );
+    }
+
+    // ---- custom fields -----------------------------------------------------------------------
+
+    #[test]
+    fn custom_fields() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let ada = crate::common::person_id(&core, "Ada");
+        run(
+            &mut core,
+            crate::common::create_person(keel_core::PersonKind::Human, "Bob"),
+        );
+        let bob = crate::common::person_id(&core, "Bob");
+        let mut fields = BTreeMap::new();
+        for (name, field_type) in [
+            ("text", FieldType::Text),
+            ("number", FieldType::Number),
+            ("date", FieldType::Date),
+            ("single", FieldType::SingleSelect),
+            ("multi", FieldType::MultiSelect),
+            ("person", FieldType::Person),
+            ("checkbox", FieldType::Checkbox),
+            ("url", FieldType::Url),
+        ] {
+            let options = if field_type.has_options() {
+                vec!["Red".to_owned(), "Green".to_owned()]
+            } else {
+                Vec::new()
+            };
+            let done = run(
+                &mut core,
+                Command::CreateField {
+                    name: name.to_owned(),
+                    field_type,
+                    options,
+                },
+            );
+            let field = created_field(&done);
+            run(
+                &mut core,
+                Command::EnableFieldForProject {
+                    field,
+                    project: keel,
+                },
+            );
+            fields.insert(name, field);
+        }
+        let option = |core: &Core, field: FieldId, name: &str| {
+            let def = world(core)
+                .fields
+                .into_iter()
+                .find(|def| def.id == field)
+                .unwrap();
+            def.options
+                .iter()
+                .find(|option| option.name == name)
+                .unwrap()
+                .id
+        };
+        let (red, green) = (
+            option(&core, fields["single"], "Red"),
+            option(&core, fields["single"], "Green"),
+        );
+        let (m_red, m_green) = (
+            option(&core, fields["multi"], "Red"),
+            option(&core, fields["multi"], "Green"),
+        );
+
+        let one = make(&mut core, NodeKind::Task, keel, "One");
+        let two = make(&mut core, NodeKind::Task, keel, "Two");
+        let three = make(&mut core, NodeKind::Task, keel, "Three");
+        let none = make(&mut core, NodeKind::Task, keel, "None");
+        let set = |core: &mut Core, item, field: &str, value: serde_json::Value| {
+            run(
+                core,
+                Command::SetFieldValue {
+                    item,
+                    field: fields[field],
+                    value: Some(value),
+                },
+            );
+        };
+        set(&mut core, one, "text", json!("Hello World"));
+        set(&mut core, two, "text", json!("hello"));
+        set(&mut core, three, "text", json!("Äpfel"));
+        set(&mut core, one, "number", json!(1.5));
+        set(&mut core, two, "number", json!(10));
+        set(&mut core, three, "number", json!(-4));
+        set(&mut core, one, "date", json!("2026-01-10"));
+        set(&mut core, two, "date", json!("2026-02-20"));
+        set(&mut core, one, "single", json!(red));
+        set(&mut core, two, "single", json!(green));
+        set(&mut core, one, "multi", json!([m_red, m_green]));
+        set(&mut core, two, "multi", json!([m_green]));
+        set(&mut core, three, "multi", json!([]));
+        set(&mut core, one, "person", json!(ada));
+        set(&mut core, two, "person", json!(bob));
+        set(&mut core, one, "checkbox", json!(true));
+        set(&mut core, two, "checkbox", json!(false));
+        set(&mut core, one, "url", json!("https://Example.com/A"));
+        // A cleared value is no value.
+        set(&mut core, three, "url", json!("https://example.com/b"));
+        run(
+            &mut core,
+            Command::SetFieldValue {
+                item: three,
+                field: fields["url"],
+                value: None,
+            },
+        );
+
+        let find = |core: &Core, field: &str, op: CustomOp| {
+            let found = ids(
+                core,
+                only(predicate(Predicate::Custom {
+                    field: fields[field],
+                    op,
+                })),
+            );
+            found
+                .into_iter()
+                .filter(|id| ![keel].contains(id))
+                .collect::<Vec<_>>()
+        };
+        let text = |op, value: &str| CustomOp::Text {
+            op,
+            value: value.to_owned(),
+        };
+        let number = |op, value| CustomOp::Number { op, value };
+
+        // Text: equality and containment ignore the case of ASCII letters only.
+        assert_eq!(find(&core, "text", text(TextOp::Equals, "HELLO")), [two]);
+        assert_eq!(
+            find(&core, "text", text(TextOp::Contains, "hello")),
+            [one, two]
+        );
+        assert_eq!(
+            find(&core, "text", text(TextOp::Contains, "äpfel")),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(find(&core, "text", text(TextOp::Contains, "Äp")), [three]);
+        assert_eq!(find(&core, "text", CustomOp::IsEmpty), [none]);
+        // Number.
+        assert_eq!(find(&core, "number", number(Compare::Equals, 10.0)), [two]);
+        assert_eq!(find(&core, "number", number(Compare::Greater, 1.5)), [two]);
+        assert_eq!(
+            find(&core, "number", number(Compare::GreaterOrEqual, 1.5)),
+            [one, two]
+        );
+        assert_eq!(find(&core, "number", number(Compare::Less, 1.5)), [three]);
+        assert_eq!(
+            find(&core, "number", number(Compare::LessOrEqual, 1.5)),
+            [one, three]
+        );
+        assert_eq!(find(&core, "number", CustomOp::IsEmpty), [none]);
+        // Date.
+        let date_op = |date| CustomOp::Date { date };
+        assert_eq!(
+            find(
+                &core,
+                "date",
+                date_op(DateFilter::Before {
+                    date: date_of(2026, 2, 20)
+                })
+            ),
+            [one]
+        );
+        assert_eq!(
+            find(
+                &core,
+                "date",
+                date_op(DateFilter::After {
+                    date: date_of(2026, 1, 10)
+                })
+            ),
+            [two]
+        );
+        assert_eq!(
+            find(
+                &core,
+                "date",
+                date_op(DateFilter::Between {
+                    from: date_of(2026, 1, 10),
+                    to: date_of(2026, 2, 20)
+                })
+            ),
+            [one, two]
+        );
+        assert_eq!(
+            find(&core, "date", date_op(DateFilter::Empty)),
+            [three, none]
+        );
+        assert_eq!(find(&core, "date", CustomOp::IsEmpty), [three, none]);
+        // Single and multi select: any of the options; a multi select without options is empty.
+        assert_eq!(
+            find(
+                &core,
+                "single",
+                CustomOp::Options {
+                    options: vec![green, unknown()]
+                }
+            ),
+            [two]
+        );
+        assert_eq!(
+            find(
+                &core,
+                "multi",
+                CustomOp::Options {
+                    options: vec![m_red]
+                }
+            ),
+            [one]
+        );
+        assert_eq!(
+            find(
+                &core,
+                "multi",
+                CustomOp::Options {
+                    options: vec![m_green]
+                }
+            ),
+            [one, two]
+        );
+        assert_eq!(
+            find(&core, "multi", CustomOp::Options { options: vec![] }),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(find(&core, "multi", CustomOp::IsEmpty), [three, none]);
+        // Person and checkbox: an unchecked box is a value.
+        assert_eq!(
+            find(&core, "person", CustomOp::People { people: vec![bob] }),
+            [two]
+        );
+        assert_eq!(
+            find(&core, "checkbox", CustomOp::Checkbox { value: false }),
+            [two]
+        );
+        assert_eq!(
+            find(&core, "checkbox", CustomOp::Checkbox { value: true }),
+            [one]
+        );
+        assert_eq!(find(&core, "checkbox", CustomOp::IsEmpty), [three, none]);
+        // URL reads as text; a cleared one is empty.
+        assert_eq!(
+            find(&core, "url", text(TextOp::Contains, "example.com/a")),
+            [one]
+        );
+        assert_eq!(find(&core, "url", CustomOp::IsEmpty), [two, three, none]);
+        // An operator that does not fit the field's type matches nothing, `IsEmpty` apart.
+        assert_eq!(
+            find(&core, "text", number(Compare::Equals, 1.0)),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(
+            find(&core, "number", text(TextOp::Contains, "")),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(
+            find(&core, "checkbox", CustomOp::People { people: vec![ada] }),
+            Vec::<NodeId>::new()
+        );
+        // A field that does not exist has no value on any node.
+        let ghost = |op| {
+            ids(
+                &core,
+                only(predicate(Predicate::Custom {
+                    field: unknown(),
+                    op,
+                })),
+            )
+        };
+        assert_eq!(
+            ghost(CustomOp::Checkbox { value: true }),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(ghost(CustomOp::IsEmpty).len(), 5);
+
+        // Sorting by a field: nothing sorts before something, a select by the option's place.
+        let by = |field: &str, direction| {
+            titles(
+                &core,
+                sorted(
+                    SortKey::Custom {
+                        field: fields[field],
+                    },
+                    direction,
+                ),
+            )
+            .into_iter()
+            .filter(|title| title != "Keel")
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            by("number", Direction::Ascending),
+            ["Three", "One", "Two", "None"]
+        );
+        assert_eq!(
+            by("number", Direction::Descending),
+            ["Two", "One", "Three", "None"]
+        );
+        assert_eq!(
+            by("single", Direction::Ascending),
+            ["One", "Two", "Three", "None"]
+        );
+        assert_eq!(
+            by("single", Direction::Descending),
+            ["Two", "One", "Three", "None"]
+        );
+        assert_eq!(
+            by("checkbox", Direction::Ascending),
+            ["Two", "One", "Three", "None"]
+        );
+        assert_eq!(
+            by("text", Direction::Ascending),
+            ["Two", "One", "Three", "None"]
+        );
+        // A multi select and a person field have no order: rank decides.
+        assert_eq!(
+            by("multi", Direction::Descending),
+            ["One", "Two", "Three", "None"]
+        );
+
+        // A value of another type than the field's now reads as empty: another replica sets a
+        // text value on the field while this one turns the field into a number.
+        let dir = tmp.path("ws");
+        drop(core);
+        let replica_dir = tmp.path("replica");
+        copy_dir(&dir, &replica_dir);
+        let mut a = Core::open(&dir, config(1, 501)).unwrap();
+        let mut b = Core::open(&replica_dir, config(2, 502)).unwrap();
+        let since = b.version().unwrap();
+        b.execute(
+            &author(2),
+            Command::SetFieldValue {
+                item: none,
+                field: fields["text"],
+                value: Some(json!("late")),
+            },
+        )
+        .unwrap();
+        run(
+            &mut a,
+            Command::ChangeFieldType {
+                field: fields["text"],
+                new_type: FieldType::Number,
+            },
+        );
+        assert_eq!(find(&a, "number", CustomOp::IsEmpty), [none]);
+        a.import_updates(&b.export_updates_since(&since).unwrap())
+            .unwrap();
+        // The text is in the document, tagged as text, and the field is a number now.
+        let QueryResult::Item(Some(held)) = a
+            .query(&Query::GetItem {
+                id: none,
+                include_deleted: false,
+            })
+            .unwrap()
+        else {
+            panic!("the item is gone");
+        };
+        assert!(held.node.field_values.contains_key(&fields["text"]));
+        assert_eq!(find(&a, "text", CustomOp::IsEmpty), [one, two, three, none]);
+        assert_eq!(
+            find(&a, "text", number(Compare::Less, 1_000.0)),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(
+            find(&a, "text", text(TextOp::Contains, "late")),
+            Vec::<NodeId>::new()
+        );
+    }
+
+    // ---- the status a node is shown with -------------------------------------------------------
+
+    fn standard_statuses(core: &Core) -> (StatusId, StatusId, StatusId) {
+        let flow = &crate::common::list_workflows(core, false)[0];
+        let by_category = |wanted| {
+            flow.statuses
+                .iter()
+                .find(|status| status.category == wanted)
+                .unwrap()
+                .id
+        };
+        (
+            by_category(StatusCategory::Todo),
+            by_category(StatusCategory::InProgress),
+            by_category(StatusCategory::Done),
+        )
+    }
+
+    /// Two replicas change the same workspace; the first takes in what the second did.
+    fn merged(
+        tmp: &TempDir,
+        core: Core,
+        first: impl FnOnce(&mut Core),
+        second: impl FnOnce(&mut Core),
+    ) -> Core {
+        let dir = tmp.path("ws");
+        drop(core);
+        let replica_dir = tmp.path("replica");
+        copy_dir(&dir, &replica_dir);
+        let mut a = Core::open(&dir, config(1, 601)).unwrap();
+        let mut b = Core::open(&replica_dir, config(2, 602)).unwrap();
+        let since = b.version().unwrap();
+        second(&mut b);
+        first(&mut a);
+        a.import_updates(&b.export_updates_since(&since).unwrap())
+            .unwrap();
+        a
+    }
+
+    #[test]
+    fn deleted_status_fallback() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let (todo, doing, done) = standard_statuses(&core);
+        let workflow = crate::common::list_workflows(&core, false)[0].id;
+        let review = match run(
+            &mut core,
+            Command::AddStatus {
+                workflow,
+                name: "Review".to_owned(),
+                category: StatusCategory::InProgress,
+                color: "blue".to_owned(),
+                after: Some(doing),
+            },
+        )
+        .created
+        .as_slice()
+        {
+            [ChangedEntity::Workflow(_), ChangedEntity::Status(status)]
+            | [ChangedEntity::Status(status)] => *status,
+            other => panic!("not a status: {other:?}"),
+        };
+        let stuck = make(&mut core, NodeKind::Task, keel, "Stuck");
+        let steady = make(&mut core, NodeKind::Task, keel, "Steady");
+        let finished = make(&mut core, NodeKind::Task, keel, "Finished");
+        run(
+            &mut core,
+            Command::SetStatus {
+                id: finished,
+                status: done,
+            },
+        );
+
+        // One replica moves "Stuck" to Review while the other deletes Review.
+        let core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(
+                    &author(1),
+                    Command::DeleteStatus {
+                        status: review,
+                        move_items_to: doing,
+                    },
+                )
+                .unwrap();
+            },
+            |b| {
+                b.execute(
+                    &author(2),
+                    Command::SetStatus {
+                        id: stuck,
+                        status: review,
+                    },
+                )
+                .unwrap();
+            },
+        );
+        let held = crate::common::item(&core, stuck).status;
+        assert_eq!(
+            held,
+            Some(review),
+            "the document keeps the status it was given"
+        );
+
+        let on =
+            |statuses: Vec<StatusId>| ids(&core, only(predicate(Predicate::Status { statuses })));
+        let in_category = |category| {
+            ids(
+                &core,
+                only(predicate(Predicate::StatusCategory {
+                    categories: vec![category],
+                })),
+            )
+        };
+        // It is shown with the first live status of its category, which is "In progress".
+        assert_eq!(on(vec![doing]), [stuck]);
+        assert_eq!(on(vec![review]), Vec::<NodeId>::new());
+        assert_eq!(in_category(StatusCategory::InProgress), [stuck]);
+        assert_eq!(on(vec![todo]), [steady]);
+        assert_eq!(on(vec![done]), [finished]);
+        assert_eq!(in_category(StatusCategory::Todo), [steady]);
+        assert_eq!(in_category(StatusCategory::Done), [finished]);
+        // Sorting by status uses the shown status too: "Stuck" is in the middle of the three.
+        assert_eq!(
+            titles(&core, sorted(SortKey::Status, Direction::Ascending)),
+            ["Steady", "Stuck", "Finished", "Keel"]
+        );
+    }
+
+    #[test]
+    fn a_status_with_no_live_status_in_its_category_falls_back_to_the_first_todo() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let (todo, doing, done) = standard_statuses(&core);
+        let stuck = make(&mut core, NodeKind::Task, keel, "Stuck");
+        // The workflow keeps a live todo and done status but may lose its last in-progress one.
+        let core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(
+                    &author(1),
+                    Command::DeleteStatus {
+                        status: doing,
+                        move_items_to: todo,
+                    },
+                )
+                .unwrap();
+            },
+            |b| {
+                b.execute(
+                    &author(2),
+                    Command::SetStatus {
+                        id: stuck,
+                        status: doing,
+                    },
+                )
+                .unwrap();
+            },
+        );
+        assert_eq!(crate::common::item(&core, stuck).status, Some(doing));
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::Status {
+                    statuses: vec![todo]
+                }))
+            ),
+            [stuck]
+        );
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::StatusCategory {
+                    categories: vec![StatusCategory::Todo]
+                }))
+            ),
+            [stuck]
+        );
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::StatusCategory {
+                    categories: vec![StatusCategory::InProgress, StatusCategory::Done]
+                }))
+            ),
+            Vec::<NodeId>::new()
+        );
+        let _ = done;
+    }
+
+    #[test]
+    fn a_status_of_the_previous_workflow_falls_back_to_the_first_todo() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let (todo, doing, done) = standard_statuses(&core);
+        let item = make(&mut core, NodeKind::Task, keel, "Moved");
+        let alt = match run(
+            &mut core,
+            Command::CreateWorkflow {
+                name: "Alt".to_owned(),
+                statuses: [
+                    ("Open", StatusCategory::Todo),
+                    ("Closed", StatusCategory::Done),
+                ]
+                .into_iter()
+                .map(|(name, category)| NewStatus {
+                    name: name.to_owned(),
+                    category,
+                    color: "x".to_owned(),
+                })
+                .collect(),
+            },
+        )
+        .created
+        .first()
+        {
+            Some(ChangedEntity::Workflow(id)) => *id,
+            other => panic!("{other:?}"),
+        };
+        let alt_flow = crate::common::list_workflows(&core, false)
+            .into_iter()
+            .find(|f| f.id == alt)
+            .unwrap();
+        let open = alt_flow.statuses[0].id;
+        let old = crate::common::list_workflows(&core, false)[0].clone();
+        let mapping: BTreeMap<StatusId, StatusId> = old
+            .statuses
+            .iter()
+            .map(|status| (status.id, open))
+            .collect();
+        // One replica switches the project to "Alt" while the other moves the item in the old one.
+        let core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(
+                    &author(1),
+                    Command::SetProjectWorkflow {
+                        project: keel,
+                        workflow: alt,
+                        mapping,
+                    },
+                )
+                .unwrap();
+            },
+            |b| {
+                // Several edits, so that this replica's write of the status is the later one
+                // when the two meet, whatever the order of the replicas' IDs.
+                for status in [todo, doing, todo, doing, todo, doing, done] {
+                    b.execute(&author(2), Command::SetStatus { id: item, status })
+                        .unwrap();
+                }
+            },
+        );
+        assert_eq!(crate::common::item(&core, item).status, Some(done));
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::Status {
+                    statuses: vec![open]
+                }))
+            ),
+            [item]
+        );
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::StatusCategory {
+                    categories: vec![StatusCategory::Todo]
+                }))
+            ),
+            [item]
+        );
+    }
+
+    // ---- paging -------------------------------------------------------------------------
+
+    fn big_workspace(items: usize) -> (TempDir, Core, NodeId) {
+        let (tmp, mut core, keel) = workspace_with_items();
+        for chunk in (0..items).collect::<Vec<_>>().chunks(500) {
+            let commands = chunk
+                .iter()
+                .map(|n| {
+                    let mut create = create_item(NodeKind::Task, keel, &format!("Task {}", n % 40));
+                    if let Command::CreateItem {
+                        priority, due_date, ..
+                    } = &mut create
+                    {
+                        *priority = [None, Some(Priority::Low), Some(Priority::High)][n % 3];
+                        *due_date = Some(date_of(
+                            2026,
+                            1 + u8::try_from(n % 12).unwrap(),
+                            1 + u8::try_from(n % 28).unwrap(),
+                        ));
+                    }
+                    create
+                })
+                .collect();
+            run(&mut core, Command::Batch { commands });
+        }
+        (tmp, core, keel)
+    }
+
+    /// Paging through 1,000 items with a sort full of ties (40 titles, 12 months) returns every
+    /// item exactly once, in the order one big page has.
+    #[test]
+    fn pagination_stable() {
+        let (_tmp, core, keel) = big_workspace(1_000);
+        let query = |offset| ItemQuery {
+            filter: Filter::Not(Box::new(predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Project],
+            }))),
+            sort: vec![
+                SortSpec {
+                    key: SortKey::Title,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key: SortKey::DueDate,
+                    direction: Direction::Descending,
+                },
+            ],
+            page: Page { limit: 50, offset },
+            include_deleted: false,
+        };
+        let mut seen = Vec::new();
+        for page in 0..21 {
+            let found = ids(&core, query(page * 50));
+            assert_eq!(found.len(), if page < 20 { 50 } else { 0 }, "page {page}");
+            seen.extend(found);
+        }
+        assert_eq!(seen.len(), 1_000);
+        let distinct: std::collections::BTreeSet<_> = seen.iter().collect();
+        assert_eq!(distinct.len(), 1_000, "no item twice");
+        assert!(!seen.contains(&keel));
+        let whole = ItemQuery {
+            page: all(MAX_PAGE_LIMIT),
+            ..query(0)
+        };
+        assert_eq!(seen, ids(&core, whole));
+        // A page past the end is empty, and the largest offset is accepted.
+        assert_eq!(ids(&core, query(u32::MAX)), Vec::<NodeId>::new());
+    }
+
+    // ---- limits and the answer when the index cannot ---------------------------------------------
+
+    #[test]
+    fn a_query_beyond_the_limits_is_refused() {
+        let (_tmp, core, _) = workspace_with_items();
+        let too_deep =
+            (0..MAX_FILTER_DEPTH).fold(Filter::default(), |inner, _| Filter::Not(Box::new(inner)));
+        for (query, refusal) in [
+            (only(too_deep), FilterError::TooDeep),
+            (
+                ItemQuery {
+                    page: all(0),
+                    ..ItemQuery::default()
+                },
+                FilterError::PageLimit,
+            ),
+            (
+                ItemQuery {
+                    page: all(MAX_PAGE_LIMIT + 1),
+                    ..ItemQuery::default()
+                },
+                FilterError::PageLimit,
+            ),
+        ] {
+            assert_eq!(
+                core.query(&Query::Items(query)),
+                Err(KeelError::Validation(ValidationError::Filter(refusal)))
+            );
+        }
+    }
+
+    /// A client sends the query as JSON: the item query sits next to the `type` tag, and every
+    /// part but the tag may be left out.
+    #[test]
+    fn the_query_is_plain_data() {
+        let query = Query::Items(ItemQuery {
+            filter: predicate(Predicate::Title {
+                op: TextOp::Contains,
+                value: "x".to_owned(),
+            }),
+            sort: vec![SortSpec {
+                key: SortKey::DueDate,
+                direction: Direction::Descending,
+            }],
+            page: Page {
+                limit: 5,
+                offset: 10,
+            },
+            include_deleted: true,
+        });
+        let json = serde_json::to_value(&query).unwrap();
+        assert_eq!(json["type"], "items");
+        assert_eq!(json["page"]["limit"], 5);
+        assert_eq!(serde_json::from_value::<Query>(json).unwrap(), query);
+        assert_eq!(
+            serde_json::from_str::<Query>(r#"{"type":"items"}"#).unwrap(),
+            Query::Items(ItemQuery::default())
+        );
+    }
+
+    #[test]
+    fn the_document_answers_when_the_index_cannot() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let one = make(&mut core, NodeKind::Task, keel, "One");
+        let query = || sorted(SortKey::Title, Direction::Ascending);
+        assert_eq!(ids(&core, query()), [keel, one]);
+
+        // The file records another process's document: this core's own state answers.
+        let dir = tmp.path("ws");
+        let mut other = Core::open(&dir, config(2, 800)).unwrap();
+        other
+            .execute(
+                &author(2),
+                create_item(NodeKind::Task, keel, "From the other"),
+            )
+            .unwrap();
+        assert_eq!(titles(&core, query()), ["Keel", "One"]);
+        assert_eq!(titles(&other, query()), ["From the other", "Keel", "One"]);
+        let projects = |core: &Core| match core
+            .query(&Query::ListProjects {
+                include_deleted: false,
+            })
+            .unwrap()
+        {
+            QueryResult::Projects(projects) => {
+                projects.into_iter().map(|p| p.id).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(projects(&core), [keel]);
+        drop(other);
+
+        // An index that failed to update is unavailable, and the document answers.
+        core.fail_next_index_update();
+        make(&mut core, NodeKind::Task, keel, "After the failure");
+        assert!(!core.index_is_current());
+        assert_eq!(titles(&core, query()), ["After the failure", "Keel", "One"]);
+        assert_eq!(projects(&core), [keel]);
+    }
+
+    #[test]
+    fn a_read_only_workspace_answers_from_the_document() {
+        use keel_store::test_support::{Migration, Registry};
+        use keel_store::{PeerPolicy, Store};
+
+        const TO_V2: &[Migration] = &[Migration {
+            from: 1,
+            to: 2,
+            name: "test-noop",
+            apply: |_, _| Ok(()),
+        }];
+        let (tmp, mut core, keel) = workspace_with_items();
+        make(&mut core, NodeKind::Task, keel, "One");
+        drop(core);
+        let dir = tmp.path("ws");
+        let (newer, _) = Store::open_with_registry(
+            &dir,
+            &PeerPolicy::new(author(1)),
+            &Registry::new(TO_V2, 2),
+            &keel_core::SteppingClock::new(keel_core::Timestamp::from_millis(1_770_000_000_000), 1),
+        )
+        .unwrap();
+        drop(newer);
+        let core = Core::open(&dir, config(2, 5)).unwrap();
+        assert!(core.is_read_only());
+        assert!(!core.index_is_current());
+        assert_eq!(
+            titles(&core, sorted(SortKey::Title, Direction::Ascending)),
+            ["Keel", "One"]
+        );
+        assert_eq!(
+            titles(
+                &core,
+                only(predicate(Predicate::Title {
+                    op: TextOp::Contains,
+                    value: "on".to_owned()
+                }))
+            ),
+            ["One"]
+        );
+    }
+
+    // ---- the benchmark -----------------------------------------------------------------------
+
+    /// A filter and a sort over 10,000 items that return 200 rows. Run with
+    /// `cargo test --release -p keel-core --test query -- --ignored --nocapture benchmark`.
+    #[test]
+    #[ignore = "benchmark: run with --release -- --ignored"]
+    fn benchmark_query_with_10k_items() {
+        let (_tmp, core, _) = big_workspace(10_000);
+        assert!(core.index_is_current());
+        let query = ItemQuery {
+            filter: Filter::And(vec![
+                predicate(Predicate::Priority {
+                    priorities: vec![Priority::High],
+                }),
+                predicate(Predicate::StatusCategory {
+                    categories: vec![StatusCategory::Todo],
+                }),
+                predicate(Predicate::DueDate {
+                    date: DateFilter::After {
+                        date: date_of(2026, 3, 1),
+                    },
+                }),
+                Filter::Not(Box::new(predicate(Predicate::Title {
+                    op: TextOp::Contains,
+                    value: "9".to_owned(),
+                }))),
+            ]),
+            sort: vec![
+                SortSpec {
+                    key: SortKey::DueDate,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key: SortKey::Title,
+                    direction: Direction::Descending,
+                },
+            ],
+            page: all(200),
+            include_deleted: false,
+        };
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            let found = ids(&core, query.clone());
+            times.push(start.elapsed());
+            assert_eq!(found.len(), 200);
+        }
+        times.sort();
+        let (best, median, worst) = (times[0], times[times.len() / 2], times[times.len() - 1]);
+        println!(
+            "query of 200 rows from 10,000 items: best {best:?}, median {median:?}, worst {worst:?}"
+        );
+        assert!(
+            median <= Duration::from_millis(50),
+            "the query took {median:?}"
+        );
+    }
+}

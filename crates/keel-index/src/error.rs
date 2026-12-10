@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use keel_domain::ReadError;
+use keel_domain::{FilterError, ReadError};
 
 /// Why an index operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -19,4 +19,8 @@ pub enum IndexError {
     /// The document could not be read, so nothing was written to the index.
     #[error(transparent)]
     Read(#[from] ReadError),
+    /// The query is beyond the limits of the filter (see `keel_domain::filter`). Nothing was
+    /// read.
+    #[error(transparent)]
+    Query(#[from] FilterError),
 }

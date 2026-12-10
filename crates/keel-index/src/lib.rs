@@ -14,8 +14,11 @@
 //!   depends on them, in one transaction that records the new document version (see the
 //!   `incremental` module docs for which rows depend on which). It reads the document through
 //!   [`IndexSource`], the per-entity reads next to [`keel_domain::WorkspaceRead`].
-//! * [`Index::visible_children`] is the one read the index answers so far: the children a
-//!   default (non-deleted) listing shows, which needs the visibility of the whole ancestor chain.
+//! * [`Index::visible_children`] answers the children a default (non-deleted) listing shows, which
+//!   needs the visibility of the whole ancestor chain, and [`Index::root_projects`] the projects.
+//! * [`Index::query_items`] answers an item query (filter, sort, page) compiled to SQL with bound
+//!   parameters only; [`query_items_in_document`] answers one from a document alone, through a
+//!   temporary index in memory.
 //!
 //! An index schema change bumps [`INDEX_SCHEMA_VERSION`]; the next open discards the old file and
 //! reports [`RebuildReason::SchemaVersion`]. There are no index migrations.
@@ -25,6 +28,7 @@ mod error;
 mod fts;
 mod incremental;
 mod open;
+mod query;
 mod read;
 mod rebuild;
 mod schema;
@@ -34,5 +38,6 @@ pub use dump::{Dump, dump_of_rebuild};
 pub use error::IndexError;
 pub use incremental::{Applied, IndexChange, IndexSource};
 pub use open::{Index, IndexState, RebuildReason};
+pub use query::{ItemList, query_items_in_document};
 pub use read::Listing;
 pub use schema::INDEX_SCHEMA_VERSION;
