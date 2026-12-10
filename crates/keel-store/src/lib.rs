@@ -13,12 +13,14 @@
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
 //! newer than this client understands opens read-only. It also takes in updates another replica
 //! exported and logs them durably. The commands that write the document are another layer's work.
+//! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
 
 mod codec;
 mod doc;
 mod entities;
 mod error;
 mod export;
+mod history;
 mod migrate;
 mod persist;
 mod read;
@@ -27,6 +29,7 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use error::StoreError;
+pub use history::HistoryWalk;
 pub use migrate::AppliedMigration;
 pub use persist::{
     CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
@@ -38,6 +41,7 @@ pub use tree::Position;
 /// API: nothing outside tests should open a workspace with another registry.
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::history::{ForeignEdit, foreign_update};
     pub use crate::migrate::{Migration, MigrationContext, Registry};
     pub use crate::persist::LockWaits;
 }

@@ -14,7 +14,7 @@ mod incremental {
     use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
     use keel_store::{Position, StoreError, WorkspaceDoc};
 
-    use crate::common::{TempDir, commit, generate, id, ids, token};
+    use crate::common::{TempDir, commit, generate, id, ids, latest_commit_history, token};
 
     /// The document as the index reads it, with an optional node whose read fails.
     struct Src<'a> {
@@ -47,6 +47,9 @@ mod incremental {
         }
         fn description(&self, node: NodeId) -> Result<Option<String>, ReadError> {
             self.doc.description(node)
+        }
+        fn history(&self) -> Result<keel_domain::HistoryRecords<'_>, ReadError> {
+            self.doc.history()
         }
     }
 
@@ -113,7 +116,13 @@ mod incremental {
         before: &[u8],
     ) -> Applied {
         index
-            .apply_changes(&src(doc), changes, before, &token(doc))
+            .apply_changes(
+                &src(doc),
+                changes,
+                &latest_commit_history(doc),
+                before,
+                &token(doc),
+            )
             .unwrap()
     }
 
@@ -300,7 +309,13 @@ mod incremental {
         };
         let changes = [IndexChange::Node(first.id), IndexChange::Node(second.id)];
         let error = index
-            .apply_changes(&broken, &changes, &before, &token(doc))
+            .apply_changes(
+                &broken,
+                &changes,
+                &latest_commit_history(doc),
+                &before,
+                &token(doc),
+            )
             .unwrap_err();
         assert!(matches!(error, keel_index::IndexError::Read(_)), "{error}");
         assert_eq!(index.canonical_dump().unwrap(), rows);

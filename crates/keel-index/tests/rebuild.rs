@@ -304,6 +304,16 @@ mod rebuild {
             }
             self.doc.description(node)
         }
+        fn history(&self) -> Result<keel_domain::HistoryRecords<'_>, ReadError> {
+            let records = self.doc.history()?;
+            if self.fail == "history" {
+                // The walk gets going and then fails.
+                return Ok(Box::new(records.take(3).chain(std::iter::once(Err(
+                    ReadError::new("a commit is damaged"),
+                )))));
+            }
+            Ok(records)
+        }
     }
 
     #[test]
@@ -313,7 +323,7 @@ mod rebuild {
         let dir = TempDir::new();
         let mut index = rebuilt(&old.doc, &dir, "index.sqlite");
         let before = canonical_dump(&dir.path("index.sqlite"));
-        for fail in ["workflows", "description"] {
+        for fail in ["workflows", "description", "history"] {
             let failing = Failing {
                 doc: &new.doc,
                 fail,

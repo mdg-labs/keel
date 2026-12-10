@@ -44,6 +44,24 @@ pub fn commit(doc: &mut WorkspaceDoc, n: u32) {
     doc.commit(&meta).unwrap().expect("something was written");
 }
 
+/// The history records of the latest commit of `doc`: the change with the greatest Lamport time,
+/// which follows every other change of a document written by one peer.
+pub fn latest_commit_history(doc: &WorkspaceDoc) -> Vec<keel_domain::HistoryRecord> {
+    let all: Vec<_> = doc
+        .history_walk()
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let latest = all
+        .iter()
+        .map(|record| record.change.lamport)
+        .max()
+        .unwrap();
+    all.into_iter()
+        .filter(|record| record.change.lamport == latest)
+        .collect()
+}
+
 /// A deterministic token for the document's current state: what a caller would pass as the
 /// document version. The index treats it as opaque bytes.
 pub fn token(doc: &WorkspaceDoc) -> Vec<u8> {

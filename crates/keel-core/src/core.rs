@@ -67,6 +67,13 @@
 //! directly, `Query::Items` runs the same query on a temporary index built from the document in
 //! memory, which costs a read of the whole document.
 //!
+//! [`Query::History`] and [`Query::Activity`] are answered by the index too, from the history rows
+//! it derives from the document's change log (every command adds the rows of its commit in the
+//! same update as its entities; a rebuild walks the whole log). When the index cannot answer for
+//! this core's document version they run the same read on a temporary index of the people and
+//! history of the document, built in memory, which walks the whole change log. A page beyond the
+//! limits is refused with [`ValidationError::Filter`] before either is read.
+//!
 //! # Compaction
 //!
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
@@ -431,13 +438,13 @@ impl Core {
             Some(done) if change.is_some() => (done.created, done.entities),
             _ => (Vec::new(), Vec::new()),
         };
-        if change.is_some() {
+        if let Some(change) = change {
             if let Some(hook) = &self.after_commit {
                 hook();
             }
             if let Some(store) = &self.store {
                 self.index
-                    .after_command(&store.index_path(), store.doc(), &changed);
+                    .after_command(&store.index_path(), store.doc(), &changed, change);
             }
             self.emit(&ChangeEvent {
                 command_id: Some(command_id),

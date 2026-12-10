@@ -15,13 +15,16 @@
 //! An index update that fails after a durable commit never fails the command (it happened, and
 //! a caller that retried it would do it twice) and never leaves the index quietly stale. The
 //! core tries a full rebuild at once; if that fails too, the index is *unavailable*: queries
-//! are answered from the document (`Query::Items` through a temporary index built from it, the
-//! others by reading it), so they are right, only without the index, and the next
-//! command that reaches the commit stage (also one that changes nothing), the next import
-//! (also one that brings nothing new) and the next open try to bring the index current again by
-//! opening the file (a damaged one is replaced) and rebuilding it, as does a compaction that
-//! took in changes. A command that is refused before the commit stage, and a query, never
-//! retry.
+//! are answered from the document (`Query::Items`, `Query::History` and
+//! `Query::Activity` through a temporary index built from it, the others by reading it), so they
+//! are right, only without the index (what the history of a change log that other clients wrote
+//! cannot describe is a record of its own, see `keel_domain::history`; the derivation returns an
+//! error only for a document that is corrupt locally, and what a very deeply nested structure in
+//! such a log costs is stated in the history docs of `keel_store`), and the next command that
+//! reaches the commit stage (also one that changes nothing), the next import (also one that
+//! brings nothing new) and the next open try to bring the index current again by opening the
+//! file (a damaged one is replaced) and rebuilding it, as does a compaction that took in
+//! changes. A command that is refused before the commit stage, and a query, never retry.
 //!
 //! A crash between the commit and the index update leaves the index at the version before it.
 //! The next open finds the recorded version differs from the document's and rebuilds. A
@@ -50,11 +53,11 @@
 use std::path::Path;
 
 use keel_domain::{
-    FieldDef, FieldId, Node, NodeEntry, NodeId, Person, PersonId, ReadError, TreeView, Workflow,
-    WorkflowId, Workspace, WorkspaceRead,
+    FieldDef, FieldId, HistoryRecords, Node, NodeEntry, NodeId, Person, PersonId, ReadError,
+    TreeView, Workflow, WorkflowId, Workspace, WorkspaceRead,
 };
 use keel_index::{Index, IndexChange, IndexSource, IndexState};
-use keel_store::{StoreError, WorkspaceDoc};
+use keel_store::{ChangeId, StoreError, WorkspaceDoc};
 
 use crate::event::ChangedEntity;
 
@@ -92,6 +95,10 @@ impl WorkspaceRead for DocSource<'_> {
 
     fn description(&self, node: NodeId) -> Result<Option<String>, ReadError> {
         self.0.description(node)
+    }
+
+    fn history(&self) -> Result<HistoryRecords<'_>, ReadError> {
+        self.0.history()
     }
 }
 
@@ -208,13 +215,16 @@ impl IndexPipeline {
         self.fail_next_update = true;
     }
 
-    /// Updates the index after a command made a commit that changed `changed`. Never fails: an
-    /// update that does not work leaves the index to be rebuilt (see the module docs).
+    /// Updates the index after a command made the commit `change` that changed `changed`: the
+    /// rows of the entities, and the history records of the commit, in one update. Never fails:
+    /// an update that does not work (the history of the commit cannot be derived, say) leaves the
+    /// index to be rebuilt (see the module docs).
     pub(crate) fn after_command(
         &mut self,
         path: &Path,
         doc: &WorkspaceDoc,
         changed: &[ChangedEntity],
+        change: ChangeId,
     ) {
         if self.fail_next_update {
             self.fail_next_update = false;
@@ -239,7 +249,11 @@ impl IndexPipeline {
             return;
         };
         let source = DocSource(doc);
-        match index.apply_changes(&source, &index_changes(changed), &version, &now) {
+        let Ok(history) = doc.history_of(change) else {
+            self.rebuild(path, doc, Some(index));
+            return;
+        };
+        match index.apply_changes(&source, &index_changes(changed), &history, &version, &now) {
             Ok(_) => {
                 self.slot = Slot::Current {
                     index,

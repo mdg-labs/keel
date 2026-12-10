@@ -9,6 +9,7 @@
 //! shape the document is documented to hold.
 
 use crate::fields::FieldDef;
+use crate::history::HistoryRecords;
 use crate::ids::NodeId;
 use crate::node::Node;
 use crate::person::{PeerInfo, Person};
@@ -90,4 +91,18 @@ pub trait WorkspaceRead {
     ///
     /// [`ReadError`] when the stored description is not text.
     fn description(&self, node: NodeId) -> Result<Option<String>, ReadError>;
+
+    /// The history of the whole document: one record per entity every commit changed, derived
+    /// from the change log (see [`crate::history`]), each commit after the commits it builds on.
+    /// The records are produced one commit at a time as the iterator is read. A commit that
+    /// cannot be described is a record under [`HistoryEntity::Unplaced`](crate::HistoryEntity),
+    /// not an error.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError`] when the document cannot be read at all (it has writes pending, or does not
+    /// name its workspace). The store's iterator yields no errors. An implementation whose iterator
+    /// does yield one has a history that cannot be read, and `keel-index` then fails the write it
+    /// is making and keeps what it held.
+    fn history(&self) -> Result<HistoryRecords<'_>, ReadError>;
 }

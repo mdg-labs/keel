@@ -129,19 +129,22 @@ pub use event::{
 pub use query::{ItemDetail, Query, QueryResult};
 
 pub use keel_domain::{
-    Audit, AuthorContext, Client, Clock, CommandId, Compare, Completeness, Conversion, CustomOp,
-    DEFAULT_PAGE_LIMIT, DateError, DateFilter, Direction, DropReason, EntityId, FieldDef,
-    FieldError, FieldId, FieldLookup, FieldOption, FieldRead, FieldType, FieldValue, Filter,
-    FilterError, FixedClock, IdError, IdSource, IdSourceExt, ItemKey, ItemQuery, KeyError,
-    LocalDate, MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_LIST_VALUES, MAX_PAGE_LIMIT, MAX_SORT_KEYS,
-    MAX_TEXT_CHARS, Node, NodeError, NodeId, NodeKey, NodeKind, NodeLookup, OptionId, Page, PeerId,
-    PeerInfo, Person, PersonError, PersonId, PersonKind, Predicate, Priority, ProjectKey, Rank,
-    RankError, SYSTEM_PERSON, SeededIdSource, SortKey, SortSpec, Status, StatusCategory, StatusId,
-    SteppingClock, SystemClock, SystemIdSource, TextOp, Timestamp, Tombstone, TreeView, ViewId,
-    Workflow, WorkflowError, WorkflowId, Workspace, WorkspaceError, WorkspaceId, Write,
-    allowed_parent, check_name, check_required, check_transition, completeness, convert_value,
-    default_workflow_template, fallback_status, initial_status, read_value, validate, validate_raw,
-    validate_status_mapping, would_create_cycle,
+    Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,
+    Conversion, CustomOp, DEFAULT_PAGE_LIMIT, DateError, DateFilter, Direction, DropReason,
+    EntityId, FieldChange, FieldDef, FieldError, FieldId, FieldLookup, FieldOption, FieldRead,
+    FieldType, FieldValue, Filter, FilterError, FixedClock, HistoryChange, HistoryEntity,
+    HistoryEntry, HistoryPage, IdError, IdSource, IdSourceExt, ItemKey, ItemQuery, KeyError,
+    LocalDate, MAX_FIELD_CHANGES_PER_RECORD, MAX_FILTER_DEPTH, MAX_FILTER_NODES,
+    MAX_HISTORY_VALUE_CHARS, MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE, MAX_LIST_VALUES,
+    MAX_PAGE_LIMIT, MAX_SORT_KEYS, MAX_TEXT_CHARS, Node, NodeError, NodeId, NodeKey, NodeKind,
+    NodeLookup, OptionId, Page, PeerId, PeerInfo, Person, PersonError, PersonId, PersonKind,
+    Predicate, Priority, ProjectKey, Rank, RankError, SYSTEM_PERSON, SeededIdSource, SizeDelta,
+    SortKey, SortSpec, Status, StatusCategory, StatusId, SteppingClock, SystemClock,
+    SystemIdSource, TextOp, Timestamp, Tombstone, TreeView, ViewId, Workflow, WorkflowError,
+    WorkflowId, Workspace, WorkspaceError, WorkspaceId, Write, allowed_parent, check_name,
+    check_required, check_transition, completeness, convert_value, default_workflow_template,
+    fallback_status, initial_status, read_value, validate, validate_raw, validate_status_mapping,
+    would_create_cycle,
 };
 
 #[cfg(test)]

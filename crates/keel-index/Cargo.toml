@@ -9,6 +9,10 @@ repository.workspace = true
 [dependencies]
 keel-domain = { path = "../keel-domain" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# Stores a history record's field changes as JSON text (their values are `serde_json::Value`s,
+# the type keel-domain already uses for stored values). Already a dependency of the other
+# crates, so the lockfile gains no package. MIT or Apache-2.0.
+serde_json = "1.0.157"
 thiserror = "2.0.21"
 
 [lints]

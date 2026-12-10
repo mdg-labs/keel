@@ -1,7 +1,8 @@
 //! [`WorkspaceDoc`] as the domain's read view of a workspace.
 
 use keel_domain::{
-    FieldDef, NodeEntry, NodeId, PeerInfo, Person, ReadError, Workflow, Workspace, WorkspaceRead,
+    FieldDef, HistoryRecords, NodeEntry, NodeId, PeerInfo, Person, ReadError, Workflow, Workspace,
+    WorkspaceRead,
 };
 use loro::TreeParentId;
 
@@ -67,5 +68,12 @@ impl WorkspaceRead for WorkspaceDoc {
             return Ok(None);
         }
         Ok(Some(self.description_text(node)?))
+    }
+
+    fn history(&self) -> Result<HistoryRecords<'_>, ReadError> {
+        Ok(Box::new(
+            self.history_walk()?
+                .map(|record| record.map_err(ReadError::from)),
+        ))
     }
 }

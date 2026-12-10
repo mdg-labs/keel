@@ -19,6 +19,9 @@
 //! * [`Index::query_items`] answers an item query (filter, sort, page) compiled to SQL with bound
 //!   parameters only; [`query_items_in_document`] answers one from a document alone, through a
 //!   temporary index in memory.
+//! * [`Index::query_history`] answers the history of one entity or the activity of the workspace,
+//!   newest first; [`history_in_document`] answers one from a document alone, through a temporary
+//!   index of its people and history in memory. Both are documented in the `history` module.
 //!
 //! An index schema change bumps [`INDEX_SCHEMA_VERSION`]; the next open discards the old file and
 //! reports [`RebuildReason::SchemaVersion`]. There are no index migrations.
@@ -26,6 +29,7 @@
 mod dump;
 mod error;
 mod fts;
+mod history;
 mod incremental;
 mod open;
 mod query;
@@ -36,6 +40,7 @@ mod schema;
 #[doc(hidden)]
 pub use dump::{Dump, dump_of_rebuild};
 pub use error::IndexError;
+pub use history::{HistoryList, HistoryScope, history_in_document};
 pub use incremental::{Applied, IndexChange, IndexSource};
 pub use open::{Index, IndexState, RebuildReason};
 pub use query::{ItemList, query_items_in_document};

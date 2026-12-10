@@ -6,7 +6,7 @@
 
 /// The version of the schema below. Changing any table, column or index here bumps it; an index
 /// written with another version is discarded and rebuilt, never migrated.
-pub const INDEX_SCHEMA_VERSION: u32 = 1;
+pub const INDEX_SCHEMA_VERSION: u32 = 2;
 
 /// Every table the index owns, in the order a rebuild empties them.
 pub(crate) const TABLES: [&str; 11] = [
@@ -136,13 +136,30 @@ CREATE TABLE field_values (
 ) WITHOUT ROWID;
 CREATE INDEX field_values_by_field ON field_values (field_id, value_option);
 
--- Filled from the change log by a later item; created now so the schema is complete.
+-- One row per entity a commit changed, derived from the document's change log. The author's
+-- kind is not stored: it is read from `people` when history is read. `changes` is the JSON of
+-- the commit's field changes. A commit is named by its peer and the counter of its first
+-- operation (the peer is text: a 64-bit ID does not fit SQLite's integer).
 CREATE TABLE history (
-    change_id TEXT PRIMARY KEY,
-    author_id TEXT NOT NULL,
-    command TEXT NOT NULL,
+    change_peer TEXT NOT NULL,
+    change_counter INTEGER NOT NULL,
+    lamport INTEGER NOT NULL,
+    command_id TEXT NOT NULL,
     at INTEGER NOT NULL,
-    node_id TEXT
+    author_id TEXT NOT NULL,
+    client TEXT NOT NULL,
+    attribution TEXT NOT NULL,
+    command TEXT NOT NULL,
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    PRIMARY KEY (change_peer, change_counter, entity_kind, entity_id)
 ) WITHOUT ROWID;
-CREATE INDEX history_by_node ON history (node_id, at);
+-- Both indexes end in the order history is read in: newest first, then by change and entity.
+CREATE INDEX history_by_entity ON history (
+    entity_kind, entity_id, at DESC, lamport DESC, change_peer DESC, change_counter DESC
+);
+CREATE INDEX history_by_time ON history (
+    at DESC, lamport DESC, change_peer DESC, change_counter DESC, entity_kind, entity_id
+);
 ";

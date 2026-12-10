@@ -323,7 +323,13 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
         },
         10 => Command::SetDescription {
             id: pick(&items, b)?.id,
-            text: format!("description {n} with words{c}"),
+            // Now and then a text long enough for the library to store the commit as several
+            // changes.
+            text: if d % 16 == 0 {
+                format!("description {n} {}", "long words ".repeat(600))
+            } else {
+                format!("description {n} with words{c}")
+            },
         },
         11 => {
             let item = pick(&items, b)?;
@@ -580,6 +586,13 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
         }
         39 => {
             let mut inner = Vec::new();
+            if d % 16 == 0 {
+                // Now and then a batch large enough for the library to store the commit as
+                // several changes.
+                for at in 0..80 {
+                    inner.extend(command(world, counter, [8, b, c, d.wrapping_add(at)]));
+                }
+            }
             for sub in [[b, c, d, kind], [d, kind, b, c]] {
                 let sub = [
                     if sub[0] % 41 == 39 { 40 } else { sub[0] },

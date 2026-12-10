@@ -1,10 +1,13 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, ItemQuery, Node, NodeId, NodeKind, PeerInfo, Person, Workflow, Workspace,
-    WorkspaceRead,
+    FieldDef, HistoryEntity, HistoryPage, ItemQuery, Node, NodeId, NodeKind, Page, PeerInfo,
+    Person, Timestamp, Workflow, Workspace, WorkspaceRead, check_page,
 };
-use keel_index::{Index, IndexError, ItemList, Listing, query_items_in_document};
+use keel_index::{
+    HistoryList, HistoryScope, Index, IndexError, ItemList, Listing, history_in_document,
+    query_items_in_document,
+};
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +83,32 @@ pub enum Query {
     /// a change in between can move a node to the other side of a page boundary (shown twice or
     /// not at all).
     Items(ItemQuery),
+    /// One page of the history of one entity (a workspace, person, workflow, custom field,
+    /// project or item), newest first: what each commit that changed it did, by whom, through
+    /// which client and command, field by field with old and new values. The order is the
+    /// commit time the writer recorded (`ts`), then the commit's Lamport time, then its peer and
+    /// counter, then the entity, so it is total and the same on every replica. A page size of 0
+    /// or above [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) is refused with
+    /// [`ValidationError::Filter`]. An entity the workspace has no history of (one that never
+    /// existed included) has an empty page with a total of 0. The answer is
+    /// [`QueryResult::History`]. Every page is its own query: a command in between can move
+    /// an entry across a page boundary.
+    History {
+        entity: HistoryEntity,
+        #[serde(default)]
+        page: Page,
+    },
+    /// One page of the history of the whole workspace, newest first, in the order of
+    /// [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
+    /// (inclusive); `ts` is the clock of the machine that wrote the commit, which another
+    /// replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
+    /// the answer are those of [`Query::History`].
+    Activity {
+        #[serde(default)]
+        since: Option<Timestamp>,
+        #[serde(default)]
+        page: Page,
+    },
 }
 
 /// An item with the parts that are not on its node row.
@@ -108,6 +137,8 @@ pub enum QueryResult {
     /// `None` when there is no such item, or it is hidden.
     Item(Option<Box<ItemDetail>>),
     Items(Vec<Node>),
+    /// The page [`Query::History`] and [`Query::Activity`] ask for.
+    History(HistoryPage),
 }
 
 /// Answers `query` from the document, and from `index` for three queries: `Items`,
@@ -181,6 +212,18 @@ pub(crate) fn run(
             })
         }
         Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
+        Query::History { entity, page } => QueryResult::History(history_page(
+            doc,
+            index,
+            &HistoryScope::Entity(*entity),
+            *page,
+        )?),
+        Query::Activity { since, page } => QueryResult::History(history_page(
+            doc,
+            index,
+            &HistoryScope::Activity { since: *since },
+            *page,
+        )?),
     })
 }
 
@@ -236,6 +279,35 @@ fn items_page(
     })?;
     nodes_by_id(doc, &ids)?.ok_or_else(|| {
         KeelError::Storage("the document lacks a node its own index lists".to_owned())
+    })
+}
+
+/// The page of history `scope` selects. The index answers when it records exactly `version`;
+/// otherwise (another version in the file, a read that fails, no index at all) the same read runs
+/// on an index of the document's people and history built in memory, which walks the whole
+/// change log, so that the answer is the document's in every case.
+///
+/// # Errors
+///
+/// [`ValidationError::Filter`] (inside [`KeelError::Validation`]) for a page size of 0 or above
+/// the limit, [`KeelError::Storage`] when the temporary index fails (SQLite) or the document cannot
+/// be read at all (writes pending, no workspace ID). A change log that cannot be described is not
+/// an error: it shows as `HistoryEntity::Unplaced` entries.
+fn history_page(
+    doc: &WorkspaceDoc,
+    index: Option<(&Index, &[u8])>,
+    scope: &HistoryScope,
+    page: Page,
+) -> Result<HistoryPage, KeelError> {
+    check_page(&page).map_err(ValidationError::from)?;
+    if let Some((index, version)) = index
+        && let Ok(HistoryList::Page(found)) = index.query_history(scope, page, version)
+    {
+        return Ok(found);
+    }
+    history_in_document(&DocSource(doc), scope, page).map_err(|err| match err {
+        IndexError::Query(refused) => ValidationError::from(refused).into(),
+        other => KeelError::Storage(other.to_string()),
     })
 }
 

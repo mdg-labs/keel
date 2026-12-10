@@ -10,6 +10,7 @@ use keel_domain::{
 use rusqlite::{Transaction, params};
 
 use crate::error::IndexError;
+use crate::history::write_history;
 use crate::open::Index;
 use crate::schema::TABLES;
 
@@ -44,9 +45,10 @@ impl Index {
     /// Replaces the whole content of the index with the document `doc`, and records
     /// `doc_version` as the version it reflects.
     ///
-    /// The document is read completely first, then everything is written in one transaction
-    /// that records `doc_version` last. Whatever fails leaves the previous content, and the
-    /// version recorded with it, in place.
+    /// The entities are read from the document first, then everything is written in one
+    /// transaction that records `doc_version` last; the history rows are derived from the change
+    /// log while they are written, one change at a time. Whatever fails, a history that cannot be
+    /// derived included, leaves the previous content, and the version recorded with it, in place.
     ///
     /// The index stores what the document says and applies no read-time interpretation, except
     /// for custom field values: a value is stored only when it reads as a value of its field's
@@ -63,6 +65,18 @@ impl Index {
         doc: &dyn WorkspaceRead,
         doc_version: &[u8],
     ) -> Result<(), IndexError> {
+        self.rebuild(doc, doc_version, true)
+    }
+
+    /// [`rebuild_from`](Self::rebuild_from), with the history rows only when `with_history`: the
+    /// index an item query is answered from in memory has no use for them, and deriving them
+    /// walks the whole change log.
+    pub(crate) fn rebuild(
+        &mut self,
+        doc: &dyn WorkspaceRead,
+        doc_version: &[u8],
+        with_history: bool,
+    ) -> Result<(), IndexError> {
         let snapshot = Snapshot::read(doc)?;
         let tx = self.conn.transaction()?;
         for table in TABLES {
@@ -72,6 +86,9 @@ impl Index {
         write_workflows(&tx, &snapshot)?;
         write_fields(&tx, &snapshot)?;
         write_nodes(&tx, &snapshot)?;
+        if with_history {
+            write_history(&tx, doc)?;
+        }
         tx.execute(
             "UPDATE index_meta SET doc_version = ?1 WHERE id = 1",
             [doc_version],

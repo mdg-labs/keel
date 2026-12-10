@@ -38,12 +38,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use keel_domain::{
-    FieldDef, FieldId, Node, NodeId, NodeKind, Person, PersonId, ReadError, StatusId, Workflow,
-    WorkflowId, WorkspaceRead,
+    FieldDef, FieldId, HistoryRecord, Node, NodeId, NodeKind, Person, PersonId, ReadError,
+    StatusId, Workflow, WorkflowId, WorkspaceRead,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::IndexError;
+use crate::history::insert_records;
 use crate::open::Index;
 use crate::rebuild::{
     NodeWriter, field_type_tag, insert_field, insert_person, insert_workflow, sql_int,
@@ -117,7 +118,8 @@ enum Step {
 
 impl Index {
     /// Brings the index from the document version `recorded` to `version`, given the entities
-    /// that changed in between, and returns how.
+    /// that changed in between and the history records of the commit that changed them, and
+    /// returns how. A rebuild reads the history from the document and does not use `history`.
     ///
     /// Everything is written in one transaction that records `version` last, so a failure
     /// leaves the previous rows and the previous version. Unless the whole index is rebuilt,
@@ -132,13 +134,14 @@ impl Index {
         &mut self,
         source: &dyn IndexSource,
         changes: &[IndexChange],
+        history: &[HistoryRecord],
         recorded: &[u8],
         version: &[u8],
     ) -> Result<Applied, IndexError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match apply(&tx, source, changes, recorded, version)? {
+        match apply(&tx, source, changes, history, recorded, version)? {
             Step::Done => {
                 tx.commit()?;
                 Ok(Applied::Incremental)
@@ -156,6 +159,7 @@ fn apply(
     tx: &Transaction<'_>,
     source: &dyn IndexSource,
     changes: &[IndexChange],
+    history: &[HistoryRecord],
     recorded: &[u8],
     version: &[u8],
 ) -> Result<Step, IndexError> {
@@ -243,6 +247,7 @@ fn apply(
     }
 
     NodePass::new(tx, source)?.run(nodes, seen_nodes)?;
+    insert_records(tx, history)?;
 
     tx.execute(
         "UPDATE index_meta SET doc_version = ?1 WHERE id = 1",

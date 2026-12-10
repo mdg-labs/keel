@@ -18,6 +18,7 @@ pub mod commit;
 pub mod fields;
 pub mod filter;
 pub mod hierarchy;
+pub mod history;
 pub mod ids;
 pub mod keys;
 pub mod node;
@@ -43,6 +44,12 @@ pub use filter::{
     Predicate, SortKey, SortSpec, TextOp,
 };
 pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
+pub use history::{
+    Attribution, AuthorKind, FieldChange, HistoryChange, HistoryEntity, HistoryEntry, HistoryPage,
+    HistoryRecord, HistoryRecords, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_CHARS,
+    MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE, SizeDelta, bound_value, cap_changes,
+    check_page,
+};
 pub use ids::{
     CommandId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId, PeerId,
     PersonId, SYSTEM_PERSON, SeededIdSource, StatusId, SystemIdSource, ViewId, WorkflowId,

@@ -110,9 +110,9 @@ impl Index {
 }
 
 /// The page of nodes `query` selects in the document `doc`, answered by an index built from it
-/// in memory for this one query: the way to answer when there is no usable index file (a
-/// read-only workspace has none, another process may have rewritten the file, or a read of it
-/// failed). It costs a read of the whole document, and is exactly as right as the document.
+/// in memory for this one query (without history rows, which no item query reads): the way to
+/// answer when there is no usable index file (a read-only workspace has none, another process may
+/// have rewritten the file, or a read of it failed). It costs a read of the whole document, and is exactly as right as the document.
 ///
 /// # Errors
 ///
@@ -126,7 +126,7 @@ pub fn query_items_in_document(
     const VERSION: &[u8] = b"document";
     query.validate()?;
     let mut index = Index::in_memory()?;
-    index.rebuild_from(doc, VERSION)?;
+    index.rebuild(doc, VERSION, false)?;
     match index.query_items(query, VERSION)? {
         ItemList::Items(ids) => Ok(ids),
         ItemList::OtherVersion => unreachable!("the index was just rebuilt at this version"),
