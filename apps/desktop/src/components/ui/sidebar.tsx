@@ -5,7 +5,9 @@
 // Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
 //   SidebarMenuSkeleton picks its random width in a lazy useState initializer instead of useMemo,
 //   so react-hooks/purity passes; SidebarProvider no longer writes a sidebar_state cookie
-//   (nothing reads it, and it made setOpen async), and its constants are removed.
+//   (nothing reads it, and it made setOpen async), and its constants are removed; a collapsed
+//   desktop sidebar with collapsible="offcanvas" is inert, so its off-screen controls leave the
+//   tab order.
 
 "use client";
 
@@ -264,6 +266,8 @@ export function Sidebar({
           className,
         )}
         data-slot="sidebar-container"
+        // Off-screen when collapsed, so its controls must not stay focusable.
+        inert={state === "collapsed" && collapsible === "offcanvas"}
         {...props}
       >
         <div

@@ -51,3 +51,36 @@ describe("SidebarProvider", () => {
     expect(sidebarState()).toBe("expanded");
   });
 });
+
+describe("Sidebar container", () => {
+  function container(): HTMLElement {
+    return document.querySelector("[data-slot=sidebar-container]") as HTMLElement;
+  }
+
+  it("is inert when an offcanvas sidebar is collapsed", () => {
+    renderSidebar({ defaultOpen: false, collapsible: "offcanvas" });
+    expect(container().hasAttribute("inert")).toBe(true);
+  });
+
+  it("is operable when an offcanvas sidebar is expanded", () => {
+    renderSidebar({ defaultOpen: true, collapsible: "offcanvas" });
+    expect(container().hasAttribute("inert")).toBe(false);
+  });
+
+  it("is operable when an icon sidebar is collapsed", () => {
+    renderSidebar({ defaultOpen: false, collapsible: "icon" });
+    expect(container().hasAttribute("inert")).toBe(false);
+  });
+
+  it("keeps the trigger operable and toggles inert with the state", () => {
+    renderSidebar({ collapsible: "offcanvas" });
+    const trigger = screen.getByRole("button", { name: "Toggle Sidebar" });
+
+    fireEvent.click(trigger);
+    expect(container().hasAttribute("inert")).toBe(true);
+    expect(trigger.closest("[inert]")).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(container().hasAttribute("inert")).toBe(false);
+  });
+});
