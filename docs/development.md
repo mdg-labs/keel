@@ -166,7 +166,8 @@ pnpm --dir apps/desktop install --frozen-lockfile
 
 The gate runs, in order and stopping at the first failure: the frontend dependency install
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
-`scripts/check-deps.sh` (adapter crates never depend on `keel-store` or `keel-index`), `cargo fmt`,
+`scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
+`keel-store` or `keel-index`), `cargo fmt`,
 `cargo clippy`, `cargo test`, the frontend check, `cargo deny check licenses` and
 `scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
 `PATH`. The first run compiles the whole dependency tree, which takes several minutes.
