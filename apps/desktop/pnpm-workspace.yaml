@@ -9,3 +9,6 @@ overrides:
   # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4: mocha 12 and archiver's readdir-glob 3 still ask for
   # minimatch 10, which has no patched release. Remove once every parent resolves a patched version by itself.
   "minimatch@>=7.0.0 <11.0.8": "^11.0.8"
+  # GHSA-c6wh-w8c3-cv3g: mocha 12 asks for glob 13, whose latest release is still vulnerable.
+  # Remove once mocha resolves a patched glob by itself.
+  "glob@<14.0.6": "^14.0.6"
