@@ -15,6 +15,13 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 
+[features]
+# Test-only. Makes an item query order nodes that tie on every key by the replica's folder name
+# instead of by ID, so that the convergence suite of `keel-core` can show that it finds a
+# replica-dependent order. Never enable it in a build that ships: nothing in the workspace does,
+# and no script or workflow builds with `--all-features`.
+inject-sort-bug = []
+
 [lints]
 workspace = true
 

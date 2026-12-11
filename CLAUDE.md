@@ -74,13 +74,17 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Rust format check | `cargo fmt --all --check` |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Rust tests | `cargo test --workspace` |
+| Convergence suite, 5,000 cases | `KEEL_PROPTEST_CASES=5000 cargo test -p keel-core --release --test convergence` |
 | Frontend typecheck, lint, unit/component tests | `pnpm --dir apps/desktop run check` |
 | Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
 | Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
 `scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
-it. The `check` script is defined in `apps/desktop/package.json`.
+it. The `check` script is defined in `apps/desktop/package.json`. The convergence suite
+(`crates/keel-core/tests/convergence.rs`) runs 128 cases in `cargo test --workspace`;
+`KEEL_PROPTEST_CASES` sets another count, and failing cases are recorded in
+`crates/keel-core/tests/convergence.proptest-regressions`, which is committed.
 
 ## Windows development
 

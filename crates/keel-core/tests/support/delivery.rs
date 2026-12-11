@@ -1,0 +1,753 @@
+//! The replicas of a convergence case and how updates travel between them.
+//!
+//! Each replica is a `Core` on its own folder (`replica-0`, `replica-1`, ...), with its own
+//! person, client, peer ID, ID source and clock. A round runs each replica's commands with no
+//! delivery in between, so the commands of different replicas in a round are concurrent.
+//!
+//! The updates each replica exports go into a pool. Between rounds, one of two deliveries is
+//! chosen at random. In the first, a replica takes in a random subset of what the others put
+//! in the pool, one blob after the other, in random order, some of it twice, so a blob can
+//! arrive before the blobs it builds on, which the core refuses and which leaves the replica as
+//! it was. In the second, the replicas are paired at random and each pair exchanges everything
+//! it lacks *at the same moment*: both exports are made before either import, so each replica
+//! normalizes the same merged document without having seen the other's repairs. Equal repairs
+//! are what a deterministic normalization writes, and `checks::repairs` compares them.
+//!
+//! Once the rounds are over, the pool is delivered (in about half the cases) and the replicas
+//! exchange what each lacks, pass after pass, until they all hold one version, which takes the
+//! repairs made on the way into every replica. The first pass (when the replicas differ) is
+//! always simultaneous, as above (for three or more replicas every replica takes in all the
+//! others' exports of the pass, made from the versions the pass starts with); later passes are
+//! simultaneous or go pair after pair, each chosen at random. A repair that depends on the
+//! replica is detected by `checks::repairs` in the pair exchanges (two replicas whose imports
+//! both changed the document), which also happen between the replicas of cases of three and
+//! four. The simultaneous pass of three or more replicas makes no comparison, and the bound on
+//! the passes does not detect disagreeing repairs: it only guards against an exchange that
+//! never settles, and a pass that goes pair after pair lets one replica's repair win.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use keel_core::{
+    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, KeelError, SeededIdSource,
+    SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version,
+};
+
+use crate::common::{TempDir, author, config_for, copy_dir, person};
+use crate::support::checks;
+use crate::support::collide::{Case, Op, Setup, command_for};
+use crate::support::generator::{FIELD_TYPES, command, seed, world};
+
+/// The setup's clock starts here (`common::config_for`); a replica's clock starts a million
+/// milliseconds later, past everything the setup wrote.
+const SETUP_CLOCK_START: i64 = 1_760_000_000_000;
+const REPLICA_CLOCK_START: i64 = SETUP_CLOCK_START + 1_000_000;
+
+/// The most exchange passes the replicas get to settle after the last delivery. Replicas that
+/// normalize the same merged document on their own write equal repairs (ADR-0006, consequences),
+/// so the passes that follow carry equal values and settle in a few; a case that needs more has
+/// not converged. The bound guards against an exchange that never settles; it is not what
+/// detects repairs that depend on the replica (that is `checks::repairs`), since a pass that
+/// goes pair after pair settles replicas whose repairs disagree.
+pub const MAX_EXCHANGES: usize = 8;
+
+/// A small deterministic generator (splitmix64) for the delivery decisions, so that a case
+/// replays from its inputs and proptest can shrink it.
+pub struct Rng(u64);
+
+impl Rng {
+    pub const fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(n.max(1)).unwrap()).unwrap()
+    }
+
+    pub fn one_in(&mut self, n: u64) -> bool {
+        self.next().is_multiple_of(n)
+    }
+
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
+        for at in (1..items.len()).rev() {
+            items.swap(at, self.below(at + 1));
+        }
+    }
+}
+
+/// What a case did, for the minimums the suite asserts over a whole run.
+#[derive(Debug, Clone, Default)]
+pub struct Stats {
+    pub cases: u64,
+    /// The commands the generator built, by name; a selector that aimed at nothing built none.
+    pub generated: BTreeMap<&'static str, u64>,
+    /// The ones that changed the document.
+    pub accepted: BTreeMap<&'static str, u64>,
+    pub no_target: u64,
+    pub refused: u64,
+    pub no_change: u64,
+    /// Entities written by two or more replicas in the same round, summed over rounds: the
+    /// same item, project, workflow or field edited concurrently.
+    pub concurrent_entities: u64,
+    pub imports: u64,
+    pub duplicate_imports: u64,
+    /// Imports of an update that builds on changes the replica lacked: the core refuses it and
+    /// the replica stays as it was.
+    pub refused_imports: u64,
+    /// Repair commits made by normalization during delivery.
+    pub repair_commits: u64,
+    /// Deliveries in which two replicas each took in the other's changes at the same moment
+    /// (both exports made before either import), so that each normalized the same merged
+    /// document on its own: pair deliveries of the random rounds, and the exchange passes that
+    /// are simultaneous.
+    pub simultaneous_passes: u64,
+    /// Of the pair deliveries, those in which both replicas then wrote repair commits for the
+    /// merged document, and the repairs of the two were compared.
+    pub independent_repairs: u64,
+    /// Imports whose normalization did not settle or failed.
+    pub unsettled_imports: u64,
+    pub exchanges: u64,
+    pub max_exchanges: u64,
+    pub cases_with_concurrent_entities: u64,
+    pub cases_with_refused_imports: u64,
+    pub cases_with_repairs: u64,
+    /// Cases with at least one delivery in which two replicas repaired the same merged document
+    /// independently.
+    pub cases_with_independent_repairs: u64,
+    /// Cases that ended with a marker (a misplaced node, a duplicate name or prefix, an item
+    /// missing a required value) on replica 0.
+    pub cases_with_markers: u64,
+    /// Cases that ended with a violation normalization tolerates, on replica 0.
+    pub cases_with_tolerated: u64,
+    /// Cases that ended with a live node whose parent is deleted (a node moved or created below
+    /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
+    /// under the nearest live ancestor.
+    pub cases_with_deleted_nodes: u64,
+}
+
+impl Stats {
+    pub const fn new() -> Self {
+        Self {
+            cases: 0,
+            generated: BTreeMap::new(),
+            accepted: BTreeMap::new(),
+            no_target: 0,
+            refused: 0,
+            no_change: 0,
+            concurrent_entities: 0,
+            imports: 0,
+            duplicate_imports: 0,
+            refused_imports: 0,
+            repair_commits: 0,
+            simultaneous_passes: 0,
+            independent_repairs: 0,
+            unsettled_imports: 0,
+            exchanges: 0,
+            max_exchanges: 0,
+            cases_with_concurrent_entities: 0,
+            cases_with_refused_imports: 0,
+            cases_with_repairs: 0,
+            cases_with_independent_repairs: 0,
+            cases_with_markers: 0,
+            cases_with_tolerated: 0,
+            cases_with_deleted_nodes: 0,
+        }
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.cases += other.cases;
+        for (name, count) in &other.generated {
+            *self.generated.entry(name).or_default() += count;
+        }
+        for (name, count) in &other.accepted {
+            *self.accepted.entry(name).or_default() += count;
+        }
+        self.no_target += other.no_target;
+        self.refused += other.refused;
+        self.no_change += other.no_change;
+        self.concurrent_entities += other.concurrent_entities;
+        self.imports += other.imports;
+        self.duplicate_imports += other.duplicate_imports;
+        self.refused_imports += other.refused_imports;
+        self.repair_commits += other.repair_commits;
+        self.simultaneous_passes += other.simultaneous_passes;
+        self.independent_repairs += other.independent_repairs;
+        self.unsettled_imports += other.unsettled_imports;
+        self.exchanges += other.exchanges;
+        self.max_exchanges = self.max_exchanges.max(other.max_exchanges);
+        self.cases_with_concurrent_entities += other.cases_with_concurrent_entities;
+        self.cases_with_refused_imports += other.cases_with_refused_imports;
+        self.cases_with_repairs += other.cases_with_repairs;
+        self.cases_with_independent_repairs += other.cases_with_independent_repairs;
+        self.cases_with_markers += other.cases_with_markers;
+        self.cases_with_tolerated += other.cases_with_tolerated;
+        self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
+    }
+}
+
+/// What every case of the process did, added up.
+pub static TOTAL: Mutex<Stats> = Mutex::new(Stats::new());
+
+pub struct Replica {
+    pub core: Core,
+    pub author: AuthorContext,
+    pub dir: PathBuf,
+    /// The version the last export of this replica went up to.
+    exported: Version,
+    counter: u32,
+}
+
+struct Blob {
+    from: usize,
+    bytes: Vec<u8>,
+    delivered_to: BTreeSet<usize>,
+}
+
+pub struct Cluster {
+    pub replicas: Vec<Replica>,
+    pool: Vec<Blob>,
+    rng: Rng,
+    pub stats: Stats,
+    /// Last, so that it is dropped after the replicas have closed their folders.
+    _tmp: TempDir,
+}
+
+fn fail(what: &str, error: &impl std::fmt::Debug) -> String {
+    format!("{what}: {error:?}")
+}
+
+fn client_of(replica: usize) -> Client {
+    [Client::Cli, Client::App, Client::Mcp, Client::Cli][replica % 4]
+}
+
+fn replica_config(case: &Case, replica: usize) -> CoreConfig {
+    let by = AuthorContext::new(
+        person(u32::try_from(replica).unwrap() + 1),
+        client_of(replica),
+    );
+    let (skew, step) = case.clocks[replica];
+    let ids = case
+        .seed
+        .wrapping_mul(31)
+        .wrapping_add(10_000 * (u64::try_from(replica).unwrap() + 1));
+    CoreConfig::new(by)
+        .with_clock(SteppingClock::new(
+            Timestamp::from_millis(REPLICA_CLOCK_START + i64::from(skew)),
+            step,
+        ))
+        .with_ids(SeededIdSource::new(ids))
+        .with_peer_ids(SeededPeerIds::new(ids ^ 0x5EED))
+}
+
+/// Runs `command` on the setup workspace; a refusal is part of normal operation.
+fn setup_run(core: &mut Core, command: Command) {
+    let _ = core.execute(&author(1), command);
+}
+
+/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for.
+fn build_base(core: &mut Core, setup: &Setup) {
+    seed(core);
+    let mut counter = 0;
+    let run_op = |core: &mut Core, op: Op, counter: &mut u32| {
+        if let Some(next) = command(&world(core), counter, op) {
+            setup_run(core, next);
+        }
+    };
+    for at in 0..setup.people {
+        run_op(core, [0, at, at, at], &mut counter);
+    }
+    for at in 0..setup.workflows {
+        run_op(core, [17, at, at, at], &mut counter);
+    }
+    for at in 0..setup.projects {
+        // An odd `c` leaves the project on the default workflow.
+        run_op(core, [4, at, 1, 1], &mut counter);
+    }
+    for at in 0..setup.fields {
+        let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
+        run_op(core, [26, (at + 3) % kind, at, at], &mut counter);
+        run_op(core, [36, at, at, 0], &mut counter);
+    }
+    for (bit, op) in [[2, 1, 0, 0], [34, 0, 0, 0], [6, 1, 0, 0], [15, 0, 0, 0]]
+        .into_iter()
+        .enumerate()
+    {
+        if setup.deleted >> bit & 1 == 1 {
+            run_op(core, op, &mut counter);
+        }
+    }
+    for wave in setup.item_selectors().chunks(12) {
+        let world = world(core);
+        let creates: Vec<Command> = wave
+            .iter()
+            .filter_map(|[b, c, d]| command(&world, &mut counter, [8, *b, *c, *d]))
+            .collect();
+        if creates.is_empty() {
+            continue;
+        }
+        if core
+            .execute(
+                &author(1),
+                Command::Batch {
+                    commands: creates.clone(),
+                },
+            )
+            .is_err()
+        {
+            for create in creates {
+                setup_run(core, create);
+            }
+        }
+    }
+}
+
+impl Cluster {
+    /// A workspace made from `case.setup`, copied to `case.replicas` folders and opened as that
+    /// many replicas that have not exchanged anything.
+    pub fn start(case: &Case) -> Result<Self, String> {
+        let tmp = TempDir::new();
+        let first = tmp.path("replica-0");
+        let mut base = Core::create(
+            &first,
+            "Home",
+            &crate::common::first_person(),
+            config_for(author(1), 100),
+        )
+        .map_err(|error| fail("create the workspace", &error))?;
+        build_base(&mut base, &case.setup);
+        drop(base);
+        let mut replicas = Vec::new();
+        for at in 0..case.replicas {
+            let dir = tmp.path(&format!("replica-{at}"));
+            if at > 0 {
+                copy_dir(&first, &dir);
+            }
+            let config = replica_config(case, at);
+            let by = config.peer_policy.author;
+            let core = Core::open(&dir, config)
+                .map_err(|error| fail(&format!("open replica {at}"), &error))?;
+            let exported = core
+                .version()
+                .map_err(|error| fail("read a version", &error))?;
+            replicas.push(Replica {
+                core,
+                author: by,
+                dir,
+                exported,
+                counter: 1_000,
+            });
+        }
+        Ok(Self {
+            replicas,
+            pool: Vec::new(),
+            rng: Rng::new(case.seed),
+            stats: Stats::new(),
+            _tmp: tmp,
+        })
+    }
+
+    /// Runs each replica's commands for the round, one replica after the other with no
+    /// delivery between them. A command the replica's document refuses is counted, not failed.
+    pub fn commands(&mut self, round: &[Vec<Op>]) -> Result<Vec<bool>, String> {
+        let mut written: Vec<HashSet<ChangedEntity>> = Vec::new();
+        let mut ran = Vec::new();
+        for (at, replica) in self.replicas.iter_mut().enumerate() {
+            let mut mine = HashSet::new();
+            for op in &round[at] {
+                let world = world(&replica.core);
+                let Some(next) = command_for(&world, &mut replica.counter, *op) else {
+                    self.stats.no_target += 1;
+                    continue;
+                };
+                let name = next.name();
+                *self.stats.generated.entry(name).or_default() += 1;
+                match replica.core.execute(&replica.author, next) {
+                    Ok(done) if done.change.is_some() => {
+                        *self.stats.accepted.entry(name).or_default() += 1;
+                        mine.extend(done.changed);
+                    }
+                    Ok(_) => self.stats.no_change += 1,
+                    Err(KeelError::Validation(_)) => self.stats.refused += 1,
+                    Err(other) => {
+                        return Err(fail(&format!("replica {at} ran {name}"), &other));
+                    }
+                }
+            }
+            ran.push(!mine.is_empty());
+            written.push(mine);
+        }
+        let mut seen = HashSet::new();
+        let mut again = HashSet::new();
+        for entity in written.iter().flatten() {
+            if !seen.insert(*entity) {
+                again.insert(*entity);
+            }
+        }
+        // `written` holds one set per replica, so an entity seen twice was written by two.
+        self.stats.concurrent_entities += u64::try_from(again.len()).unwrap();
+        Ok(ran)
+    }
+
+    pub fn cores(&self) -> Vec<&Core> {
+        self.replicas.iter().map(|replica| &replica.core).collect()
+    }
+
+    /// Takes `bytes` into replica `to`. `None` when the core refused them because they build on
+    /// changes the replica lacks, which must leave the replica as it was; otherwise whether the
+    /// document changed and how many repair commits normalization made after it.
+    fn import(&mut self, to: usize, bytes: &[u8]) -> Result<Option<(bool, u32)>, String> {
+        let core = &mut self.replicas[to].core;
+        let before = core
+            .version()
+            .map_err(|error| fail("read a version", &error))?;
+        self.stats.imports += 1;
+        match core.import_updates(bytes) {
+            Ok(done) => {
+                if done.pending {
+                    return Err(format!("[exchange] replica {to} holds changes that wait"));
+                }
+                self.stats.repair_commits += u64::from(done.normalized.commits);
+                if done.changed && (!done.normalized.settled || done.normalized.error.is_some()) {
+                    self.stats.unsettled_imports += 1;
+                }
+                Ok(Some((done.changed, done.normalized.commits)))
+            }
+            Err(KeelError::Validation(ValidationError::InvalidUpdates(_))) => {
+                self.stats.refused_imports += 1;
+                let after = core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?;
+                if after != before {
+                    return Err(format!(
+                        "[exchange] replica {to} refused an update and changed all the same"
+                    ));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(fail(&format!("replica {to} imports"), &error)),
+        }
+    }
+
+    /// Every replica exports what it has made or taken in since its last export, into the pool.
+    fn export_all(&mut self) -> Result<(), String> {
+        for at in 0..self.replicas.len() {
+            let replica = &mut self.replicas[at];
+            let version = replica
+                .core
+                .version()
+                .map_err(|error| fail("read a version", &error))?;
+            if version == replica.exported {
+                continue;
+            }
+            let bytes = replica
+                .core
+                .export_updates_since(&replica.exported)
+                .map_err(|error| fail(&format!("replica {at} exports"), &error))?;
+            replica.exported = version;
+            self.pool.push(Blob {
+                from: at,
+                bytes,
+                delivered_to: BTreeSet::from([at]),
+            });
+        }
+        Ok(())
+    }
+
+    /// A delivery between the commands of two rounds, of one of two kinds chosen at random. Either
+    /// each replica takes in a random subset of the blobs the others exported and it has not
+    /// taken in yet, in random order, some of them twice, and now and then one it had already,
+    /// one import after the other; or the replicas are paired at random and each pair exchanges
+    /// everything at the same moment (see [`Cluster::exchange_pair`]).
+    pub fn deliver_some(&mut self) -> Result<(), String> {
+        self.export_all()?;
+        if self.rng.one_in(2) {
+            let mut order: Vec<usize> = (0..self.replicas.len()).collect();
+            self.rng.shuffle(&mut order);
+            for pair in order.as_chunks::<2>().0 {
+                self.exchange_pair(pair[0], pair[1])?;
+            }
+            return Ok(());
+        }
+        for to in 0..self.replicas.len() {
+            let mut batch: Vec<usize> = Vec::new();
+            for (at, blob) in self.pool.iter().enumerate() {
+                if blob.from == to {
+                    continue;
+                }
+                let new = !blob.delivered_to.contains(&to);
+                if (new && self.rng.one_in(2)) || (!new && self.rng.one_in(8)) {
+                    batch.push(at);
+                    if self.rng.one_in(4) {
+                        batch.push(at);
+                    }
+                }
+            }
+            self.rng.shuffle(&mut batch);
+            for at in batch {
+                let bytes = self.pool[at].bytes.clone();
+                let again = self.pool[at].delivered_to.contains(&to);
+                if self.import(to, &bytes)?.is_some() {
+                    if again {
+                        self.stats.duplicate_imports += 1;
+                    }
+                    self.pool[at].delivered_to.insert(to);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Replicas `a` and `b` exchange everything each lacks at the same moment: both exports are
+    /// made before either import, so each takes in the other's changes without the other's
+    /// repairs and normalizes the same merged document on its own. Normalization is a function
+    /// of the document, so what the two wrote has to be equal ([`checks::repairs`], asked when
+    /// both imports changed the document); the repair commits themselves are two commits with
+    /// equal content, which the next exchange carries.
+    fn exchange_pair(&mut self, a: usize, b: usize) -> Result<(), String> {
+        let version = |cluster: &Self, at: usize| {
+            cluster.replicas[at]
+                .core
+                .version()
+                .map_err(|error| fail("read a version", &error))
+        };
+        let (a_has, b_has) = (version(self, a)?, version(self, b)?);
+        if a_has == b_has {
+            return Ok(());
+        }
+        let for_b = self.replicas[a]
+            .core
+            .export_updates_since(&b_has)
+            .map_err(|error| fail(&format!("replica {a} exports"), &error))?;
+        let for_a = self.replicas[b]
+            .core
+            .export_updates_since(&a_has)
+            .map_err(|error| fail(&format!("replica {b} exports"), &error))?;
+        let (into_a, into_b) = if self.rng.one_in(2) {
+            let into_a = self.import(a, &for_a)?;
+            (into_a, self.import(b, &for_b)?)
+        } else {
+            let into_b = self.import(b, &for_b)?;
+            (self.import(a, &for_a)?, into_b)
+        };
+        self.stats.simultaneous_passes += 1;
+        // Updates since the other's version always apply; both took in the other's changes.
+        let (Some((changed_a, repairs_a)), Some((changed_b, repairs_b))) = (into_a, into_b) else {
+            return Err(format!(
+                "[exchange] replica {a} or {b} refused what the other exported since its own \
+                 version"
+            ));
+        };
+        if repairs_a > 0 && repairs_b > 0 {
+            self.stats.independent_repairs += 1;
+        }
+        // Normalization runs when an import changes the document. A replica that already held
+        // everything the other exported did not normalize, and a state its own commands left
+        // (tied ranks after a reorder, say) is repaired only by the next import or open; the two
+        // are compared when both took in changes.
+        if !(changed_a && changed_b) {
+            return Ok(());
+        }
+        checks::repairs(
+            &self.replicas[a].core,
+            &self.replicas[b].core,
+            &format!("replicas {a} and {b}"),
+        )
+    }
+
+    fn same_version(&self) -> Result<bool, String> {
+        let mut versions = Vec::new();
+        for replica in &self.replicas {
+            versions.push(
+                replica
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?,
+            );
+        }
+        Ok(versions.iter().all(|version| *version == versions[0]))
+    }
+
+    /// One exchange pass in which every replica takes in what each other lacks at the same
+    /// moment: all exports are made from the versions the pass starts with, then the imports run
+    /// in random order. Two replicas see each other's repairs only in the next pass.
+    fn simultaneous_pass(&mut self) -> Result<(), String> {
+        let n = self.replicas.len();
+        if n == 2 {
+            return self.exchange_pair(0, 1);
+        }
+        let mut versions = Vec::new();
+        for replica in &self.replicas {
+            versions.push(
+                replica
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?,
+            );
+        }
+        let mut blobs = Vec::new();
+        for from in 0..n {
+            for to in 0..n {
+                if from != to && versions[from] != versions[to] {
+                    let bytes = self.replicas[from]
+                        .core
+                        .export_updates_since(&versions[to])
+                        .map_err(|error| fail(&format!("replica {from} exports"), &error))?;
+                    blobs.push((from, to, bytes));
+                }
+            }
+        }
+        self.rng.shuffle(&mut blobs);
+        for (from, to, bytes) in blobs {
+            self.import(to, &bytes)?.ok_or_else(|| {
+                format!(
+                    "[exchange] replica {to} refused what replica {from} exported since its own \
+                     version"
+                )
+            })?;
+        }
+        self.stats.simultaneous_passes += 1;
+        Ok(())
+    }
+
+    /// Delivers (in about half the cases) everything in the pool that a replica has not taken
+    /// in, then has the replicas exchange what each lacks, in passes, until they all hold one
+    /// version, which takes the repairs made on the way into every replica. The first pass is
+    /// simultaneous (see [`Cluster::exchange_pair`] and `simultaneous_pass`). For two replicas
+    /// that pass compares what each wrote ([`checks::repairs`], when both imports changed the
+    /// document); for more it compares nothing, and the pass bound does not detect disagreeing
+    /// repairs. Fails when that takes more than
+    /// [`MAX_EXCHANGES`] passes, and when taking in a pooled update again changes anything or
+    /// leaves a change waiting.
+    pub fn deliver_everything(&mut self, max_exchanges: usize) -> Result<(), String> {
+        self.export_all()?;
+        // In about half the cases the pool is left where it is and the first, simultaneous pass
+        // merges everything that the replicas have not exchanged yet.
+        let skip_pool = self.rng.one_in(2);
+        for to in 0..self.replicas.len() {
+            if skip_pool {
+                break;
+            }
+            let mut batch: Vec<usize> = (0..self.pool.len())
+                .filter(|at| !self.pool[*at].delivered_to.contains(&to))
+                .collect();
+            self.rng.shuffle(&mut batch);
+            for at in batch {
+                let bytes = self.pool[at].bytes.clone();
+                if self.import(to, &bytes)?.is_some() {
+                    self.pool[at].delivered_to.insert(to);
+                }
+            }
+        }
+        let n = self.replicas.len();
+        let mut settled = false;
+        for round in 1..=max_exchanges {
+            if self.same_version()? {
+                settled = true;
+                break;
+            }
+            self.stats.exchanges += 1;
+            self.stats.max_exchanges = self.stats.max_exchanges.max(u64::try_from(round).unwrap());
+            // The first pass is simultaneous, the later ones are a mix, so that both ways the
+            // updates travel are explored: replicas that take in each other's changes at the
+            // same moment, and replicas that take them in one pair after the other.
+            if round == 1 || self.rng.one_in(2) {
+                self.simultaneous_pass()?;
+                continue;
+            }
+            let mut pairs: Vec<(usize, usize)> = (0..n)
+                .flat_map(|from| {
+                    (0..n)
+                        .filter(move |to| *to != from)
+                        .map(move |to| (from, to))
+                })
+                .collect();
+            self.rng.shuffle(&mut pairs);
+            for (from, to) in pairs {
+                let since = self.replicas[to]
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?;
+                if self.replicas[from]
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?
+                    == since
+                {
+                    continue;
+                }
+                let bytes = self.replicas[from]
+                    .core
+                    .export_updates_since(&since)
+                    .map_err(|error| fail(&format!("replica {from} exports"), &error))?;
+                self.import(to, &bytes)?.ok_or_else(|| {
+                    format!(
+                        "[exchange] replica {to} refused what replica {from} exported since its \
+                         own version"
+                    )
+                })?;
+            }
+        }
+        if !settled && !self.same_version()? {
+            return Err(format!(
+                "[exchange] the replicas still differ after {max_exchanges} full exchanges: \
+                 repairs made during the exchange keep arriving"
+            ));
+        }
+        // Taking in an update again, now that everything is here, must change nothing and leave
+        // nothing waiting. Each replica is given two of the updates, drawn at random.
+        for to in 0..n {
+            for _ in 0..2.min(self.pool.len()) {
+                let at = self.rng.below(self.pool.len());
+                let bytes = self.pool[at].bytes.clone();
+                if self.import(to, &bytes)?.is_none_or(|(changed, _)| changed) {
+                    return Err(format!(
+                        "[exchange] after convergence, taking in an update replica {} exported \
+                         again did not leave replica {to} as it was",
+                        self.pool[at].from
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Runs a whole case: the rounds of commands and randomized deliveries, then everything
+/// delivered. `after_commands` runs after each round's commands, before the delivery, with
+/// the round and which replicas changed their document in it.
+pub fn run_case(
+    case: &Case,
+    mut after_commands: impl FnMut(&Cluster, usize, &[bool]) -> Result<(), String>,
+) -> Result<Cluster, String> {
+    let mut cluster = Cluster::start(case)?;
+    for (at, round) in case.rounds.iter().enumerate() {
+        let ran = cluster.commands(round)?;
+        after_commands(&cluster, at, &ran)?;
+        cluster.deliver_some()?;
+    }
+    cluster.deliver_everything(MAX_EXCHANGES)?;
+    cluster.stats.cases = 1;
+    if cluster.stats.concurrent_entities > 0 {
+        cluster.stats.cases_with_concurrent_entities = 1;
+    }
+    if cluster.stats.refused_imports > 0 {
+        cluster.stats.cases_with_refused_imports = 1;
+    }
+    if cluster.stats.repair_commits > 0 {
+        cluster.stats.cases_with_repairs = 1;
+    }
+    if cluster.stats.independent_repairs > 0 {
+        cluster.stats.cases_with_independent_repairs = 1;
+    }
+    Ok(cluster)
+}

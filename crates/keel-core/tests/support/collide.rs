@@ -1,0 +1,376 @@
+//! The inputs of the convergence suite and how they become commands.
+//!
+//! A case is a starting workspace, 2 to 4 replicas of it and, per round, a list of command
+//! selectors per replica. The commands are the generator's (`support::generator::command`): the
+//! same four selector bytes, read against the document of the replica that runs them, except the
+//! moves, reorders and restores, which [`command_for`] aims better. The strategies here decide
+//! which bytes are drawn, so that replicas aim at the same entities (small selectors pick the
+//! first few items, projects and statuses on every replica, and in some rounds every replica
+//! runs the very same selectors) and the commands that collide are common.
+#![allow(dead_code)]
+
+use proptest::prelude::*;
+
+use keel_core::{Command, Node, NodeId, allowed_parent};
+
+use crate::support::generator::{World, command, key};
+
+/// How often each generator kind (the first selector byte, as `generator::command` reads it)
+/// is drawn, with the command it makes. Every kind has a weight above 0, so every command
+/// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
+pub const KINDS: [(&str, u32); 41] = [
+    ("create_person", 2),
+    ("update_person", 2),
+    ("delete_person", 2),
+    ("restore_person", 3),
+    ("create_project", 3),
+    ("rename_project", 2),
+    ("delete_project", 2),
+    ("restore_project", 3),
+    ("create_item", 30),
+    ("update_item", 6),
+    ("set_description", 3),
+    ("set_status", 6),
+    ("set_assignees", 3),
+    ("move_item", 10),
+    ("reorder_item", 10),
+    ("delete_item", 8),
+    ("restore_item", 5),
+    ("create_workflow", 2),
+    ("rename_workflow", 2),
+    ("add_status", 3),
+    ("rename_status", 2),
+    ("reorder_status", 3),
+    ("set_status_category", 4),
+    ("set_transitions", 3),
+    ("delete_status", 4),
+    ("set_project_workflow", 3),
+    ("create_field", 3),
+    ("rename_field", 2),
+    ("set_field_required", 2),
+    ("add_field_option", 2),
+    ("rename_field_option", 2),
+    ("reorder_field_option", 4),
+    ("delete_field_option", 2),
+    ("change_field_type", 3),
+    ("delete_field", 2),
+    ("restore_field", 4),
+    ("enable_field_for_project", 2),
+    ("disable_field_for_project", 3),
+    ("set_field_value", 6),
+    ("batch", 3),
+    ("rename_workspace", 2),
+];
+
+/// One command's selectors: `[kind, b, c, d]`.
+pub type Op = [u8; 4];
+
+/// What a workspace starts as, before it is copied to the replicas: the generator's seed
+/// workspace plus this many more of each.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub people: u8,
+    pub projects: u8,
+    pub workflows: u8,
+    pub fields: u8,
+    /// Which of a person, a field, a project and an item start out deleted (bits 0 to 3), so
+    /// that a restore has something to aim at from the first round.
+    pub deleted: u8,
+    /// How many `CreateItem`s there are, each aimed at what exists when its wave runs by
+    /// selectors drawn from `item_seed` (see [`Setup::item_selectors`]). A count and a seed
+    /// shrink in a few runs, where a list of selectors would take hundreds of whole cases.
+    pub items: usize,
+    pub item_seed: u64,
+}
+
+impl Setup {
+    /// The `[b, c, d]` selectors of each item: the first few entities most of the time, any
+    /// now and then, as [`op`] draws them.
+    pub fn item_selectors(&self) -> Vec<[u8; 3]> {
+        let mut state = self.item_seed;
+        let mut next = move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (z ^ (z >> 31)).to_le_bytes()
+        };
+        (0..self.items)
+            .map(|_| {
+                let r = next();
+                let small = |pick: u8, raw: u8| if pick.is_multiple_of(5) { raw } else { raw % 3 };
+                let last = if r[4].is_multiple_of(5) {
+                    if r[5].is_multiple_of(16) {
+                        r[5] + 1
+                    } else {
+                        r[5]
+                    }
+                } else {
+                    1 + r[5] % 5
+                };
+                [small(r[0], r[1]), small(r[2], r[3]), last]
+            })
+            .collect()
+    }
+}
+
+/// The most replicas a case has; a case that has fewer leaves the rest of each round unused.
+pub const MAX_REPLICAS: usize = 4;
+
+/// What every replica runs in one round: its commands, with no delivery in between.
+pub type Round = [Vec<Op>; MAX_REPLICAS];
+
+/// One input of the suite.
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub setup: Setup,
+    /// How many of the replicas of each round are used, 2 to [`MAX_REPLICAS`].
+    pub replicas: usize,
+    /// The commands, then a randomized delivery, for each round.
+    pub rounds: Vec<Round>,
+    /// Per replica, how far its clock starts after the setup's and how fast it runs.
+    pub clocks: [(u32, i64); MAX_REPLICAS],
+    /// Drives every delivery decision and the IDs the replicas draw.
+    pub seed: u64,
+}
+
+fn selector() -> impl Strategy<Value = u8> {
+    // Mostly the first few entities, so replicas pick the same ones; now and then any.
+    prop_oneof![8 => 0u8..3, 2 => any::<u8>()]
+}
+
+fn last_selector() -> impl Strategy<Value = u8> {
+    // A multiple of 16 makes the generator write a very long text or a batch of 80 items; the
+    // rare raw draw keeps those commands reachable without making every case slow.
+    prop_oneof![
+        16 => 1u8..6,
+        3 => any::<u8>().prop_map(|d| if d.is_multiple_of(16) { d + 1 } else { d }),
+        1 => any::<u8>(),
+    ]
+}
+
+fn kind() -> impl Strategy<Value = u8> {
+    let weighted: Vec<(u32, Just<u8>)> = KINDS
+        .iter()
+        .enumerate()
+        .map(|(at, (_, weight))| (*weight, Just(u8::try_from(at).unwrap())))
+        .collect();
+    proptest::strategy::Union::new_weighted(weighted)
+}
+
+pub fn op() -> impl Strategy<Value = Op> {
+    (kind(), selector(), selector(), last_selector()).prop_map(|(k, b, c, d)| [k, b, c, d])
+}
+
+fn setup() -> impl Strategy<Value = Setup> {
+    (
+        0u8..3,
+        0u8..3,
+        0u8..3,
+        0u8..3,
+        prop_oneof![5 => Just(0u8), 5 => 0u8..16],
+        prop_oneof![
+            8 => 0usize..6,
+            2 => 6usize..20,
+            1 => 20usize..46,
+        ],
+        any::<u64>(),
+    )
+        .prop_map(
+            |(people, projects, workflows, fields, deleted, items, item_seed)| Setup {
+                people,
+                projects,
+                workflows,
+                fields,
+                deleted,
+                items,
+                item_seed,
+            },
+        )
+}
+
+fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
+    // The strategy shrinks towards its first branch: a replica that does nothing in the round.
+    prop_oneof![
+        1 => Just(Vec::new()),
+        6 => proptest::collection::vec(op(), 1..4),
+    ]
+}
+
+pub fn case() -> impl Strategy<Value = Case> {
+    // Mostly two replicas: every replica adds an import, an index rebuild and a normalization
+    // to each delivery. A case always draws the commands of four replicas and uses the first
+    // `replicas` of them, so that the number of replicas shrinks without redrawing the rest.
+    let replicas = prop_oneof![7 => Just(2usize), 2 => Just(3usize), 1 => Just(4usize)];
+    // In one round of two, every replica runs the same commands: each makes the project, the
+    // field, the status or the item that the others make, so the same names, prefixes and
+    // display keys are taken twice.
+    let round = prop_oneof![
+        1 => proptest::array::uniform4(commands_of_a_replica()),
+        1 => commands_of_a_replica().prop_map(|ops| [ops.clone(), ops.clone(), ops.clone(), ops]),
+    ];
+    (
+        setup(),
+        replicas,
+        proptest::collection::vec(round, 1..4),
+        proptest::array::uniform4((0u32..50_000, 1i64..3_000)),
+        any::<u64>(),
+    )
+        .prop_map(|(setup, replicas, rounds, clocks, seed)| Case {
+            setup,
+            replicas,
+            rounds,
+            clocks,
+            seed,
+        })
+}
+
+/// The command `op` selects in `world`: the generator's, with the names that must collide made
+/// to (the key prefix of a new project, the name of a new field and of a new status come from a
+/// pool of two or three when `d` is even, so two replicas that each add one often add the same),
+/// and with the moves, reorders and restores aimed at nodes the core accepts them for. `None`
+/// when there is nothing to aim at.
+pub fn command_for(world: &World, counter: &mut u32, op: Op) -> Option<Command> {
+    let [kind, b, c, d] = op;
+    let aimed = match kind {
+        7 => restore_project(world, b),
+        13 => move_item(world, b, c, d),
+        14 => reorder_item(world, b, c),
+        16 => restore_item(world, b),
+        _ => None,
+    };
+    if let Some(next) = aimed {
+        *counter += 1;
+        return Some(next);
+    }
+    if matches!(kind, 7 | 13 | 14 | 16) {
+        *counter += 1;
+        return None;
+    }
+    let mut next = command(world, counter, op)?;
+    pool_names(&mut next, c, d);
+    Some(next)
+}
+
+/// The generator's moves, reorders and restores aim at any node, and most of what they build is
+/// refused (a node of another project, one that is not deleted). The functions that follow aim at
+/// nodes the command accepts in the document it reads, so that two replicas that pick the same
+/// selectors make the same kind of change to the same place.
+fn live_items(world: &World) -> Vec<&Node> {
+    world
+        .nodes
+        .iter()
+        .map(|(node, _)| node)
+        .filter(|node| node.is_live() && !world.hidden(node.id))
+        .collect()
+}
+
+fn restore_item(world: &World, b: u8) -> Option<Command> {
+    let deleted: Vec<&Node> = world
+        .nodes
+        .iter()
+        .map(|(node, _)| node)
+        .filter(|node| !node.is_live())
+        .collect();
+    Some(Command::RestoreItem {
+        id: crate::support::generator::pick(&deleted, b)?.id,
+    })
+}
+
+fn restore_project(world: &World, b: u8) -> Option<Command> {
+    let deleted: Vec<&Node> = world
+        .projects
+        .iter()
+        .filter(|project| !project.is_live())
+        .collect();
+    Some(Command::RestoreProject {
+        id: crate::support::generator::pick(&deleted, b)?.id,
+    })
+}
+
+fn inside(world: &World, node: NodeId, of: NodeId) -> bool {
+    let mut at = Some(node);
+    while let Some(current) = at {
+        if current == of {
+            return true;
+        }
+        at = world.parent_of(current);
+    }
+    false
+}
+
+fn move_item(world: &World, b: u8, c: u8, d: u8) -> Option<Command> {
+    let items = live_items(world);
+    let item = *crate::support::generator::pick(&items, b)?;
+    let project = world.project_of(item.id)?.id;
+    let targets: Vec<&Node> = world
+        .everything()
+        .into_iter()
+        .filter(|node| {
+            node.is_live()
+                && !world.hidden(node.id)
+                && allowed_parent(item.kind, node.kind)
+                && !inside(world, node.id, item.id)
+                && world.project_of(node.id).map(|p| p.id) == Some(project)
+        })
+        .collect();
+    let target = *crate::support::generator::pick(&targets, c)?;
+    let siblings: Vec<&Node> = world
+        .nodes
+        .iter()
+        .filter(|(node, parent)| *parent == target.id && node.is_live() && node.id != item.id)
+        .map(|(node, _)| node)
+        .collect();
+    Some(Command::MoveItem {
+        id: item.id,
+        new_parent: target.id,
+        after: if d.is_multiple_of(2) {
+            crate::support::generator::pick(&siblings, d).map(|node| node.id)
+        } else {
+            None
+        },
+    })
+}
+
+fn reorder_item(world: &World, b: u8, c: u8) -> Option<Command> {
+    let items = live_items(world);
+    let item = *crate::support::generator::pick(&items, b)?;
+    let project = world.project_of(item.id)?.id;
+    let mut mates: Vec<&Node> = items
+        .iter()
+        .copied()
+        .filter(|node| {
+            node.id != item.id && world.project_of(node.id).map(|p| p.id) == Some(project)
+        })
+        .collect();
+    mates.sort_by(|left, right| (&left.rank, left.id).cmp(&(&right.rank, right.id)));
+    // A gap between two neighbours in rank order: before the first, after the last, or between
+    // two that follow each other.
+    let gap = usize::from(c) % (mates.len() + 1);
+    let lower = gap.checked_sub(1).map(|at| mates[at].id);
+    let upper = mates.get(gap).map(|node| node.id);
+    Some(Command::ReorderItem {
+        id: item.id,
+        between: (lower, upper),
+    })
+}
+
+fn pool_names(next: &mut Command, c: u8, d: u8) {
+    match next {
+        Command::CreateProject { key_prefix, .. } if d.is_multiple_of(2) => {
+            *key_prefix = key(u32::from(c % 3));
+        }
+        Command::CreateField { name, .. } if d.is_multiple_of(2) => {
+            *name = format!("Field {}", c % 2);
+        }
+        Command::AddStatus { name, .. } if d.is_multiple_of(2) => {
+            *name = format!("Added {}", c % 2);
+        }
+        Command::Batch { commands } => {
+            for inner in commands {
+                pool_names(inner, c, d);
+            }
+        }
+        _ => {}
+    }
+}

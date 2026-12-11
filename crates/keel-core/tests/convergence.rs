@@ -1,0 +1,672 @@
+//! Property-based convergence tests (ADR-0006): replicas of one workspace run random core
+//! commands in parallel, exchange updates in a random order with duplicates and partial delivery,
+//! and must end in the same state.
+//!
+//! A case (`support::collide::Case`) is a starting workspace, 2 to 4 replicas and 1 to 3 rounds
+//! of commands per replica. After each round's commands the incrementally updated index of
+//! every replica that changed its document is compared with a rebuild; then the replicas
+//! exchange updates, either each taking in a random subset of what the others exported, or
+//! paired at random and exchanging everything at the same moment (so that each of the two
+//! normalizes the same merged document before seeing the other's repair). After the last round
+//! the replicas exchange until they all hold one version; the first pass of that is
+//! simultaneous, and normalization's repairs travel in the passes that follow
+//! (`support::delivery` has the details). The converged replicas are then held to the four
+//! properties of ADR-0006, rule 4, each a function of `support::checks` that names itself in
+//! its failure, and a fifth check, `repairs`, is asked during delivery:
+//!
+//! * `documents`: the same canonical export and version on every replica;
+//! * `queries`: the same answer to each query of the fixed list (`checks::probes`), history
+//!   included, and the same answer from the document when the index is unavailable;
+//! * `invariants`: no violation left that normalization repairs or no rule covers, and the same
+//!   tolerated violations everywhere;
+//! * `index`: the incrementally updated index equals one rebuilt from the document, checked on
+//!   every replica that wrote in a round right after its commands (the next delivery rebuilds
+//!   the index of a replica that takes in changes) and on every replica after the final
+//!   exchange;
+//! * `repairs`: two replicas that took in each other's changes at the same moment (each import
+//!   changing the document, so that each ran normalization), and so normalized the same merged
+//!   document on their own, wrote equal values (ADR-0006, consequences). A repair that depends
+//!   on the replica is detected here, in the pair exchanges (between the rounds, and in the
+//!   final pass of a case of two replicas, which also happen in cases of three and four), before
+//!   the replicas have seen each other's repair commits. The simultaneous final pass of three or
+//!   more replicas compares nothing, and the bound on the number of passes is not what detects
+//!   disagreeing repairs: a pass that goes pair after pair lets one replica's repair win and
+//!   settles them.
+//!
+//! The suite checks that replicas agree with each other, that the document keeps the domain
+//! invariants and that the index equals a rebuild. It does not check what a command or a read
+//! ought to do against a model: a rule that is wrong in the same way on every replica passes.
+//!
+//! The case count is 128 by default and is set by `KEEL_PROPTEST_CASES` (a value that is not a
+//! whole number above 0 is an error). Failing cases are shrunk by proptest and recorded in
+//! `convergence.proptest-regressions`, next to this file, which is read on every run. The tests
+//! that follow the property show that each check can fail, that every command variant has a
+//! generator entry and is accepted by the core, and that a case replays from its inputs.
+
+#![allow(clippy::too_many_lines)]
+
+mod common;
+mod support;
+
+mod convergence {
+    use std::collections::BTreeSet;
+    use std::env;
+    use std::time::Instant;
+
+    use keel_core::{Command, Core, KeelError, ValidationError};
+    use keel_domain::Handling;
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{FileFailurePersistence, TestRunner};
+
+    use crate::common::{TempDir, author, copy_dir, create};
+    use crate::support::checks;
+    use crate::support::collide::{self, Case, KINDS, MAX_REPLICAS, Setup};
+    use crate::support::delivery::{Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case};
+    use crate::support::generator::{command, seed, world};
+
+    const DEFAULT_CASES: u32 = 128;
+
+    fn cases() -> u32 {
+        match env::var("KEEL_PROPTEST_CASES") {
+            Err(env::VarError::NotPresent) => DEFAULT_CASES,
+            Err(error) => panic!("KEEL_PROPTEST_CASES: {error}"),
+            Ok(text) => match text.trim().parse::<u32>() {
+                Ok(count) if count > 0 => count,
+                _ => panic!("KEEL_PROPTEST_CASES must be a whole number above 0, not {text:?}"),
+            },
+        }
+    }
+
+    /// How many runs a failing case may spend shrinking, unless `PROPTEST_MAX_SHRINK_ITERS`
+    /// says otherwise: every run is a whole case, so the library's own bound (none) could keep
+    /// a failing CI job busy for its whole timeout.
+    const SHRINK_ITERATIONS: u32 = 1_000;
+
+    fn config(cases: u32) -> ProptestConfig {
+        let mut config = ProptestConfig {
+            cases,
+            // The file next to this one, `convergence.proptest-regressions`.
+            failure_persistence: Some(Box::new(FileFailurePersistence::WithSource(
+                "proptest-regressions",
+            ))),
+            source_file: Some(file!()),
+            ..ProptestConfig::default()
+        };
+        if env::var_os("PROPTEST_MAX_SHRINK_ITERS").is_none() {
+            config.max_shrink_iters = SHRINK_ITERATIONS;
+        }
+        config
+    }
+
+    /// What one case runs: the commands and deliveries, then the checks, in the order of
+    /// ADR-0006 rule 4. The first that fails names itself.
+    fn property(case: &Case) -> Result<Stats, String> {
+        let mut cluster = run_case(case, |cluster, round, ran| {
+            // A replica that wrote nothing has only what its last import rebuilt.
+            let wrote: Vec<&Core> = cluster
+                .cores()
+                .into_iter()
+                .zip(ran)
+                .filter_map(|(core, ran)| ran.then_some(core))
+                .collect();
+            checks::index(
+                &wrote,
+                &format!("after the commands of round {round} and before the next delivery"),
+            )
+        })?;
+        checks::documents(&cluster.cores())?;
+        checks::queries(&cluster.cores())?;
+        checks::invariants(&cluster.cores())?;
+        checks::index(&cluster.cores(), "after the final exchange")?;
+        let (markers, tolerated, deleted_below) = checks::merge_states(&cluster.replicas[0].core);
+        cluster.stats.cases_with_markers += u64::from(markers);
+        cluster.stats.cases_with_tolerated += u64::from(tolerated);
+        cluster.stats.cases_with_deleted_nodes += u64::from(deleted_below);
+        let replica = &mut cluster.replicas[0];
+        checks::queries_without_index(&mut replica.core, &replica.author)?;
+        Ok(cluster.stats)
+    }
+
+    fn describe(stats: &Stats) -> String {
+        let mut text = format!("{stats:#?}");
+        text.push('\n');
+        text
+    }
+
+    /// What a whole run must have reached for its result to mean anything, so that a generator
+    /// that stops colliding fails the suite instead of passing it: commands accepted, entities
+    /// written by two replicas in one round, updates delivered twice and delivered before the
+    /// ones they build on, simultaneous deliveries, deliveries in which two replicas repaired
+    /// the same merged document on their own, cases that made a repair during delivery and that
+    /// ended with a tolerated violation, and, from 64 cases on, one that ended with a marker.
+    /// The bounds scale with the case count and sit far below what a run of 128 cases reaches
+    /// (see the tallies it prints), so that a run is not failed by chance. A run of fewer than 16
+    /// cases (one that replays a saved failure, say) is not held to them.
+    fn minimums(stats: &Stats, cases: u64) -> Result<(), String> {
+        if cases < 16 {
+            return Ok(());
+        }
+        let accepted: u64 = stats.accepted.values().sum();
+        let mut missing = Vec::new();
+        let mut need = |what: &str, found: u64, least: u64| {
+            if found < least {
+                missing.push(format!("only {found} {what} (at least {least})"));
+            }
+        };
+        need(
+            &format!("commands were accepted in {cases} cases"),
+            accepted,
+            cases * 3,
+        );
+        need(
+            "entities were written by two replicas in one round",
+            stats.concurrent_entities,
+            cases / 4,
+        );
+        need(
+            "updates were delivered twice",
+            stats.duplicate_imports,
+            cases / 8,
+        );
+        need(
+            "cases delivered an update before the ones it builds on",
+            stats.cases_with_refused_imports,
+            cases / 32,
+        );
+        need(
+            "cases made a repair during delivery",
+            stats.cases_with_repairs,
+            cases / 32,
+        );
+        need(
+            "deliveries were simultaneous",
+            stats.simultaneous_passes,
+            cases / 2,
+        );
+        need(
+            "deliveries in which two replicas repaired one merged document on their own",
+            stats.independent_repairs,
+            cases / 16,
+        );
+        need(
+            "cases had two replicas repair one merged document on their own",
+            stats.cases_with_independent_repairs,
+            cases / 32,
+        );
+        need(
+            "cases ended with a tolerated violation",
+            stats.cases_with_tolerated,
+            cases / 32,
+        );
+        if cases >= 64 {
+            need("cases ended with a marker", stats.cases_with_markers, 1);
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing.join("; "))
+        }
+    }
+
+    #[test]
+    fn replicas_converge() {
+        let cases = cases();
+        let started = Instant::now();
+        let mut runner = TestRunner::new(config(cases));
+        let result = runner.run(&collide::case(), |case| {
+            let stats = property(&case).map_err(TestCaseError::fail)?;
+            TOTAL.lock().unwrap().add(&stats);
+            Ok(())
+        });
+        if let Err(error) = result {
+            panic!("{error}");
+        }
+        let total = TOTAL.lock().unwrap().clone();
+        // `cases` counts every case that ran, the saved failures that are replayed first included.
+        eprintln!(
+            "convergence: {} cases passed in {:.1?} (the count asked for is {cases}, the default \
+             {DEFAULT_CASES}); tallies:\n{}",
+            total.cases,
+            started.elapsed(),
+            describe(&total)
+        );
+        if let Err(missing) = minimums(&total, total.cases) {
+            panic!("the run did not reach what it claims to cover: {missing}");
+        }
+    }
+
+    // ---- the generator covers every command ------------------------------------------------
+
+    /// The variants of `Command`, read from the source of the enum: the type is
+    /// `#[non_exhaustive]`, so a `match` in this crate could not be exhaustive, and the
+    /// variants are the CamelCase names at the first indent of the enum body.
+    fn variants_in_source() -> BTreeSet<String> {
+        let source = include_str!("../src/commands/mod.rs");
+        let body = source
+            .split("pub enum Command {")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("the Command enum is in commands/mod.rs");
+        body.lines()
+            .filter(|line| {
+                line.starts_with("    ")
+                    && !line.starts_with("     ")
+                    && line
+                        .trim_start()
+                        .starts_with(|c: char| c.is_ascii_uppercase())
+            })
+            .map(|line| {
+                let name: String = line
+                    .trim_start()
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect();
+                let mut snake = String::new();
+                for (at, ch) in name.chars().enumerate() {
+                    if ch.is_ascii_uppercase() && at > 0 {
+                        snake.push('_');
+                    }
+                    snake.push(ch.to_ascii_lowercase());
+                }
+                snake
+            })
+            .collect()
+    }
+
+    /// A workspace in which every command has something to aim at: deleted and live people,
+    /// projects, items, workflows and fields.
+    fn rich_core(dir: &std::path::Path) -> Core {
+        let mut core = create(dir);
+        seed(&mut core);
+        let mut counter = 0;
+        let steps: [[u8; 4]; 18] = [
+            [0, 0, 0, 0],
+            [0, 1, 1, 0],
+            [2, 1, 0, 0],
+            [17, 1, 1, 1],
+            [26, 3, 0, 0],
+            [26, 4, 0, 0],
+            [36, 1, 0, 0],
+            [4, 1, 1, 1],
+            [4, 2, 1, 1],
+            [8, 0, 0, 1],
+            [8, 1, 1, 1],
+            [8, 2, 2, 1],
+            [15, 1, 0, 0],
+            [6, 1, 0, 0],
+            [34, 2, 0, 0],
+            [26, 0, 0, 0],
+            [38, 0, 0, 1],
+            [38, 1, 0, 1],
+        ];
+        for step in steps {
+            if let Some(next) = command(&world(&core), &mut counter, step) {
+                let _ = core.execute(&author(1), next);
+            }
+        }
+        core
+    }
+
+    #[test]
+    fn every_command_variant_has_a_generator_entry() {
+        let from_source = variants_in_source();
+        assert!(
+            from_source.len() >= 40,
+            "the variants were not read from the source: {from_source:?}"
+        );
+        let in_table: BTreeSet<String> = KINDS.iter().map(|(name, _)| (*name).to_owned()).collect();
+        assert_eq!(
+            in_table, from_source,
+            "KINDS has to name exactly the variants of Command"
+        );
+        assert!(
+            KINDS.iter().all(|(_, weight)| *weight > 0),
+            "every kind is drawn with a weight above 0"
+        );
+        // Each kind of the table builds the command it is named for, from a fixed number of
+        // draws over a workspace that has something for every command to aim at.
+        let tmp = TempDir::new();
+        let core = rich_core(&tmp.path("rich"));
+        let world = world(&core);
+        let mut built = BTreeSet::new();
+        for (at, (name, _)) in KINDS.iter().enumerate() {
+            let kind = u8::try_from(at).unwrap();
+            let mut counter = 0;
+            let found = (0..6u8).any(|b| {
+                (0..6u8).any(|c| {
+                    (1..6u8).any(|d| {
+                        collide::command_for(&world, &mut counter, [kind, b, c, d])
+                            .is_some_and(|next| next.name() == *name)
+                    })
+                })
+            });
+            assert!(found, "kind {at} never builds {name}");
+            built.insert((*name).to_owned());
+        }
+        assert_eq!(built, from_source);
+    }
+
+    /// Every kind of the table builds a command that the core accepts, in an order that lets the
+    /// earlier ones make what the later ones need. The random run reports how often each is
+    /// generated and accepted; this test is what guarantees that each can be.
+    #[test]
+    fn every_command_variant_is_accepted_by_the_core() {
+        let order: [u8; 41] = [
+            0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
+            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35,
+        ];
+        let tmp = TempDir::new();
+        let mut core = rich_core(&tmp.path("rich"));
+        let mut counter = 0;
+        let mut accepted = BTreeSet::new();
+        let run = |core: &mut Core, kind: u8, counter: &mut u32| {
+            let world = world(core);
+            for b in 0..8u8 {
+                for c in 0..8u8 {
+                    for d in 1..6u8 {
+                        let Some(next) = collide::command_for(&world, counter, [kind, b, c, d])
+                        else {
+                            continue;
+                        };
+                        let name = next.name();
+                        if core
+                            .execute(&author(1), next)
+                            .is_ok_and(|done| done.change.is_some())
+                        {
+                            return Some(name);
+                        }
+                    }
+                }
+            }
+            None
+        };
+        for kind in order.into_iter().chain([39, 40]) {
+            if let Some(name) = run(&mut core, kind, &mut counter) {
+                accepted.insert(name);
+            } else {
+                panic!("kind {kind} never builds a command the core accepts");
+            }
+        }
+        let expected: BTreeSet<&str> = KINDS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(accepted, expected);
+    }
+
+    // ---- each check can fail ---------------------------------------------------------------
+
+    /// Two replicas of one small workspace, with nothing exchanged yet.
+    fn two_cores() -> (TempDir, Core, Core) {
+        let tmp = TempDir::new();
+        let first = tmp.path("replica-0");
+        let mut base = create(&first);
+        seed(&mut base);
+        drop(base);
+        let second = tmp.path("replica-1");
+        copy_dir(&first, &second);
+        let a = Core::open(&first, crate::common::config(1, 11)).unwrap();
+        let b = Core::open(&second, crate::common::config(2, 22)).unwrap();
+        (tmp, a, b)
+    }
+
+    /// The project of the seed workspace.
+    fn seed_project(core: &Core) -> keel_core::NodeId {
+        crate::common::project_id(core, "ALPHA")
+    }
+
+    fn rename(core: &mut Core, person: u32, name: &str) {
+        core.execute(
+            &author(person),
+            Command::RenameWorkspace {
+                name: name.to_owned(),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_documents_check_fails_for_replicas_that_differ() {
+        let (_tmp, a, mut b) = two_cores();
+        assert_eq!(checks::documents(&[&a, &b]), Ok(()));
+        rename(&mut b, 2, "Only here");
+        let reason = checks::documents(&[&a, &b]).unwrap_err();
+        assert!(reason.starts_with("[documents]"), "{reason}");
+    }
+
+    #[test]
+    fn the_queries_check_fails_for_replicas_that_answer_differently() {
+        let (_tmp, a, mut b) = two_cores();
+        assert_eq!(checks::queries(&[&a, &a]), Ok(()));
+        rename(&mut b, 2, "Only here");
+        let reason = checks::queries(&[&a, &b]).unwrap_err();
+        assert!(reason.starts_with("[queries]"), "{reason}");
+        // With `inject-sort-bug` the first query the replicas differ on is a listing, not the
+        // workspace row.
+        if !cfg!(feature = "inject-sort-bug") {
+            assert!(reason.contains("workspace"), "{reason}");
+        }
+    }
+
+    /// The index and the document give one answer to the queries the fallback check asks again,
+    /// except when `inject-sort-bug` is on: that feature makes a replica whose folder name ends
+    /// in an odd byte (`replica-1`) order nodes of one rank by descending ID through its index,
+    /// which the document's answer (a temporary index in memory) does not.
+    #[test]
+    fn the_fallback_check_compares_the_document_with_the_index() {
+        let (_tmp, mut a, mut b) = two_cores();
+        assert_eq!(checks::queries_without_index(&mut a, &author(1)), Ok(()));
+        assert!(!a.index_is_current());
+        let result = checks::queries_without_index(&mut b, &author(2));
+        assert_eq!(
+            result.is_err(),
+            cfg!(feature = "inject-sort-bug"),
+            "{result:?}"
+        );
+        if let Err(reason) = result {
+            assert!(
+                reason.starts_with("[queries without the index]"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_invariants_check_fails_for_a_state_no_rule_covers_and_for_unequal_tolerations() {
+        use keel_core::{NodeKind, SeededIdSource};
+        use keel_domain::IdSourceExt;
+        use keel_store::{PeerPolicy, Position, Store};
+
+        let tmp = TempDir::new();
+        let dir = tmp.path("replica-0");
+        let mut base = create(&dir);
+        let project = seed(&mut base);
+        drop(base);
+        let core = Core::open(&dir, crate::common::config(1, 5)).unwrap();
+        let mut orphan = crate::common::item(&core, crate::common::child_ids(&core, project)[0]);
+        assert_eq!(orphan.kind, NodeKind::Epic);
+        orphan.id = SeededIdSource::new(77).next_id();
+        assert_eq!(checks::invariants(&[&core]), Ok(()));
+        drop(core);
+        // An epic at the root of the tree, under no project, written below the commands.
+        let (mut store, _) = Store::open(&dir, &PeerPolicy::new(author(1))).unwrap();
+        let meta = keel_domain::CommitMeta::new(
+            SeededIdSource::new(900).next_id(),
+            author(1),
+            "foreign",
+            keel_core::Timestamp::from_millis(5),
+        );
+        store
+            .command(&meta, |doc| doc.create_node(&orphan, None, Position::Last))
+            .unwrap();
+        drop(store);
+        let core = Core::open(&dir, crate::common::config(1, 6)).unwrap();
+        let reason = checks::invariants(&[&core]).unwrap_err();
+        assert!(reason.starts_with("[invariants]"), "{reason}");
+        assert!(reason.contains("no rule covers"), "{reason}");
+        assert_eq!(
+            core.check_invariants()
+                .unwrap()
+                .iter()
+                .map(keel_domain::Violation::handling)
+                .collect::<Vec<_>>(),
+            [Handling::Unhandled]
+        );
+
+        // Two replicas that each made a project with one prefix: once one of them has taken in
+        // the other's, it tolerates a duplicate prefix that the other does not know of.
+        let (_tmp2, mut a, mut b) = two_cores();
+        for (core, person) in [(&mut a, 1), (&mut b, 2)] {
+            core.execute(
+                &author(person),
+                crate::common::create_project("Twin", "TWIN"),
+            )
+            .unwrap();
+        }
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        a.import_updates(&for_a).unwrap();
+        assert_eq!(checks::invariants(&[&a, &a]), Ok(()));
+        let reason = checks::invariants(&[&a, &b]).unwrap_err();
+        assert!(reason.contains("tolerates other violations"), "{reason}");
+    }
+
+    #[test]
+    fn the_invariants_check_fails_for_a_violation_that_a_failed_repair_leaves() {
+        let (_tmp, mut a, mut b) = two_cores();
+        let project = seed_project(&a);
+        for (core, person) in [(&mut a, 1), (&mut b, 2)] {
+            core.execute(
+                &author(person),
+                crate::common::create_item(keel_core::NodeKind::Task, project, "Same key"),
+            )
+            .unwrap();
+        }
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        // The repair of the duplicate display key fails after its first write: the import
+        // stands and the duplicate stays until the next open or import repairs it.
+        a.fail_next_repair(0, 1, keel_core::normalize::MAX_PASSES);
+        a.import_updates(&for_a).unwrap();
+        let reason = checks::invariants(&[&a]).unwrap_err();
+        assert!(reason.starts_with("[invariants]"), "{reason}");
+        assert!(reason.contains("normalization repairs"), "{reason}");
+    }
+
+    #[test]
+    fn the_repairs_check_compares_what_two_replicas_wrote_for_one_merged_document() {
+        let (_tmp, mut a, mut b) = two_cores();
+        let project = seed_project(&a);
+        for (core, person) in [(&mut a, 1), (&mut b, 2)] {
+            core.execute(
+                &author(person),
+                crate::common::create_item(keel_core::NodeKind::Task, project, "Same key"),
+            )
+            .unwrap();
+        }
+        // Both exports are made before either import, so neither replica sees the other's
+        // repair: each renumbers the later of the two items on its own.
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        let into_a = a.import_updates(&for_a).unwrap();
+        let into_b = b.import_updates(&for_b).unwrap();
+        assert!(into_a.normalized.commits > 0 && into_b.normalized.commits > 0);
+        assert_ne!(a.version().unwrap(), b.version().unwrap());
+        assert_eq!(checks::repairs(&a, &b, "a and b"), Ok(()));
+        // A replica that has not taken in the other's changes holds other values.
+        rename(&mut a, 1, "Only here");
+        let reason = checks::repairs(&a, &b, "a and b").unwrap_err();
+        assert!(reason.starts_with("[repairs]"), "{reason}");
+    }
+
+    #[test]
+    fn the_index_check_fails_for_a_stale_index_and_for_a_dump_that_differs() {
+        let (_tmp, mut a, b) = two_cores();
+        assert_eq!(checks::index(&[&a, &b], "at the start"), Ok(()));
+        let held = a.index_dump().unwrap().unwrap();
+        let mut fresh = a.rebuilt_index_dump().unwrap();
+        assert_eq!(checks::compare_dumps(&held, &fresh), Ok(()));
+        let (table, rows) = fresh.iter_mut().find(|(_, rows)| !rows.is_empty()).unwrap();
+        let table = table.clone();
+        rows.pop();
+        let reason = checks::compare_dumps(&held, &fresh).unwrap_err();
+        assert!(reason.contains(&table), "{reason}");
+        a.fail_next_index_update();
+        rename(&mut a, 1, "The index misses this");
+        let reason = checks::index(&[&a, &b], "after a command").unwrap_err();
+        assert!(reason.starts_with("[index]"), "{reason}");
+        assert!(reason.contains("stale"), "{reason}");
+    }
+
+    fn small_case(replicas: usize) -> Case {
+        Case {
+            setup: Setup {
+                people: 1,
+                projects: 1,
+                workflows: 1,
+                fields: 1,
+                deleted: 0,
+                items: 3,
+                item_seed: 1,
+            },
+            replicas,
+            rounds: Vec::new(),
+            clocks: [(0, 1_000); MAX_REPLICAS],
+            seed: 7,
+        }
+    }
+
+    #[test]
+    fn delivery_fails_when_the_exchange_does_not_settle_in_the_rounds_it_is_given() {
+        let case = small_case(2);
+        let mut cluster = Cluster::start(&case).unwrap();
+        cluster
+            .commands(&[vec![[8, 0, 0, 1]], vec![[8, 0, 0, 2]], vec![], vec![]])
+            .unwrap();
+        let reason = cluster.deliver_everything(0).unwrap_err();
+        assert!(reason.starts_with("[exchange]"), "{reason}");
+        // The same replicas settle given the rounds the suite gives them.
+        cluster.deliver_everything(MAX_EXCHANGES).unwrap();
+        assert_eq!(checks::documents(&cluster.cores()), Ok(()));
+    }
+
+    #[test]
+    fn an_update_delivered_before_the_one_it_builds_on_is_refused_and_leaves_the_replica_as_it_was()
+    {
+        let (_tmp, mut a, mut b) = two_cores();
+        let start = a.version().unwrap();
+        rename(&mut a, 1, "First");
+        let middle = a.version().unwrap();
+        rename(&mut a, 1, "Second");
+        let first = a.export_updates_since(&start).unwrap();
+        let second = a.export_updates_since(&middle).unwrap();
+        let before = b.canonical_export().unwrap();
+        assert!(matches!(
+            b.import_updates(&second),
+            Err(KeelError::Validation(ValidationError::InvalidUpdates(_)))
+        ));
+        assert_eq!(b.canonical_export().unwrap(), before);
+        assert!(!b.import_updates(&first).unwrap().pending);
+        assert!(!b.import_updates(&second).unwrap().pending);
+        assert_eq!(a.canonical_export().unwrap(), b.canonical_export().unwrap());
+    }
+
+    #[test]
+    fn the_minimums_fail_for_a_run_that_reached_nothing() {
+        let reason = minimums(&Stats::new(), 128).unwrap_err();
+        assert!(reason.contains("commands were accepted"), "{reason}");
+        assert!(reason.contains("by two replicas"), "{reason}");
+        assert_eq!(minimums(&Stats::new(), 0), Ok(()));
+    }
+
+    #[test]
+    fn a_case_replays_identically_from_its_inputs() {
+        let mut runner = TestRunner::deterministic();
+        let case = collide::case().new_tree(&mut runner).unwrap().current();
+        let mut exports = Vec::new();
+        for _ in 0..2 {
+            let cluster = run_case(&case, |_, _, _| Ok(())).unwrap();
+            exports.push((
+                cluster.replicas[0].core.canonical_export().unwrap(),
+                format!("{:?}", cluster.stats),
+            ));
+        }
+        assert_eq!(exports[0], exports[1]);
+    }
+}

@@ -10,6 +10,10 @@ repository.workspace = true
 # Derives `specta::Type` on the types that cross the Tauri boundary (ADR-0008), here and in
 # keel-domain. Off by default; only the desktop shell turns it on.
 specta = ["dep:specta", "keel-domain/specta"]
+# Test-only; see the feature of the same name in `keel-index`. Never enable it in a build that
+# ships: nothing in the workspace does, and no script or workflow builds with `--all-features`.
+# `cargo test -p keel-core --features inject-sort-bug --test convergence` is expected to fail.
+inject-sort-bug = ["keel-index/inject-sort-bug"]
 
 [dependencies]
 keel-domain = { path = "../keel-domain" }

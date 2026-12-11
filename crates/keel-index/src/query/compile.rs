@@ -132,7 +132,7 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
     }
     // The tie-breakers: a total order even for equal keys and equal ranks.
     order.push("n.rank ASC".to_owned());
-    order.push("n.id ASC".to_owned());
+    order.push(id_tie_break(conn).to_owned());
 
     let mut with = "";
     let mut wanted = vec![condition];
@@ -158,6 +158,31 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         sql,
         params: compiler.params,
     })
+}
+
+/// The last key of an item query's order, which makes it total: the ID.
+#[cfg(not(feature = "inject-sort-bug"))]
+const fn id_tie_break(_conn: &Connection) -> &'static str {
+    "n.id ASC"
+}
+
+/// The `inject-sort-bug` stand-in for an item query whose order is not total: nodes that tie on
+/// every key before the last come out in an order that depends on the replica, not on the data.
+/// Leaving the ID out of the order would not show that, since `SQLite` scans `nodes` (a `WITHOUT
+/// ROWID` table keyed by ID) in ID order and ties would in practice still come out in ID order.
+/// So the order of ties is taken from the name of the folder the index file lives in (a
+/// replica's own folder): by descending ID when that name ends in an odd byte, by ascending ID
+/// otherwise. An index that is not in a file (the fallback's in-memory one) orders by ascending
+/// ID. Only the `inject-sort-bug` feature, which the convergence suite of `keel-core` uses to
+/// show that it finds such a defect, builds this.
+#[cfg(feature = "inject-sort-bug")]
+fn id_tie_break(conn: &Connection) -> &'static str {
+    let odd = conn
+        .path()
+        .and_then(|path| path.rsplit(['/', '\\']).nth(1))
+        .and_then(|folder| folder.bytes().last())
+        .is_some_and(|byte| byte % 2 == 1);
+    if odd { "n.id DESC" } else { "n.id ASC" }
 }
 
 /// The statement of a search: the nodes the full-text index finds for `expression` (the match
