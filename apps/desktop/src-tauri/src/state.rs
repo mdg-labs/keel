@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use keel_core::{
     AuthorContext, Client, Command, Core, CoreConfig, Executed, IdSource, IdSourceExt, KeelError,
-    NewPerson, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription,
+    NewPerson, Person, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription,
     SystemIdSource, WorkspaceId, default_data_dir_with,
 };
 use uuid::Uuid;
@@ -343,38 +343,78 @@ fn scan(workspaces: &Path) -> Result<Found, CommandError> {
     })
 }
 
-/// Opens an existing workspace as its first human person, in creation order.
+/// Opens an existing workspace as the human person the app acts as.
 ///
 /// A core is opened for one person, and opening takes a writer slot for that person, but the
 /// people of a workspace are only known once it is open. So the workspace is opened first as the
 /// system identity, which owns migrations and merge normalization anyway and runs no command, to
 /// read the people, and then again as the person the app acts as.
+///
+/// The person is the first live human, in the order the core lists people (creation order). A
+/// workspace whose humans are all deleted still opens: the app then acts as the deleted human
+/// [`most_recently_deleted_human`] picks, so that the person can be restored, and the core does
+/// not refuse the commands of a deleted author. A workspace with no human at all, live or
+/// deleted, does not open.
 fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
     let person = {
         let reader = Core::open(
             dir,
             CoreConfig::new(AuthorContext::new(SYSTEM_PERSON, Client::System)),
         )?;
-        let QueryResult::People(people) = reader.query(&Query::ListPeople {
-            include_deleted: false,
-        })?
-        else {
-            return Err(unexpected("ListPeople"));
-        };
-        people
-            .into_iter()
-            .find(|person| person.kind == PersonKind::Human && person.id != SYSTEM_PERSON)
-            .map(|person| person.id)
-            .ok_or_else(|| CommandError::Startup {
-                message: format!(
-                    "the workspace {} has no human person the app could act as",
-                    dir.display()
-                ),
-            })?
+        let live = list_people(&reader, false)?;
+        match first_live_human(&live) {
+            Some(person) => person,
+            None => most_recently_deleted_human(&list_people(&reader, true)?)
+                .ok_or_else(|| no_human_error(dir))?,
+        }
     };
     let author = AuthorContext::new(person, Client::App);
     let core = Core::open(dir, CoreConfig::new(author))?;
     Ok(Session::new(core, author))
+}
+
+fn list_people(core: &Core, include_deleted: bool) -> Result<Vec<Person>, CommandError> {
+    let QueryResult::People(people) = core.query(&Query::ListPeople { include_deleted })? else {
+        return Err(unexpected("ListPeople"));
+    };
+    Ok(people)
+}
+
+fn is_human(person: &Person) -> bool {
+    person.kind == PersonKind::Human && person.id != SYSTEM_PERSON
+}
+
+/// The first live human of `people`, in the order given.
+fn first_live_human(people: &[Person]) -> Option<PersonId> {
+    people
+        .iter()
+        .find(|person| is_human(person) && person.is_live())
+        .map(|person| person.id)
+}
+
+/// The deleted human whose tombstone is latest by `deleted_at`, the greater person ID among
+/// those deleted at the same instant. The result depends only on the people and their
+/// tombstones, not on the order they are listed in, so starts on the same document state pick
+/// the same person.
+fn most_recently_deleted_human(people: &[Person]) -> Option<PersonId> {
+    people
+        .iter()
+        .filter(|person| is_human(person))
+        .filter_map(|person| {
+            let tombstone = person.tombstone.as_ref()?;
+            Some((tombstone.deleted_at, person.id))
+        })
+        .max()
+        .map(|(_, id)| id)
+}
+
+fn no_human_error(dir: &Path) -> CommandError {
+    CommandError::Startup {
+        message: format!(
+            "the workspace {} has no human person the app could act as",
+            dir.display()
+        ),
+    }
 }
 
 /// Hands out one ID chosen in advance first, then fresh ones, so that the folder of a workspace
@@ -494,7 +534,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, mpsc};
 
-    use keel_core::{ItemQuery, NodeKind};
+    use keel_core::{Audit, ChangedEntity, ItemQuery, NodeKind, Timestamp, Tombstone};
 
     use crate::commands::WorkspaceInfo;
 
@@ -618,6 +658,155 @@ mod tests {
 
         let (session, _events) = open_or_create(data.path()).unwrap();
         assert_eq!(session.info().unwrap().person.id, me);
+    }
+
+    fn create_human(session: &Session, name: &str) -> PersonId {
+        let executed = session
+            .execute(Command::CreatePerson {
+                kind: PersonKind::Human,
+                display_name: name.to_owned(),
+                email: None,
+            })
+            .unwrap();
+        let [ChangedEntity::Person(id)] = executed.created[..] else {
+            panic!("a person was created: {executed:?}");
+        };
+        id
+    }
+
+    fn delete_person(session: &Session, id: PersonId) {
+        // Distinct milliseconds, so that the order of deletions is the order of the tombstones.
+        std::thread::sleep(Duration::from_millis(5));
+        session.execute(Command::DeletePerson { id }).unwrap();
+    }
+
+    /// Starts the data directory again, as the next start of the app does.
+    fn start_again(data: &Dir) -> Session {
+        open_or_create(data.path()).unwrap().0
+    }
+
+    #[test]
+    fn a_workspace_whose_only_human_was_deleted_opens_as_that_person_and_restoring_makes_it_live() {
+        let data = Dir::new();
+        let (first, _events) = open_or_create(data.path()).unwrap();
+        let me = first.info().unwrap().person.id;
+        delete_person(&first, me);
+        // The core takes commands from the author it was opened for even when that person is
+        // deleted: nothing in `execute` looks at the author's tombstone.
+        first
+            .execute(Command::CreatePerson {
+                kind: PersonKind::Agent,
+                display_name: "Claude".to_owned(),
+                email: None,
+            })
+            .unwrap();
+        drop(first);
+
+        let session = start_again(&data);
+        let info = session.info().unwrap();
+        assert_eq!(info.person.id, me);
+        assert!(info.person.tombstone.is_some());
+        assert_eq!(session.author(), AuthorContext::new(me, Client::App));
+        // A deleted author is accepted for commands in general, and for the restore itself.
+        session
+            .execute(Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            })
+            .unwrap();
+        session.execute(Command::RestorePerson { id: me }).unwrap();
+        assert!(session.info().unwrap().person.tombstone.is_none());
+        drop(session);
+
+        let session = start_again(&data);
+        let info = session.info().unwrap();
+        assert_eq!(info.person.id, me);
+        assert!(info.person.tombstone.is_none());
+    }
+
+    #[test]
+    fn with_several_deleted_humans_every_start_picks_the_most_recently_deleted() {
+        let data = Dir::new();
+        let (first, _events) = open_or_create(data.path()).unwrap();
+        let me = first.info().unwrap().person.id;
+        let second = create_human(&first, "Second");
+        let third = create_human(&first, "Third");
+        let fourth = create_human(&first, "Fourth");
+        for id in [third, me, fourth, second] {
+            delete_person(&first, id);
+        }
+        drop(first);
+
+        // Neither the first created (`me`) nor the last (`fourth`) nor the first deleted.
+        for _ in 0..2 {
+            let session = start_again(&data);
+            assert_eq!(session.info().unwrap().person.id, second);
+        }
+    }
+
+    #[test]
+    fn a_live_human_wins_over_a_deleted_one_the_app_acted_as_before() {
+        let data = Dir::new();
+        let (first, _events) = open_or_create(data.path()).unwrap();
+        let me = first.info().unwrap().person.id;
+        delete_person(&first, me);
+        drop(first);
+        let session = start_again(&data);
+        assert_eq!(session.info().unwrap().person.id, me);
+        let later = create_human(&session, "Later");
+        drop(session);
+
+        let session = start_again(&data);
+        let info = session.info().unwrap();
+        assert_eq!(info.person.id, later);
+        assert!(info.person.tombstone.is_none());
+    }
+
+    fn person(id: u128, kind: PersonKind, deleted_at: Option<i64>) -> Person {
+        let by = PersonId::from_uuid(Uuid::from_u128((0x7 << 76) | (0x8 << 60) | id)).unwrap();
+        let at = Timestamp::from_millis(0);
+        Person {
+            id: by,
+            kind,
+            display_name: format!("person {id}"),
+            email: None,
+            audit: Audit::created(at, by),
+            tombstone: deleted_at.map(|ms| Tombstone::new(Timestamp::from_millis(ms), by)),
+        }
+    }
+
+    #[test]
+    fn deleted_humans_are_ordered_by_deletion_time_and_then_by_id() {
+        let people = [
+            person(1, PersonKind::Human, Some(10)),
+            person(2, PersonKind::Human, Some(30)),
+            person(3, PersonKind::Human, Some(30)),
+            person(4, PersonKind::Agent, Some(40)),
+            person(5, PersonKind::Human, None),
+        ];
+        let id = |n: usize| people[n].id;
+        // The tie at 30 goes to the greater ID; an agent and a live human are never chosen.
+        assert_eq!(most_recently_deleted_human(&people), Some(id(2)));
+        // The same whatever order the core lists them in.
+        let mut reversed = people.clone();
+        reversed.reverse();
+        assert_eq!(most_recently_deleted_human(&reversed), Some(id(2)));
+    }
+
+    #[test]
+    fn a_workspace_without_any_human_has_no_person_to_act_as() {
+        let agents = [
+            person(1, PersonKind::Agent, None),
+            person(2, PersonKind::Agent, Some(5)),
+        ];
+        assert_eq!(first_live_human(&agents), None);
+        assert_eq!(most_recently_deleted_human(&agents), None);
+        assert_eq!(most_recently_deleted_human(&[]), None);
+        let CommandError::Startup { message } = no_human_error(Path::new("ws")) else {
+            panic!("the error is a startup error");
+        };
+        assert!(message.contains("no human person"), "{message}");
     }
 
     #[test]

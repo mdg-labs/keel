@@ -2123,7 +2123,13 @@ export type WorkspaceInfo = WorkspaceInfo_Serialize | WorkspaceInfo_Deserialize;
 /**  The open workspace and who the app acts as in it. */
 export type WorkspaceInfo_Deserialize = {
 	workspace: Workspace,
-	/**  The person every change the app makes is credited to. */
+	/**
+	 *  The person every change the app makes is credited to. It has a `tombstone` when it is
+	 *  deleted: either the start picked a deleted human because the workspace had no live one, or
+	 *  the person was deleted while the app was running. The app keeps this person until it
+	 *  starts again (a retry runs only after a failed start), and restoring the person makes it
+	 *  live again.
+	 */
 	person: Person_Deserialize,
 	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
 	read_only: boolean,
@@ -2132,7 +2138,13 @@ export type WorkspaceInfo_Deserialize = {
 /**  The open workspace and who the app acts as in it. */
 export type WorkspaceInfo_Serialize = {
 	workspace: Workspace,
-	/**  The person every change the app makes is credited to. */
+	/**
+	 *  The person every change the app makes is credited to. It has a `tombstone` when it is
+	 *  deleted: either the start picked a deleted human because the workspace had no live one, or
+	 *  the person was deleted while the app was running. The app keeps this person until it
+	 *  starts again (a retry runs only after a failed start), and restoring the person makes it
+	 *  live again.
+	 */
 	person: Person_Serialize,
 	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
 	read_only: boolean,

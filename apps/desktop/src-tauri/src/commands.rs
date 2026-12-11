@@ -76,7 +76,11 @@ impl From<KeelError> for CommandError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct WorkspaceInfo {
     pub workspace: Workspace,
-    /// The person every change the app makes is credited to.
+    /// The person every change the app makes is credited to. It has a `tombstone` when it is
+    /// deleted: either the start picked a deleted human because the workspace had no live one, or
+    /// the person was deleted while the app was running. The app keeps this person until it
+    /// starts again (a retry runs only after a failed start), and restoring the person makes it
+    /// live again.
     pub person: Person,
     /// Whether the workspace was written by a newer Keel, so every change is refused.
     pub read_only: bool,
@@ -387,6 +391,36 @@ mod tests {
         assert_eq!(info.workspace.name, "My workspace");
         assert_eq!(info.person.display_name, "Me");
         assert!(!info.read_only);
+    }
+
+    /// Lets go of the open workspace and starts again, as the next start of the app does, through
+    /// the retry of `workspace_info`.
+    fn restart(fixture: &Fixture) -> WorkspaceInfo {
+        fixture.state().close();
+        block_on(workspace_info(fixture.state(), true)).unwrap()
+    }
+
+    #[test]
+    fn a_workspace_whose_only_human_was_deleted_opens_again_and_the_restore_makes_it_live() {
+        let fixture = Fixture::new();
+        let me = block_on(workspace_info(fixture.state(), false))
+            .unwrap()
+            .person;
+        assert!(me.tombstone.is_none());
+        execute(&fixture, Command::DeletePerson { id: me.id }).unwrap();
+
+        let info = restart(&fixture);
+        assert_eq!(info.person.id, me.id);
+        assert!(info.person.tombstone.is_some());
+        assert!(!info.read_only);
+        // The core accepts what a deleted author sends, the restore included.
+        create_project(&fixture, "Alpha", "ALPHA");
+        execute(&fixture, Command::RestorePerson { id: me.id }).unwrap();
+
+        let info = restart(&fixture);
+        assert_eq!(info.person.id, me.id);
+        assert!(info.person.tombstone.is_none());
+        assert_eq!(projects(&fixture).len(), 1);
     }
 
     /// One command of every family through `core_execute`, each read back through `core_query`,
