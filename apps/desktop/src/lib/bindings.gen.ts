@@ -1529,22 +1529,22 @@ export type QueryResult_Serialize =
 /**  A read. Every query family adds the variants it needs. */
 export type Query_Deserialize = 
 /**  The workspace row. */
-({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**  The peers that wrote to the workspace, and the person and client behind each. */
-({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
  *  (an assignee that was deleted is resolved through it).
  */
-({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
-({ type: "list_projects"; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_projects"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The workflows, oldest first (by creation time, then ID); deleted ones only with
  *  `include_deleted`. Each carries every status it ever had: the live ones in display order
  *  are `Workflow::live_statuses`.
  */
-({ type: "list_workflows"; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_workflows"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
  *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
@@ -1552,12 +1552,12 @@ export type Query_Deserialize =
  *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
  *  filter: its `enabled_fields` still lists a deleted field.
  */
-({ type: "list_fields"; project?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
+({ type: "list_fields"; project?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
 /**
  *  One project, live or deleted: its key prefix and item counter stay readable after a
  *  delete.
  */
-({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
@@ -1565,7 +1565,29 @@ export type Query_Deserialize =
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
  *  with `include_deleted` it is the parent in the tree.
  */
-({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
+ *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
+ *  [`QueryResult::Item`], with the detail `GetItem` gives.
+ * 
+ *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
+ *  `KEEL-7`; whatever else is not an item key (other characters, whitespace around it, a
+ *  number with a sign, leading zeros or beyond `u32`, no number, a project prefix alone) is
+ *  `None`, not an error. A project is never found.
+ * 
+ *  The candidates are chosen first: without `include_deleted`, only live items that are shown
+ *  somewhere (the rule of `GetItem`), so a deleted item, or one below a deleted project, never
+ *  hides a live item that has the key as an alias. Among the candidates, an item whose
+ *  current key it is comes before one that has it as an alias, and ties (a key two items
+ *  share, after a merge and before the repair, or an alias two items hold) go to the earlier
+ *  by creation time, then ID. After a repair that renumbered an item, its old key is the
+ *  keeper's current key and its own alias, so it resolves to the keeper, and to the
+ *  renumbered item only when the keeper is not a candidate (deleted, without
+ *  `include_deleted`). Answered from the index when it is current and from the document
+ *  otherwise, with the same result.
+ */
+({ type: "item_by_key"; key: string; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The children of a project or item. With `include_deleted` they are the tree's children in
  *  sibling order, deleted ones included. Without it a project or item that is deleted or
@@ -1576,7 +1598,7 @@ export type Query_Deserialize =
  *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
  *  `parent` as the `shown_parent` of every row.
  */
-({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; project?: never; since?: never } | 
+({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
@@ -1615,7 +1637,7 @@ export type Query_Deserialize =
  *  [`QueryResult::History`]. Every page is its own query: a command in between can move
  *  an entry across a page boundary.
  */
-({ type: "history"; entity: HistoryEntity; page?: Page_Deserialize }) & { id?: never; include_deleted?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
+({ type: "history"; entity: HistoryEntity; page?: Page_Deserialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  One page of the history of the whole workspace, newest first, in the order of
  *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
@@ -1623,7 +1645,7 @@ export type Query_Deserialize =
  *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
  *  the answer are those of [`Query::History`].
  */
-({ type: "activity"; since?: Timestamp | null; page?: Page_Deserialize }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; parent?: never; project?: never } | 
+({ type: "activity"; since?: Timestamp | null; page?: Page_Deserialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
  *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
@@ -1663,27 +1685,27 @@ export type Query_Deserialize =
  *  never from the index, so they are the same with and without a usable index. The answer
  *  is [`QueryResult::Markers`].
  */
-({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; page?: never; parent?: never; project?: never; since?: never };
+({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; since?: never };
 
 /**  A read. Every query family adds the variants it needs. */
 export type Query_Serialize = 
 /**  The workspace row. */
-({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**  The peers that wrote to the workspace, and the person and client behind each. */
-({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
  *  (an assignee that was deleted is resolved through it).
  */
-({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
-({ type: "list_projects"; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_projects"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The workflows, oldest first (by creation time, then ID); deleted ones only with
  *  `include_deleted`. Each carries every status it ever had: the live ones in display order
  *  are `Workflow::live_statuses`.
  */
-({ type: "list_workflows"; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_workflows"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
  *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
@@ -1691,12 +1713,12 @@ export type Query_Serialize =
  *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
  *  filter: its `enabled_fields` still lists a deleted field.
  */
-({ type: "list_fields"; project: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
+({ type: "list_fields"; project: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
 /**
  *  One project, live or deleted: its key prefix and item counter stay readable after a
  *  delete.
  */
-({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
@@ -1704,7 +1726,29 @@ export type Query_Serialize =
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
  *  with `include_deleted` it is the parent in the tree.
  */
-({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
+ *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
+ *  [`QueryResult::Item`], with the detail `GetItem` gives.
+ * 
+ *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
+ *  `KEEL-7`; whatever else is not an item key (other characters, whitespace around it, a
+ *  number with a sign, leading zeros or beyond `u32`, no number, a project prefix alone) is
+ *  `None`, not an error. A project is never found.
+ * 
+ *  The candidates are chosen first: without `include_deleted`, only live items that are shown
+ *  somewhere (the rule of `GetItem`), so a deleted item, or one below a deleted project, never
+ *  hides a live item that has the key as an alias. Among the candidates, an item whose
+ *  current key it is comes before one that has it as an alias, and ties (a key two items
+ *  share, after a merge and before the repair, or an alias two items hold) go to the earlier
+ *  by creation time, then ID. After a repair that renumbered an item, its old key is the
+ *  keeper's current key and its own alias, so it resolves to the keeper, and to the
+ *  renumbered item only when the keeper is not a candidate (deleted, without
+ *  `include_deleted`). Answered from the index when it is current and from the document
+ *  otherwise, with the same result.
+ */
+({ type: "item_by_key"; key: string; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  The children of a project or item. With `include_deleted` they are the tree's children in
  *  sibling order, deleted ones included. Without it a project or item that is deleted or
@@ -1715,7 +1759,7 @@ export type Query_Serialize =
  *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
  *  `parent` as the `shown_parent` of every row.
  */
-({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; project?: never; since?: never } | 
+({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
@@ -1754,7 +1798,7 @@ export type Query_Serialize =
  *  [`QueryResult::History`]. Every page is its own query: a command in between can move
  *  an entry across a page boundary.
  */
-({ type: "history"; entity: HistoryEntity; page: Page_Serialize }) & { id?: never; include_deleted?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
+({ type: "history"; entity: HistoryEntity; page: Page_Serialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
 /**
  *  One page of the history of the whole workspace, newest first, in the order of
  *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
@@ -1762,7 +1806,7 @@ export type Query_Serialize =
  *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
  *  the answer are those of [`Query::History`].
  */
-({ type: "activity"; since: Timestamp | null; page: Page_Serialize }) & { entity?: never; id?: never; include_deleted?: never; nodes?: never; parent?: never; project?: never } | 
+({ type: "activity"; since: Timestamp | null; page: Page_Serialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
  *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
@@ -1802,7 +1846,7 @@ export type Query_Serialize =
  *  never from the index, so they are the same with and without a usable index. The answer
  *  is [`QueryResult::Markers`].
  */
-({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; page?: never; parent?: never; project?: never; since?: never };
+({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; since?: never };
 
 /**  A position among siblings, as an order-preserving string. */
 export type Rank = string;

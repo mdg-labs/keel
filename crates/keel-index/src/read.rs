@@ -1,6 +1,8 @@
 //! The reads the index answers.
 
-use keel_domain::{NodeId, NodeKind, PlaceView, Placement, ReadError, TreeView, placement};
+use keel_domain::{
+    ItemKey, NodeId, NodeKind, PlaceView, Placement, ReadError, TreeView, placement,
+};
 use rusqlite::{OptionalExtension, Transaction};
 
 use crate::error::IndexError;
@@ -15,6 +17,18 @@ pub enum Listing {
     Children(Vec<NodeId>),
     /// The index holds no node `parent`.
     NoSuchNode,
+    /// The file records another document version than the one asked for, so it says nothing
+    /// about the document the caller holds.
+    OtherVersion,
+}
+
+/// What [`Index::item_by_key`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyLookup {
+    /// The item the key resolves to.
+    Found(NodeId),
+    /// No item the lookup may return has the key, as its key or as an alias.
+    NotFound,
     /// The file records another document version than the one asked for, so it says nothing
     /// about the document the caller holds.
     OtherVersion,
@@ -220,5 +234,62 @@ impl Index {
             .query_map([include_deleted], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         parse_ids(&ids).map(Listing::Children)
+    }
+
+    /// The item `key` resolves to: the items that hold it as their key come before the items
+    /// that hold it as an alias, and among either group the earlier by `(created_at, id)` comes
+    /// first. Without `include_deleted` the candidates are the live items that are shown
+    /// somewhere (see [`keel_domain::placement`]), chosen before the order is applied, so a
+    /// deleted holder of the key does not hide a live item that has it as an alias. A project
+    /// is never found: its key is a prefix, not an item key.
+    ///
+    /// The recorded document version and every row read are one read transaction, as for
+    /// [`visible_children`](Self::visible_children); the answer is [`KeyLookup::OtherVersion`]
+    /// unless that state records `version`. The key is a bound parameter; the stored keys are
+    /// in their canonical spelling, so the comparison is exact.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
+    /// holds an ID that is not one.
+    pub fn item_by_key(
+        &self,
+        key: &ItemKey,
+        include_deleted: bool,
+        version: &[u8],
+    ) -> Result<KeyLookup, IndexError> {
+        let snapshot = self.conn.unchecked_transaction()?;
+        let recorded: Option<Vec<u8>> = snapshot.query_row(
+            "SELECT doc_version FROM index_meta WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if recorded.as_deref() != Some(version) {
+            return Ok(KeyLookup::OtherVersion);
+        }
+        let mut candidates = snapshot.prepare_cached(
+            "WITH held(id, held_as) AS (
+                 SELECT id, 0 FROM nodes WHERE key = ?1
+                 UNION ALL
+                 SELECT node_id, 1 FROM key_aliases WHERE alias = ?1
+             )
+             SELECT n.id FROM held h JOIN nodes n ON n.id = h.id
+             WHERE n.kind <> 'project' AND (?2 OR n.deleted = 0)
+             ORDER BY h.held_as, n.created_at, n.id",
+        )?;
+        let ids = candidates
+            .query_map(rusqlite::params![key.to_string(), include_deleted], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let ids = parse_ids(&ids)?;
+        let place = IndexPlace::new(&snapshot);
+        let found = ids
+            .into_iter()
+            .find(|id| include_deleted || matches!(placement(&place, *id), Placement::Under(_)));
+        if let Some(err) = place.into_failure() {
+            return Err(err.into());
+        }
+        Ok(found.map_or(KeyLookup::NotFound, KeyLookup::Found))
     }
 }

@@ -128,15 +128,17 @@ sequenceDiagram
 ### 3.2 A read
 
 Queries are answered from the SQLite index or from the document. The index answers `Query::Items`
-(filters, sorting and paging), `Query::Search`, `Query::ListProjects`, `Query::ListChildren` without
-`include_deleted`, `Query::History` and `Query::Activity`; for the lists it decides which nodes are
-returned and in what order, and the nodes themselves are read from the document. Every other query
+(filters, sorting and paging), `Query::Search`, `Query::ItemByKey`, `Query::ListProjects`,
+`Query::ListChildren` without `include_deleted`, `Query::History` and `Query::Activity`; for the
+lists and `ItemByKey` it decides which nodes are returned and in what order, and the nodes
+themselves are read from the document. Every other query
 (the workspace, peers, people, workflows, fields, one project or one item with its description,
 `Query::Markers`, and `ListChildren` with `include_deleted`) reads the document.
 
 When the index cannot answer for exactly the document version the core holds (it is unavailable, the
 workspace is read-only and has none, another process rewrote the file, or a read failed), the
-answer is still the document's: `ListChildren` and `ListProjects` read the document directly;
+answer is still the document's: `ListChildren`, `ListProjects` and `ItemByKey` read the document
+directly (`ItemByKey` reads every node);
 `Items` and `Search` run the same query on a temporary index built from the document in memory,
 which costs a read of the whole document (and, for a search, the tokenizing of every title and
 description); `History` and `Activity` run on a temporary in-memory index of the people and the
@@ -160,6 +162,14 @@ the title or the description, and the last must begin a token. A node matches wh
 found, the accents of Latin letters are ignored, nothing typed is query syntax, and text in a
 script without spaces is not split into words. The best match comes first, then `rank`, then the
 ID.
+
+`Query::ItemByKey` resolves a typed key to an item: the text is read as an item key after its ASCII
+letters are upper-cased (anything else that is not an item key is "no item", not an error), and the
+item is the one whose current key it is or, failing that, that held it earlier (`key_aliases`, which
+section 4.1 fills when it renumbers the later of two items with the same key, Q6). Items that are
+deleted or shown nowhere are not candidates unless `include_deleted`, and the choice among the
+candidates comes after: a current key before an alias, then the earlier by creation time and ID. It
+answers `GetItem`'s `ItemDetail`.
 
 `Query::Markers` lists the tolerated states of section 4.1 that a client shows with a marker
 (misplaced, duplicate prefix, duplicate name, incomplete). It is read from the document on every

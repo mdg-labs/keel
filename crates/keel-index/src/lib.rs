@@ -16,6 +16,7 @@
 //!   [`IndexSource`], the per-entity reads next to [`keel_domain::WorkspaceRead`].
 //! * [`Index::visible_children`] answers the children a default (non-deleted) listing shows, which
 //!   needs the visibility of the whole ancestor chain, and [`Index::root_projects`] the projects.
+//! * [`Index::item_by_key`] resolves an item key, current or earlier, to the item that holds it.
 //! * [`Index::query_items`] answers an item query (filter, sort, page) compiled to SQL with bound
 //!   parameters only; [`query_items_in_document`] answers one from a document alone, through a
 //!   temporary index in memory.
@@ -48,5 +49,5 @@ pub use history::{HistoryList, HistoryScope, history_in_document};
 pub use incremental::{Applied, IndexChange, IndexSource};
 pub use open::{Index, IndexState, RebuildReason};
 pub use query::{ItemFacts, ItemList, ItemRows, query_items_in_document, search_items_in_document};
-pub use read::Listing;
+pub use read::{KeyLookup, Listing};
 pub use schema::INDEX_SCHEMA_VERSION;

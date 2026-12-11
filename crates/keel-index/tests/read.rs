@@ -6,8 +6,8 @@ mod common;
 mod read {
     use std::cell::RefCell;
 
-    use keel_domain::{NodeId, Timestamp, Tombstone};
-    use keel_index::{Index, IndexState, Listing};
+    use keel_domain::{ItemKey, NodeId, NodeKey, NodeKind, Timestamp, Tombstone, WorkspaceRead};
+    use keel_index::{Index, IndexState, KeyLookup, Listing};
 
     use crate::common::{TempDir, commit, generate, id, ids, token};
 
@@ -76,5 +76,96 @@ mod read {
             reader.visible_children(id(0xdead), &second).unwrap(),
             Listing::NoSuchNode
         );
+    }
+
+    /// The key of three items is held as a current key by one and as an alias by the two others,
+    /// whose creation times and IDs run opposite ways. The lookup itself, which the core's
+    /// document fallback would hide a fault in, answers: the current key first, then the
+    /// earlier by creation time whatever the IDs, deleted items and items shown nowhere only
+    /// when asked for, and nothing for another version of the file.
+    #[test]
+    fn a_key_resolves_to_its_holder_then_the_earliest_alias_holder() {
+        let mut generated = generate(150);
+        let doc = &mut generated.doc;
+        let (project, mut items) = doc
+            .nodes()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.node.kind == NodeKind::Project && entry.node.is_live())
+            .map(|entry| (entry.node.id, live_children(doc, entry.node.id)))
+            .find(|(_, children)| children.len() >= 3)
+            .expect("a project with three live items");
+        items.sort();
+        // `current` holds the key and was created last; of the two alias holders `late` has the
+        // smaller ID and `early` the earlier creation time.
+        let (current, late, early) = (items[0], items[1], items[2]);
+        let key: ItemKey = "ZZZZ-7".parse().unwrap();
+        for (item, created, holds) in [
+            (current, 9_000, true),
+            (late, 5_000, false),
+            (early, 1_000, false),
+        ] {
+            let mut node = doc.get_node(item).unwrap().unwrap();
+            node.audit.created_at = Timestamp::from_millis(created);
+            if holds {
+                node.key = NodeKey::Item(key.clone());
+            } else {
+                node.key_aliases = vec![key.clone()];
+            }
+            doc.put_node_fields(&node).unwrap();
+        }
+        commit(doc, 2);
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let first = token(doc);
+        let (mut index, _) = Index::open(&path, &first).unwrap();
+        index.rebuild_from(doc, &first).unwrap();
+        let found = |index: &Index, deleted: bool, version: &[u8]| {
+            index.item_by_key(&key, deleted, version).unwrap()
+        };
+        let deleted_at = Tombstone::new(Timestamp::from_millis(9_500), id(0x100));
+
+        for deleted in [false, true] {
+            assert_eq!(found(&index, deleted, &first), KeyLookup::Found(current));
+        }
+        let unknown: ItemKey = "ZZZZ-8".parse().unwrap();
+        assert_eq!(
+            index.item_by_key(&unknown, true, &first).unwrap(),
+            KeyLookup::NotFound
+        );
+        assert_eq!(found(&index, false, b"another"), KeyLookup::OtherVersion);
+
+        // The holder of the current key is deleted: without `include_deleted` the alias holders
+        // are all that is left, and the earlier created of them wins.
+        let mut step = 3;
+        let mut change = |doc: &mut keel_store::WorkspaceDoc,
+                          index: &mut Index,
+                          edit: &dyn Fn(&mut keel_store::WorkspaceDoc)| {
+            edit(doc);
+            commit(doc, step);
+            step += 1;
+            let version = token(doc);
+            index.rebuild_from(&*doc, &version).unwrap();
+            version
+        };
+        let version = change(doc, &mut index, &|doc| {
+            doc.set_tombstone(current, &deleted_at).unwrap();
+        });
+        assert_eq!(found(&index, false, &version), KeyLookup::Found(early));
+        assert_eq!(found(&index, true, &version), KeyLookup::Found(current));
+        let version = change(doc, &mut index, &|doc| {
+            doc.set_tombstone(early, &deleted_at).unwrap();
+        });
+        assert_eq!(found(&index, false, &version), KeyLookup::Found(late));
+        assert_eq!(found(&index, true, &version), KeyLookup::Found(current));
+
+        // Nothing is deleted but the project: its items are live and shown nowhere.
+        let version = change(doc, &mut index, &|doc| {
+            doc.clear_tombstone(current).unwrap();
+            doc.clear_tombstone(early).unwrap();
+            doc.set_tombstone(project, &deleted_at).unwrap();
+        });
+        assert_eq!(found(&index, false, &version), KeyLookup::NotFound);
+        assert_eq!(found(&index, true, &version), KeyLookup::Found(current));
     }
 }

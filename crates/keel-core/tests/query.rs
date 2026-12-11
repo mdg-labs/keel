@@ -20,19 +20,19 @@ mod query {
     use std::time::{Duration, Instant};
 
     use keel_core::{
-        ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction, FieldId, FieldRead,
-        FieldType, Filter, FilterError, ItemPage, ItemQuery, KeelError, LocalDate,
-        MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page, Patch, PersonId,
-        Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
-        StatusId, TextOp, ValidationError, read_value,
+        AuthorContext, ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction,
+        FieldId, FieldRead, FieldType, Filter, FilterError, ItemPage, ItemQuery, KeelError,
+        LocalDate, MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page,
+        Patch, PersonId, Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec,
+        StatusCategory, StatusId, TextOp, ValidationError, read_value,
     };
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
     use serde_json::json;
 
     use crate::common::{
-        TempDir, author, config, copy_dir, create, create_item, create_project, make, project_id,
-        retitle,
+        TempDir, author, config, copy_dir, create, create_item, create_project, get_item, make,
+        project_id, retitle,
     };
     use crate::support::generator::{
         FIELD_TYPES, World, command, date, pick, seed, value_for, world,
@@ -934,7 +934,7 @@ mod query {
         for row in &everything.rows {
             let id = row.node.id;
             if row.node.kind != NodeKind::Project {
-                let detail = crate::common::get_item(core, id, false);
+                let detail = get_item(core, id, false);
                 let detail = detail.ok_or_else(|| TestCaseError::fail(format!("no item {id}")))?;
                 prop_assert_eq!(&detail.node, &row.node);
                 prop_assert_eq!(Some(detail.parent), row.shown_parent, "parent of {}", id);
@@ -2082,6 +2082,651 @@ mod query {
         );
     }
 
+    // ---- the item a key resolves to ----------------------------------------------------------
+
+    fn by_key(core: &Core, key: &str, include_deleted: bool) -> Option<keel_core::ItemDetail> {
+        let asked = Query::ItemByKey {
+            key: key.to_owned(),
+            include_deleted,
+        };
+        match core.query(&asked).unwrap() {
+            QueryResult::Item(item) => item.map(|item| *item),
+            other => panic!("not an item: {other:?}"),
+        }
+    }
+
+    fn id_by_key(core: &Core, key: &str, include_deleted: bool) -> Option<NodeId> {
+        by_key(core, key, include_deleted).map(|detail| detail.node.id)
+    }
+
+    /// Replicas of one workspace, a project `KEEL` whose counter is at 7, that each create an
+    /// item (so each holds `KEEL-7`) and then take in each other's changes until they agree,
+    /// after the repairs that renumber the later items. Replica `at` writes as person `at + 1`
+    /// with a clock that starts at `starts[at]` and IDs drawn from `seeds[at]`. Returns the
+    /// items the replicas created, in replica order, and the project.
+    fn collide(starts: &[i64], seeds: &[u64]) -> (TempDir, Vec<Core>, Vec<NodeId>, NodeId) {
+        let tmp = TempDir::new();
+        let base = tmp.path("r0");
+        let mut first = create(&base);
+        run(&mut first, create_project("Keel", "KEEL"));
+        let keel = project_id(&first, "KEEL");
+        for n in 1..=6 {
+            make(&mut first, NodeKind::Task, keel, &format!("Existing {n}"));
+        }
+        drop(first);
+        for at in 1..starts.len() {
+            copy_dir(&base, &tmp.path(&format!("r{at}")));
+        }
+        let mut cores = Vec::new();
+        let mut made = Vec::new();
+        for (at, (start, seed)) in starts.iter().zip(seeds).enumerate() {
+            let person = u32::try_from(at).unwrap() + 1;
+            let config = keel_core::CoreConfig::new(author(person))
+                .with_clock(keel_core::SteppingClock::new(
+                    keel_core::Timestamp::from_millis(*start),
+                    1_000,
+                ))
+                .with_ids(keel_core::SeededIdSource::new(*seed))
+                .with_peer_ids(keel_core::SeededPeerIds::new(*seed));
+            let mut core = Core::open(&tmp.path(&format!("r{at}")), config).unwrap();
+            let done = core
+                .execute(
+                    &author(person),
+                    create_item(NodeKind::Task, keel, &format!("From {at}")),
+                )
+                .unwrap();
+            let id = crate::common::created_item(&done);
+            assert_eq!(item_key(&core, id), "KEEL-7");
+            made.push(id);
+            cores.push(core);
+        }
+        settle(&mut cores);
+        (tmp, cores, made, keel)
+    }
+
+    /// Every replica takes in what the others have until they all hold the same document.
+    fn settle(cores: &mut [Core]) {
+        for _ in 0..6 {
+            for from in 0..cores.len() {
+                for to in 0..cores.len() {
+                    if from == to {
+                        continue;
+                    }
+                    let since = cores[to].version().unwrap();
+                    let blob = cores[from].export_updates_since(&since).unwrap();
+                    cores[to].import_updates(&blob).unwrap();
+                }
+            }
+        }
+        for core in &*cores {
+            assert_eq!(
+                core.canonical_export().unwrap(),
+                cores[0].canonical_export().unwrap(),
+                "the replicas agree"
+            );
+            assert!(core.index_is_current());
+        }
+    }
+
+    fn item_key(core: &Core, id: NodeId) -> String {
+        get_item(core, id, true).unwrap().node.key.to_string()
+    }
+
+    /// The items of `made`, earliest first by `(created_at, id)`.
+    fn by_creation(core: &Core, made: &[NodeId]) -> Vec<NodeId> {
+        let mut order: Vec<_> = made
+            .iter()
+            .map(|id| {
+                (
+                    get_item(core, *id, true).unwrap().node.audit.created_at,
+                    *id,
+                )
+            })
+            .collect();
+        order.sort();
+        order.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Texts that are not an item key, whatever the case, and that no spelling of a key reaches.
+    const NOT_KEYS: [&str; 24] = [
+        "",
+        "KEEL",
+        "keel",
+        "KEEL-",
+        "-1",
+        "KEEL-0",
+        "KEEL-01",
+        "KEEL-+1",
+        "KEEL--1",
+        "KEEL-1 ",
+        " KEEL-1",
+        "KEEL-1\n",
+        "KEEL-1-2",
+        "KEEL 1",
+        "KEEL-4294967296",
+        "KEEL-\u{ff11}",
+        "KEEL\u{2011}1",
+        "K-1",
+        "TOOLONGPREFIX-1",
+        "K\u{131}EL-1",
+        "KEEL-1' OR '1'='1",
+        "KEEL-1; DROP TABLE nodes",
+        "KEEL-%",
+        "%-1",
+    ];
+
+    #[test]
+    fn item_by_key() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        run(&mut core, create_project("Alpha", "ALPHA"));
+        let alpha = project_id(&core, "ALPHA");
+        let one = make(&mut core, NodeKind::Task, keel, "One");
+        let two = make(&mut core, NodeKind::Task, keel, "Two");
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let below = make(&mut core, NodeKind::Task, epic, "Below the epic");
+        let other = make(&mut core, NodeKind::Task, alpha, "In Alpha");
+        assert_eq!(
+            [one, two, epic, below, other].map(|id| item_key(&core, id)),
+            ["KEEL-1", "KEEL-2", "KEEL-3", "KEEL-4", "ALPHA-1"]
+        );
+        let found = |core: &Core, key: &str, include_deleted| id_by_key(core, key, include_deleted);
+
+        // The current key, in any case: the detail is the one `GetItem` gives.
+        for include_deleted in [false, true] {
+            for spelled in ["KEEL-1", "keel-1", "Keel-1", "kEEL-1"] {
+                assert_eq!(
+                    found(&core, spelled, include_deleted),
+                    Some(one),
+                    "{spelled}"
+                );
+            }
+            assert_eq!(found(&core, "ALPHA-1", include_deleted), Some(other));
+            assert_eq!(
+                by_key(&core, "keel-4", include_deleted),
+                get_item(&core, below, include_deleted),
+            );
+        }
+        // Nothing holds it, and what is not a key (also a project's prefix, which no item has).
+        for include_deleted in [false, true] {
+            for text in ["KEEL-99", "ZZZZ-1", "ALPHA-2", "KEEL-4294967295"]
+                .into_iter()
+                .chain(NOT_KEYS)
+            {
+                assert_eq!(found(&core, text, include_deleted), None, "{text:?}");
+            }
+        }
+        assert!(core.index_is_current());
+
+        // Letters that only Unicode upper-casing turns into ASCII ones do not read as ASCII
+        // ones: the dotless i and the long s are not an `I` and an `S`.
+        run(&mut core, create_project("Isle", "ISLE"));
+        let isle = project_id(&core, "ISLE");
+        let island = make(&mut core, NodeKind::Task, isle, "Island");
+        assert_eq!(found(&core, "isle-1", false), Some(island));
+        for text in ["\u{131}sle-1", "i\u{17f}le-1", "\u{131}\u{17f}LE-1"] {
+            assert_eq!(found(&core, text, true), None, "{text:?}");
+        }
+
+        // A deleted item, and one deleted with the epic above it, are found only on request.
+        run(&mut core, Command::DeleteItem { id: two });
+        run(&mut core, Command::DeleteItem { id: epic });
+        for gone in [two, epic, below] {
+            let key = item_key(&core, gone);
+            assert_eq!(found(&core, &key, false), None, "{key}");
+            assert_eq!(
+                by_key(&core, &key, true),
+                get_item(&core, gone, true),
+                "{key}"
+            );
+            assert_eq!(found(&core, &key.to_lowercase(), true), Some(gone));
+        }
+        assert_eq!(found(&core, "KEEL-1", false), Some(one));
+
+        // What is below a deleted project is shown nowhere, though the items are not deleted
+        // themselves; restoring the project shows them again.
+        run(&mut core, Command::DeleteProject { id: alpha });
+        assert_eq!(found(&core, "ALPHA-1", false), None);
+        assert_eq!(found(&core, "ALPHA-1", true), Some(other));
+        run(&mut core, Command::RestoreProject { id: alpha });
+        assert_eq!(found(&core, "ALPHA-1", false), Some(other));
+        assert!(core.index_is_current());
+    }
+
+    /// Two replicas create `KEEL-7` and the repair renumbers the later item: the old key is the
+    /// keeper's current key and the renumbered item's alias, so it resolves to the keeper, and
+    /// the renumbered item is found by its new key and by no other text.
+    #[test]
+    fn alias_resolves_after_duplicate_key_merge() {
+        let (_tmp, cores, made, _keel) =
+            collide(&[1_760_000_100_000, 1_760_000_200_000], &[11, 22]);
+        for core in &cores {
+            let order = by_creation(core, &made);
+            let (keeper, renumbered) = (order[0], order[1]);
+            assert_eq!(item_key(core, keeper), "KEEL-7");
+            assert_eq!(item_key(core, renumbered), "KEEL-8");
+            let aliases: Vec<String> = get_item(core, renumbered, false)
+                .unwrap()
+                .node
+                .key_aliases
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(
+                aliases,
+                ["KEEL-7"],
+                "the repair kept the old key as an alias"
+            );
+            assert!(core.index_is_current());
+
+            for include_deleted in [false, true] {
+                assert_eq!(
+                    by_key(core, "KEEL-7", include_deleted),
+                    get_item(core, keeper, include_deleted),
+                    "the old key resolves to the keeper"
+                );
+                assert_eq!(
+                    by_key(core, "keel-8", include_deleted),
+                    get_item(core, renumbered, include_deleted),
+                    "the new key resolves to the renumbered item"
+                );
+                // By nothing else: no other text reaches the renumbered item, and in particular
+                // not its alias, which is the keeper's current key.
+                let reaching: Vec<String> = (0..=20)
+                    .flat_map(|n| [format!("KEEL-{n}"), format!("keel-{n}")])
+                    .chain(NOT_KEYS.map(str::to_owned))
+                    .filter(|text| id_by_key(core, text, include_deleted) == Some(renumbered))
+                    .collect();
+                assert_eq!(reaching, ["KEEL-8", "keel-8"]);
+            }
+        }
+    }
+
+    /// With the keeper of `KEEL-7` deleted, the alias is the only live holder of the key: the
+    /// choice of the candidates comes before the rule that a current key beats an alias.
+    #[test]
+    fn item_by_key_alias_of_a_live_item_when_the_current_key_is_deleted() {
+        let (_tmp, mut cores, made, _keel) =
+            collide(&[1_760_000_100_000, 1_760_000_200_000], &[11, 22]);
+        let order = by_creation(&cores[0], &made);
+        let (keeper, renumbered) = (order[0], order[1]);
+        cores[0]
+            .execute(&author(1), Command::DeleteItem { id: keeper })
+            .unwrap();
+        settle(&mut cores);
+        for core in &cores {
+            assert_eq!(id_by_key(core, "KEEL-7", false), Some(renumbered));
+            assert_eq!(id_by_key(core, "KEEL-7", true), Some(keeper));
+            assert_eq!(id_by_key(core, "KEEL-8", false), Some(renumbered));
+        }
+        // And the other way round: the renumbered item deleted, the keeper live.
+        cores[0]
+            .execute(&author(1), Command::RestoreItem { id: keeper })
+            .unwrap();
+        cores[0]
+            .execute(&author(1), Command::DeleteItem { id: renumbered })
+            .unwrap();
+        settle(&mut cores);
+        for core in &cores {
+            assert_eq!(id_by_key(core, "KEEL-7", false), Some(keeper));
+            assert_eq!(id_by_key(core, "KEEL-7", true), Some(keeper));
+            assert_eq!(id_by_key(core, "KEEL-8", false), None);
+            assert_eq!(id_by_key(core, "KEEL-8", true), Some(renumbered));
+        }
+    }
+
+    /// Three replicas create `KEEL-7`: two items are renumbered and both hold it as an alias.
+    /// Once the keeper is deleted the alias resolves to the earlier of the two by
+    /// `(created_at, id)`, and the clocks and seeds are chosen so that this is the one with the
+    /// larger ID.
+    #[test]
+    fn item_by_key_alias_held_by_two_items() {
+        let mut checked = false;
+        for seed in 30..70 {
+            let (_tmp, mut cores, made, _keel) = collide(
+                &[1_760_000_100_000, 1_760_000_200_000, 1_760_000_300_000],
+                &[11, 22, seed],
+            );
+            let (second, third) = (made[1], made[2]);
+            if second < third {
+                continue;
+            }
+            checked = true;
+            cores[0]
+                .execute(&author(1), Command::DeleteItem { id: made[0] })
+                .unwrap();
+            settle(&mut cores);
+            for core in &cores {
+                for id in [second, third] {
+                    let aliases = get_item(core, id, true).unwrap().node.key_aliases;
+                    assert!(aliases.iter().any(|alias| alias.to_string() == "KEEL-7"));
+                }
+                assert_eq!(by_creation(core, &[second, third]), [second, third]);
+                assert_eq!(
+                    id_by_key(core, "KEEL-7", false),
+                    Some(second),
+                    "the earlier by creation time, though the other has the smaller ID"
+                );
+                assert_eq!(id_by_key(core, "KEEL-7", true), Some(made[0]));
+                for id in [second, third] {
+                    // A key that is one item's current key and another's alias is the former's.
+                    assert_eq!(id_by_key(core, &item_key(core, id), false), Some(id));
+                }
+            }
+            break;
+        }
+        assert!(checked, "no seed gave the later item the smaller ID");
+    }
+
+    /// The same answers when the file records another document, and when an index update
+    /// failed, so that the document answers.
+    #[test]
+    fn item_by_key_without_index() {
+        let (tmp, mut cores, made, keel) = collide(
+            &[1_760_000_100_000, 1_760_000_200_000, 1_760_000_300_000],
+            &[11, 22, 33],
+        );
+        let alpha = {
+            run(&mut cores[0], create_project("Alpha", "ALPHA"));
+            project_id(&cores[0], "ALPHA")
+        };
+        let hidden = make(&mut cores[0], NodeKind::Task, alpha, "Hidden");
+        let gone = make(&mut cores[0], NodeKind::Task, keel, "Gone");
+        run(&mut cores[0], Command::DeleteItem { id: gone });
+        let keeper = by_creation(&cores[0], &made)[0];
+        run(&mut cores[0], Command::DeleteItem { id: keeper });
+        run(&mut cores[0], Command::DeleteProject { id: alpha });
+        let mut core = cores.swap_remove(0);
+        drop(cores);
+
+        let texts: Vec<String> = (1..=12)
+            .flat_map(|n| [format!("KEEL-{n}"), format!("alpha-{n}")])
+            .chain(NOT_KEYS.map(str::to_owned))
+            .collect();
+        let answers = |core: &Core| -> Vec<Option<keel_core::ItemDetail>> {
+            texts
+                .iter()
+                .flat_map(|text| [false, true].map(|deleted| by_key(core, text, deleted)))
+                .collect()
+        };
+        assert!(core.index_is_current());
+        let with_index = answers(&core);
+        assert!(with_index.iter().flatten().count() > 10);
+        assert_eq!(id_by_key(&core, "ALPHA-1", false), None);
+        assert_eq!(id_by_key(&core, "ALPHA-1", true), Some(hidden));
+
+        // Another process wrote the file: it records a document this core does not hold.
+        let dir = tmp.path("r0");
+        let mut other = Core::open(&dir, config(9, 900)).unwrap();
+        other
+            .execute(
+                &author(9),
+                create_item(NodeKind::Task, keel, "From the other"),
+            )
+            .unwrap();
+        assert_eq!(answers(&core), with_index);
+        drop(other);
+
+        // An index update that failed leaves the index unavailable.
+        core.fail_next_index_update();
+        run(
+            &mut core,
+            Command::RenameWorkspace {
+                name: "Without the index".to_owned(),
+            },
+        );
+        assert!(!core.index_is_current());
+        assert_eq!(answers(&core), with_index);
+    }
+
+    /// A current key is ranked before an alias also when the alias holder was created earlier,
+    /// which no repair produces (the keeper of a key is the earlier item): the state is written
+    /// below the command layer. Both the index and the document answer so, with the item that
+    /// holds the key as its current key deleted or not.
+    #[test]
+    fn item_by_key_ranks_a_current_key_before_an_earlier_alias() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let [early, _, late] = [(); 3].map(|()| make(&mut core, NodeKind::Task, keel, "Item"));
+        drop(core);
+        let dir = tmp.path("ws");
+        let (mut store, _) =
+            keel_store::Store::open(&dir, &keel_store::PeerPolicy::new(author(1))).unwrap();
+        let key: keel_core::ItemKey = "KEEL-77".parse().unwrap();
+        let id: keel_core::CommandId =
+            keel_core::IdSourceExt::next_id(&keel_core::SeededIdSource::new(900));
+        let meta = keel_domain::CommitMeta::new(
+            id,
+            author(1),
+            "foreign",
+            keel_core::Timestamp::from_millis(5),
+        );
+        store
+            .command(&meta, |doc| {
+                let mut holder = doc.get_node(late)?.unwrap();
+                holder.key = keel_core::NodeKey::Item(key.clone());
+                doc.put_node_fields(&holder)?;
+                let mut earlier = doc.get_node(early)?.unwrap();
+                earlier.key_aliases = vec![key.clone()];
+                doc.put_node_fields(&earlier)
+            })
+            .unwrap();
+        drop(store);
+        let mut core = Core::open(&dir, config(1, 910)).unwrap();
+        assert!(!core.is_read_only());
+        assert!(core.index_is_current());
+        let created = |core: &Core, id| get_item(core, id, true).unwrap().node.audit.created_at;
+        assert!(created(&core, early) < created(&core, late));
+        let answers = |core: &Core| {
+            [false, true].map(|include_deleted| id_by_key(core, "keel-77", include_deleted))
+        };
+        assert_eq!(answers(&core), [Some(late), Some(late)]);
+        run(&mut core, Command::DeleteItem { id: late });
+        assert_eq!(answers(&core), [Some(early), Some(late)]);
+        core.fail_next_index_update();
+        run(&mut core, Command::RestoreItem { id: late });
+        assert!(!core.index_is_current());
+        assert_eq!(answers(&core), [Some(late), Some(late)]);
+        core.fail_next_index_update();
+        run(&mut core, Command::DeleteItem { id: late });
+        assert!(!core.index_is_current());
+        assert_eq!(answers(&core), [Some(early), Some(late)]);
+    }
+
+    /// What the cases of `item_by_key_matches_reference` reached, counted once per replica a
+    /// case checks: it holds an alias; a key resolves to an item that does not have it as its
+    /// current key; a key resolves differently with and without deleted items.
+    static KEY_ALIASED: AtomicUsize = AtomicUsize::new(0);
+    static KEY_BY_ALIAS: AtomicUsize = AtomicUsize::new(0);
+    static KEY_FILTERED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Every text a key can be asked by in `core` is resolved as the reference resolves it, with
+    /// and without deleted items, and to the detail `GetItem` gives.
+    fn keys_agree(core: &Core, what: &str) -> Result<(), TestCaseError> {
+        let view = world(core);
+        let reference = Reference::new(&view);
+        let mut texts = vec![
+            "KEEL-99".to_owned(),
+            " KEEL-7".to_owned(),
+            "KEEL-07".to_owned(),
+            "ALPHA-0".to_owned(),
+        ];
+        for (node, _) in &view.nodes {
+            let keys = std::iter::once(node.key.to_string())
+                .chain(node.key_aliases.iter().map(ToString::to_string));
+            for key in keys {
+                texts.push(key.to_lowercase());
+                texts.push(key);
+            }
+        }
+        let (mut aliased, mut by_alias, mut filtered) = (false, false, false);
+        aliased |= view
+            .nodes
+            .iter()
+            .any(|(node, _)| !node.key_aliases.is_empty());
+        for text in &texts {
+            let mut answers = [None, None];
+            for (at, include_deleted) in [false, true].into_iter().enumerate() {
+                let wanted = reference.item_by_key(text, include_deleted);
+                let found = by_key(core, text, include_deleted);
+                prop_assert_eq!(
+                    found.as_ref().map(|detail| detail.node.id),
+                    wanted,
+                    "{} {:?} (deleted ones too: {})",
+                    what,
+                    text,
+                    include_deleted
+                );
+                if let Some(found) = &found {
+                    let same = get_item(core, found.node.id, include_deleted);
+                    prop_assert_eq!(Some(found), same.as_ref());
+                    by_alias |= found.node.key.to_string() != text.to_ascii_uppercase();
+                }
+                answers[at] = wanted;
+            }
+            // Deleted ones too gives another answer than without: the filter came first.
+            filtered |= answers[0].is_some() && answers[0] != answers[1];
+        }
+        KEY_ALIASED.fetch_add(usize::from(aliased), Ordering::Relaxed);
+        KEY_BY_ALIAS.fetch_add(usize::from(by_alias), Ordering::Relaxed);
+        KEY_FILTERED.fetch_add(usize::from(filtered), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Two replicas of a workspace with two projects each create an item in `KEEL` (the same
+    /// key) and run the first half of `ops` concurrently; after they merged and the repair
+    /// renumbered the later item, the second half runs on the first replica, aimed at
+    /// the items that hold or have held a key twice, and the replicas merge again. Every key and
+    /// alias is then resolved from the index of each replica and from the document of the first.
+    fn key_check(ops: &[[u8; 3]]) -> Result<(), TestCaseError> {
+        let tmp = TempDir::new();
+        let base = tmp.path("r0");
+        let mut first = create(&base);
+        run(&mut first, create_project("Keel", "KEEL"));
+        run(&mut first, create_project("Alpha", "ALPHA"));
+        let (keel, alpha) = (project_id(&first, "KEEL"), project_id(&first, "ALPHA"));
+        for parent in [keel, alpha] {
+            for n in 1..=2 {
+                make(&mut first, NodeKind::Task, parent, &format!("Existing {n}"));
+            }
+        }
+        make(&mut first, NodeKind::Epic, keel, "Epic");
+        drop(first);
+        copy_dir(&base, &tmp.path("r1"));
+        let mut cores = vec![
+            Core::open(&base, config(1, 11)).unwrap(),
+            Core::open(&tmp.path("r1"), config(2, 22)).unwrap(),
+        ];
+        let (concurrent, later) = ops.split_at(ops.len() / 2);
+        for (at, core) in cores.iter_mut().enumerate() {
+            let who = author(u32::try_from(at).unwrap() + 1);
+            core.execute(&who, create_item(NodeKind::Task, keel, "Same key"))
+                .unwrap();
+        }
+        let projects = [keel, alpha];
+        let step = |core: &mut Core, who: &AuthorContext, op: &[u8; 3], aimed: bool| {
+            let view = world(core);
+            let project = projects[usize::from(op[1] % 2)];
+            let items: Vec<NodeId> = view.nodes.iter().map(|(node, _)| node.id).collect();
+            // The items that have an alias and the ones whose key that alias was.
+            let held: Vec<NodeId> = view
+                .nodes
+                .iter()
+                .filter(|(node, _)| !node.key_aliases.is_empty())
+                .flat_map(|(node, _)| {
+                    let old = &node.key_aliases;
+                    view.nodes
+                        .iter()
+                        .filter(move |(other, _)| {
+                            other.id == node.id
+                                || old
+                                    .iter()
+                                    .any(|alias| other.key.to_string() == alias.to_string())
+                        })
+                        .map(|(other, _)| other.id)
+                })
+                .collect();
+            let pool = if aimed && !held.is_empty() {
+                &held
+            } else {
+                &items
+            };
+            let item = pool[usize::from(op[2]) % pool.len()];
+            let command = match op[0] % 6 {
+                0 | 1 => create_item(NodeKind::Task, project, "New"),
+                2 => Command::DeleteItem { id: item },
+                3 => Command::RestoreItem { id: item },
+                4 => Command::DeleteProject { id: project },
+                _ => Command::RestoreProject { id: project },
+            };
+            let _ = core.execute(who, command);
+        };
+        for (at, op) in concurrent.iter().enumerate() {
+            step(
+                &mut cores[at % 2],
+                &author(u32::try_from(at % 2).unwrap() + 1),
+                op,
+                false,
+            );
+        }
+        settle(&mut cores);
+        for op in later {
+            step(&mut cores[0], &author(1), op, true);
+        }
+        settle(&mut cores);
+        for (at, core) in cores.iter().enumerate() {
+            keys_agree(core, &format!("replica {at} from the index"))?;
+        }
+        let core = &mut cores[0];
+        core.fail_next_index_update();
+        run(
+            core,
+            Command::RenameWorkspace {
+                name: "Without the index".to_owned(),
+            },
+        );
+        prop_assert!(!core.index_is_current());
+        keys_agree(core, "from the document")
+    }
+
+    /// `Query::ItemByKey` resolves every key and alias, in any case, as an evaluator written
+    /// from the rules does (`Reference::item_by_key`), from the index and from the document, on
+    /// replicas that created the same key at once, deleted and restored items and projects, and
+    /// merged. Every case holds a renumbered item, and the second half of each case deletes and
+    /// restores the items that hold or have held a key twice, so that a deleted keeper with a
+    /// live alias holder (the deleted-first rule) is reached in about one case in seven; the
+    /// counts below fail the test only if the generator stops reaching it.
+    #[test]
+    fn item_by_key_matches_reference() {
+        let mut runner = TestRunner::new(Config {
+            cases: 96,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let strategy = proptest::collection::vec(any::<[u8; 3]>(), 4..16);
+        runner.run(&strategy, |ops| key_check(&ops)).unwrap();
+        let reached = |counter: &AtomicUsize| counter.load(Ordering::Relaxed);
+        println!(
+            "reached over 96 cases (3 replica checks each): {} with an alias, {} with a key resolved by an alias, {} with a key that deleted ones too change",
+            reached(&KEY_ALIASED),
+            reached(&KEY_BY_ALIAS),
+            reached(&KEY_FILTERED),
+        );
+        assert!(
+            reached(&KEY_ALIASED) > 200,
+            "aliases: {}",
+            reached(&KEY_ALIASED)
+        );
+        assert!(
+            reached(&KEY_BY_ALIAS) >= 6,
+            "keys resolved by an alias: {}",
+            reached(&KEY_BY_ALIAS)
+        );
+        assert!(
+            reached(&KEY_FILTERED) >= 6,
+            "keys that the deleted ones change: {}",
+            reached(&KEY_FILTERED)
+        );
+    }
+
     // ---- the rows of a page and the match count --------------------------------------------------
 
     static ROW_STATUS_DIFFERS: AtomicUsize = AtomicUsize::new(0);
@@ -2317,7 +2962,7 @@ mod query {
         assert_eq!(row(keel).shown_parent, None);
         assert_eq!(row(keel).project, keel);
 
-        let detail = crate::common::get_item(&core, stuck, false).unwrap();
+        let detail = get_item(&core, stuck, false).unwrap();
         assert_eq!(detail.node.status, Some(review));
         assert_eq!(detail.shown_status, Some(doing));
         assert_eq!(detail.project, keel);
@@ -2379,7 +3024,7 @@ mod query {
             },
         );
 
-        let detail = crate::common::get_item(&core, task, false).unwrap();
+        let detail = get_item(&core, task, false).unwrap();
         assert_eq!(
             detail.parent, keel,
             "shown under the project, not the deleted epic"
@@ -2413,7 +3058,7 @@ mod query {
         );
 
         // With deleted nodes, the tree is shown as it is.
-        let detail = crate::common::get_item(&core, task, true).unwrap();
+        let detail = get_item(&core, task, true).unwrap();
         assert_eq!(detail.parent, epic);
         let listed = everything(&core, true);
         let row = listed.rows.iter().find(|row| row.node.id == task).unwrap();

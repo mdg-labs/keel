@@ -1,13 +1,13 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, HistoryEntity, HistoryPage, ItemQuery, Marker, Node, NodeId, NodeKind, Page,
-    PeerInfo, Person, SearchQuery, StatusId, Timestamp, Workflow, Workspace, WorkspaceRead,
-    check_page, search_terms,
+    FieldDef, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId, NodeKey,
+    NodeKind, Page, PeerInfo, Person, SearchQuery, StatusId, Timestamp, Workflow, Workspace,
+    WorkspaceRead, check_page, search_terms,
 };
 use keel_index::{
-    HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, Listing, history_in_document,
-    query_items_in_document, search_items_in_document,
+    HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
+    history_in_document, query_items_in_document, search_items_in_document,
 };
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,30 @@ pub enum Query {
     /// with `include_deleted` it is the parent in the tree.
     GetItem {
         id: NodeId,
+        #[serde(default)]
+        include_deleted: bool,
+    },
+    /// The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
+    /// the keys of two items collide and the later one was renumbered), is `key`; the answer is
+    /// [`QueryResult::Item`], with the detail `GetItem` gives.
+    ///
+    /// The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
+    /// `KEEL-7`; whatever else is not an item key (other characters, whitespace around it, a
+    /// number with a sign, leading zeros or beyond `u32`, no number, a project prefix alone) is
+    /// `None`, not an error. A project is never found.
+    ///
+    /// The candidates are chosen first: without `include_deleted`, only live items that are shown
+    /// somewhere (the rule of `GetItem`), so a deleted item, or one below a deleted project, never
+    /// hides a live item that has the key as an alias. Among the candidates, an item whose
+    /// current key it is comes before one that has it as an alias, and ties (a key two items
+    /// share, after a merge and before the repair, or an alias two items hold) go to the earlier
+    /// by creation time, then ID. After a repair that renumbered an item, its old key is the
+    /// keeper's current key and its own alias, so it resolves to the keeper, and to the
+    /// renumbered item only when the keeper is not a candidate (deleted, without
+    /// `include_deleted`). Answered from the index when it is current and from the document
+    /// otherwise, with the same result.
+    ItemByKey {
+        key: String,
         #[serde(default)]
         include_deleted: bool,
     },
@@ -251,12 +275,13 @@ pub enum QueryResult {
     Markers(Vec<Marker>),
 }
 
-/// Answers `query` from the document, and from `index` for `Items`, `Search`, `ListProjects`,
-/// `ListChildren` without `include_deleted`, `History` and `Activity`. `index` is the index with
-/// the document version it should record. When the index cannot answer for exactly that version
-/// (another version in the file, a read that fails, a node the document lacks, no index at
-/// all), `ListChildren` and `ListProjects` are answered from the document directly, `Items` and
-/// `Search` by the same query on a temporary index built from the document in memory, and
+/// Answers `query` from the document, and from `index` for `Items`, `Search`, `ItemByKey`,
+/// `ListProjects`, `ListChildren` without `include_deleted`, `History` and `Activity`. `index` is
+/// the index with the document version it should record. When the index cannot answer for
+/// exactly that version (another version in the file, a read that fails, a node the document
+/// lacks, no index at all), `ListChildren`, `ListProjects` and `ItemByKey` are answered from the
+/// document directly, `Items` and `Search` by the same query on a temporary index built from the
+/// document in memory, and
 /// `History` and `Activity` by the same read on a temporary index of its people and history. Every
 /// other query, and `ListChildren` with `include_deleted`, reads the document.
 pub(crate) fn run(
@@ -307,6 +332,10 @@ pub(crate) fn run(
             id,
             include_deleted,
         } => QueryResult::Item(get_item(doc, *id, *include_deleted)?.map(Box::new)),
+        Query::ItemByKey {
+            key,
+            include_deleted,
+        } => QueryResult::Item(item_by_key(doc, index, key, *include_deleted)?.map(Box::new)),
         Query::ListChildren {
             parent,
             include_deleted,
@@ -341,6 +370,68 @@ pub(crate) fn run(
             *page,
         )?),
     })
+}
+
+/// The item `text` names (see [`Query::ItemByKey`]). The index answers when it records exactly
+/// `version`; otherwise (another version in the file, a read that fails, a node the document
+/// lacks, no index at all) the document does, by a read of every node.
+fn item_by_key(
+    doc: &WorkspaceDoc,
+    index: Option<(&Index, &[u8])>,
+    text: &str,
+    include_deleted: bool,
+) -> Result<Option<ItemDetail>, KeelError> {
+    let Ok(key) = text.to_ascii_uppercase().parse::<ItemKey>() else {
+        return Ok(None);
+    };
+    if let Some((index, version)) = index
+        && let Ok(lookup) = index.item_by_key(&key, include_deleted, version)
+    {
+        match lookup {
+            KeyLookup::NotFound => return Ok(None),
+            // The index and the document apply one rule, so `get_item` hides what the index
+            // found only when the file is inconsistent with the document; the document then
+            // ranks the candidates itself instead of taking the next one the index would give.
+            KeyLookup::Found(id) => {
+                if let Some(detail) = get_item(doc, id, include_deleted)? {
+                    return Ok(Some(detail));
+                }
+            }
+            KeyLookup::OtherVersion => {}
+        }
+    }
+    item_by_key_in_document(doc, &key, include_deleted)
+}
+
+/// [`item_by_key`] from the nodes of the document alone, ranked as the index ranks them.
+fn item_by_key_in_document(
+    doc: &WorkspaceDoc,
+    key: &ItemKey,
+    include_deleted: bool,
+) -> Result<Option<ItemDetail>, KeelError> {
+    let current = NodeKey::Item(key.clone());
+    let mut held = Vec::new();
+    for entry in DocSource(doc).nodes()? {
+        let node = entry.node;
+        if node.kind == NodeKind::Project {
+            continue;
+        }
+        let held_as = if node.key == current {
+            0
+        } else if node.key_aliases.contains(key) {
+            1
+        } else {
+            continue;
+        };
+        held.push((held_as, node.audit.created_at, node.id));
+    }
+    held.sort();
+    for (_, _, id) in held {
+        if let Some(detail) = get_item(doc, id, include_deleted)? {
+            return Ok(Some(detail));
+        }
+    }
+    Ok(None)
 }
 
 /// The nodes with these IDs, read from the document; `None` when it lacks one of them.

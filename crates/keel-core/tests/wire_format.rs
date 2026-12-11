@@ -187,6 +187,13 @@ fn queries() -> Vec<(&'static str, Query)> {
             },
         ),
         (
+            "item_by_key",
+            Query::ItemByKey {
+                key: "alpha-7".to_owned(),
+                include_deleted: true,
+            },
+        ),
+        (
             "list_children",
             Query::ListChildren {
                 parent: id(1),
@@ -394,6 +401,10 @@ const QUERY_FIXTURES: &[(&str, &str)] = &[
     (
         "get_item",
         r#"{"type":"get_item","id":"018f0000-0000-7000-8000-000000000006","include_deleted":true}"#,
+    ),
+    (
+        "item_by_key",
+        r#"{"type":"item_by_key","key":"alpha-7","include_deleted":true}"#,
     ),
     (
         "list_children",

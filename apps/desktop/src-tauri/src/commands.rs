@@ -603,6 +603,16 @@ mod tests {
             detail.node.field_values[&field],
             serde_json::json!({ "type": "number", "value": 3.5 })
         );
+        let by_key = Query::ItemByKey {
+            key: detail.node.key.to_string().to_lowercase(),
+            include_deleted: false,
+        };
+        queries.push(by_key.clone());
+        let QueryResult::Item(Some(by_its_key)) = query(&fixture, by_key).unwrap() else {
+            panic!("the item has a key");
+        };
+        assert_eq!(by_its_key.node.id, item);
+        assert_eq!(by_its_key, detail);
         queries.push(Query::ListChildren {
             parent: project,
             include_deleted: false,

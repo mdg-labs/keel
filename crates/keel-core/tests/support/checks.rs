@@ -385,6 +385,21 @@ pub fn probes(core: &Core) -> Vec<Probe> {
             ));
         }
     }
+    for node in &nodes {
+        let keys = std::iter::once(node.key.to_string())
+            .chain(node.key_aliases.iter().map(ToString::to_string));
+        for key in keys {
+            for include_deleted in [false, true] {
+                found.push(also_without_index(
+                    format!("item by key {key} (deleted ones too: {include_deleted})"),
+                    Query::ItemByKey {
+                        key: key.to_lowercase(),
+                        include_deleted,
+                    },
+                ));
+            }
+        }
+    }
     for project in &world.projects {
         found.push(probe(
             format!("project {}", project.key),

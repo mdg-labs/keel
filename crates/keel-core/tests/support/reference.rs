@@ -176,6 +176,45 @@ impl<'a> Reference<'a> {
         }
     }
 
+    /// The item `Query::ItemByKey` resolves `text` to, decided from the rules alone: the text is
+    /// 2 to 10 ASCII letters, a hyphen and a number from 1 to `u32::MAX` without a sign or
+    /// leading zeros, read with the letters upper-cased; the candidates are the items that hold
+    /// the key as their key or in their aliases, and (unless `include_deleted`) are live and not
+    /// below a deleted project; a current key comes before an alias, then the earlier by
+    /// creation time, then by ID.
+    pub fn item_by_key(&self, text: &str, include_deleted: bool) -> Option<NodeId> {
+        let (prefix, digits) = text.split_once('-')?;
+        let prefix_fits =
+            (2..=10).contains(&prefix.len()) && prefix.chars().all(|c| c.is_ascii_alphabetic());
+        let number_fits = digits.chars().all(|c| c.is_ascii_digit())
+            && !digits.starts_with('0')
+            && digits.parse::<u32>().is_ok();
+        if !prefix_fits || !number_fits {
+            return None;
+        }
+        let wanted = format!("{}-{digits}", prefix.to_ascii_uppercase());
+        self.nodes
+            .iter()
+            .filter(|(node, _)| node.kind != NodeKind::Project)
+            .filter(|(node, _)| include_deleted || (node.is_live() && !self.hidden(node.id)))
+            .filter_map(|(node, _)| {
+                let held_as = if node.key.to_string() == wanted {
+                    0
+                } else if node
+                    .key_aliases
+                    .iter()
+                    .any(|alias| alias.to_string() == wanted)
+                {
+                    1
+                } else {
+                    return None;
+                };
+                Some((held_as, node.audit.created_at, node.id))
+            })
+            .min()
+            .map(|(_, _, id)| id)
+    }
+
     /// The IDs of the page `query` asks for.
     pub fn run(&self, query: &ItemQuery) -> Vec<NodeId> {
         self.rows(query).0.into_iter().map(|row| row.id).collect()
