@@ -5,3 +5,7 @@ allowBuilds:
   esbuild: false
   # Downloads geckodriver for Firefox, which Keel never tests against.
   geckodriver: false
+overrides:
+  # GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4: mocha 12 and archiver's readdir-glob 3 still ask for
+  # minimatch 10, which has no patched release. Remove once every parent resolves a patched version by itself.
+  "minimatch@>=7.0.0 <11.0.8": "^11.0.8"
