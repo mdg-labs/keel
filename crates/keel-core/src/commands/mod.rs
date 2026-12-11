@@ -68,7 +68,9 @@ pub(crate) use item::{get_item, list_children};
 pub(crate) use project::project_nodes;
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
-pub use workspace::{NewPerson, default_data_dir, default_data_dir_with};
+pub use workspace::{
+    NewPerson, WorkspaceSummary, default_data_dir, default_data_dir_with, list_workspaces,
+};
 
 /// What an update does to a field that may be empty: leaves it, sets it or clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -124,7 +124,10 @@ mod query;
 #[doc(hidden)]
 pub mod test_support;
 
-pub use commands::{Command, NewPerson, NewStatus, Patch, default_data_dir, default_data_dir_with};
+pub use commands::{
+    Command, NewPerson, NewStatus, Patch, WorkspaceSummary, default_data_dir,
+    default_data_dir_with, list_workspaces,
+};
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
 pub use error::{KeelError, ValidationError};

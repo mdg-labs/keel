@@ -33,7 +33,7 @@ pub use history::HistoryWalk;
 pub use migrate::AppliedMigration;
 pub use persist::{
     CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
-    SkipKind, Skipped, Source, Store,
+    SkipKind, Skipped, Source, Store, WorkspacePeek, peek_workspace,
 };
 pub use tree::Position;
 

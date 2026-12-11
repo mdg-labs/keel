@@ -157,6 +157,15 @@
 //! writes anything: the store becomes read-only (its peer slot is let go) and the call returns
 //! [`StoreError::ReadOnly`].
 //!
+//! # Looking at a workspace without opening it
+//!
+//! [`peek_workspace`] tells which workspace a folder holds, what it is called and whether it
+//! would be opened read-only, for a client that lists the workspaces of a data folder. It reads
+//! the files [`Store::open`] reads and writes nothing, takes no lock and no peer slot, and
+//! reads a workspace that another process has open or compacts without making that process
+//! wait or fail. The `peek` module docs have what it reads, what it refuses and what it
+//! does while a writer appends or compacts.
+//!
 //! # Waiting for `workspace.lock`
 //!
 //! A lock that is released a moment late is waited for, not refused at once: on Unix a child
@@ -174,6 +183,7 @@
 mod create;
 mod layout;
 mod log;
+mod peek;
 mod peer_lock;
 mod snapshot;
 
@@ -195,6 +205,7 @@ use layout::{Layout, io_err, sync_dir};
 use log::{LogWriter, Tail};
 
 pub use create::CreateStage;
+pub use peek::{WorkspacePeek, peek_workspace};
 pub use peer_lock::{BusyHook, LockWaits, on_lock_busy};
 
 type Result<T> = std::result::Result<T, StoreError>;

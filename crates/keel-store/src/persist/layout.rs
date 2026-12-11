@@ -2,7 +2,7 @@
 //! persistence modules share.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use keel_domain::{PeerId, Timestamp, WorkspaceId};
@@ -23,6 +23,12 @@ const SNAPSHOT_PREFIX: &str = "snapshot-";
 const SNAPSHOT_SUFFIX: &str = ".bin";
 const SEGMENT_SUFFIX: &str = ".seg";
 const TEMP_SUFFIX: &str = ".tmp";
+
+/// The most `workspace.json` or its creation marker may hold. A real one is about 150 bytes. A
+/// read takes at most this many bytes and one more, and a file that has that one more is
+/// refused without being parsed, so a folder of unknown origin cannot make a read allocate
+/// what it likes.
+const MAX_WORKSPACE_FILE_BYTES: u64 = 64 * 1024;
 
 /// The only content of `workspace.json`: no business data lives outside the document.
 #[derive(Debug, Serialize, Deserialize)]
@@ -67,6 +73,12 @@ impl Layout {
 
     pub(crate) fn workspace_lock(&self) -> PathBuf {
         self.root.join(WORKSPACE_LOCK)
+    }
+
+    /// Whether `name`, a file directly in the workspace folder, is one a creation writes before
+    /// its marker: the lock it takes first and the temporary file the marker is written to.
+    pub(crate) fn is_written_before_marker(name: &str) -> bool {
+        name == WORKSPACE_LOCK || name == format!("{CREATING_FILE}{TEMP_SUFFIX}")
     }
 
     /// The SQLite index of the workspace: derived data, not part of the document.
@@ -167,7 +179,7 @@ pub(crate) fn read_creating_file(layout: &Layout) -> Result<Option<WorkspaceFile
 
 fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
     let shown = path.display().to_string();
-    let bytes = match fs::read(path) {
+    let bytes = match read_bounded(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Err(StoreError::NotAWorkspace(
@@ -180,6 +192,9 @@ fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
         path: shown.clone(),
         reason,
     };
+    if bytes.len() as u64 > MAX_WORKSPACE_FILE_BYTES {
+        return Err(bad(format!("larger than {MAX_WORKSPACE_FILE_BYTES} bytes")));
+    }
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|err| bad(err.to_string()))?;
     let version = value
@@ -198,6 +213,15 @@ fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
         return Err(bad("format_version 0".to_owned()));
     }
     Ok(file)
+}
+
+/// The file's first `MAX_WORKSPACE_FILE_BYTES + 1` bytes: more than the limit means too big.
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_WORKSPACE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn io_err(path: &Path, err: &io::Error) -> StoreError {
@@ -304,5 +328,54 @@ impl Drop for ScratchDir {
     fn drop(&mut self) {
         // Made by `new`, named for this test and process.
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keel_domain::{IdSourceExt, SeededIdSource};
+
+    use super::*;
+
+    /// A valid file of `len` bytes: the content of a real one, padded with trailing whitespace.
+    fn file_of(len: usize) -> Vec<u8> {
+        let file = WorkspaceFile {
+            format_version: FORMAT_VERSION,
+            workspace_id: SeededIdSource::new(3).next_id(),
+            created_at: Timestamp::from_millis(1),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&file).unwrap();
+        assert!(bytes.len() < len);
+        bytes.resize(len, b' ');
+        bytes
+    }
+
+    #[test]
+    fn workspace_json_and_the_marker_are_read_up_to_the_limit_and_refused_past_it() {
+        let scratch = ScratchDir::new("file-limit");
+        let layout = Layout::new(scratch.path());
+        let limit = usize::try_from(MAX_WORKSPACE_FILE_BYTES).unwrap();
+        for (path, read) in [
+            (
+                layout.workspace_file(),
+                (|layout: &Layout| read_workspace_file(layout).map(Some))
+                    as fn(&Layout) -> Result<Option<WorkspaceFile>>,
+            ),
+            (layout.creating_file(), read_creating_file),
+        ] {
+            fs::write(&path, file_of(limit)).unwrap();
+            let read_back = read(&layout).unwrap().expect("a file at the limit is read");
+            assert_eq!(read_back.format_version, FORMAT_VERSION);
+
+            // The same valid content, one byte longer: only the size differs.
+            fs::write(&path, file_of(limit + 1)).unwrap();
+            match read(&layout) {
+                Err(StoreError::BadWorkspaceFile { reason, .. }) => {
+                    assert_eq!(reason, format!("larger than {limit} bytes"));
+                }
+                other => panic!("{}: {other:?}", path.display()),
+            }
+            fs::remove_file(&path).unwrap();
+        }
     }
 }

@@ -1,7 +1,10 @@
-//! Creating a workspace, and where workspaces live on this machine.
+//! Creating a workspace, where workspaces live on this machine, and which ones a data folder
+//! holds.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use keel_domain::{
     Audit, IdSourceExt, Person, PersonKind, SYSTEM_PERSON, WorkspaceId, default_workflow_template,
@@ -93,4 +96,122 @@ pub fn default_data_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Result<P
             "the data folder cannot be told: {hint} is not set; set KEEL_DATA_DIR"
         ))
     })
+}
+
+/// The folder of a data folder that holds one folder per workspace (ADR-0014).
+const WORKSPACES_DIR: &str = "workspaces";
+
+/// One workspace folder of a data folder, as [`list_workspaces`] found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct WorkspaceSummary {
+    /// The workspace, from the folder's `workspace.json`: the folder is not necessarily named
+    /// after it. `None` when that file cannot be read (see `problem`).
+    pub id: Option<WorkspaceId>,
+    /// The workspace folder, to open it with [`Core::open`](crate::Core::open).
+    pub dir: PathBuf,
+    /// The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
+    /// its document has no workspace row yet.
+    pub name: Option<String>,
+    /// Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
+    /// it read-only.
+    pub read_only: bool,
+    /// Why the folder cannot be read as a workspace, in words to show a person; `None` for a
+    /// workspace that can be opened. A workspace with a problem has no name, and it may not open.
+    pub problem: Option<String>,
+}
+
+/// The workspaces of the data folder `data_dir`, found in `<data_dir>/workspaces/<folder>/`
+/// (ADR-0014), with their name and state, without opening any of them: the listing is a read.
+/// It takes no peer slot, no lock and no lock file, runs no migration, repair, compaction or
+/// index rebuild, and creates, changes and removes nothing, so a workspace that another process
+/// has open is listed without making that process wait or fail, and that process keeps writing
+/// and compacting. A workspace that is being written meanwhile is listed with the name it
+/// had at one moment, or with a `problem`, never with a name from a half-finished compaction.
+/// The `keel-store` module `peek` has the details of the read.
+///
+/// What each folder under `workspaces/` becomes:
+///
+/// - A folder that holds a `workspace.json` is a workspace. Its name comes from its document,
+///   `read_only` is set when the document is newer than this Keel understands (the rule
+///   [`Core::open`](crate::Core::open) opens read-only by), and `problem` is set when the folder
+///   cannot be read: a `workspace.json` that is malformed, larger than 64 KiB or of a newer
+///   format, a document that does not load, a file that cannot be read, or a link inside the
+///   workspace. One workspace with a problem never hides the others.
+/// - A folder with no `workspace.json` is skipped when it is positively not a workspace yet: it
+///   is empty, carries the marker of an unfinished creation (`workspace.creating`), or holds
+///   nothing but what a creation writes before that marker. A folder with no `workspace.json`
+///   that holds anything else is listed with a `problem`.
+/// - A link (a symbolic link or a junction) is listed with a `problem` and never followed.
+/// - A file is skipped.
+///
+/// A missing `workspaces/` folder, and a missing `data_dir`, give an empty list. The order is
+/// by name, compared as text in byte order (so an uppercase letter sorts before a lowercase
+/// one), then by ID, then by folder; a workspace with no name sorts after the named ones.
+///
+/// # Errors
+///
+/// [`KeelError::Storage`] when `workspaces/` exists and cannot be listed: it is a file or a link,
+/// or the file system refuses it. That is an error and not an empty list, so a folder that is
+/// there but unreadable is not mistaken for a data folder with no workspaces.
+pub fn list_workspaces(data_dir: &Path) -> Result<Vec<WorkspaceSummary>, KeelError> {
+    let root = data_dir.join(WORKSPACES_DIR);
+    let unreadable = |why: &dyn std::fmt::Display| {
+        KeelError::Storage(format!(
+            "cannot list the workspaces in {}: {why}",
+            root.display()
+        ))
+    };
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(unreadable(&"it is a link; links are not followed"));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(unreadable(&err)),
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&root).map_err(|err| unreadable(&err))? {
+        let entry = entry.map_err(|err| unreadable(&err))?;
+        let dir = entry.path();
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            // Removed since the listing.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                found.push(unlisted(dir, format!("cannot read the folder: {err}")));
+                continue;
+            }
+        };
+        if kind.is_symlink() {
+            found.push(unlisted(
+                dir,
+                "the folder is a link; links are not followed".to_owned(),
+            ));
+        } else if kind.is_dir()
+            && let Some(peek) = keel_store::peek_workspace(&dir)
+        {
+            found.push(WorkspaceSummary {
+                id: peek.id,
+                dir,
+                name: peek.name,
+                read_only: peek.read_only,
+                problem: peek.problem,
+            });
+        }
+    }
+    found.sort_by(|a, b| {
+        (a.name.is_none(), &a.name, a.id, &a.dir).cmp(&(b.name.is_none(), &b.name, b.id, &b.dir))
+    });
+    Ok(found)
+}
+
+fn unlisted(dir: PathBuf, problem: String) -> WorkspaceSummary {
+    WorkspaceSummary {
+        id: None,
+        dir,
+        name: None,
+        read_only: false,
+        problem: Some(problem),
+    }
 }
