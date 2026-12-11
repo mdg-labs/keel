@@ -532,6 +532,9 @@ pub(crate) struct Draft<'a> {
     items: BTreeMap<NodeId, Node>,
     parents: BTreeMap<NodeId, NodeId>,
     descriptions: BTreeMap<NodeId, String>,
+    /// The marks (`deleted_with`) the commands so far set (`Some(root)`) or cleared (`None`),
+    /// over those the document holds.
+    marks: BTreeMap<NodeId, Option<NodeId>>,
     /// The highest rank of any item, deleted ones included, of each project in the document;
     /// read on first use unless the draft was given it.
     last_ranks: Option<LastRanks>,
@@ -552,6 +555,7 @@ impl<'a> Draft<'a> {
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
             descriptions: BTreeMap::new(),
+            marks: BTreeMap::new(),
             last_ranks,
             noted_ranks: BTreeMap::new(),
         }
@@ -587,6 +591,40 @@ impl<'a> Draft<'a> {
             }
         }
         Ok(found)
+    }
+
+    /// The Markdown description of `id`: the last text a command planned, else the document's,
+    /// else empty for an item the document does not hold yet.
+    fn description_text(&self, id: NodeId) -> Result<String, KeelError> {
+        if let Some(held) = self.descriptions.get(&id) {
+            return Ok(held.clone());
+        }
+        match self.doc.description_text(id) {
+            Ok(text) => Ok(text),
+            Err(StoreError::UnknownNode(_)) => Ok(String::new()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// The node whose deletion marked `node`, in the tree as the commands planned so far leave
+    /// it. A node the document does not hold yet holds the mark a command gave it, if any.
+    fn mark_of(&self, node: NodeId) -> Result<Option<NodeId>, KeelError> {
+        if let Some(mark) = self.marks.get(&node) {
+            return Ok(*mark);
+        }
+        match self.doc.mark_of(node) {
+            Ok(mark) => Ok(mark),
+            Err(StoreError::UnknownNode(_)) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn set_mark(&mut self, node: NodeId, root: NodeId) {
+        self.marks.insert(node, Some(root));
+    }
+
+    fn clear_mark(&mut self, node: NodeId) {
+        self.marks.insert(node, None);
     }
 
     /// The rank after every item of `project`, deleted ones included.

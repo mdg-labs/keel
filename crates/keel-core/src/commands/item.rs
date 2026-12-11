@@ -412,10 +412,7 @@ pub(super) fn set_description(
     steps: &mut Vec<Step>,
 ) -> Result<(), KeelError> {
     let current = editable(draft, id)?;
-    let held = match draft.descriptions.get(&id) {
-        Some(held) => held.clone(),
-        None => draft.doc.description_text(id)?,
-    };
+    let held = draft.description_text(id)?;
     if held == text {
         return Ok(());
     }
@@ -685,6 +682,7 @@ pub(super) fn delete(
             node: descendant.id,
             root: id,
         });
+        draft.set_mark(descendant.id, id);
         draft.set_item(Node {
             tombstone: Some(Tombstone::cascaded(env.at, env.by, id)),
             ..descendant
@@ -720,6 +718,7 @@ pub(super) fn restore(
         node: id,
         root: None,
     });
+    draft.clear_mark(id);
     // Every mark that names the node is cleared, wherever the marked node is now: below the node,
     // or moved elsewhere in the project by a replica that had not seen the deletion (an item
     // never leaves its project). That reads the nodes of the project, as `ReorderItem` does for
@@ -750,12 +749,13 @@ pub(super) fn restore(
             && (descendant
                 .tombstone
                 .is_some_and(|t| t.cascaded_from == Some(id))
-                || draft.doc.mark_of(node)? == Some(id));
+                || draft.mark_of(node)? == Some(id));
         if marked_by_node {
             steps.push(Step::Unmark {
                 node,
                 root: Some(id),
             });
+            draft.clear_mark(node);
             // What it holds after the mark is gone: its own tombstone, when it has one.
             let own = descendant.tombstone.filter(|t| t.cascaded_from.is_none());
             draft.set_item(Node {

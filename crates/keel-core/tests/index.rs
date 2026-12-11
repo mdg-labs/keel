@@ -763,9 +763,22 @@ mod index {
         Ok(())
     }
 
+    /// How many sequences `incremental_equals_rebuild` runs: 256, or the whole number in
+    /// `PROPTEST_CASES` (a value that is not a whole number above 0 is an error).
+    fn cases() -> u32 {
+        match std::env::var("PROPTEST_CASES") {
+            Err(std::env::VarError::NotPresent) => 256,
+            Err(error) => panic!("PROPTEST_CASES: {error}"),
+            Ok(text) => match text.trim().parse::<u32>() {
+                Ok(count) if count > 0 => count,
+                _ => panic!("PROPTEST_CASES must be a whole number above 0, not {text:?}"),
+            },
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig {
-            cases: 256,
+            cases: cases(),
             failure_persistence: None,
             ..ProptestConfig::default()
         })]
@@ -774,6 +787,13 @@ mod index {
         fn incremental_equals_rebuild(ops in proptest::collection::vec(any::<[u8; 4]>(), 1..24)) {
             check_sequence(&ops)?;
         }
+    }
+
+    /// The input a run of `incremental_equals_rebuild` once reached: a batch of 80 subtasks created
+    /// under a task, the task deleted, and the subtask that was below it restored.
+    #[test]
+    fn batch_that_creates_under_a_task_deletes_it_and_restores_a_subtask() {
+        check_sequence(&[[39, 138, 6, 16]]).unwrap();
     }
 
     /// A fixed sequence that makes every kind of command succeed at least once, so that the

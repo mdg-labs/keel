@@ -58,7 +58,7 @@ pub const KINDS: [(&str, u32); 41] = [
     ("enable_field_for_project", 2),
     ("disable_field_for_project", 3),
     ("set_field_value", 6),
-    ("batch", 3),
+    ("batch", 10),
     ("rename_workspace", 2),
 ];
 

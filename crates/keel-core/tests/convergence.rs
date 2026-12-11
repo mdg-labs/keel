@@ -139,7 +139,8 @@ mod convergence {
     /// written by two replicas in one round, updates delivered twice and delivered before the
     /// ones they build on, simultaneous deliveries, deliveries in which two replicas repaired
     /// the same merged document on their own, cases that made a repair during delivery and that
-    /// ended with a tolerated violation, and, from 64 cases on, one that ended with a marker.
+    /// ended with a tolerated violation, batches that created an item and then deleted or restored
+    /// one, and, from 64 cases on, one that ended with a marker.
     /// The bounds scale with the case count and sit far below what a run of 128 cases reaches
     /// (see the tallies it prints), so that a run is not failed by chance. A run of fewer than 16
     /// cases (one that replays a saved failure, say) is not held to them.
@@ -198,6 +199,11 @@ mod convergence {
             "cases ended with a tolerated violation",
             stats.cases_with_tolerated,
             cases / 32,
+        );
+        need(
+            "batches created an item and then deleted or restored one",
+            stats.batches_creating_then_deleting,
+            cases / 64,
         );
         if cases >= 64 {
             need("cases ended with a marker", stats.cases_with_markers, 1);

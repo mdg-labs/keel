@@ -584,6 +584,32 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
                 value: (d % 5 != 0).then(|| value_for(world, field, c, d, n)),
             }
         }
+        39 if d % 2 == 1 => {
+            // Items created under one parent, then that parent deleted, and then restored or
+            // another item restored: what the batch makes of nodes it created itself.
+            let first = command(world, counter, [8, b, c, d])?;
+            let Command::CreateItem { parent, .. } = &first else {
+                return None;
+            };
+            let target = if world.projects.iter().any(|project| project.id == *parent) {
+                pick(&items, c)?.id
+            } else {
+                *parent
+            };
+            let mut second = first.clone();
+            if let Command::CreateItem { title, .. } = &mut second {
+                title.push_str(" (second)");
+            }
+            let mut inner = vec![first, second, Command::DeleteItem { id: target }];
+            match c % 3 {
+                0 => {}
+                1 => inner.push(Command::RestoreItem { id: target }),
+                _ => inner.push(Command::RestoreItem {
+                    id: pick(&items, b)?.id,
+                }),
+            }
+            Command::Batch { commands: inner }
+        }
         39 => {
             let mut inner = Vec::new();
             if d % 16 == 0 {

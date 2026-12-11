@@ -133,6 +133,9 @@ pub struct Stats {
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
     pub cases_with_deleted_nodes: u64,
+    /// Batches the core accepted that created an item and then deleted or restored one, so that
+    /// the batch deleted or restored a node below which it had created items.
+    pub batches_creating_then_deleting: u64,
 }
 
 impl Stats {
@@ -161,6 +164,7 @@ impl Stats {
             cases_with_markers: 0,
             cases_with_tolerated: 0,
             cases_with_deleted_nodes: 0,
+            batches_creating_then_deleting: 0,
         }
     }
 
@@ -192,6 +196,7 @@ impl Stats {
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
+        self.batches_creating_then_deleting += other.batches_creating_then_deleting;
     }
 }
 
@@ -247,6 +252,22 @@ fn replica_config(case: &Case, replica: usize) -> CoreConfig {
         ))
         .with_ids(SeededIdSource::new(ids))
         .with_peer_ids(SeededPeerIds::new(ids ^ 0x5EED))
+}
+
+/// Whether `command` is a batch that creates an item and then deletes or restores one.
+fn creates_then_deletes(command: &Command) -> bool {
+    let Command::Batch { commands } = command else {
+        return false;
+    };
+    let mut created = false;
+    for inner in commands {
+        match inner {
+            Command::CreateItem { .. } => created = true,
+            Command::DeleteItem { .. } | Command::RestoreItem { .. } if created => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Runs `command` on the setup workspace; a refusal is part of normal operation.
@@ -370,10 +391,12 @@ impl Cluster {
                     continue;
                 };
                 let name = next.name();
+                let shaped = creates_then_deletes(&next);
                 *self.stats.generated.entry(name).or_default() += 1;
                 match replica.core.execute(&replica.author, next) {
                     Ok(done) if done.change.is_some() => {
                         *self.stats.accepted.entry(name).or_default() += 1;
+                        self.stats.batches_creating_then_deleting += u64::from(shaped);
                         mine.extend(done.changed);
                     }
                     Ok(_) => self.stats.no_change += 1,
