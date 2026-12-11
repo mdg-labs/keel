@@ -7,6 +7,7 @@ use crate::time::Timestamp;
 
 /// When and by whom an entity was created and last changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Audit {
     pub created_at: Timestamp,
     pub created_by: PersonId,
@@ -45,6 +46,7 @@ impl Audit {
 /// did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
 /// on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Tombstone {
     pub deleted_at: Timestamp,
     pub deleted_by: PersonId,

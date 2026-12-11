@@ -9,11 +9,31 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/** Returns the product name and version the app was built with (`tauri.conf.json`). */
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	/**
+	 * The open workspace, the person the app acts as and whether the workspace is read-only.
+	 * Answers once the workspace is open, or with the error that kept it from opening.
+	 * 
+	 * An error of starting is kept and answers again and again. With `retry` set, opening runs once
+	 * more when it has failed, and the answer is that of the new attempt. `retry` starts no attempt
+	 * while the workspace is open or one is under way; the answer is then that of the open workspace
+	 * or of the attempt under way.
+	 */
+	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_info", { retry }, options)),
+	/** The live projects, in list order. */
+	projectsList: (options?: InvokeOptions) => typedError<Node_Serialize[], CommandError>(__TAURI_INVOKE("projects_list", undefined, options)),
+	/** Adds a project. */
+	projectCreate: (project: NewProject, options?: InvokeOptions) => typedError<CommandOutcome, CommandError>(__TAURI_INVOKE("project_create", { project }, options)),
+	/** One page of the nodes that match `query`, in the order it gives. */
+	itemsQuery: (query: ItemQuery_Deserialize, options?: InvokeOptions) => typedError<Node_Serialize[], CommandError>(__TAURI_INVOKE("items_query", { query }, options)),
+	/** Adds an epic, task or subtask under `item.parent`, last among its children. */
+	itemCreate: (item: NewItem, options?: InvokeOptions) => typedError<CommandOutcome, CommandError>(__TAURI_INVOKE("item_create", { item }, options)),
+	/** Changes the title, dates and priority of an item. */
+	itemUpdate: (update: ItemUpdate_Deserialize, options?: InvokeOptions) => typedError<CommandOutcome, CommandError>(__TAURI_INVOKE("item_update", { update }, options)),
 };
 
 /** Events */
 export const events = {
-	workspaceChanged: makeEvent<WorkspaceChanged, WorkspaceChanged>("workspace-changed"),
+	coreChanged: makeEvent<CoreChanged, CoreChanged>("core-changed"),
 };
 
 /** Built-in Tauri events */
@@ -60,12 +80,612 @@ export type AppInfo = {
 };
 
 /**
- *  Tells the UI that workspace data changed. Nothing emits it yet: the shell has no core commands
- *  before M1.
+ *  What the document stores about an attachment: its hash, name, size and media type, and who
+ *  added it when. The bytes live outside the document.
  */
-export type WorkspaceChanged = null;
+export type AttachmentRef = {
+	sha256: Sha256Hex,
+	file_name: string,
+	/**  Bytes; exact in a JavaScript number up to 8 PiB (ADR-0008). */
+	size: number | null,
+	media_type: string,
+	added_by: PersonId,
+	added_at: Timestamp,
+};
+
+/**  When and by whom an entity was created and last changed. */
+export type Audit = {
+	created_at: Timestamp,
+	created_by: PersonId,
+	updated_at: Timestamp,
+	updated_by: PersonId,
+};
+
+/**  An entity a command changed. Every command family adds the variants it needs. */
+export type ChangedEntity = { type: "workspace"; id: WorkspaceId } | { type: "person"; id: PersonId } | { type: "workflow"; id: WorkflowId } | 
+/**
+ *  A status of a workflow, reported next to the workflow that holds it so a client can read
+ *  the ID of a status it just added.
+ */
+{ type: "status"; id: StatusId } | 
+/**  A project, which is a node of the tree. */
+{ type: "project"; id: NodeId } | 
+/**  An epic, task or subtask, which is a node of the tree. */
+{ type: "item"; id: NodeId } | 
+/**  A custom field definition. */
+{ type: "field"; id: FieldId } | 
+/**
+ *  An option of a select field, reported next to the field that holds it so a client can
+ *  read the ID of an option it just added.
+ */
+{ type: "field_option"; id: OptionId } | 
+/**
+ *  A value a type change cleared from an item. It is not an entity of its own: it is
+ *  reported next to the `Item` it was cleared from, which the same command rewrote.
+ */
+{ type: "dropped_value"; id: DroppedValue };
+
+/**
+ *  Why a command failed, tagged by `kind`. `message` is the text to show.
+ * 
+ *  The core's [`KeelError`] is not serializable and nests the error types of the domain, so the
+ *  shell sends its kind and message, with the fields a screen can act on.
+ */
+export type CommandError = 
+/**  The command or input breaks a rule; nothing was written. */
+{ kind: "validation"; message: string } | 
+/**  The command names something that does not exist. */
+{ kind: "not_found"; entity: string; id: string; message: string } | 
+/**  The workspace was written by a newer Keel: it can be read and not changed. */
+{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
+/**  The command no longer fits the document. */
+{ kind: "conflict"; message: string } | 
+/**  Reading or writing the workspace failed. */
+{ kind: "storage"; message: string } | 
+/**  The app could not open a workspace at start. */
+{ kind: "startup"; message: string } | 
+/**  A failure of another kind, or one the app does not know how to classify. */
+{ kind: "other"; message: string };
+
+/**
+ *  What a command that wrote changed: the entities it created, in the order it wrote them, and
+ *  every entity it wrote. Both are empty when it changed nothing.
+ */
+export type CommandOutcome = {
+	created: ChangedEntity[],
+	changed: ChangedEntity[],
+};
+
+/**  A comparison of numbers. */
+export type Compare = "equals" | "greater" | "greater_or_equal" | "less" | "less_or_equal";
+
+/**
+ *  Tells the UI that the workspace changed: one event for every change event of the core.
+ *  `entities` are the entities written; it is empty when the change is not itemised, and then
+ *  every view has to refresh.
+ */
+export type CoreChanged = {
+	entities: ChangedEntity[],
+};
+
+/**  A condition on the value of one custom field, by the field's type. */
+export type CustomOp = 
+/**
+ *  No value: never set, cleared, of another type than the field's now, or an empty multi
+ *  select. A text value, even an empty one, is a value. Fits every type.
+ */
+{ type: "is_empty" } | 
+/**  Text and URL fields. */
+{ type: "text"; op: TextOp; value: string } | 
+/**  Number fields. */
+{ type: "number"; op: Compare; value: number | null } | 
+/**  Date fields; [`DateFilter::Empty`] is the same as [`CustomOp::IsEmpty`] here. */
+{ type: "date"; date: DateFilter } | 
+/**
+ *  Single select fields (the chosen option is one of them) and multi select fields (at
+ *  least one chosen option is one of them). A deleted option still matches.
+ */
+{ type: "options"; options: OptionId[] } | 
+/**  Person fields: the chosen person is one of them. */
+{ type: "people"; people: PersonId[] } | 
+/**  Checkbox fields; an unchecked box is the value `false`, not empty. */
+{ type: "checkbox"; value: boolean };
+
+/**  A condition on a date; no date never satisfies a condition but [`DateFilter::Empty`]. */
+export type DateFilter = 
+/**  Strictly before `date`. */
+{ type: "before"; date: LocalDate } | 
+/**  Strictly after `date`. */
+{ type: "after"; date: LocalDate } | 
+/**  From `from` to `to`, both included. */
+{ type: "between"; from: LocalDate; to: LocalDate } | { type: "empty" };
+
+/**  Which way a sort key runs. */
+export type Direction = "ascending" | "descending";
+
+/**  A value a field's type change cleared from an item. */
+export type DroppedValue = {
+	item: NodeId,
+	field: FieldId,
+	reason: ValueDropReason,
+};
+
+/**  A custom field definition. */
+export type FieldId = string;
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter = Filter_Serialize | Filter_Deserialize;
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter_Deserialize = 
+/**  All of them; true for none. */
+{ type: "and"; value: Filter_Deserialize[] } | 
+/**  At least one of them; false for none. */
+{ type: "or"; value: Filter_Deserialize[] } | { type: "not"; value: Filter_Deserialize } | { type: "predicate"; value: Predicate_Deserialize };
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter_Serialize = 
+/**  All of them; true for none. */
+{ type: "and"; value: Filter_Serialize[] } | 
+/**  At least one of them; false for none. */
+{ type: "or"; value: Filter_Serialize[] } | { type: "not"; value: Filter_Serialize } | { type: "predicate"; value: Predicate_Serialize };
+
+/**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
+export type ItemKey = string;
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery = ItemQuery_Serialize | ItemQuery_Deserialize;
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery_Deserialize = {
+	filter?: Filter_Deserialize,
+	sort?: SortSpec_Deserialize[],
+	page?: Page_Deserialize,
+	include_deleted?: boolean,
+};
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery_Serialize = {
+	filter: Filter_Serialize,
+	sort: SortSpec_Serialize[],
+	page: Page_Serialize,
+	include_deleted: boolean,
+};
+
+/**  An edit of a live item; what is not given stays as it is. */
+export type ItemUpdate = ItemUpdate_Serialize | ItemUpdate_Deserialize;
+
+/**  An edit of a live item; what is not given stays as it is. */
+export type ItemUpdate_Deserialize = {
+	id: NodeId,
+	title?: string | null,
+	start_date?: Patch<LocalDate>,
+	due_date?: Patch<LocalDate>,
+	priority?: Patch<Priority>,
+};
+
+/**  An edit of a live item; what is not given stays as it is. */
+export type ItemUpdate_Serialize = {
+	id: NodeId,
+	title: string | null,
+	start_date: Patch<LocalDate>,
+	due_date: Patch<LocalDate>,
+	priority: Patch<Priority>,
+};
+
+/**  A calendar date without a time or a zone, written `YYYY-MM-DD`. */
+export type LocalDate = string;
+
+/**  A new item, last under its parent. */
+export type NewItem = {
+	kind: NodeKind,
+	parent: NodeId,
+	title: string,
+};
+
+/**  A new project: the workspace's default workflow is used. */
+export type NewProject = {
+	name: string,
+	/**  2 to 10 uppercase ASCII letters, unique among the projects. */
+	key_prefix: string,
+};
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node = Node_Serialize | Node_Deserialize;
+
+/**  A node of the work-item tree (project, epic, task, subtask). */
+export type NodeId = string;
+
+/**  The display key a node carries: a prefix on a project node, a numbered key on an item. */
+export type NodeKey = string;
+
+/**  What a node is. */
+export type NodeKind = "project" | "epic" | "task" | "subtask";
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node_Deserialize = {
+	id: NodeId,
+	kind: NodeKind,
+	title: string,
+	/**  A project's prefix, or an item's numbered key. */
+	key: NodeKey,
+	/**  Earlier keys of an item that was renumbered after a merge; they still resolve to it. */
+	key_aliases: ItemKey[],
+	/**  Items only: the item's status in its project's workflow. */
+	status?: StatusId | null,
+	/**  Projects only: the workflow the project's items follow. */
+	workflow?: WorkflowId | null,
+	/**  Projects only: the custom fields enabled for the project's items, in display order. */
+	enabled_fields: FieldId[],
+	/**  Projects only: the number the next item of the project gets. */
+	next_item_number?: number | null,
+	assignees: PersonId[],
+	start_date?: LocalDate | null,
+	due_date?: LocalDate | null,
+	priority?: Priority | null,
+	rank: Rank,
+	attachments: AttachmentRef[],
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node_Serialize = {
+	id: NodeId,
+	kind: NodeKind,
+	title: string,
+	/**  A project's prefix, or an item's numbered key. */
+	key: NodeKey,
+	/**  Earlier keys of an item that was renumbered after a merge; they still resolve to it. */
+	key_aliases: ItemKey[],
+	/**  Items only: the item's status in its project's workflow. */
+	status: StatusId | null,
+	/**  Projects only: the workflow the project's items follow. */
+	workflow: WorkflowId | null,
+	/**  Projects only: the custom fields enabled for the project's items, in display order. */
+	enabled_fields: FieldId[],
+	/**  Projects only: the number the next item of the project gets. */
+	next_item_number: number | null,
+	assignees: PersonId[],
+	start_date: LocalDate | null,
+	due_date: LocalDate | null,
+	priority: Priority | null,
+	rank: Rank,
+	attachments: AttachmentRef[],
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**  An option of a select field. */
+export type OptionId = string;
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page = Page_Serialize | Page_Deserialize;
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page_Deserialize = {
+	/**  1 to [`MAX_PAGE_LIMIT`]. */
+	limit?: number,
+	offset?: number,
+};
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page_Serialize = {
+	/**  1 to [`MAX_PAGE_LIMIT`]. */
+	limit: number,
+	offset: number,
+};
+
+/**  What an update does to a field that may be empty: leaves it, sets it or clears it. */
+export type Patch<T> = { type: "keep" } | { type: "set"; value: T } | { type: "clear" };
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person = Person_Serialize | Person_Deserialize;
+
+/**  A person: a human or an agent identity. */
+export type PersonId = string;
+
+/**  Whether a person is a human or an agent identity. */
+export type PersonKind = "human" | "agent";
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person_Deserialize = {
+	id: PersonId,
+	kind: PersonKind,
+	display_name: string,
+	email?: string | null,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person_Serialize = {
+	id: PersonId,
+	kind: PersonKind,
+	display_name: string,
+	email: string | null,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate = Predicate_Serialize | Predicate_Deserialize;
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate_Deserialize = 
+/**  The node's title. */
+{ type: "title"; op: TextOp; value: string } | { type: "kind"; kinds: NodeKind[] } | 
+/**  The node is the project, or is in the tree of the project. */
+{ type: "project"; projects: NodeId[] } | 
+/**
+ *  The node's direct parent; `None` is the roots. Without `include_deleted`, a node whose
+ *  tree parent is deleted is the child of its nearest live ancestor instead (see
+ *  [`ItemQuery`]).
+ */
+{ type: "parent"; parent?: NodeId | null } | 
+/**  The status the item is shown with (see the module docs). */
+{ type: "status"; statuses: StatusId[] } | 
+/**  The category of that status. */
+{ type: "status_category"; categories: StatusCategory[] } | 
+/**  At least one of the people is an assignee. */
+{ type: "assignee"; people: PersonId[] } | { type: "unassigned" } | { type: "priority"; priorities: Priority[] } | { type: "no_priority" } | { type: "start_date"; date: DateFilter } | { type: "due_date"; date: DateFilter } | 
+/**  The node's own tombstone. A query lists deleted nodes only with `include_deleted`. */
+{ type: "deleted"; deleted: boolean } | { type: "custom"; field: FieldId; op: CustomOp };
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate_Serialize = 
+/**  The node's title. */
+{ type: "title"; op: TextOp; value: string } | { type: "kind"; kinds: NodeKind[] } | 
+/**  The node is the project, or is in the tree of the project. */
+{ type: "project"; projects: NodeId[] } | 
+/**
+ *  The node's direct parent; `None` is the roots. Without `include_deleted`, a node whose
+ *  tree parent is deleted is the child of its nearest live ancestor instead (see
+ *  [`ItemQuery`]).
+ */
+{ type: "parent"; parent: NodeId | null } | 
+/**  The status the item is shown with (see the module docs). */
+{ type: "status"; statuses: StatusId[] } | 
+/**  The category of that status. */
+{ type: "status_category"; categories: StatusCategory[] } | 
+/**  At least one of the people is an assignee. */
+{ type: "assignee"; people: PersonId[] } | { type: "unassigned" } | { type: "priority"; priorities: Priority[] } | { type: "no_priority" } | { type: "start_date"; date: DateFilter } | { type: "due_date"; date: DateFilter } | 
+/**  The node's own tombstone. A query lists deleted nodes only with `include_deleted`. */
+{ type: "deleted"; deleted: boolean } | { type: "custom"; field: FieldId; op: CustomOp };
+
+/**  How urgent an item is. A node without one has no priority. */
+export type Priority = "low" | "medium" | "high" | "urgent";
+
+/**  A position among siblings, as an order-preserving string. */
+export type Rank = string;
+
+/**  A SHA-256 digest in its canonical form: 64 lowercase hexadecimal characters. */
+export type Sha256Hex = string;
+
+/**  What a sort orders by. */
+export type SortKey = { type: "title" } | 
+/**  The position of the status the item is shown with in its project's workflow. */
+{ type: "status" } | 
+/**  Low, medium, high, urgent. */
+{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "rank" } | 
+/**
+ *  A custom field's value by the field's current type: text and URL as text, numbers,
+ *  dates, a checkbox (unchecked first), a single select by the option's place in the
+ *  field's order. A multi select and a person field have no order; every node counts as
+ *  without a value for them, as it does for a field that does not exist or is deleted.
+ */
+{ type: "custom"; field: FieldId };
+
+/**  One key of a sort. */
+export type SortSpec = SortSpec_Serialize | SortSpec_Deserialize;
+
+/**  One key of a sort. */
+export type SortSpec_Deserialize = {
+	key: SortKey,
+	direction?: Direction,
+};
+
+/**  One key of a sort. */
+export type SortSpec_Serialize = {
+	key: SortKey,
+	direction: Direction,
+};
+
+/**  What a status means, independent of its name. Boards and reports group by category. */
+export type StatusCategory = "todo" | "in_progress" | "done";
+
+/**  A status inside a workflow. */
+export type StatusId = string;
+
+/**  How text is compared (ASCII-case-insensitively, see the module docs). */
+export type TextOp = 
+/**  The whole text equals the value. */
+"equals" | 
+/**  The text contains the value; the empty value is contained in every text. */
+"contains";
+
+/**  An instant as milliseconds since the Unix epoch, UTC. */
+export type Timestamp = number | null;
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone = Tombstone_Serialize | Tombstone_Deserialize;
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone_Deserialize = {
+	deleted_at: Timestamp,
+	deleted_by: PersonId,
+	cascaded_from?: NodeId | null,
+};
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone_Serialize = {
+	deleted_at: Timestamp,
+	deleted_by: PersonId,
+	cascaded_from?: NodeId,
+};
+
+/**
+ *  Why a type change cleared the value an item held: the reasons of the domain's conversion
+ *  table (`keel_domain::DropReason`), in a form that can be sent and compared.
+ */
+export type ValueDropReason = 
+/**  The table has no conversion between the two types. */
+"not_convertible" | 
+/**  The value is not a well-formed value of the type it was converted from. */
+"not_of_source_type" | 
+/**  The text does not parse as the new type. */
+"unparseable" | 
+/**  The text names no live option of the field. */
+"no_matching_option" | 
+/**  The value names no option the field has. */
+"unknown_option" | 
+/**  The value is empty (a multi select without options). */
+"nothing_to_keep";
+
+/**  A status workflow. */
+export type WorkflowId = string;
+
+/**
+ *  The `meta` of a workspace document. The creation fields of `audit` are the document's
+ *  `created_at` and `created_by`.
+ */
+export type Workspace = {
+	id: WorkspaceId,
+	name: string,
+	schema_version: number,
+	audit: Audit,
+};
+
+/**  A workspace. */
+export type WorkspaceId = string;
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo = WorkspaceInfo_Serialize | WorkspaceInfo_Deserialize;
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo_Deserialize = {
+	workspace: Workspace,
+	/**  The person every change the app makes is credited to. */
+	person: Person_Deserialize,
+	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	read_only: boolean,
+};
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo_Serialize = {
+	workspace: Workspace,
+	/**  The person every change the app makes is credited to. */
+	person: Person_Serialize,
+	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	read_only: boolean,
+};
 
 /* Tauri Specta runtime */
+async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {
+    try {
+        return { status: "ok", data: await result };
+    } catch (e) {
+        if (e instanceof Error) throw e;
+        return { status: "error", error: e as any };
+    }
+}
+
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
 
 type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;

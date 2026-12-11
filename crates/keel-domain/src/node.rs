@@ -20,6 +20,7 @@ pub const TITLE_MAX_CHARS: usize = 500;
 
 /// What a node is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
     Project,
@@ -38,6 +39,7 @@ impl NodeKind {
 
 /// How urgent an item is. A node without one has no priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {
     Low,
@@ -84,6 +86,7 @@ pub trait NodeLookup {
 /// `field_values` holds each custom field's value as the raw JSON the document stores; the typed
 /// value model arrives with the custom field definitions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Node {
     pub id: NodeId,
     pub kind: NodeKind,
@@ -105,6 +108,10 @@ pub struct Node {
     pub due_date: Option<LocalDate>,
     pub priority: Option<Priority>,
     pub rank: Rank,
+    // Left out of the TypeScript type: `serde_json::Value` holds 64-bit integers, which ADR-0008
+    // forbids on the wire type. Serialization is unchanged; the typed value model that replaces
+    // the raw JSON brings the field back.
+    #[cfg_attr(feature = "specta", specta(skip))]
     pub field_values: BTreeMap<FieldId, serde_json::Value>,
     pub attachments: Vec<AttachmentRef>,
     pub audit: Audit,

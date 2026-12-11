@@ -17,17 +17,19 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
-keel-core = { path = "../../../crates/keel-core" }
+keel-core = { path = "../../../crates/keel-core", features = ["specta"] }
 serde = { version = "1.0.230", features = ["derive"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri = { version = "2.13", features = [] }
 tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive"] }
+uuid = "1.29.3"
 
 # The TypeScript exporter only runs in the `export_bindings` test (scripts/check-bindings.sh), so it
 # stays out of the app build.
 [dev-dependencies]
 specta-typescript = "=0.0.16"
+tauri = { version = "2.13", features = ["test"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 
 [features]

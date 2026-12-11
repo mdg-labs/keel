@@ -96,6 +96,7 @@ pub enum FilterError {
 
 /// A condition on a node: a tree over [`Predicate`]s.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Filter {
     /// All of them; true for none.
@@ -115,6 +116,7 @@ impl Default for Filter {
 
 /// How text is compared (ASCII-case-insensitively, see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum TextOp {
     /// The whole text equals the value.
@@ -125,6 +127,7 @@ pub enum TextOp {
 
 /// A comparison of numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Compare {
     Equals,
@@ -136,6 +139,7 @@ pub enum Compare {
 
 /// A condition on a date; no date never satisfies a condition but [`DateFilter::Empty`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DateFilter {
     /// Strictly before `date`.
@@ -156,6 +160,7 @@ pub enum DateFilter {
 
 /// A condition on the value of one custom field, by the field's type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CustomOp {
     /// No value: never set, cleared, of another type than the field's now, or an empty multi
@@ -179,6 +184,7 @@ pub enum CustomOp {
 /// A condition on one built-in or custom field of a node. Every node kind is a candidate,
 /// projects included; a node without the field (a project has no status) has no value for it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Predicate {
     /// The node's title.
@@ -234,6 +240,7 @@ pub enum Predicate {
 
 /// Which way a sort key runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     #[default]
@@ -243,6 +250,7 @@ pub enum Direction {
 
 /// What a sort orders by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SortKey {
     Title,
@@ -266,6 +274,7 @@ pub enum SortKey {
 
 /// One key of a sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SortSpec {
     pub key: SortKey,
     #[serde(default)]
@@ -275,6 +284,7 @@ pub struct SortSpec {
 /// A window of the sorted result. The next page of a query is the same query with `offset`
 /// advanced by `limit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Page {
     /// 1 to [`MAX_PAGE_LIMIT`].
     #[serde(default = "default_limit")]
@@ -306,6 +316,7 @@ impl Default for Page {
 /// restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
 /// `include_deleted` lists every node, each under its tree parent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ItemQuery {
     #[serde(default)]
     pub filter: Filter,

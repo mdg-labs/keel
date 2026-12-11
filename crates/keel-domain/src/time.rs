@@ -10,8 +10,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// An instant as milliseconds since the Unix epoch, UTC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(transparent)]
-pub struct Timestamp(i64);
+pub struct Timestamp(
+    // Milliseconds stay exact in a JavaScript number until the year 287396 (ADR-0008).
+    #[cfg_attr(feature = "specta", specta(type = f64))] i64,
+);
 
 impl Timestamp {
     #[must_use]
@@ -91,6 +95,7 @@ pub struct DateError(String);
 
 /// A calendar date without a time or a zone, written `YYYY-MM-DD`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = String))]
 pub struct LocalDate {
     year: u16,
     month: u8,

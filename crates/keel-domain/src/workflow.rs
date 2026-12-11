@@ -19,6 +19,7 @@ use crate::rank::Rank;
 
 /// What a status means, independent of its name. Boards and reports group by category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum StatusCategory {
     Todo,

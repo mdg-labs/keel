@@ -16,6 +16,7 @@ pub struct Sha256Error(String);
 
 /// A SHA-256 digest in its canonical form: 64 lowercase hexadecimal characters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Sha256Hex(String);
 
 impl Sha256Hex {
@@ -61,9 +62,12 @@ impl<'de> Deserialize<'de> for Sha256Hex {
 /// What the document stores about an attachment: its hash, name, size and media type, and who
 /// added it when. The bytes live outside the document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct AttachmentRef {
     pub sha256: Sha256Hex,
     pub file_name: String,
+    /// Bytes; exact in a JavaScript number up to 8 PiB (ADR-0008).
+    #[cfg_attr(feature = "specta", specta(type = f64))]
     pub size: u64,
     pub media_type: String,
     pub added_by: PersonId,

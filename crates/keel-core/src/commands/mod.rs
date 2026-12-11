@@ -72,6 +72,7 @@ pub use workspace::{NewPerson, default_data_dir, default_data_dir_with};
 
 /// What an update does to a field that may be empty: leaves it, sets it or clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Patch<T> {
     #[default]

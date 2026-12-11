@@ -11,6 +11,7 @@ use crate::time::Timestamp;
 
 /// Whether a person is a human or an agent identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum PersonKind {
     Human,
@@ -27,6 +28,7 @@ pub enum PersonError {
 /// An entry of the document's `people` map. A tombstoned person stays in the document so old
 /// history and assignments still resolve to a name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Person {
     pub id: PersonId,
     pub kind: PersonKind,

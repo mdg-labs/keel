@@ -1,6 +1,6 @@
-import { SampleScreen } from "@/components/sample-screen";
 import { ThemeProvider } from "@/components/theme-provider";
 import { AnchoredToastProvider, ToastProvider } from "@/components/ui/toast";
+import { WorkspaceScreen } from "@/features/workspace/workspace-screen";
 
 function App() {
   return (
@@ -9,7 +9,7 @@ function App() {
         <AnchoredToastProvider>
           {/* Own stacking context so Base UI portals (dialogs, menus, toasts) sit above the page. */}
           <div className="relative isolate flex min-h-svh flex-col">
-            <SampleScreen />
+            <WorkspaceScreen />
           </div>
         </AnchoredToastProvider>
       </ToastProvider>

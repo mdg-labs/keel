@@ -42,6 +42,7 @@ impl From<keel_store::ChangeId> for ChangeRef {
 /// Why a type change cleared the value an item held: the reasons of the domain's conversion
 /// table (`keel_domain::DropReason`), in a form that can be sent and compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ValueDropReason {
@@ -74,6 +75,7 @@ impl From<DropReason> for ValueDropReason {
 
 /// A value a field's type change cleared from an item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct DroppedValue {
     pub item: NodeId,
     pub field: FieldId,
@@ -82,6 +84,7 @@ pub struct DroppedValue {
 
 /// An entity a command changed. Every command family adds the variants it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ChangedEntity {

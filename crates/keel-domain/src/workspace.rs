@@ -15,6 +15,7 @@ pub enum WorkspaceError {
 /// The `meta` of a workspace document. The creation fields of `audit` are the document's
 /// `created_at` and `created_by`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,

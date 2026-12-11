@@ -29,6 +29,7 @@ pub enum KeyError {
 
 /// A project's key prefix: 2 to 10 uppercase ASCII letters.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ProjectKey(String);
 
 impl ProjectKey {
@@ -73,6 +74,7 @@ impl<'de> Deserialize<'de> for ProjectKey {
 
 /// The key of an item: its project's prefix and a number from 1, written `KEEL-42`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = String))]
 pub struct ItemKey {
     project: ProjectKey,
     number: NonZeroU32,
@@ -141,6 +143,7 @@ impl<'de> Deserialize<'de> for ItemKey {
 
 /// The display key a node carries: a prefix on a project node, a numbered key on an item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = String))]
 pub enum NodeKey {
     Project(ProjectKey),
     Item(ItemKey),

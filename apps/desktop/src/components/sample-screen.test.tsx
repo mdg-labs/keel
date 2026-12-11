@@ -1,7 +1,9 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App from "@/App";
+import { SampleScreen } from "@/components/sample-screen";
+import { ThemeProvider } from "@/components/theme-provider";
+import { AnchoredToastProvider, ToastProvider } from "@/components/ui/toast";
 import { installMatchMedia } from "@/test/match-media";
 
 afterEach(() => {
@@ -17,7 +19,15 @@ describe("SampleScreen", () => {
       if (command === "app_info") return { name: "Keel", version: "0.0.0" };
       throw new Error(`unexpected command ${command}`);
     });
-    render(<App />);
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <AnchoredToastProvider>
+            <SampleScreen />
+          </AnchoredToastProvider>
+        </ToastProvider>
+      </ThemeProvider>,
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.keyDown(document, { key: "k", ctrlKey: true });

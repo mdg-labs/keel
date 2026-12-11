@@ -2179,6 +2179,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -2195,6 +2196,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-wdio-webdriver",
  "tauri-specta",
+ "uuid",
 ]
 
 [[package]]
@@ -2206,6 +2208,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "specta",
  "thiserror 2.0.21",
  "uuid",
 ]
@@ -3963,6 +3966,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5773a351e1d62c132d5038dc941320d588febbb94c19047d606b2f8c228723"
 dependencies = [
  "rustc_version",
+ "serde_json",
  "specta-macros",
 ]
 

@@ -39,6 +39,7 @@ pub enum RankError {
 
 /// A position among siblings, as an order-preserving string.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Rank(String);
 
 fn decode(text: &str) -> Option<Vec<u8>> {

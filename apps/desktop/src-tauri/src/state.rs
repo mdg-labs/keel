@@ -1,0 +1,860 @@
+//! Opening the workspace and the state the commands share.
+//!
+//! The data directory is `keel_core::default_data_dir_with` for the process environment: the
+//! `KEEL_DATA_DIR` override when it is set and not empty, `%APPDATA%\Keel` otherwise (ADR-0014).
+//! The app opens the first workspace under `<data dir>/workspaces/` and creates one only when
+//! there is none. Looking and creating happen one at a time, under an exclusive lock on
+//! `workspaces.lock` in the data directory, so that two starts at once (two processes, or two
+//! threads) end up on one workspace and not on two.
+//!
+//! Opening can take seconds (a migration, an index rebuild), so it runs off the main thread and
+//! the commands wait for it. What it ends in, a workspace or an error, is kept in [`AppState`] and
+//! answers every command until a retry runs it again; a failed start never takes the window down.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use keel_core::{
+    AuthorContext, Client, Command, Core, CoreConfig, IdSource, IdSourceExt, KeelError, NewPerson,
+    PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription, SystemIdSource,
+    WorkspaceId, default_data_dir_with,
+};
+use uuid::Uuid;
+
+use crate::commands::{CommandError, CommandOutcome, WorkspaceInfo};
+
+/// The folder of the data directory that holds one folder per workspace.
+const WORKSPACES_DIR: &str = "workspaces";
+/// The lock file, directly in the data directory, that serialises finding and creating.
+const LOCK_FILE: &str = "workspaces.lock";
+/// How long a start waits for the lock, which another start holds only while it looks for a
+/// workspace and creates one.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+/// The pause between two attempts to take the lock.
+const LOCK_POLL: Duration = Duration::from_millis(25);
+/// The file that makes a folder a workspace (ADR-0014, point 8).
+const WORKSPACE_MARKER: &str = "workspace.json";
+/// What a folder holds instead of `workspace.json` while its creation is unfinished (ADR-0014,
+/// point 8). Creating again at the same path makes such a folder whole.
+const CREATING_MARKER: &str = "workspace.creating";
+/// The name and first person of the workspace the app creates on a first start.
+const DEFAULT_WORKSPACE_NAME: &str = "My workspace";
+const DEFAULT_PERSON_NAME: &str = "Me";
+
+/// One open workspace and who the app acts as in it.
+pub struct Session {
+    core: Mutex<Core>,
+    author: AuthorContext,
+}
+
+impl Session {
+    /// Wraps an open workspace. The returned subscription receives the core's change events.
+    fn new(mut core: Core, author: AuthorContext) -> (Self, Subscription) {
+        let subscription = core.subscribe();
+        let session = Self {
+            core: Mutex::new(core),
+            author,
+        };
+        (session, subscription)
+    }
+
+    fn core(&self) -> Result<MutexGuard<'_, Core>, CommandError> {
+        // A command that panicked while holding the core may have left it half-way: refuse
+        // rather than carry on with it.
+        self.core
+            .lock()
+            .map_err(|_: PoisonError<_>| CommandError::Other {
+                message: "an earlier command failed unexpectedly; restart Keel".to_owned(),
+            })
+    }
+
+    /// The person and client every command of this app runs as.
+    #[cfg(test)]
+    pub fn author(&self) -> AuthorContext {
+        self.author
+    }
+
+    /// Runs `command` as the app's author.
+    pub fn execute(&self, command: Command) -> Result<CommandOutcome, CommandError> {
+        let executed = self.core()?.execute(&self.author, command)?;
+        Ok(CommandOutcome {
+            created: executed.created,
+            changed: executed.changed,
+        })
+    }
+
+    /// Answers `query`.
+    pub fn query(&self, query: &Query) -> Result<QueryResult, CommandError> {
+        Ok(self.core()?.query(query)?)
+    }
+
+    /// The workspace, the person the app acts as and whether commands are refused.
+    pub fn info(&self) -> Result<WorkspaceInfo, CommandError> {
+        let core = self.core()?;
+        let QueryResult::Workspace(Some(workspace)) = core.query(&Query::Workspace)? else {
+            return Err(KeelError::NotFound {
+                entity: "workspace",
+                id: String::new(),
+            }
+            .into());
+        };
+        let QueryResult::People(people) = core.query(&Query::ListPeople {
+            include_deleted: true,
+        })?
+        else {
+            return Err(unexpected("ListPeople"));
+        };
+        let person = people
+            .into_iter()
+            .find(|person| person.id == self.author.person)
+            .ok_or_else(|| KeelError::NotFound {
+                entity: "person",
+                id: self.author.person.to_string(),
+            })?;
+        Ok(WorkspaceInfo {
+            workspace,
+            person,
+            read_only: core.is_read_only(),
+        })
+    }
+}
+
+/// The error for a query that answered with another kind of result than it asks for.
+pub fn unexpected(query: &str) -> CommandError {
+    CommandError::Other {
+        message: format!("the core answered {query} with another kind of result"),
+    }
+}
+
+/// What opens the workspace: run at start and again by every retry.
+pub type Starter = Arc<dyn Fn() -> Result<Session, CommandError> + Send + Sync>;
+
+enum Phase {
+    Starting,
+    Ready(Arc<Session>),
+    Failed(CommandError),
+}
+
+struct Shared {
+    phase: Mutex<Phase>,
+    changed: Condvar,
+    starter: Starter,
+}
+
+/// Where starting stands: under way, done with a workspace, or failed with the error that
+/// stopped it. Cheap to clone; every clone is the same state.
+#[derive(Clone)]
+pub struct AppState(Arc<Shared>);
+
+impl AppState {
+    /// A state that is starting; call [`run_start`](Self::run_start) to run `starter`.
+    pub fn new(starter: Starter) -> Self {
+        Self(Arc::new(Shared {
+            phase: Mutex::new(Phase::Starting),
+            changed: Condvar::new(),
+            starter,
+        }))
+    }
+
+    fn phase(&self) -> MutexGuard<'_, Phase> {
+        self.0.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs the starter, which may take seconds, and records how it ended, a panic included, and
+    /// wakes the commands that wait. Only for a state that is starting.
+    pub fn run_start(&self) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| (self.0.starter)())).unwrap_or_else(|_| {
+            Err(CommandError::Startup {
+                message: "opening the workspace failed unexpectedly".to_owned(),
+            })
+        });
+        *self.phase() = match outcome {
+            Ok(session) => Phase::Ready(Arc::new(session)),
+            Err(error) => Phase::Failed(error),
+        };
+        self.0.changed.notify_all();
+    }
+
+    /// Runs the start again when it has failed. Does nothing in any other state, so of several
+    /// retries at once one runs and the others find it under way (and then wait for it in
+    /// [`session`](Self::session)).
+    pub fn retry(&self) {
+        {
+            let mut phase = self.phase();
+            if !matches!(*phase, Phase::Failed(_)) {
+                return;
+            }
+            *phase = Phase::Starting;
+        }
+        self.run_start();
+    }
+
+    /// The open workspace, once starting has finished; the error that stopped it otherwise.
+    /// Blocks until then, so it never runs on the main thread.
+    pub fn session(&self) -> Result<Arc<Session>, CommandError> {
+        let mut phase = self.phase();
+        loop {
+            match &*phase {
+                Phase::Ready(session) => return Ok(session.clone()),
+                Phase::Failed(error) => return Err(error.clone()),
+                Phase::Starting => {
+                    phase = self
+                        .0
+                        .changed
+                        .wait(phase)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+
+    /// Lets go of the open workspace, so that its locks and files are released once nothing
+    /// else holds it. For tests, which delete the folder afterwards.
+    #[cfg(test)]
+    pub fn close(&self) {
+        *self.phase() = Phase::Failed(CommandError::Startup {
+            message: "closed".to_owned(),
+        });
+    }
+}
+
+/// Opens the workspace of the data directory `var` names (see the module docs) and returns it
+/// with the subscription to its changes.
+pub fn open_default(
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<(Session, Subscription), CommandError> {
+    let data_dir = default_data_dir_with(var)?;
+    open_or_create(&data_dir)
+}
+
+/// Opens the first workspace under `data_dir/workspaces/`, or creates one when there is none.
+pub fn open_or_create(data_dir: &Path) -> Result<(Session, Subscription), CommandError> {
+    open_or_create_within(data_dir, LOCK_WAIT)
+}
+
+/// [`open_or_create`] that waits up to `wait` for the lock of the data directory.
+fn open_or_create_within(
+    data_dir: &Path,
+    wait: Duration,
+) -> Result<(Session, Subscription), CommandError> {
+    fs::create_dir_all(data_dir).map_err(|err| startup_error("cannot create", data_dir, &err))?;
+    let lock = lock_data_dir(&data_dir.join(LOCK_FILE), wait)?;
+    let workspaces = data_dir.join(WORKSPACES_DIR);
+    let found = scan(&workspaces)?;
+    if let Some(dir) = found.workspace {
+        // Finding is over: opening is the store's business, which has its own locks.
+        drop(lock);
+        return open_existing(&dir);
+    }
+    let created = create_default(&workspaces, found.unfinished);
+    drop(lock);
+    created
+}
+
+fn startup_error(what: &str, path: &Path, err: &std::io::Error) -> CommandError {
+    CommandError::Startup {
+        message: format!("{what} {}: {err}", path.display()),
+    }
+}
+
+/// Takes `path` exclusively, waiting up to `wait`. The lock belongs to the handle that took it,
+/// so another handle of this process excludes it as another process would, and it is released
+/// when the returned file is dropped.
+fn lock_data_dir(path: &Path, wait: Duration) -> Result<File, CommandError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|err| startup_error("cannot open", path, &err))?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err(CommandError::Startup {
+                        message: format!(
+                            "another Keel is setting up the workspace ({} is locked)",
+                            path.display()
+                        ),
+                    });
+                }
+                std::thread::sleep(LOCK_POLL);
+            }
+            Err(TryLockError::Error(err)) => return Err(startup_error("cannot lock", path, &err)),
+        }
+    }
+}
+
+/// What `workspaces/` holds that matters to a start.
+struct Found {
+    /// The first workspace by folder name: a folder that holds a `workspace.json`. The folders
+    /// this app creates are named by the workspace's time-ordered ID, so the first of them by
+    /// name is the oldest.
+    workspace: Option<PathBuf>,
+    /// The first folder by name that holds a `workspace.creating` and no `workspace.json`: an
+    /// unfinished creation.
+    unfinished: Option<PathBuf>,
+}
+
+fn has_file(dir: &Path, name: &str) -> Result<bool, CommandError> {
+    let path = dir.join(name);
+    match fs::metadata(&path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(startup_error("cannot read", &path, &err)),
+    }
+}
+
+/// Lists the folders directly under `workspaces`. A file, and a folder with neither marker, is
+/// neither and is left as it is.
+fn scan(workspaces: &Path) -> Result<Found, CommandError> {
+    let entries = match fs::read_dir(workspaces) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(Found {
+                workspace: None,
+                unfinished: None,
+            });
+        }
+        Err(err) => return Err(startup_error("cannot read", workspaces, &err)),
+    };
+    let mut workspace = Vec::new();
+    let mut unfinished = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| startup_error("cannot read", workspaces, &err))?;
+        let dir = entry.path();
+        let is_dir = entry
+            .file_type()
+            .map_err(|err| startup_error("cannot read", &dir, &err))?
+            .is_dir();
+        if !is_dir {
+            continue;
+        }
+        if has_file(&dir, WORKSPACE_MARKER)? {
+            workspace.push(dir);
+        } else if has_file(&dir, CREATING_MARKER)? {
+            unfinished.push(dir);
+        }
+    }
+    Ok(Found {
+        workspace: workspace.into_iter().min(),
+        unfinished: unfinished.into_iter().min(),
+    })
+}
+
+/// Opens an existing workspace as its first human person, in creation order.
+///
+/// A core is opened for one person, and opening takes a writer slot for that person, but the
+/// people of a workspace are only known once it is open. So the workspace is opened first as the
+/// system identity, which owns migrations and merge normalization anyway and runs no command, to
+/// read the people, and then again as the person the app acts as.
+fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
+    let person = {
+        let reader = Core::open(
+            dir,
+            CoreConfig::new(AuthorContext::new(SYSTEM_PERSON, Client::System)),
+        )?;
+        let QueryResult::People(people) = reader.query(&Query::ListPeople {
+            include_deleted: false,
+        })?
+        else {
+            return Err(unexpected("ListPeople"));
+        };
+        people
+            .into_iter()
+            .find(|person| person.kind == PersonKind::Human && person.id != SYSTEM_PERSON)
+            .map(|person| person.id)
+            .ok_or_else(|| CommandError::Startup {
+                message: format!(
+                    "the workspace {} has no human person the app could act as",
+                    dir.display()
+                ),
+            })?
+    };
+    let author = AuthorContext::new(person, Client::App);
+    let core = Core::open(dir, CoreConfig::new(author))?;
+    Ok(Session::new(core, author))
+}
+
+/// Hands out one ID chosen in advance first, then fresh ones, so that the folder of a workspace
+/// can be named by the ID the core gives it: the core draws the workspace ID first.
+struct FirstIdChosen {
+    first: Mutex<Option<Uuid>>,
+    source: SystemIdSource,
+}
+
+impl FirstIdChosen {
+    fn new() -> (Self, WorkspaceId) {
+        let source = SystemIdSource::new();
+        let first = source.next_v7();
+        let id = WorkspaceId::from_uuid(first).expect("a source of UUIDv7 gives UUIDv7");
+        let ids = Self {
+            first: Mutex::new(Some(first)),
+            source,
+        };
+        (ids, id)
+    }
+}
+
+impl IdSource for FirstIdChosen {
+    fn next_v7(&self) -> Uuid {
+        let first = self
+            .first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        first.unwrap_or_else(|| self.source.next_v7())
+    }
+}
+
+/// Creates the workspace "My workspace" with one human person, "Me". It goes in the folder of an
+/// unfinished creation when there is one: creating again at the same path makes that folder
+/// whole and removes only what the interrupted creation left. Otherwise it goes in a new folder
+/// named by the workspace's ID.
+fn create_default(
+    workspaces: &Path,
+    unfinished: Option<PathBuf>,
+) -> Result<(Session, Subscription), CommandError> {
+    let (ids, workspace) = FirstIdChosen::new();
+    let dir = if let Some(dir) = unfinished {
+        dir
+    } else {
+        fs::create_dir_all(workspaces)
+            .map_err(|err| startup_error("cannot create", workspaces, &err))?;
+        workspaces.join(workspace.to_string())
+    };
+    let person: PersonId = SystemIdSource::new().next_id();
+    let author = AuthorContext::new(person, Client::App);
+    let first_person = NewPerson {
+        display_name: DEFAULT_PERSON_NAME.to_owned(),
+        email: None,
+    };
+    let core = Core::create(
+        &dir,
+        DEFAULT_WORKSPACE_NAME,
+        &first_person,
+        CoreConfig::new(author).with_ids(ids),
+    )?;
+    Ok(Session::new(core, author))
+}
+
+/// Temporary folders for tests, always under the system temp directory and never the real data
+/// folder.
+#[cfg(test)]
+pub mod testdir {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// The prefix of every folder tests make; a leftover is recognised by it.
+    pub const PREFIX: &str = "keel-desktop-test-";
+
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    /// A new empty folder, removed on drop. A removal that fails fails the test (unless the test
+    /// is already failing), so a folder cannot be left behind unnoticed: whatever holds the
+    /// workspace open has to be dropped first.
+    pub struct Dir(PathBuf);
+
+    impl Dir {
+        pub fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "{PREFIX}{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let removed = std::fs::remove_dir_all(&self.0);
+            if !std::thread::panicking() {
+                removed.unwrap_or_else(|err| {
+                    panic!(
+                        "could not remove the test folder {}: {err}",
+                        self.0.display()
+                    )
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testdir::Dir;
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, mpsc};
+
+    use keel_core::{ItemQuery, NodeKind};
+
+    use crate::commands::WorkspaceInfo;
+
+    fn only_env(name: &'static str, value: &Path) -> impl Fn(&str) -> Option<OsString> {
+        let value = value.as_os_str().to_owned();
+        move |asked| (asked == name).then(|| value.clone())
+    }
+
+    fn workspace_folders(data_dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(data_dir.join(WORKSPACES_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn keel_data_dir_decides_where_the_workspace_lives() {
+        let data = Dir::new();
+        let (session, _events) = open_default(only_env("KEEL_DATA_DIR", data.path())).unwrap();
+        let info = session.info().unwrap();
+        // The folder is named by the workspace's own ID, under the directory the variable names.
+        assert_eq!(
+            workspace_folders(data.path()),
+            [info.workspace.id.to_string()]
+        );
+        assert!(
+            data.path()
+                .join(WORKSPACES_DIR)
+                .join(info.workspace.id.to_string())
+                .join(WORKSPACE_MARKER)
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn an_environment_without_a_data_directory_does_not_start() {
+        // No variable at all: the lookup fails instead of picking a directory, so this test can
+        // never reach a real one.
+        let Err(error) = open_default(|_| None) else {
+            panic!("an environment without a data directory must not start");
+        };
+        assert!(matches!(error, CommandError::Storage { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_first_start_creates_my_workspace_with_the_person_me() {
+        let data = Dir::new();
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let WorkspaceInfo {
+            workspace,
+            person,
+            read_only,
+        } = session.info().unwrap();
+        assert_eq!(workspace.name, DEFAULT_WORKSPACE_NAME);
+        assert_eq!(person.display_name, DEFAULT_PERSON_NAME);
+        assert_eq!(person.kind, PersonKind::Human);
+        assert_eq!(person.id, session.author().person);
+        assert_eq!(session.author().client, Client::App);
+        assert!(!read_only);
+    }
+
+    #[test]
+    fn a_second_start_opens_the_workspace_the_first_created() {
+        let data = Dir::new();
+        let first = {
+            let (session, _events) = open_or_create(data.path()).unwrap();
+            session.info().unwrap()
+        };
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let second = session.info().unwrap();
+        assert_eq!(second.workspace.id, first.workspace.id);
+        assert_eq!(second.person.id, first.person.id);
+        assert_eq!(session.author().person, first.person.id);
+        assert_eq!(workspace_folders(data.path()).len(), 1);
+    }
+
+    #[test]
+    fn the_first_workspace_by_folder_name_is_opened_and_what_is_not_a_workspace_is_ignored() {
+        let data = Dir::new();
+        let workspaces = data.path().join(WORKSPACES_DIR);
+        // Two workspaces: create them one after the other and keep the older one's ID.
+        let (older, _events) = open_or_create(data.path()).unwrap();
+        let older = older.info().unwrap();
+        create_default(&workspaces, None).unwrap();
+        assert_eq!(workspace_folders(data.path()).len(), 2);
+        // A folder that sorts before both but holds no workspace.json (an unfinished creation),
+        // and a plain file.
+        let unfinished = workspaces.join("00000000-unfinished");
+        fs::create_dir_all(&unfinished).unwrap();
+        fs::write(unfinished.join(CREATING_MARKER), b"{}").unwrap();
+        fs::write(workspaces.join("0-not-a-folder"), b"x").unwrap();
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        assert_eq!(session.info().unwrap().workspace.id, older.workspace.id);
+        assert!(unfinished.join(CREATING_MARKER).is_file());
+        assert_eq!(workspace_folders(data.path()).len(), 4);
+    }
+
+    #[test]
+    fn an_existing_workspace_is_opened_as_its_first_human_person() {
+        let data = Dir::new();
+        let (first, _events) = open_or_create(data.path()).unwrap();
+        let me = first.info().unwrap().person.id;
+        first
+            .execute(Command::CreatePerson {
+                kind: PersonKind::Human,
+                display_name: "Second".to_owned(),
+                email: None,
+            })
+            .unwrap();
+        first
+            .execute(Command::CreatePerson {
+                kind: PersonKind::Agent,
+                display_name: "Claude".to_owned(),
+                email: None,
+            })
+            .unwrap();
+        drop(first);
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        assert_eq!(session.info().unwrap().person.id, me);
+    }
+
+    #[test]
+    fn a_failed_creation_is_an_error_and_no_workspace_starts() {
+        let data = Dir::new();
+        // `workspaces` is a file, so neither listing nor creating works.
+        fs::write(data.path().join(WORKSPACES_DIR), b"x").unwrap();
+        let Err(error) = open_or_create(data.path()) else {
+            panic!("a data directory that cannot hold workspaces must not start");
+        };
+        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_damaged_workspace_is_an_error_and_no_second_workspace_is_created() {
+        let data = Dir::new();
+        let workspaces = data.path().join(WORKSPACES_DIR);
+        // A marker with nothing behind it: the folder claims to be a workspace but does not open.
+        let broken = workspaces.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join(WORKSPACE_MARKER), b"{}").unwrap();
+        let Err(error) = open_or_create(data.path()) else {
+            panic!("a damaged workspace must not start");
+        };
+        assert!(matches!(error, CommandError::Storage { .. }), "{error:?}");
+        // No second workspace was created next to it.
+        assert_eq!(workspace_folders(data.path()), ["broken"]);
+    }
+
+    #[test]
+    fn an_unfinished_creation_is_finished_in_its_own_folder() {
+        let data = Dir::new();
+        let workspaces = data.path().join(WORKSPACES_DIR);
+        // A creation that stops once its marker is written, as a crash would leave it.
+        let folder = workspaces.join("00000000-0000-7000-8000-000000000000");
+        let stages = std::cell::Cell::new(0);
+        let stopped = catch_unwind(AssertUnwindSafe(|| {
+            Core::create_hooked(
+                &folder,
+                DEFAULT_WORKSPACE_NAME,
+                &NewPerson {
+                    display_name: DEFAULT_PERSON_NAME.to_owned(),
+                    email: None,
+                },
+                CoreConfig::new(AuthorContext::new(
+                    SystemIdSource::new().next_id::<PersonId>(),
+                    Client::App,
+                )),
+                &|_| {
+                    stages.set(stages.get() + 1);
+                    // The second stage is `MarkerWritten`.
+                    if stages.get() == 2 {
+                        std::panic::resume_unwind(Box::new("stopped"));
+                    }
+                },
+            )
+        }));
+        assert!(stopped.is_err());
+        assert!(folder.join(CREATING_MARKER).is_file());
+        assert!(!folder.join(WORKSPACE_MARKER).exists());
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        assert_eq!(
+            session.info().unwrap().workspace.name,
+            DEFAULT_WORKSPACE_NAME
+        );
+        // The same folder is the workspace now, and no other folder was made.
+        assert_eq!(
+            workspace_folders(data.path()),
+            ["00000000-0000-7000-8000-000000000000"]
+        );
+        assert!(folder.join(WORKSPACE_MARKER).is_file());
+        assert!(!folder.join(CREATING_MARKER).exists());
+    }
+
+    #[test]
+    fn two_starts_at_once_on_an_empty_data_directory_end_on_one_workspace() {
+        for _ in 0..20 {
+            let data = Dir::new();
+            let barrier = Barrier::new(2);
+            let ids: Vec<_> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..2)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            let (session, _events) = open_or_create(data.path()).unwrap();
+                            session.info().unwrap().workspace.id
+                        })
+                    })
+                    .collect();
+                starts
+                    .into_iter()
+                    .map(|start| start.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(ids[0], ids[1]);
+            assert_eq!(workspace_folders(data.path()).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_start_waits_for_the_lock_and_then_fails_with_a_typed_error() {
+        let data = Dir::new();
+        let held = lock_data_dir(&data.path().join(LOCK_FILE), Duration::ZERO).unwrap();
+
+        let began = Instant::now();
+        let Err(error) = open_or_create_within(data.path(), Duration::from_millis(300)) else {
+            panic!("a start must not go on while the data directory is locked");
+        };
+        let waited = began.elapsed();
+        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+        assert!(waited >= Duration::from_millis(300), "{waited:?}");
+        assert!(waited < Duration::from_secs(10), "{waited:?}");
+        assert!(!data.path().join(WORKSPACES_DIR).exists());
+
+        // Once the lock is let go the same start goes through.
+        drop(held);
+        assert!(open_or_create_within(data.path(), Duration::from_millis(300)).is_ok());
+    }
+
+    /// A state whose starter fails `failures` times and then opens the workspace in `data`,
+    /// counting its runs.
+    fn counting_state(data: &Path, failures: usize) -> (AppState, Arc<AtomicUsize>) {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let starter: Starter = {
+            let (data, runs) = (data.to_path_buf(), runs.clone());
+            Arc::new(move || {
+                if runs.fetch_add(1, Ordering::SeqCst) < failures {
+                    return Err(CommandError::Startup {
+                        message: "not yet".to_owned(),
+                    });
+                }
+                open_or_create(&data).map(|(session, _events)| session)
+            })
+        };
+        (AppState::new(starter), runs)
+    }
+
+    #[test]
+    fn commands_wait_while_starting_and_a_failed_start_stays_failed_until_retried() {
+        let (gate, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let state = AppState::new(Arc::new(move || {
+            released.lock().unwrap().recv().unwrap();
+            Err(CommandError::Startup {
+                message: "held".to_owned(),
+            })
+        }));
+        let starting = std::thread::spawn({
+            let state = state.clone();
+            move || state.run_start()
+        });
+        let waiting = std::thread::spawn({
+            let state = state.clone();
+            move || state.session().map(|_| ())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished(), "answered before starting finished");
+        gate.send(()).unwrap();
+        starting.join().unwrap();
+        let held = CommandError::Startup {
+            message: "held".to_owned(),
+        };
+        assert_eq!(waiting.join().unwrap(), Err(held.clone()));
+        // Asking again answers the same.
+        assert_eq!(state.session().map(|_| ()), Err(held));
+    }
+
+    #[test]
+    fn a_retry_runs_a_failed_start_again_and_only_a_failed_one() {
+        let data = Dir::new();
+        let (state, runs) = counting_state(data.path(), 1);
+        state.run_start();
+        assert!(state.session().is_err());
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        state.retry();
+        assert!(state.session().is_ok());
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        // Nothing to retry once the workspace is open.
+        state.retry();
+        assert!(state.session().is_ok());
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        state.close();
+    }
+
+    #[test]
+    fn retries_at_once_run_the_start_once_and_every_caller_gets_the_workspace() {
+        let data = Dir::new();
+        let (state, runs) = counting_state(data.path(), 1);
+        state.run_start();
+        let barrier = Barrier::new(8);
+        let answers: Vec<bool> = std::thread::scope(|scope| {
+            let retries: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        state.retry();
+                        state.session().is_ok()
+                    })
+                })
+                .collect();
+            retries
+                .into_iter()
+                .map(|retry| retry.join().unwrap())
+                .collect()
+        });
+        assert!(answers.iter().all(|answer| *answer), "{answers:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        state.close();
+    }
+
+    #[test]
+    fn a_session_runs_commands_as_the_app_author() {
+        let data = Dir::new();
+        let (session, events) = open_or_create(data.path()).unwrap();
+        let outcome = session
+            .execute(Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            })
+            .unwrap();
+        assert_eq!(outcome.created.len(), 1);
+        let event = events.try_recv().expect("the command sent a change event");
+        assert_eq!(event.entities, outcome.changed);
+        let QueryResult::Items(items) = session.query(&Query::Items(ItemQuery::default())).unwrap()
+        else {
+            panic!("items");
+        };
+        assert!(items.iter().all(|node| node.kind == NodeKind::Project));
+    }
+}

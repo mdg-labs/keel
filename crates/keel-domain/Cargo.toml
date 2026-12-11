@@ -6,10 +6,17 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Derives `specta::Type` on the types that cross the Tauri boundary (ADR-0008). Off by default;
+# only the desktop shell turns it on, so the CLI and MCP builds never compile specta.
+specta = ["dep:specta"]
+
 [dependencies]
 loro_fractional_index = "1.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# Optional: see the `specta` feature. Pinned exactly with the shell crate's (ADR-0008).
+specta = { version = "=2.0.0-rc.29", features = ["derive", "serde_json1"], optional = true }
 # Hashes the inputs of a derived ID (`ids::derived_id`): the output is stored in documents, so it
 # must never change, and a published hash fixes it. Already in the lockfile (through Tauri's
 # graph), so the graph gains no crate. MIT or Apache-2.0.
