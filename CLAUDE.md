@@ -80,6 +80,14 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
+Every run of the desktop app (`pnpm --dir apps/desktop tauri dev` and the built executable alike)
+opens the first workspace under `workspaces/` in the data directory when it starts, and creates one
+("My workspace") when there is none. The data directory is `KEEL_DATA_DIR` when that is set and not
+empty, `%APPDATA%\Keel` otherwise. An agent sets `KEEL_DATA_DIR` to a temporary folder for every run
+it starts, for example `KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev` in Git Bash.
+The e2e script (`pnpm --dir apps/desktop run e2e`) sets its own, `target/e2e/data`
+(`apps/desktop/wdio.conf.ts`).
+
 `scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
 it. The `check` script is defined in `apps/desktop/package.json`. The convergence suite
 (`crates/keel-core/tests/convergence.rs`) runs 128 cases in `cargo test --workspace`;
@@ -198,7 +206,9 @@ Spike code lives in `spikes/<name>/` and its report in `docs/spikes/<name>.md`.
 ### Hazards
 
 - Never read, write or delete the real Keel data folder (`%APPDATA%\Keel\`) or any workspace the
-  maintainer uses. Tests and spikes use temporary directories only.
+  maintainer uses. Tests and spikes use temporary directories only. The desktop app opens or
+  creates a workspace under the data directory when it starts, so every run of it an agent starts
+  has `KEEL_DATA_DIR` set to a temporary folder (see "Commands").
 - Never read, print or use signing keys or updater keys (`TAURI_SIGNING_PRIVATE_KEY`, certificates),
   and never run a release, signing or publishing step.
 - Never change global machine state: no global `git config`, no `gh auth switch`, no system PATH or

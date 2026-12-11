@@ -177,13 +177,27 @@ Vite uses `strictPort`, so the command fails when something else already holds p
 first build compiles the Tauri shell and its dependencies; later runs rebuild only what changed.
 Stop it with Ctrl+C.
 
+Like every other run of the app, it opens the first workspace in the data directory when it starts
+and creates one there when there is none (see [Workspace data](#workspace-data)). To run it
+against a throwaway workspace, set `KEEL_DATA_DIR` to a temporary folder:
+
+```bash
+KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev
+```
+
+An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` sets its own data
+directory, `target/e2e/data` (`apps/desktop/wdio.conf.ts`), whatever the environment holds.
+
 ## Workspace data
 
 Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by `keel-core` (not
 Tauri's identifier-based app data directory), and `KEEL_DATA_DIR` overrides the location for tests
 and development runs ([ADR-0014](adr/0014-persistence-on-disk.md), `docs/open-questions.md` Q22).
-The app does not read or write this folder yet: persistence arrives with the M1 milestone. Keep it
-out of OneDrive for the reason given [above](#where-the-repository-lives).
+The override is used when the variable is set and not empty; the data directory is then the value
+itself, not a `Keel` folder inside it. When the app starts it opens the first workspace folder
+under `workspaces/` and, when there is none, creates a workspace named "My workspace" with one
+person, "Me" (`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
+the reason given [above](#where-the-repository-lives).
 
 While you develop, never point a test, a spike or an agent at the folder you use for real
 projects. Tests and spikes use temporary directories only.

@@ -18,14 +18,14 @@ number.
 
 | # | Question | Recommended default |
 |---|---|---|
-| Q6 | Human-readable keys (`KEEL-42`) cannot be unique across replicas without coordination. Keep them? | Keep them: a per-project counter in the document; when a merge produces a duplicate, the later item by `(created_at, id)` is renumbered deterministically and the old key stays resolvable as an alias (`key_aliases` on the item). Two projects created concurrently with the same prefix are not renamed automatically: the later one is marked and a rename is offered. |
+| Q6 | Human-readable keys (`KEEL-42`) cannot be unique across replicas without coordination. Keep them? | Keep them: a per-project counter in the document; when a merge produces a duplicate, the later item by `(created_at, id)` is renumbered deterministically and the old key stays resolvable as an alias (`key_aliases` on the item). Two projects created concurrently with the same prefix are not renamed automatically: the later one is marked and a rename is offered. **State:** open; M1 implements the default, except that no rename is offered. A duplicate key is repaired by merge normalization (`crates/keel-core/src/normalize/repair.rs`; ARCHITECTURE.md section 4.1), the old key is kept in the item's `key_aliases` (no query looks an item up by an alias yet), and a project with a duplicate prefix is reported by `Query::Markers` (`crates/keel-core/src/normalize/check.rs`). |
 | Q7 | Are saved views and view settings synced (in the document) or device-local? | Saved views in the document (synced, attributed); transient UI state (column widths, last open view, collapsed groups) device-local. |
 | Q8 | Undo: CRDT library undo or Keel's own inverse commands? | Inverse commands in the core (works the same for UI, CLI, MCP; avoids Loro UndoManager tree issues). Built in M2. |
 | Q9 | Rich text editor for descriptions? | Descriptions are stored as Markdown in a plain CRDT text container from M1, so the editor choice needs no schema migration. The editor is decided in M2; a Markdown editor (Tiptap/ProseMirror with Markdown in and out, or CodeMirror) is the default candidate. |
 | Q10 | Comments on tasks? Not in the must-have list. | Not in phase 1's must-haves; planned after M5 as entities in the document. |
 | Q11 | Date handling and time zones | Start/due are date-only ISO strings; timestamps are UTC milliseconds; display in local time. |
-| Q12 | FTS tokenizer for German and English text | SQLite FTS5 `unicode61 remove_diacritics 2` with prefix queries; revisit trigram for substring search if needed. |
-| Q13 | Can a project switch workflows, and what happens to item statuses? | Allowed via a command that maps old status → new status explicitly. |
+| Q12 | FTS tokenizer for German and English text | SQLite FTS5 `unicode61 remove_diacritics 2` with prefix queries; revisit trigram for substring search if needed. **State:** open; M1 implements the default in `crates/keel-index/src/fts.rs` (`unicode61 remove_diacritics 2`, prefix indexes) and `Query::Search` (ARCHITECTURE.md section 3). |
+| Q13 | Can a project switch workflows, and what happens to item statuses? | Allowed via a command that maps old status → new status explicitly. **State:** open; M1 implements the default as `Command::SetProjectWorkflow`, which takes the mapping (`crates/keel-core/src/commands/workflow.rs`). |
 
 ## Platform, tooling and process
 

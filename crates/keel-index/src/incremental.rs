@@ -23,9 +23,10 @@
 //!   field reads, and which items hold one is not known to the index (a value that did not read
 //!   as the old type has no row). The whole index is rebuilt then.
 //!
-//! Nothing is stored about visibility: a node's `deleted` column is its own tombstone, and what
-//! a deleted node hides is found at query time by walking its ancestors ([`Index::visible_children`]),
-//! so deleting or restoring a node never needs the rows of its subtree to be written again.
+//! Nothing is stored about visibility: a node's `deleted` column is set when the document gives
+//! the node a tombstone, which is its own or the one the store derives from a `deleted_with` mark
+//! (left on a node by the deletion of an ancestor). What a deleted node hides beyond the nodes
+//! so marked is found at query time by walking the ancestors ([`Index::visible_children`]).
 //!
 //! # When the index is rebuilt instead
 //!

@@ -8,9 +8,18 @@ Open questions are collected in [`docs/open-questions.md`](docs/open-questions.m
 Status: M1 (core). The core crates (`keel-domain`, `keel-store`, `keel-index`, `keel-core`)
 implement the data model, persistence ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
 commands, queries, the index, history and merge normalization described below. The randomized
-convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in progress (#36). The Tauri
-shell exposes none of the core's commands yet (desktop wiring: #37), and the views, the CLI and the
-MCP server are not implemented.
+convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
+`crates/keel-core/tests/convergence.rs`: replicas run random commands and exchange updates in a
+random order, and the suite checks that they end with equal documents and equal query answers, that
+the document keeps the domain invariants, and that the incrementally updated index equals a
+rebuild. The Tauri shell opens the first workspace under the data directory when the app starts
+(and creates one when there is none) and exposes six Tauri commands on the core through generated
+bindings (`workspace_info`, `projects_list`, `project_create`, `items_query`, `item_create`,
+`item_update`), next to `app_info`, with a `core-changed` event. The window shows one workspace
+screen on them (the projects, and the items of the selected project, which can be created and
+retitled); the app has no routes yet. The rest of the core's commands and queries (workflows, fields, moving and
+deleting items, history) have no Tauri command, and the Board, List, Gantt and Calendar views, the
+CLI and the MCP server are not implemented.
 
 ## 1. Goals and constraints
 
