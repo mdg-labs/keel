@@ -29,19 +29,46 @@ the UI never could.
 4. Nothing outside `keel-store` and `keel-index` touches the CRDT document or the SQLite database.
    The UI never touches storage directly. This is enforced by crate boundaries: the adapter crates
    depend on `keel-core` only, not on `keel-store` or `keel-index`.
-5. Imports and merge normalization also run as commands, with a system identity as the author.
+5. Merge normalization runs as commits of a system identity, made by `keel-core` with the same
+   commit metadata as a command. Changes of other replicas that `keel-core` takes in (a blob
+   handed to `Core::import_updates`, the logs of other processes loaded at open, what a compaction
+   takes in) are not commands: they keep the authors, clients and command metadata their writers
+   recorded, and normalization runs after them.
    Document schema migrations run inside `keel-store` when a workspace is opened, before any
    command can run, as one commit each with the system identity and the same commit metadata as a
-   command. All of them appear in history like any other change.
+   command. All of them appear in history: the imported changes under their original authors, the
+   repairs and migrations under the system identity.
 
 ## Consequences
 
 - One place to test write behaviour: core-level tests cover the UI, CLI and MCP paths at once.
 - A feature exists for agents once it exists as a command; the CLI and MCP server only need
   mappings.
-- Bulk operations (multi-select edits, imports) need batch commands that still produce one commit,
-  so that undo and history stay meaningful.
+- Bulk operations (multi-select edits) need batch commands (`Command::Batch`) that still produce
+  one commit, so that undo and history stay meaningful.
 - The command catalog is an API and needs versioning discipline once the CLI and MCP server ship.
+
+## Implementation notes
+
+- **2026-12-11:** rule 5 and the consequence on bulk operations are worded for the single write
+  path as `keel-core` implements it. `Core::import_updates` is the entry point for a blob another
+  replica exported, and it is not a command. Nothing outside tests calls it yet: the relay will,
+  and a running process picking up other processes' logs is M3 work through it
+  ([ADR-0012](0012-agent-access-process-model.md)). Today the changes of other local processes
+  reach a process through the store, when it opens the workspace (every peer's log is loaded) and
+  when a compaction takes in what other processes wrote; they keep their original authors, and
+  `keel-core` normalizes the document after them as after an import. For a blob, the store checks
+  it before the document changes (an update, not another workspace's creation, no schema
+  version above what this client understands, and one that applies whole), appends it as it arrived
+  to this peer's log and flushes it, and `keel-core` then normalizes the document. The imported
+  changes appear in history under their original authors, as ADR-0005 rule 2 asks of every change,
+  where a system author would credit someone else's changes to the system; the repairs
+  normalization makes after an import, at open and after a compaction that took in changes are
+  system-authored commits named `normalize_keys` or `normalize_ranks`, which `Core::execute` cannot
+  be asked for. The rule's purpose (nothing writes around `keel-core`, every change has an author
+  and appears in history) holds, so this is a refinement and not a new decision. Whether an import
+  should also be a command, and signed authorship for imported changes, are decisions not made
+  here.
 
 ## Alternatives considered
 

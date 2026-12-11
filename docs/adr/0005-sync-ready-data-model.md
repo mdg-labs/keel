@@ -28,8 +28,11 @@ The data model follows these rules from M1, even in single-user, single-device u
 3. **Ordering** uses the CRDT's movable list or tree sibling order, or fractional index keys stored
    on entities. Never integer positions.
 4. **Deletion** is a tombstone: entities get `deleted_at` / `deleted_by` and are hidden by queries.
-   Restoring is possible. Hard deletion of CRDT history (compaction) is a separate, explicit
-   operation, not part of normal deletes.
+   Restoring is possible. Deleting an item also marks the live descendants it has at that moment
+   with `deleted_with`, the ID of the deleted item; a node is deleted when it has a tombstone of its
+   own or a mark, and restoring the item clears the marks that name it. Deleting a project marks
+   nothing and hides everything below it. Hard deletion of CRDT history (compaction) is a separate,
+   explicit operation, not part of normal deletes.
 5. **Schema version** lives in the document (`meta.schema_version`). Migrations are explicit,
    versioned functions that run on open with the system identity
    ([ADR-0004](0004-single-write-path.md), rule 5). A client that opens a
@@ -51,6 +54,17 @@ The data model follows these rules from M1, even in single-user, single-device u
 - Peer IDs must never be shared by two processes writing at the same time. Peer ID allocation is
   part of the core, not left to callers.
 - Display keys need a strategy that survives concurrent creation on two devices (open question).
+
+## Implementation notes
+
+- **2026-12-11:** rule 4 says what a delete covers. `DeleteItem` writes the mark on each live
+  descendant in the same commit, and `RestoreItem` clears the marks that name the item wherever
+  the marked node is now in the project, so exactly the nodes that delete covered come back and a
+  descendant deleted on its own stays deleted (`keel-store` `tree`, `keel-core` `commands::item`).
+  A live node below a deleted one, which a concurrent move or create can produce, is shown under
+  its nearest live ancestor (ARCHITECTURE.md section 4.1). The document schema version is 2; the
+  step from 1 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a
+  version-1 document, so it keeps its meaning (`keel-store` `migrate`).
 
 ## Alternatives considered
 

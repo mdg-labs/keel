@@ -21,9 +21,10 @@ full-text search, and views over thousands of tasks.
 2. **SQLite is only an index.** It is derived from the document, holds nothing that is not in the
    document, and can be deleted and rebuilt at any time without data loss. It serves queries,
    filters, sorting and full-text search.
-3. The index records which document version (frontiers / heads) it reflects. On open, an index
-   that is missing, corrupt, from an older index schema version, or behind the document is updated
-   or rebuilt before it answers queries.
+3. The index records which document version it reflects (a version vector of the document, stored
+   as bytes and compared byte for byte). On open, an index that is missing, corrupt, of another
+   index schema version, or recorded at another document version than the document's is rebuilt
+   before it answers queries.
 4. Nothing reads business data from SQLite to decide a write. Commands validate against the
    document state (see [ADR-0004](0004-single-write-path.md)).
 
@@ -33,10 +34,25 @@ full-text search, and views over thousands of tasks.
 - Every query result is reproducible from the document alone, which the convergence tests use:
   two converged replicas must also produce equal query results ([ADR-0006](0006-convergence-tests.md)).
 - Writes have two steps (document commit, then index update). A crash between them is harmless,
-  because the index catches up on the next open.
+  because the next open finds the recorded version differs from the document's and rebuilds the
+  index.
 - Memory and load time of the document at ~10,000 tasks must be acceptable; the CRDT spike measures
   it.
 - Index rebuild time is a user-visible cost (first start, after an upgrade). It is measured in M1.
+
+## Implementation notes
+
+- **2026-12-11:** rule 3 and the consequence on a crash between the two write steps state the
+  recorded version as the code keeps it. It is a version vector of the document (for each peer
+  that has written, how much of its history the document holds), not Loro's frontiers, and the
+  index does not interpret it (`keel_store::Version::to_bytes`, `keel_index::Index::open`). An
+  index recorded at another version is rebuilt in full, after a crash between the commit and the
+  index update as after an import or a compaction that took in changes; an incremental catch-up
+  from the changes since the recorded version is not implemented (#54). The recorded version need
+  not be an ancestor of the document's (the index of another history), and the library's diff
+  between two versions is not part of the store's API. Until the index is current, queries are
+  answered from the document, through a temporary index built in memory where the query needs one,
+  so every answer is the document's (`keel-core`, module docs of `pipeline` and `query`).
 
 ## Alternatives considered
 

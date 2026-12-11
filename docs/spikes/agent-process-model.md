@@ -560,7 +560,8 @@ All licenses are on the `deny.toml` allow list. `interprocess` (2.4.11, `0BSD OR
   and owner files, record framing, workspace lock, the reader rule and the owner's cut-or-refuse
   rule), the cases the owner cannot tell from a torn append are left open for #25, and the
   compaction question is narrowed to remote peers. (#25 settled those cases by never cutting a log
-  and implemented the persistence layer; the ADR now describes it, and its status is unchanged.)
+  and implemented the persistence layer; the ADR now describes it, and the maintainer accepted it
+  on 2026-12-11.)
 - **open-questions.md Q2:** answered, B.
 - **Not updated (outside this item's scope):** the status column of `docs/adr/README.md` and the
   "Process model" line of ARCHITECTURE.md §6 still describe the decision as open.

@@ -69,24 +69,33 @@ the load time and the missing tree.
   the commit message as compact JSON (about 150 bytes, 3.0 MB of the 18.0 MB snapshot). Every command
   that writes at least one operation carries a distinct message (the command id) so Loro never
   merges two commands into one Change; confirmed by test
-  (`identical_commit_messages_merge_into_one_change`). A command whose writes change nothing, such
+  (`identical_commit_messages_merge_into_one_change`). A command is one commit, not necessarily one
+  Change: Loro stores a commit whose operations are too large for one block (about 4 KiB of encoded
+  operations, as a batch of a few dozen items or a long description makes) as several consecutive
+  Changes of one peer with the same message and timestamp
+  (`splits_a_large_commit_into_parts` in `crates/keel-store/tests/history.rs`). A command is
+  therefore identified by the command ID in its commit metadata, and history treats the commit as
+  its unit. A command whose writes change nothing, such
   as `SetFields` with the value the field already holds, adds no operation in Loro 1.20.0, so its
   commit creates no Change and the command has no history entry (confirmed with the spike: the
   Change count and the field history were the same before and after, while a changed value added
-  one Change). The core's command layer must decide whether to reject or skip such commands or to
-  record them another way.
+  one Change). The core's command layer skips them: a valid command whose writes the document
+  already holds succeeds without a commit (`Executed::change` is `None`), sends no event, and is
+  recorded nowhere, so it has no history entry (`keel-core`, module docs of `core`).
 - Timestamps: Loro stores whole seconds, and a loaded document records no wall-clock time until
-  `set_record_timestamp(true)` is called again (confirmed by test). The core sets it on every load
-  and passes `set_next_commit_timestamp` per command; the millisecond time lives in the message.
+  `set_record_timestamp(true)` is called again (confirmed by test). The store sets it whenever it
+  creates or loads a document and passes the command's time in whole seconds with each commit
+  (`CommitOptions::timestamp`); the millisecond time lives in the message.
   The fractional-index setting is persisted in the snapshot.
 - Peer IDs are allocated per process and must never be used by two processes at once
-  ([ADR-0012](0012-agent-access-process-model.md)). The core calls `set_peer_id` with the allocated
-  ID every time it opens or loads a document.
+  ([ADR-0012](0012-agent-access-process-model.md)). The store calls `set_peer_id` with the allocated
+  ID every time it opens a workspace for writing (a read-only open takes no peer).
 - Keel ids are not Loro tree ids: a runtime map from item id to `TreeID` is built by scanning the
-  tree after load (74 to 90 ms at 10,000 items) and kept in the index layer.
+  tree after load (74 to 90 ms at 10,000 items) and kept by the store (`WorkspaceDoc`), which scans
+  again after an import.
 - Deletion stays a tombstone field. Loro's native tree delete hides the whole subtree, including
-  children created concurrently on another peer (confirmed by test); it is used only for explicit
-  compaction.
+  children created concurrently on another peer (confirmed by test); Keel does not use it
+  (compaction writes a snapshot, [ADR-0014](0014-persistence-on-disk.md) point 4).
 - A move that would form a cycle becomes ineffective on merge; the losing peer's move is dropped
   without an error, so clients refresh from the document after a sync.
 - Loro's `UndoManager` has open issues with trees; Keel implements undo as inverse commands and does
@@ -97,6 +106,15 @@ the load time and the missing tree.
   history, which only a shallow snapshot at a single-head version drops, see ADR-0014) and memory
   is loaded lazily (43 MB after load, 52 MB after reading every item, 74 MB after 1,000 commands);
   both are re-measured when `keel-store` lands.
+
+## Implementation notes
+
+- **2026-12-11:** the consequences are worded for `keel-store` and `keel-core` as they landed. A
+  command is one commit, which Loro may store as several Changes, so the command ID in the commit
+  metadata identifies a command. The store, not the core, sets the library's timestamp recording and
+  the peer ID, and holds the map from Keel IDs to tree IDs. A command that changes nothing is
+  skipped by the core, which the consequences left to it. Loro's native tree delete is not used at
+  all: compaction writes a snapshot and drops no history.
 
 ## References
 

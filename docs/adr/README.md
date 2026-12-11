@@ -28,7 +28,7 @@ Statuses:
 | [0011](0011-kaneo-visual-reference.md) | Kaneo as visual reference, provenance for borrowed code | accepted |
 | [0012](0012-agent-access-process-model.md) | Agent access: CLI and stdio MCP server, process model | accepted |
 | [0013](0013-testing-and-ci.md) | Testing and CI strategy | accepted |
-| [0014](0014-persistence-on-disk.md) | Persistence on disk: workspace folder, update log, snapshots | proposed |
+| [0014](0014-persistence-on-disk.md) | Persistence on disk: workspace folder, update log, snapshots | accepted |
 
 ## Template
 

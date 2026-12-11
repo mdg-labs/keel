@@ -5,11 +5,12 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: M0 (foundation). The Cargo workspace with placeholder core crates, the Tauri shell with
-generated bindings, and CI exist; the data model, storage, core commands, views, the CLI and the
-MCP server described below are not implemented yet. Persistence on disk
-([ADR-0014](docs/adr/0014-persistence-on-disk.md)) is still *proposed* and is confirmed when the M1
-persistence item lands.
+Status: M1 (core). The core crates (`keel-domain`, `keel-store`, `keel-index`, `keel-core`)
+implement the data model, persistence ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
+commands, queries, the index, history and merge normalization described below. The randomized
+convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in progress (#36). The Tauri
+shell exposes none of the core's commands yet (desktop wiring: #37), and the views, the CLI and the
+MCP server are not implemented.
 
 ## 1. Goals and constraints
 
@@ -67,7 +68,7 @@ flowchart TB
 | `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
 | `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
-| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
+| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, one Tauri command per core command/query family, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
 | `keel-mcp` | `keel-mcp` binary: stdio MCP server; tools = core commands and queries. | `keel-core` only |
@@ -103,32 +104,87 @@ sequenceDiagram
 
 - A command is acknowledged only after its CRDT update is durable
   ([ADR-0014](docs/adr/0014-persistence-on-disk.md)).
-- The index is updated after the commit. If the process dies in between, the index's stored
-  document version is behind and the next open catches up.
-- Batch commands (multi-select edits, imports) are still one commit.
+- The index is updated after the commit: the rows of the entities the command changed and the
+  history rows of its commit, in one transaction together with the document version the index then
+  reflects. That version is a version vector of the document (for each peer that has written, how
+  much of its history the document holds, as bytes; not Loro's frontiers), compared byte for byte.
+  If the process dies between the commit and the index update, the recorded version differs from the
+  document's and the next open rebuilds the index in full. A catch-up from the entities changed
+  since the recorded version does not exist yet (#54).
+- An index update that fails never fails the command, which is durable. The core rebuilds the index
+  at once; if that fails too, the index is unavailable and queries are answered from the document
+  (see 3.2) until the next command that reaches the commit stage, import or open brings it current.
+- Batch commands (multi-select edits) are still one commit.
 
 ### 3.2 A read
 
-Queries are answered from the SQLite index (lists, boards, filters, search, history) or, for
-single-entity detail with the description text, from the document. The UI caches query results with TanStack
-Query and invalidates them on change events from the core.
+Queries are answered from the SQLite index or from the document. The index answers `Query::Items`
+(filters, sorting and paging), `Query::Search`, `Query::ListProjects`, `Query::ListChildren` without
+`include_deleted`, `Query::History` and `Query::Activity`; for the lists it decides which nodes are
+returned and in what order, and the nodes themselves are read from the document. Every other query
+(the workspace, peers, people, workflows, fields, one project or one item with its description,
+`Query::Markers`, and `ListChildren` with `include_deleted`) reads the document.
 
-### 3.3 Remote changes (other local process now, other devices later)
+When the index cannot answer for exactly the document version the core holds (it is unavailable, the
+workspace is read-only and has none, another process rewrote the file, or a read failed), the
+answer is still the document's: `ListChildren` and `ListProjects` read the document directly;
+`Items` and `Search` run the same query on a temporary index built from the document in memory,
+which costs a read of the whole document (and, for a search, the tokenizing of every title and
+description); `History` and `Activity` run on a temporary in-memory index of the people and the
+history, which walks the whole change log. The recorded version and the rows of one read are one
+SQLite read transaction.
+
+`Query::Search` is a full-text search over titles and descriptions (FTS5, tokenizer `unicode61` with
+`remove_diacritics 2`, Q12). Each term of the text (a piece between whitespace or control
+characters) is quoted and matched as a prefix: the tokens it is made of must follow one another in
+the title or the description, and the last must begin a token. A node matches when every term is
+found, the accents of Latin letters are ignored, nothing typed is query syntax, and text in a
+script without spaces is not split into words. The best match comes first, then `rank`, then the
+ID.
+
+`Query::Markers` lists the tolerated states of section 4.1 that a client shows with a marker
+(misplaced, duplicate prefix, duplicate name, incomplete). It is read from the document on every
+call, never from the index.
+
+The UI caches query results with TanStack Query and invalidates them on change events from the
+core.
+
+### 3.3 Remote changes (other local processes through the store now, other devices later)
 
 ```mermaid
 sequenceDiagram
   participant P as Other peer (CLI / device)
+  participant K as keel-core
   participant S as keel-store
   participant N as Merge normalization
   participant I as keel-index
   participant U as UI
-  P-->>S: update blob (log file now, relay later)
-  S->>S: import (idempotent, any order)
-  S->>N: changed containers / entities
-  N->>S: corrective commands if a domain invariant broke (system author)
-  S->>I: re-index changed entities
-  I-->>U: change event
+  P-->>K: update blob another replica exported (import_updates; the relay, later)
+  K->>S: import (checked, idempotent, any order)
+  S->>S: append the blob to this peer's log + fsync
+  K->>N: normalize (reads the whole document)
+  N->>S: repair commits if a domain rule broke (system author)
+  K->>I: rebuild the index (catch-up: #54)
+  K-->>U: change events (the import, then one per repair)
 ```
+
+- The diagram is the path of a blob handed to `Core::import_updates`. Nothing outside tests calls
+  it yet; the relay will, and a running process picking up other processes' logs is M3
+  ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+- An import is not a command: the imported changes keep the authors, clients and command metadata
+  their writers recorded, and the repairs that follow are system-authored commits
+  ([ADR-0004](docs/adr/0004-single-write-path.md), implementation notes).
+- Before the document changes, the blob is checked: it must be an update, must not hold another
+  workspace's creation, must not raise the schema version beyond what this client understands, and
+  must apply whole. A blob that waits for changes the document lacks is refused.
+- The changes of other local processes reach a process today through the store, not through
+  `import_updates`: when it opens the workspace (the store imports every peer's log) and when a
+  compaction takes in what other processes wrote. They keep their original authors, and both run
+  the same normalization and index steps. Importing another running process's new log
+  records while the workspace is open is not implemented.
+- An import that took in changes, a compaction that took in changes, and an open that finds the
+  recorded version different from the document's rebuild the index in full, once, after the
+  repairs. Catching the index up from the changes since its recorded version is #54.
 
 ## 4. Data model sketch
 
@@ -187,10 +243,19 @@ erDiagram
 | `fields` | map `FieldId → { "type": <field type>, "value": <payload> }`, the type-tagged form `keel_domain::FieldValue::to_json` produces. One map entry per field, so concurrent edits to different fields both survive; a value written as another type than the field's current one is ignored when read (see 4.1) |
 | `attachments` | list of `{ sha256, file_name, size, media_type, added_by, added_at }` |
 | `created_at/by`, `updated_at/by`, `deleted_at/by` | authorship and tombstone |
+| `deleted_with` | node ID of the ancestor whose deletion marked this node; absent when none |
 
 An optional field (`status_id`, `priority`, a date, `deleted_at/by`, ...) is absent from the map
 while it is unset. Nodes are never removed from the tree: a deleted node keeps its place and its
 fields and carries `deleted_at/by` (ADR-0003 explains why Loro's own delete is not used).
+Deleting an item also marks the live descendants it has at that moment with `deleted_with`, the ID
+of the deleted item, in the same commit. A node is deleted when it has a tombstone of its own or a
+mark. Restoring the item clears its tombstone and every mark in its project that names it, so
+exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
+Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
+shows that subtree again. The document schema version is 2; the migration from version 1
+(`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
+document, and leaves a node whose only deleted ancestor is a project unmarked.
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -207,34 +272,101 @@ existing item without a value (the field became required later, or a merge produ
 as incomplete, never rejected. Changing a field's type is a migration-like command that converts or drops values
 explicitly.
 
-**History** is not stored separately: it is derived from the CRDT change log (who, when, which
-command, which entities) and materialized in the index's `history` table for fast "activity" views.
-Field-level diffs come from the CRDT's diff between a change and its parents.
+**History** is not stored separately: `keel-store` derives it from the CRDT change log and the
+metadata each command's commit carries (command ID, author, client, command name, time), and the
+index materializes it in its `history` table for the entity and activity views
+(`Query::History`, `Query::Activity`, newest first).
 
-**Index schema** (sketch): `nodes` (one row per node with common columns), `field_values`
-(node, field, typed value columns), `assignees`, `history`, `nodes_fts` (FTS5 over title and
-description text), `index_meta` (index schema version, document version it reflects).
+- **The unit is a command's commit,** which Loro may store as several consecutive changes of one
+  peer when it is large. A record is what one commit did to one entity (a command that changes a
+  task and its project makes two) and is named by the peer and counter of the commit's first
+  operation.
+- **Field by field.** A record lists the fields the commit changed with their `old` and `new`
+  values (the stored JSON, `null` for no value), taken from the CRDT's diff between the commit and
+  the state its causal parents describe, so a record is the same on every replica and after a
+  rebuild. The audit fields (`created_*`, `updated_*`, `deleted_*`) are not listed. A text (a
+  description) or a list that changed has no values, only the number of characters or entries
+  added and removed, so a description is never copied into history. A value whose JSON text is
+  longer than 256 characters is cut to that length and ends in an ellipsis, and a record keeps at
+  most 1,000 changes and ends in a change that counts the ones left out.
+- **Attribution.** The author is the person the commit's metadata names, whichever peer wrote it,
+  so imported changes keep their original authors and repairs and migrations show as the system
+  person. A commit without readable metadata is attributed through the `peers` map, and one the
+  `peers` map does not know either to the system person, marked unknown.
+- **What history cannot place** (a container it does not know, a value of an unexpected shape or
+  size, a commit that acts on a container nested deeper than it reads) is listed under an
+  `Unplaced` record, not left out and not an error. A commit that removes or overwrites a very
+  deeply nested structure written by another client can make the derivation cost time and memory
+  that grow faster than the commit; Keel never writes such a structure. Keeping the core working
+  after an import of a malformed update, which covers this cost, is #56.
+
+**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 2):
+
+- `index_meta`: one row with the index schema version and the document version the index reflects
+  (bytes; absent until a rebuild has completed).
+- `people`, `workflows`, `statuses`, `fields`, `field_options`: the entities items refer to.
+- `nodes`: one row per node with its kind, key, title, parent, project, sibling position, workflow,
+  status and the status's category, dates, priority, `rank`, a deleted flag with when and by whom
+  (the node's own tombstone or a deletion mark), and its audit fields. `key_aliases`, `assignees`
+  and `field_values` (one row per value that reads as a value of the field's current type; a multi
+  select has a row per chosen option) belong to it.
+- `history`: one row per entity a commit changed, with the commit's peer (as text) and counter,
+  Lamport time, command ID, time, author, client, attribution (`commit`, `peer` or `unknown`),
+  command name, entity kind and ID, and the field changes as JSON. The author's kind is read from
+  `people` when history is read.
+- `nodes_fts`: FTS5 over title and description (tokenizer `unicode61 remove_diacritics 2`, prefix
+  indexes for 2 to 4 characters).
+
+The index declares no foreign keys or uniqueness rules beyond a row's own identity: it mirrors the
+document as it is, including states a command would refuse. What a deleted ancestor hides is found
+when a query runs. A schema change bumps `INDEX_SCHEMA_VERSION`; the next open discards the old
+file and rebuilds, there are no index migrations.
 
 ### 4.1 Merge normalization
 
 The CRDT converges, but a merged state can violate domain rules that commands enforce locally.
-Normalization runs after every import of remote changes (and in the convergence tests) and either
-**repairs** with a system-authored command or **tolerates** the state with a defined read-time
-interpretation. Repairs must be deterministic so that every replica computes the same repair (or
-repairs are idempotent when two replicas both apply them).
+Normalization (rules in `keel_domain::normalize`, the commits in `keel-core`) either **repairs**
+with a system-authored commit or **tolerates** the state with a defined read-time interpretation.
+Repairs must be deterministic so that every replica computes the same repair (or repairs are
+idempotent when two replicas both apply them).
+
+- **When it runs:** after every `Core::import_updates` that took in changes, in `Core::open`, and
+  after a compaction that took in the changes of other processes; in each case before the index is
+  brought current, so a repair costs no second rebuild. The two-replica scenarios in
+  `crates/keel-core/tests/normalize.rs` exercise it; the randomized convergence tests of ADR-0006
+  are #36. A workspace written by a newer Keel is read-only and is never repaired. Ordinary
+  commands do not run it.
+- **How:** a pass reads the whole document, computes the repairs and commits them (`normalize_keys`
+  and `normalize_ranks`, authored by the system person through the client `system`). Passes repeat
+  until one finds nothing to repair, at most 4. A repair that fails never fails the import or open
+  that triggered it, which is already durable: the reason is reported (`Core::normalization`) and
+  the next open, import or compaction that takes in changes computes the repair again.
 
 | Merged state | Handling |
 |---|---|
-| Item's `status_id` was deleted concurrently | Read as the workflow's first status of the same category; no write |
-| Item's `status_id` belongs to the project's previous workflow (workflow switch concurrent with a status change) | Read as the current workflow's first status of the same category; no write |
-| Item moved under a node that was deleted concurrently | Item stays (tree keeps it under the tombstoned parent); shown under the nearest live ancestor; restore of the parent restores the view |
-| Hierarchy rule broken (e.g. a subtask moved directly under a project concurrently with its parent being moved) | Shown as-is with a "misplaced" marker; offered fix; no automatic move |
+| Item's `status_id` was deleted concurrently | Read as the first live status, by rank and then ID, of the deleted status's category in the project's workflow, or the workflow's first live `todo` status when that category has no live status; no write |
+| Item's `status_id` belongs to another workflow than the project's (workflow switch concurrent with a status change), or to none | Read the same way; the category is the one the status has in the workflow that owns it (the lowest workflow ID when two hold the ID), and the first live `todo` status when no workflow holds it; no write |
+| A live node under a deleted node (moved or created there by a replica that had not seen the deletion, or restored on its own while the node above it was still deleted) | The node stays where the tree keeps it; every query and command shows and treats it under its nearest live ancestor, whatever its kind, and restoring the deleted node puts it under that node again; no write. A node with no live ancestor (below a deleted project) is shown nowhere and refuses commands |
+| Hierarchy rule broken (e.g. a subtask moved directly under a project concurrently with its parent being moved), judged against the node the node is shown under: a subtask below a deleted task is shown under the epic and is misplaced there | Shown as-is with a "misplaced" marker; the fix is a move, which nothing does automatically; no write |
 | Two moves forming a cycle | Prevented by the CRDT tree (one move is ineffective) — verified in the spike |
-| Duplicate display key | Repair: the later item by `(created_at, id)` gets the project's next free number; its old key stays in `key_aliases` (Q6) |
+| Duplicate display key | Repair: the earliest item by `(created_at, id)` keeps the key, every other item of the group gets the project's next free number in that order, and its old key stays in `key_aliases` (Q6) |
+| Item counter (`next_item_number`) not past the numbers its project's items hold | Repair: the counter is set to the first number past all of them |
+| Several items of a project with the same `rank` | Repair: the item with the highest ID keeps the rank, the others get ranks between the next smaller rank and it, in ID order, so no item changes place. `ReorderItem` re-spaces tied neighbours it meets by the same rule |
 | Two live projects with the same key prefix | Shown as-is with a "duplicate prefix" marker on the later project by `(created_at, id)`; offered rename; no write |
 | Two live statuses in one workflow, or two live fields, with the same name | Shown as-is with a "duplicate name" marker; offered rename; no write |
 | Item without a value for a required field | Shown as incomplete; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
+| Node whose `deleted_with` names a node that is no longer above it (it was moved out of the subtree concurrently with the deletion) or that is not deleted now (it was restored concurrently) | The node is deleted, as its mark says, wherever it is; reported as a stale deletion mark; restoring the marking node, if it is deleted, or the node itself clears the mark; no write |
+
+A state no sequence of Keel commands produces on any number of replicas (a node outside every
+project, a project without a usable workflow, ...) is unhandled: `check_invariants` and
+`Normalized::unhandled` report it and nothing writes it away.
+
+`Query::Markers` returns the markers of the tolerated states above that a client shows: misplaced,
+duplicate prefix, duplicate name and incomplete. They are read from the document, not the index.
+Asked for named nodes, it reads those nodes, their ancestors up to the project and, when a project
+is named, the project roots, rather than the whole workspace; the markers on statuses and fields
+(which belong to no node) are only in the answer without a list of nodes.
 
 ## 5. Sync readiness
 
@@ -243,8 +375,8 @@ repairs are idempotent when two replicas both apply them).
 | UUIDv7 IDs | `keel-domain::ids` |
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
-| Tombstones | `deleted_at/by` on every entity; queries exclude by default |
-| Schema version in the document | `meta.schema_version`; `keel-store::migrations` |
+| Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
+| Schema version in the document | `meta.schema_version` (currently 2); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |

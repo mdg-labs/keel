@@ -1,9 +1,11 @@
 # ADR-0014: Persistence on disk: workspace folder, update log, snapshots
 
-- Status: proposed (layout confirmed for the chosen library, Loro, by the CRDT library spike;
-  per-peer logs, locks and record format confirmed by the process-model spike; torn tails, damage,
-  slot retirement and compaction settled by the M1 persistence item (#25), which implements them in
-  `crates/keel-store/src/persist/`; dropping history is open for remote peers)
+- Status: accepted, decided by the maintainer on 2026-12-11 (layout confirmed for the chosen
+  library, Loro, by the CRDT library spike; per-peer logs, locks and record format confirmed by the
+  process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
+  persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
+  creation and the bounded lock waits implemented and verified against it; dropping history is
+  open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -17,7 +19,7 @@ history grows, and updates remain discrete units that a future relay can carry
 ([ADR-0007](0007-sync-via-dumb-relay.md)). Several processes on one machine may write
 ([ADR-0012](0012-agent-access-process-model.md)).
 
-## Decision (proposed)
+## Decision
 
 1. **One CRDT document per workspace.** The workspace is the unit of storage, sharing and sync.
 2. **One folder per workspace** under the app's data directory (on Windows
@@ -65,13 +67,20 @@ history grows, and updates remain discrete units that a future relay can carry
    workspace again rebuilds the document from what is on disk.
 4. **Compaction:** `Store::compact()` writes the whole document, history included, as the next
    snapshot and removes the log segments and older snapshots that snapshot makes redundant. It is
-   explicit: `keel-store` has no size or count threshold. The automatic trigger, run after an
-   acknowledged command when the log passes a threshold, lives in `keel-core`, which executes the
-   commands, and is tracked by the command-layer item (#27). History is kept in the snapshot
-   unless the user explicitly compacts history. The order is what keeps a crash harmless:
-   - It takes `workspace.lock` exclusively. It lets go of its own shared hold first, so another
-     process that opens in between makes it fail with `StoreError::CompactionBusy` and a later
-     attempt can succeed.
+   explicit: `keel-store` has no size or count threshold. The automatic trigger lives in
+   `keel-core`, which executes the commands: after an acknowledged command or import it compacts
+   once the log holds `CompactionPolicy::max_records` records (1,000 by default) or `max_bytes`
+   bytes of updates (8 MiB by default), as far as the process knows. A compaction that cannot run
+   (another process has the workspace open) or fails never fails the command that triggered it;
+   it is tried again after the log has grown by a quarter of the record threshold. History is kept
+   in the snapshot unless the user explicitly compacts history. The order is what keeps a crash
+   harmless:
+   - It takes `workspace.lock` exclusively. It lets go of its own shared hold first, then waits up
+     to `EXCLUSIVE_WAIT` (250 ms) for the other shares to go (point 9). A process that has the
+     workspace open holds a share for as long as it is open, so with another process running the
+     usual outcome is `StoreError::CompactionBusy`, and a later attempt can succeed. It takes its
+     own share back afterwards, waiting up to `RETAKE_WAIT` (5 s); if that fails the store is
+     `Unusable` and the workspace has to be opened again.
    - It first imports every record of every log and every valid snapshot of this workspace that is
      newer than the one it loaded from (for example one written by a compaction that ran while
      this process had let go of the lock), because a snapshot written without their changes would
@@ -139,9 +148,12 @@ history grows, and updates remain discrete units that a future relay can carry
    a folder a workspace, and a creation brings it into being last. Until then the folder holds
    `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
    module docs of `crates/keel-store/src/persist/create.rs`:
-   - **Lock.** The creation makes the folder and takes `workspace.lock` exclusively, without
-     waiting, and holds it until it has committed. Another process that creates the folder
-     meanwhile is refused with `StoreError::CreationBusy`, and one that opens it is refused too
+   - **Lock.** The creation makes the folder and takes `workspace.lock` exclusively, waiting up
+     to `EXCLUSIVE_WAIT` (250 ms) for a hold that is let go late (point 9), and holds it until it
+     has committed. Another process that creates the folder meanwhile is refused with
+     `StoreError::CreationBusy` once its own wait has passed, and one that opens it is refused
+     with `StoreError::NotAWorkspace`, because the folder has no `workspace.json` until the
+     commit point and an open reads that before it takes the lock
      (`a_creation_holds_the_folder_until_it_is_over`).
    - **Check.** A folder with `workspace.json` is refused with `StoreError::AlreadyExists` and
      left as it is, before anything is written or locked. The check is repeated under the lock,
@@ -180,6 +192,21 @@ history grows, and updates remain discrete units that a future relay can carry
      (`creating_removes_only_what_it_recognises_as_its_own`). `workspace.creating.tmp` lies in
      the folder's root, not in `doc/`, so opening a workspace does not remove it; the next
      creation does.
+9. **Waiting for `workspace.lock`.** A lock that is released a moment late is waited for, within a
+   bound, and refused after it: on Unix a child process forked while a lock is held keeps it
+   until it execs, so the lock can outlive the handle that took it by a few milliseconds. The
+   waits are in `crates/keel-store/src/persist/peer_lock.rs`:
+   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation or compaction in another
+     process to end, then returns `StoreError::WorkspaceLocked`.
+   - **A compaction and a creation** (exclusive) wait up to `EXCLUSIVE_WAIT` (250 ms) for the
+     other holds to go, then return `StoreError::CompactionBusy` / `StoreError::CreationBusy`. The
+     wait is short because the usual holder is a process that has the workspace open for as long
+     as it runs, so a refusal is the common answer, and the wait is spent inside the command that
+     triggered the compaction.
+   - **The share a compaction or a finished creation takes back** waits up to `RETAKE_WAIT` (5 s).
+   - Every wait makes at least one attempt. Peer slots (`peer.lock`) are never waited for: a busy
+     slot is skipped, as one held by a live process is, and the next is tried. Nothing is written
+     before a refusal, and no wait changes which lock is taken when.
 
 ## Consequences
 
@@ -291,17 +318,19 @@ Adjusted:
   `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
   process is running and that every local change that was acknowledged is in a log on disk (it
   was flushed before it was acknowledged). A creation also holds it exclusively, from taking it
-  until it has committed (point 8), so another process that opens or creates the folder
-  meanwhile is refused. Holding it, a compactor that dropped history would
-  import every log, commit once (a single head) and only then take a shallow snapshot; no local
+  until it has committed (point 8), so another process that creates the folder meanwhile is
+  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). Holding it, a
+  compactor that dropped history would import every log, commit once (a single head) and only then
+  take a shallow snapshot; no local
   peer could hold an undelivered concurrent change, and none could open the workspace until the
   lock is released. The spike tested the lock and that a shallow snapshot rejects a change
   concurrent with its start (`ImportUpdatesThatDependsOnOutdatedVersion`) but accepts it when it
   was imported before the commit; it did not prototype compaction itself. `Store::compact` takes
   the same lock and imports every log, but writes the full history: it does not commit or take a
   shallow snapshot. The app holds the shared lock while it runs, so it compacts only after
-  releasing it and getting the exclusive lock, which another process opening in between makes fail
-  with `StoreError::CompactionBusy` until a later attempt.
+  releasing it and getting the exclusive lock, which another process that still has the workspace
+  open after `EXCLUSIVE_WAIT` (point 9) makes fail with `StoreError::CompactionBusy` until a later
+  attempt.
   **Open:** remote peers. Once sync lands (M6), an offline device can hold a change concurrent with
   any local commit and no local lock covers it, so whether Keel ever drops history without the user
   asking, and what it must know about remote peers first, belongs to the sync design. Full-history
