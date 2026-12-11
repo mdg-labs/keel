@@ -195,7 +195,7 @@ use layout::{Layout, io_err, sync_dir};
 use log::{LogWriter, Tail};
 
 pub use create::CreateStage;
-pub use peer_lock::LockWaits;
+pub use peer_lock::{BusyHook, LockWaits, on_lock_busy};
 
 type Result<T> = std::result::Result<T, StoreError>;
 

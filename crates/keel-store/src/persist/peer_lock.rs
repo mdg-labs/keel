@@ -37,6 +37,7 @@
 //! process is, and the next one is tried. [`LockWaits`] lets a test shorten or lengthen the
 //! first two.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -90,6 +91,43 @@ impl Default for LockWaits {
     }
 }
 
+thread_local! {
+    static ON_BUSY: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Keeps a callback installed by [`on_lock_busy`] until it runs or this guard drops. Not part
+/// of the API.
+#[doc(hidden)]
+#[must_use = "the callback is uninstalled when the guard drops"]
+pub struct BusyHook(());
+
+impl Drop for BusyHook {
+    fn drop(&mut self) {
+        // After the callback ran the slot is empty already; otherwise this clears it.
+        ON_BUSY.with(|slot| drop(slot.take()));
+    }
+}
+
+/// Installs `callback` for the lock waits of the calling thread: it runs once, after the first
+/// attempt that finds a lock held while the wait still has budget and before the wait sleeps,
+/// and the wait tries again afterwards however long the callback took. A test uses it to let go of the
+/// conflicting lock from inside the call that waits for it, so that the release does not
+/// depend on another thread being scheduled in time. Production code never installs one, and
+/// a wait on another thread never runs it. Not part of the API.
+#[doc(hidden)]
+pub fn on_lock_busy(callback: impl FnOnce() + 'static) -> BusyHook {
+    ON_BUSY.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
+    BusyHook(())
+}
+
+/// Runs the callback of [`on_lock_busy`], if one is installed on this thread. It is taken out
+/// of the slot first, so that a lock the callback itself waits for does not find it again.
+fn run_busy_hook() {
+    if let Some(callback) = ON_BUSY.with(|slot| slot.borrow_mut().take()) {
+        callback();
+    }
+}
+
 /// Opens `path` and calls `attempt` on it until it takes the lock or `wait` has passed;
 /// `None` when the lock is still held then. There is always one attempt.
 fn lock_for(
@@ -107,6 +145,7 @@ fn lock_for(
                 if left.is_zero() {
                     return Ok(None);
                 }
+                run_busy_hook();
                 std::thread::sleep(left.min(POLL));
             }
             Err(TryLockError::Error(err)) => return Err(io_err(path, &err)),

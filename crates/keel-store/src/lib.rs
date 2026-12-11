@@ -43,7 +43,7 @@ pub use tree::Position;
 pub mod test_support {
     pub use crate::history::{ForeignEdit, foreign_update};
     pub use crate::migrate::{Migration, MigrationContext, Registry};
-    pub use crate::persist::LockWaits;
+    pub use crate::persist::{BusyHook, LockWaits, on_lock_busy};
 }
 
 #[cfg(test)]

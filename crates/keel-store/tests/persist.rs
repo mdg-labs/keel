@@ -18,11 +18,15 @@ mod persist {
         AuthorContext, Client, FixedClock, PeerId, Person, PersonId, PersonKind, SeededIdSource,
         Timestamp,
     };
-    use keel_store::test_support::{LockWaits, Migration, MigrationContext, Registry};
+    use keel_store::test_support::{
+        BusyHook, LockWaits, Migration, MigrationContext, Registry, on_lock_busy,
+    };
     use keel_store::{
         CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy, SkipKind, Source,
         Store, StoreError, Version, WorkspaceDoc,
     };
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
     use crate::common::{audit, id, meta};
@@ -1828,8 +1832,6 @@ mod persist {
     const SHORT: Duration = Duration::from_millis(150);
     /// How much longer than its budget a refusal may take; generous, to hold on a loaded runner.
     const SLACK: Duration = Duration::from_secs(2);
-    /// Well inside the production budgets of open (2 s) and compact and create (250 ms).
-    const SOON: Duration = Duration::from_millis(30);
 
     #[test]
     fn a_lock_released_late_is_waited_for() {
@@ -1913,27 +1915,88 @@ mod persist {
         drop((held, file));
     }
 
-    #[test]
-    fn a_lock_released_late_is_waited_for_with_the_production_waits() {
+    /// Takes `workspace.lock` of `dir` on a handle of this test and lets it go from inside the
+    /// first lock wait that finds it held, on the thread that waits (see `on_lock_busy`): the
+    /// release needs no other thread to be scheduled, however loaded the machine is. A call that
+    /// succeeds with this in place did not give up at its first attempt; how long it waits is
+    /// not shown here.
+    struct ReleasedOnBusy {
+        released: Rc<Cell<bool>>,
+        _hook: BusyHook,
+    }
+
+    impl ReleasedOnBusy {
+        fn take(dir: &Path, exclusive: bool) -> Self {
+            Self::take_after(dir, exclusive, || {})
+        }
+
+        /// `before_release` runs on the waiting thread, just before the lock is let go.
+        fn take_after(
+            dir: &Path,
+            exclusive: bool,
+            before_release: impl FnOnce() + 'static,
+        ) -> Self {
+            let (held, file) = LateLock::take(dir, exclusive, None);
+            let released = Rc::new(Cell::new(false));
+            let flag = Rc::clone(&released);
+            let hook = on_lock_busy(move || {
+                before_release();
+                drop((held, file));
+                flag.set(true);
+            });
+            Self {
+                released,
+                _hook: hook,
+            }
+        }
+
+        /// Whether a wait found the lock held and this let it go.
+        fn released(&self) -> bool {
+            self.released.get()
+        }
+    }
+
+    /// The workspace lock waits the shipped build uses. The two production-waits tests assert
+    /// that `LockWaits::default()` holds them, and the second compares the time each refusal
+    /// took against them.
+    const PRODUCTION_SHARED: Duration = Duration::from_secs(2);
+    const PRODUCTION_EXCLUSIVE: Duration = Duration::from_millis(250);
+
+    fn assert_production_waits() {
         assert_eq!(
             LockWaits::default(),
             LockWaits {
-                shared: Duration::from_secs(2),
-                exclusive: Duration::from_millis(250),
+                shared: PRODUCTION_SHARED,
+                exclusive: PRODUCTION_EXCLUSIVE,
             }
         );
+    }
+
+    #[test]
+    fn a_lock_released_late_is_waited_for_with_the_production_waits() {
+        assert_production_waits();
 
         // `Store::open`, `Store::compact` on a store that `Store::open` returned, and
-        // `Store::create` wait for a lock that is let go soon, with no budget injected.
+        // `Store::create` do not give up at the first attempt that finds the lock held: with no
+        // budget injected, each succeeds when another handle lets the lock go while it waits.
+        // The release is made by the waiting call itself, after its first attempt, so it does
+        // not depend on any thread being scheduled in time. That each waits at least its
+        // production budget before it gives up is shown by
+        // `a_lock_that_is_never_released_is_waited_for_at_least_the_production_budgets`.
+        // No child may be forked while the lock is held: on Unix a forked child would keep a
+        // copy of it after the handle that took it is gone.
+        let _no_child = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = create(&tmp);
-        let late = LateLock::take(&dir, true, Some(SOON));
+        let held = ReleasedOnBusy::take(&dir, true);
         let (mut store, _) = Store::open(&dir, &policy(1)).unwrap();
-        drop(late);
+        assert!(held.released(), "the open did not wait for the lock");
+        drop(held);
         add(&mut store, 0);
-        let late = LateLock::take(&dir, false, Some(SOON));
+        let held = ReleasedOnBusy::take(&dir, false);
         store.compact().unwrap();
-        drop(late);
+        assert!(held.released(), "the compaction did not wait for the lock");
+        drop(held);
         drop(store);
         let (store, _) = open(&dir, 1);
         assert!(has(&store, 0));
@@ -1941,9 +2004,142 @@ mod persist {
 
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
-        let late = LateLock::take(&dir, false, Some(SOON));
+        let held = ReleasedOnBusy::take(&dir, false);
         Store::create(&dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
-        drop(late);
+        assert!(held.released(), "the creation did not wait for the lock");
+        drop(held);
         drop(open(&dir, 1));
+    }
+
+    /// Lower bounds only: a refusal that comes sooner than the production budget is a bug,
+    /// while load can only make a call take longer. `lock_for` takes its deadline after the
+    /// call has started and refuses only once the clock has reached it, and `Instant` does not
+    /// go backwards, so the time measured around the call is at least the budget with no
+    /// tolerance needed. No child is kept from forking here: on Unix a copy of the held lock in
+    /// a child would only make the refusal later, and nothing below takes a lock that a
+    /// leftover copy of the held one would block.
+    #[test]
+    fn a_lock_that_is_never_released_is_waited_for_at_least_the_production_budgets() {
+        assert_production_waits();
+
+        // The open: a lock held exclusively. The refusal writes nothing.
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (held, file) = LateLock::take(&dir, true, None);
+        let before = folder_bytes(&dir);
+        let started = Instant::now();
+        let refused = Store::open(&dir, &policy(1));
+        let waited = started.elapsed();
+        assert!(
+            matches!(refused, Err(StoreError::WorkspaceLocked)),
+            "{:?}",
+            refused.map(|(_, report)| report)
+        );
+        assert!(waited >= PRODUCTION_SHARED, "the open waited {waited:?}");
+        assert_eq!(folder_bytes(&dir), before);
+        drop((held, file));
+
+        // The compaction: a share another handle holds. The refusal writes nothing, and the
+        // store still takes a new record.
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = Store::open(&dir, &policy(1)).unwrap();
+        add(&mut store, 0);
+        let (held, file) = LateLock::take(&dir, false, None);
+        let before = folder_bytes(&dir);
+        let started = Instant::now();
+        let refused = store.compact();
+        let waited = started.elapsed();
+        assert_eq!(refused.unwrap_err(), StoreError::CompactionBusy);
+        assert!(
+            waited >= PRODUCTION_EXCLUSIVE,
+            "the compaction waited {waited:?}"
+        );
+        assert_eq!(folder_bytes(&dir), before);
+        add(&mut store, 1);
+        drop((held, file));
+        drop(store);
+        let (store, _) = open(&dir, 1);
+        assert!(has(&store, 0) && has(&store, 1));
+        drop(store);
+
+        // The creation: a folder whose lock another handle holds. After the refusal only the
+        // lock file is in it.
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let (held, file) = LateLock::take(&dir, false, None);
+        let started = Instant::now();
+        let refused = Store::create(&dir, id(1), &SeededIdSource::new(7), &clock());
+        let waited = started.elapsed();
+        assert!(
+            matches!(refused, Err(StoreError::CreationBusy(_))),
+            "{refused:?}"
+        );
+        assert!(
+            waited >= PRODUCTION_EXCLUSIVE,
+            "the creation waited {waited:?}"
+        );
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["workspace.lock"]);
+        drop((held, file));
+    }
+
+    #[test]
+    fn a_wait_that_runs_long_after_the_release_hook_is_still_retried() {
+        // The hook's work takes longer than the whole exclusive budget; the wait still tries
+        // again after it, so the lock that was let go is taken.
+        let _no_child = no_spawn_meanwhile();
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let held = ReleasedOnBusy::take_after(&dir, false, || {
+            std::thread::sleep(LockWaits::default().exclusive * 2);
+        });
+        Store::create(&dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
+        assert!(held.released());
+        drop(held);
+        drop(open(&dir, 1));
+    }
+
+    #[test]
+    fn the_release_hook_runs_on_the_installing_thread_only_and_only_while_installed() {
+        let _no_child = no_spawn_meanwhile();
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (held, file) = LateLock::take(&dir, true, None);
+        let ran = Rc::new(Cell::new(false));
+        let flag = Rc::clone(&ran);
+        let hook = on_lock_busy(move || flag.set(true));
+
+        // A wait on another thread finds the lock held and runs out of budget; it never runs
+        // the hook installed here.
+        let other = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT)).map(|_| ())
+            })
+        };
+        assert_eq!(other.join().unwrap(), Err(StoreError::WorkspaceLocked));
+        assert!(!ran.get(), "a wait on another thread ran the hook");
+
+        // A guard that drops uninstalls the hook.
+        drop(hook);
+        let refused = Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT));
+        assert!(matches!(refused, Err(StoreError::WorkspaceLocked)));
+        assert!(!ran.get(), "a dropped hook ran");
+
+        // Installed on this thread, it runs on the first wait that finds the lock held, once.
+        let flag = Rc::clone(&ran);
+        let hook = on_lock_busy(move || flag.set(true));
+        let refused = Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT));
+        assert!(matches!(refused, Err(StoreError::WorkspaceLocked)));
+        assert!(ran.get(), "the hook did not run on the waiting thread");
+        ran.set(false);
+        let refused = Store::open_with_lock_waits(&dir, &policy(1), waits(SHORT));
+        assert!(matches!(refused, Err(StoreError::WorkspaceLocked)));
+        assert!(!ran.get(), "the hook ran twice");
+        drop((hook, held, file));
     }
 }
