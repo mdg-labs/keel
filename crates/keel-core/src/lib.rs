@@ -116,6 +116,7 @@ mod config;
 mod core;
 mod error;
 mod event;
+mod hazard;
 pub mod normalize;
 mod pipeline;
 mod query;
@@ -130,6 +131,7 @@ pub use error::{KeelError, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
 };
+pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use normalize::Normalized;
 pub use query::{ItemDetail, Query, QueryResult};
 
