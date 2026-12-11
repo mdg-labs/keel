@@ -21,6 +21,15 @@ pub struct Reference<'a> {
     by_id: HashMap<NodeId, usize>,
 }
 
+/// A row of a listing as the reference gives it: the node and what it is shown by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefRow {
+    pub id: NodeId,
+    pub shown_status: Option<StatusId>,
+    pub shown_parent: Option<NodeId>,
+    pub project: NodeId,
+}
+
 /// A value a sort key reads from a node: nothing, or something of one kind per key.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 enum Key {
@@ -167,7 +176,45 @@ impl<'a> Reference<'a> {
         }
     }
 
+    /// The IDs of the page `query` asks for.
     pub fn run(&self, query: &ItemQuery) -> Vec<NodeId> {
+        self.rows(query).0.into_iter().map(|row| row.id).collect()
+    }
+
+    /// The rows of the page `query` asks for, and how many nodes the query matches in all.
+    pub fn rows(&self, query: &ItemQuery) -> (Vec<RefRow>, usize) {
+        let found = self.matching(query);
+        let total = found.len();
+        let from = usize::try_from(query.page.offset).unwrap();
+        let limit = usize::try_from(query.page.limit).unwrap();
+        let rows = found
+            .into_iter()
+            .skip(from)
+            .take(limit)
+            .map(|node| self.row(node, !query.include_deleted))
+            .collect();
+        (rows, total)
+    }
+
+    /// The facts a row of a listing shows `node` by; `listing` is a default listing.
+    pub fn row(&self, node: &Node, listing: bool) -> RefRow {
+        RefRow {
+            id: node.id,
+            shown_status: self.shown_status(node).0,
+            shown_parent: if listing {
+                self.effective_parent(node.id)
+            } else {
+                self.parent(node.id)
+            },
+            project: self
+                .project_of(node.id)
+                .expect("every node is in a project")
+                .id,
+        }
+    }
+
+    /// Every node the query matches, in the order it gives, whatever its page.
+    fn matching(&self, query: &ItemQuery) -> Vec<&Node> {
         let mut found: Vec<&Node> = self
             .nodes
             .iter()
@@ -198,14 +245,7 @@ impl<'a> Reference<'a> {
             }
             a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id))
         });
-        let from = usize::try_from(query.page.offset).unwrap();
-        let limit = usize::try_from(query.page.limit).unwrap();
         found
-            .into_iter()
-            .skip(from)
-            .take(limit)
-            .map(|node| node.id)
-            .collect()
     }
 
     /// Whether `node` matches `filter`; `listing` is a default listing (without

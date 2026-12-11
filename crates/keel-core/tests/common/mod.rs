@@ -253,7 +253,7 @@ pub fn children(core: &Core, parent: NodeId, include_deleted: bool) -> Vec<Node>
         })
         .unwrap()
     {
-        QueryResult::Items(items) => items,
+        QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node).collect(),
         other => panic!("not items: {other:?}"),
     }
 }

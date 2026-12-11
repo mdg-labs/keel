@@ -525,9 +525,10 @@ pub fn probes(core: &Core) -> Vec<Probe> {
 /// in the order given, anything else as its debug text, cut short.
 fn show(answer: &Result<QueryResult, KeelError>) -> String {
     match answer {
-        Ok(QueryResult::Items(nodes)) => nodes
+        Ok(QueryResult::Items(page)) => page
+            .rows
             .iter()
-            .map(|node| format!("{}@{}", node.key, node.rank))
+            .map(|row| format!("{}@{}", row.node.key, row.node.rank))
             .collect::<Vec<_>>()
             .join(", "),
         other => {

@@ -2,7 +2,9 @@
 //! gained their `specta::Type` derives (ADR-0008). Each fixture below was recorded from the
 //! serialization of the crate as it was before those derives were added; a derive or a wire-type
 //! attribute that changes a form fails here. The forms of the types that had none before
-//! (`Executed`, `ChangeEvent`, `Version`, `KeelError`) are fixed at the end.
+//! (`Executed`, `ChangeEvent`, `Version`, `KeelError`) are fixed at the end. The answers of
+//! `Items`, `Search` and `ListChildren` (`items`) and of `GetItem` (`item_detail`) are the forms
+//! of the pages with their shown fields and the match count, written when those answers got them.
 
 #![allow(clippy::too_many_lines)]
 
@@ -11,9 +13,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
-    ChangedEntity, Command, Direction, FieldType, Filter, HistoryEntity, HistoryPage, ItemQuery,
-    NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Predicate, Priority, Query, QueryResult,
-    SearchQuery, SortKey, SortSpec, StatusCategory,
+    ChangedEntity, Command, Direction, FieldType, Filter, HistoryEntity, HistoryPage, ItemDetail,
+    ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Predicate,
+    Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -245,6 +247,16 @@ fn results() -> Vec<(&'static str, QueryResult)> {
         ("project", QueryResult::Project(None)),
         ("item", QueryResult::Item(None)),
         (
+            "item_detail",
+            QueryResult::Item(Some(Box::new(ItemDetail {
+                node: node(),
+                parent: id(1),
+                shown_status: Some(id(3)),
+                project: id(1),
+                description: "Text".to_owned(),
+            }))),
+        ),
+        (
             "history",
             QueryResult::History(HistoryPage {
                 entries: Vec::new(),
@@ -252,7 +264,18 @@ fn results() -> Vec<(&'static str, QueryResult)> {
             }),
         ),
         ("markers", QueryResult::Markers(Vec::new())),
-        ("items", QueryResult::Items(vec![node()])),
+        (
+            "items",
+            QueryResult::Items(ItemPage {
+                rows: vec![ItemRow {
+                    node: node(),
+                    shown_status: Some(id(8)),
+                    shown_parent: Some(id(1)),
+                    project: id(1),
+                }],
+                total: 5,
+            }),
+        ),
     ]
 }
 
@@ -404,13 +427,17 @@ const RESULT_FIXTURES: &[(&str, &str)] = &[
     ("project", r#"{"type":"project","value":null}"#),
     ("item", r#"{"type":"item","value":null}"#),
     (
+        "item_detail",
+        r#"{"type":"item","value":{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"parent":"018f0000-0000-7000-8000-000000000001","shown_status":"018f0000-0000-7000-8000-000000000003","project":"018f0000-0000-7000-8000-000000000001","description":"Text"}}"#,
+    ),
+    (
         "history",
         r#"{"type":"history","value":{"entries":[],"total":7}}"#,
     ),
     ("markers", r#"{"type":"markers","value":[]}"#),
     (
         "items",
-        r#"{"type":"items","value":[{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}}]}"#,
+        r#"{"type":"items","value":{"rows":[{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"shown_status":"018f0000-0000-7000-8000-000000000008","shown_parent":"018f0000-0000-7000-8000-000000000001","project":"018f0000-0000-7000-8000-000000000001"}],"total":5}}"#,
     ),
 ];
 

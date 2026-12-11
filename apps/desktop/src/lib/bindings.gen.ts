@@ -1027,22 +1027,73 @@ export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
 
 /**  An item with the parts that are not on its node row. */
 export type ItemDetail_Deserialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
 	node: Node_Deserialize,
+	/**
+	 *  The node the item is shown under (see [`Query::GetItem`]): its parent in the tree, or the
+	 *  nearest live ancestor when that parent is deleted, and with `include_deleted` its parent
+	 *  in the tree.
+	 */
 	parent: NodeId,
+	/**  The status the item is shown with, as on [`ItemRow::shown_status`]. */
+	shown_status?: StatusId | null,
+	/**  The project the item is in. */
+	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
 };
 
 /**  An item with the parts that are not on its node row. */
 export type ItemDetail_Serialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
 	node: Node_Serialize,
+	/**
+	 *  The node the item is shown under (see [`Query::GetItem`]): its parent in the tree, or the
+	 *  nearest live ancestor when that parent is deleted, and with `include_deleted` its parent
+	 *  in the tree.
+	 */
 	parent: NodeId,
+	/**  The status the item is shown with, as on [`ItemRow::shown_status`]. */
+	shown_status: StatusId | null,
+	/**  The project the item is in. */
+	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
 };
 
 /**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
 export type ItemKey = string;
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage = ItemPage_Serialize | ItemPage_Deserialize;
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage_Deserialize = {
+	/**  The rows of the page, in the order of the query. */
+	rows: ItemRow_Deserialize[],
+	/**
+	 *  How many nodes the query matches, the other pages included: the same on every page of a
+	 *  query, and the rows of a page past the last are empty with this total.
+	 */
+	total: number,
+};
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage_Serialize = {
+	/**  The rows of the page, in the order of the query. */
+	rows: ItemRow_Serialize[],
+	/**
+	 *  How many nodes the query matches, the other pages included: the same on every page of a
+	 *  query, and the rows of a page past the last are empty with this total.
+	 */
+	total: number,
+};
 
 /**
  *  A query for nodes: a condition, an order and a page.
@@ -1091,6 +1142,72 @@ export type ItemQuery_Serialize = {
 	sort: SortSpec_Serialize[],
 	page: Page_Serialize,
 	include_deleted: boolean,
+};
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow = ItemRow_Serialize | ItemRow_Deserialize;
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow_Deserialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Deserialize,
+	/**
+	 *  The status the node is shown with, and the one a filter on a status selects it by: its
+	 *  stored status when that is a live status of its project's workflow (or the document holds
+	 *  no workflow for the project); otherwise the workflow's first live status of the category the stored one has
+	 *  where it lives, else the workflow's first live `todo` status
+	 *  ([`fallback_status_among`](keel_domain::fallback_status_among)). `None` for a node with no
+	 *  stored status (a project) and when the workflow has no live `todo` status to fall back to,
+	 *  which workflow validation refuses.
+	 */
+	shown_status?: StatusId | null,
+	/**
+	 *  The node the row is shown under: its parent in the tree, or the nearest live ancestor
+	 *  when that parent is deleted (ARCHITECTURE.md section 4.1), and with `include_deleted` its
+	 *  parent in the tree. `None` for a project.
+	 */
+	shown_parent?: NodeId | null,
+	/**  The project at the root of the node's tree; a project's own ID for a project. */
+	project: NodeId,
+};
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow_Serialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Serialize,
+	/**
+	 *  The status the node is shown with, and the one a filter on a status selects it by: its
+	 *  stored status when that is a live status of its project's workflow (or the document holds
+	 *  no workflow for the project); otherwise the workflow's first live status of the category the stored one has
+	 *  where it lives, else the workflow's first live `todo` status
+	 *  ([`fallback_status_among`](keel_domain::fallback_status_among)). `None` for a node with no
+	 *  stored status (a project) and when the workflow has no live `todo` status to fall back to,
+	 *  which workflow validation refuses.
+	 */
+	shown_status: StatusId | null,
+	/**
+	 *  The node the row is shown under: its parent in the tree, or the nearest live ancestor
+	 *  when that parent is deleted (ARCHITECTURE.md section 4.1), and with `include_deleted` its
+	 *  parent in the tree. `None` for a project.
+	 */
+	shown_parent: NodeId | null,
+	/**  The project at the root of the node's tree; a project's own ID for a project. */
+	project: NodeId,
 };
 
 /**
@@ -1386,7 +1503,9 @@ export type QueryResult_Deserialize =
 /**  `None` when there is no project with that ID. */
 { type: "project"; value?: Node_Deserialize | null } | 
 /**  `None` when there is no such item, or it is hidden. */
-{ type: "item"; value?: ItemDetail_Deserialize | null } | { type: "items"; value: Node_Deserialize[] } | 
+{ type: "item"; value?: ItemDetail_Deserialize | null } | 
+/**  The page [`Query::Items`], [`Query::Search`] and [`Query::ListChildren`] ask for. */
+{ type: "items"; value: ItemPage_Deserialize } | 
 /**  The page [`Query::History`] and [`Query::Activity`] ask for. */
 { type: "history"; value: HistoryPage_Deserialize } | 
 /**  The markers [`Query::Markers`] asks for, in a fixed order. */
@@ -1399,7 +1518,9 @@ export type QueryResult_Serialize =
 /**  `None` when there is no project with that ID. */
 { type: "project"; value: Node_Serialize | null } | 
 /**  `None` when there is no such item, or it is hidden. */
-{ type: "item"; value: ItemDetail_Serialize | null } | { type: "items"; value: Node_Serialize[] } | 
+{ type: "item"; value: ItemDetail_Serialize | null } | 
+/**  The page [`Query::Items`], [`Query::Search`] and [`Query::ListChildren`] ask for. */
+{ type: "items"; value: ItemPage_Serialize } | 
 /**  The page [`Query::History`] and [`Query::Activity`] ask for. */
 { type: "history"; value: HistoryPage_Serialize } | 
 /**  The markers [`Query::Markers`] asks for, in a fixed order. */
@@ -1451,14 +1572,18 @@ export type Query_Deserialize =
  *  shown nowhere has none, and every other has the live nodes shown under it: its live
  *  children in sibling order, then the live nodes below its deleted children, whatever their
  *  kind (a task that was moved under an epic deleted at the same time is listed under the
- *  project, and a subtask below a deleted task under the epic), by rank and then ID.
+ *  project, and a subtask below a deleted task under the epic), by rank and then ID. The
+ *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
+ *  `parent` as the `shown_parent` of every row.
  */
 ({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; project?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
  *  filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
- *  [`QueryResult::Items`]. A query beyond the limits there is refused with
+ *  [`QueryResult::Items`], an [`ItemPage`] whose rows carry what they are shown by and whose
+ *  `total` counts every match, the other pages included (a page past the last is empty with
+ *  the same total). A query beyond the limits there is refused with
  *  [`ValidationError::Filter`].
  * 
  *  Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes
@@ -1586,14 +1711,18 @@ export type Query_Serialize =
  *  shown nowhere has none, and every other has the live nodes shown under it: its live
  *  children in sibling order, then the live nodes below its deleted children, whatever their
  *  kind (a task that was moved under an epic deleted at the same time is listed under the
- *  project, and a subtask below a deleted task under the epic), by rank and then ID.
+ *  project, and a subtask below a deleted task under the epic), by rank and then ID. The
+ *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
+ *  `parent` as the `shown_parent` of every row.
  */
 ({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; project?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
  *  filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
- *  [`QueryResult::Items`]. A query beyond the limits there is refused with
+ *  [`QueryResult::Items`], an [`ItemPage`] whose rows carry what they are shown by and whose
+ *  `total` counts every match, the other pages included (a page past the last is empty with
+ *  the same total). A query beyond the limits there is refused with
  *  [`ValidationError::Filter`].
  * 
  *  Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes

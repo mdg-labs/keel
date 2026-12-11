@@ -59,7 +59,7 @@ mod query {
 
     fn nodes(core: &Core, query: SearchQuery) -> Vec<Node> {
         match core.query(&Query::Search(query)).unwrap() {
-            QueryResult::Items(nodes) => nodes,
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node).collect(),
             other => panic!("not items: {other:?}"),
         }
     }
@@ -439,7 +439,7 @@ mod query {
                 },
             );
             // The item query with the same filter, narrowed to the matches by hand.
-            let listed = match core
+            let listed: Vec<Node> = match core
                 .query(&Query::Items(ItemQuery {
                     filter,
                     page: Page {
@@ -450,7 +450,7 @@ mod query {
                 }))
                 .unwrap()
             {
-                QueryResult::Items(nodes) => nodes,
+                QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node).collect(),
                 other => panic!("{other:?}"),
             };
             let listed: Vec<NodeId> = listed

@@ -64,7 +64,7 @@ use crate::config::SharedIds;
 use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangedEntity, DroppedValue};
 
-pub(crate) use item::{get_item, list_children};
+pub(crate) use item::{child_page, get_item, list_children};
 pub(crate) use project::project_nodes;
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;

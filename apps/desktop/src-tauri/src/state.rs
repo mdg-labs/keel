@@ -849,6 +849,11 @@ mod tests {
         else {
             panic!("items");
         };
-        assert!(items.iter().all(|node| node.kind == NodeKind::Project));
+        assert!(
+            items
+                .rows
+                .iter()
+                .all(|row| row.node.kind == NodeKind::Project)
+        );
     }
 }

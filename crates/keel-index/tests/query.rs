@@ -12,8 +12,8 @@ mod query {
 
     use keel_domain::{
         CustomOp, DateFilter, Direction, FieldValue, Filter, FilterError, ItemQuery,
-        MAX_FILTER_DEPTH, MAX_LIST_VALUES, NodeId, Page, PersonId, Predicate, SortKey, SortSpec,
-        TextOp, Timestamp, Tombstone, WorkspaceRead,
+        MAX_FILTER_DEPTH, MAX_LIST_VALUES, NodeId, NodeKind, Page, PersonId, Predicate, SortKey,
+        SortSpec, TextOp, Timestamp, Tombstone, WorkspaceRead, fallback_status_among,
     };
     use keel_index::{Index, IndexError, ItemList, query_items_in_document};
     use keel_store::WorkspaceDoc;
@@ -96,7 +96,7 @@ mod query {
 
     fn ids_of(list: ItemList) -> Vec<NodeId> {
         match list {
-            ItemList::Items(ids) => ids,
+            ItemList::Items(rows) => rows.ids(),
             ItemList::OtherVersion => panic!("the file records another version"),
         }
     }
@@ -303,6 +303,95 @@ mod query {
         }
     }
 
+    /// The total counts every match whatever the page (the page past the last and a page of one
+    /// included), and the rows carry the project, the shown parent and the shown status.
+    #[test]
+    fn the_total_counts_every_match_and_rows_carry_their_facts() {
+        let generated = generate(30);
+        let dir = TempDir::new();
+        let (index, version) = open(&generated.doc, &dir);
+        let rows = |query: &ItemQuery| match index.query_items(query, &version).unwrap() {
+            ItemList::Items(rows) => rows,
+            ItemList::OtherVersion => panic!("the file records another version"),
+        };
+        let whole = rows(&everything());
+        let all = whole.ids();
+        assert_eq!(whole.total, all.len() as u64);
+        for (limit, offset) in [
+            (1, 0),
+            (1, 5),
+            (7, 0),
+            (7, 28),
+            (1_000, 0),
+            (5, 500),
+            (5, u32::MAX),
+        ] {
+            let page = rows(&ItemQuery {
+                page: Page { limit, offset },
+                ..everything()
+            });
+            assert_eq!(
+                page.total,
+                all.len() as u64,
+                "limit {limit} offset {offset}"
+            );
+            let from = usize::try_from(offset).unwrap().min(all.len());
+            let to = (from + usize::try_from(limit).unwrap()).min(all.len());
+            assert_eq!(page.ids(), all[from..to]);
+            assert_eq!(page.rows, whole.rows[from..to]);
+        }
+        // A filter counts what it selects, not what the page holds.
+        let tasks = Filter::Predicate(Predicate::Kind {
+            kinds: vec![NodeKind::Task],
+        });
+        let narrow = rows(&ItemQuery {
+            filter: tasks.clone(),
+            page: Page {
+                limit: 2,
+                offset: 1,
+            },
+            ..everything()
+        });
+        let wide = rows(&ItemQuery {
+            filter: tasks,
+            ..everything()
+        });
+        assert!(wide.total > 2);
+        assert_eq!(narrow.total, wide.total);
+        assert_eq!(narrow.rows.len(), 2);
+
+        // The facts of each row are those of the node it describes.
+        let entries = generated.doc.nodes().unwrap();
+        let workflows = generated.doc.workflows().unwrap();
+        for row in &whole.rows {
+            let entry = entries
+                .iter()
+                .find(|entry| entry.node.id == row.id)
+                .unwrap();
+            assert_eq!(row.shown_parent, entry.parent, "parent of {}", row.id);
+            if entry.node.kind == NodeKind::Project {
+                assert_eq!(row.project, row.id);
+                assert_eq!(row.shown_status, None);
+            } else {
+                let mut top = entry;
+                while let Some(parent) = top.parent {
+                    top = entries.iter().find(|up| up.node.id == parent).unwrap();
+                }
+                assert_eq!(row.project, top.node.id);
+                let workflow = workflows
+                    .iter()
+                    .find(|workflow| Some(workflow.id) == top.node.workflow);
+                let wanted = match (entry.node.status, workflow) {
+                    (Some(stored), Some(workflow)) => {
+                        fallback_status_among(workflow, stored, &workflows)
+                    }
+                    (stored, _) => stored,
+                };
+                assert_eq!(row.shown_status, wanted, "status of {}", row.id);
+            }
+        }
+    }
+
     #[test]
     fn a_query_is_one_snapshot_of_the_file() {
         let mut generated = generate(30);
@@ -317,8 +406,12 @@ mod query {
             include_deleted: false,
             ..everything()
         };
-        let visible_before = ids_of(reader.query_items(&visible, &first).unwrap());
+        let ItemList::Items(visible_rows) = reader.query_items(&visible, &first).unwrap() else {
+            panic!("the file records the version");
+        };
+        let visible_before = visible_rows.ids();
         assert!(visible_before.len() < before.len());
+        assert_eq!(visible_rows.total, visible_before.len() as u64);
 
         let (writer, _) = Index::open(&path, &first).unwrap();
         let victim = *visible_before.last().unwrap();
@@ -332,26 +425,30 @@ mod query {
         let writer = RefCell::new(writer);
 
         // Another process rebuilds the file between the version check and the row reads.
-        let seen = ids_of(
-            match reader
-                .query_items_with(&visible, &first, &|| {
-                    writer.borrow_mut().rebuild_from(&*doc, &second).unwrap();
-                })
-                .unwrap()
-            {
-                found @ ItemList::Items(_) => found,
-                ItemList::OtherVersion => panic!("the version was checked before the write"),
-            },
-        );
-        assert_eq!(seen, visible_before);
+        // The page, the count and the facts of its rows all come from the state the version was
+        // read from.
+        let seen = match reader
+            .query_items_with(&visible, &first, &|| {
+                writer.borrow_mut().rebuild_from(&*doc, &second).unwrap();
+            })
+            .unwrap()
+        {
+            ItemList::Items(rows) => rows,
+            ItemList::OtherVersion => panic!("the version was checked before the write"),
+        };
+        assert_eq!(seen, visible_rows);
 
         assert_eq!(
             reader.query_items(&visible, &first).unwrap(),
             ItemList::OtherVersion
         );
-        let after = ids_of(reader.query_items(&visible, &second).unwrap());
+        let ItemList::Items(after_rows) = reader.query_items(&visible, &second).unwrap() else {
+            panic!("the file records the version");
+        };
+        let after = after_rows.ids();
         assert!(!after.contains(&victim));
         assert!(after.len() < visible_before.len());
+        assert_eq!(after_rows.total, visible_rows.total - 1);
         assert_eq!(
             reader.root_projects(true, &first).unwrap(),
             keel_index::Listing::OtherVersion
@@ -422,9 +519,12 @@ mod query {
             },
         ];
         for query in queries {
+            let ItemList::Items(indexed) = index.query_items(&query, &version).unwrap() else {
+                panic!("the file records the version");
+            };
             assert_eq!(
                 query_items_in_document(&generated.doc, &query).unwrap(),
-                ids_of(index.query_items(&query, &version).unwrap())
+                indexed
             );
         }
     }

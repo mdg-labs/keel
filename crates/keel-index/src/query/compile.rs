@@ -16,10 +16,15 @@ use rusqlite::{Connection, OptionalExtension, types::Value};
 use crate::error::IndexError;
 use crate::rebuild::{category_tag, field_type_tag, kind_tag, priority_tag};
 
-/// A statement and the values its placeholders are bound to, in order.
+/// The statements of one query and the values their placeholders are bound to, in order.
 pub(crate) struct Compiled {
+    /// The page: the IDs of the rows asked for, in order.
     pub(crate) sql: String,
     pub(crate) params: Vec<Value>,
+    /// How many nodes the filter selects, whatever the page: the same candidates and the same
+    /// conditions as `sql`, without the order and the page. It binds a prefix of `params`.
+    pub(crate) count_sql: String,
+    pub(crate) count_params: Vec<Value>,
 }
 
 /// What a default listing leaves out besides the deleted nodes themselves (`hidden`), and where
@@ -62,7 +67,7 @@ const HIDDEN: &str = "WITH RECURSIVE cut(id, anchor) AS (
 ///   status no workflow holds has no category, and the workflow's first live `todo` status is
 ///   shown, as it is when the category has no live status left (no status at all when there is
 ///   no live `todo` either, which a workflow refuses to be without).
-const SHOWN_STATUS: &str = "(SELECT b.*, p.workflow_id AS eff_workflow, CASE
+pub(super) const SHOWN_STATUS: &str = "(SELECT b.*, p.workflow_id AS eff_workflow, CASE
     WHEN b.status_id IS NULL THEN NULL
     WHEN p.workflow_id IS NULL
         OR NOT EXISTS (SELECT 1 FROM workflows w WHERE w.id = p.workflow_id) THEN b.status_id
@@ -111,6 +116,8 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         adopting: !query.include_deleted,
     };
     let condition = compiler.filter(&query.filter)?;
+    let filter_params = compiler.params.len();
+    let filter_uses_shown_status = compiler.uses_shown_status;
 
     let mut selected = vec!["n.id".to_owned()];
     let mut order = Vec::new();
@@ -146,6 +153,15 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
     } else {
         "nodes n"
     };
+    let count_from = if filter_uses_shown_status {
+        SHOWN_STATUS
+    } else {
+        "nodes n"
+    };
+    let count_sql = format!(
+        "{with}SELECT COUNT(*) FROM {count_from} WHERE {}",
+        wanted.join(" AND "),
+    );
     let limit = compiler.bind(Value::Integer(i64::from(query.page.limit)));
     let offset = compiler.bind(Value::Integer(i64::from(query.page.offset)));
     let sql = format!(
@@ -154,9 +170,12 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         wanted.join(" AND "),
         order.join(", "),
     );
+    let count_params = compiler.params[..filter_params].to_vec();
     Ok(Compiled {
         sql,
         params: compiler.params,
+        count_sql,
+        count_params,
     })
 }
 
@@ -203,24 +222,35 @@ pub(crate) fn compile_search(
     };
     let condition = compiler.filter(&query.filter)?;
     let found = compiler.bind(Value::Text(expression.to_owned()));
+    let counted_params = compiler.params.len();
     let matches = format!(
         "found AS MATERIALIZED (SELECT node_id, bm25(nodes_fts) AS score \
          FROM nodes_fts WHERE nodes_fts MATCH {found})"
     );
+    let count_matches = format!(
+        "found AS MATERIALIZED (SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH {found})"
+    );
 
     let mut wanted = vec!["n.id = found.node_id".to_owned(), condition];
-    let with = if query.include_deleted {
-        format!("WITH {matches} ")
+    let (with, count_with) = if query.include_deleted {
+        (format!("WITH {matches} "), format!("WITH {count_matches} "))
     } else {
         wanted.push("n.deleted = 0".to_owned());
         wanted.push("n.id NOT IN (SELECT id FROM hidden)".to_owned());
-        format!("{}, {matches} ", HIDDEN.trim_end())
+        (
+            format!("{}, {matches} ", HIDDEN.trim_end()),
+            format!("{}, {count_matches} ", HIDDEN.trim_end()),
+        )
     };
     let from = if compiler.uses_shown_status {
         SHOWN_STATUS
     } else {
         "nodes n"
     };
+    let count_sql = format!(
+        "{count_with}SELECT COUNT(*) FROM found CROSS JOIN {from} WHERE {}",
+        wanted.join(" AND "),
+    );
     let limit = compiler.bind(Value::Integer(i64::from(query.page.limit)));
     let offset = compiler.bind(Value::Integer(i64::from(query.page.offset)));
     // Lower `bm25` is the better match; `rank` and the ID make the order total.
@@ -229,9 +259,12 @@ pub(crate) fn compile_search(
          ORDER BY found.score ASC, n.rank ASC, n.id ASC LIMIT {limit} OFFSET {offset}",
         wanted.join(" AND "),
     );
+    let count_params = compiler.params[..counted_params].to_vec();
     Ok(Compiled {
         sql,
         params: compiler.params,
+        count_sql,
+        count_params,
     })
 }
 

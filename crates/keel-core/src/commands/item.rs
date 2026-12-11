@@ -54,15 +54,15 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use keel_domain::{
     Audit, FieldId, IdSourceExt, ItemKey, LocalDate, Node, NodeId, NodeKey, NodeKind, NodeLookup,
     PersonId, PlaceView, Placement, Priority, Rank, RankError, Status, StatusId, Tombstone,
-    TreeView, Workflow, WorkflowError, Write, allowed_parent, check_required, check_transition,
-    fallback_status_among, initial_status, placement, respace_ties, validate_raw,
+    TreeView, Workflow, WorkflowError, WorkspaceRead, Write, allowed_parent, check_required,
+    check_transition, fallback_status_among, initial_status, placement, respace_ties, validate_raw,
     would_create_cycle,
 };
 use keel_store::WorkspaceDoc;
 
 use super::{Draft, Env, Patch, Step};
 use crate::error::{KeelError, ValidationError};
-use crate::query::ItemDetail;
+use crate::query::{ItemDetail, ItemPage, ItemRow};
 
 /// What `UpdateItem` carries besides the item's ID.
 pub(super) struct Edit {
@@ -791,6 +791,94 @@ impl PlaceView for DocPlace<'_> {
     }
 }
 
+/// The project a node is in and the workflows that decide the status its nodes are shown with,
+/// read from the document: the facts a row of `GetItem` and `ListChildren` carries that are not
+/// on the node. The index gives the same facts to the rows of `Items` and `Search` (`keel-index`,
+/// `query::compile::SHOWN_STATUS`); a test compares the two.
+pub(crate) struct ShownIn {
+    pub(crate) project: NodeId,
+    /// The position in `workflows` of the project's workflow, when the document holds it.
+    workflow: Option<usize>,
+    workflows: Vec<Workflow>,
+}
+
+impl ShownIn {
+    /// The project at the top of the tree `node` is in, and the workflows of the document.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when `node` is in no project (its top is not a project, or the
+    /// tree loops above it) or the document cannot be read.
+    pub(crate) fn of(doc: &WorkspaceDoc, node: NodeId) -> Result<Self, KeelError> {
+        let mut at = node;
+        let mut top = None;
+        for _ in 0..MAX_ANCESTORS {
+            let Some(parent) = doc.parent(at) else {
+                top = Some(at);
+                break;
+            };
+            at = parent;
+        }
+        let project = top
+            .map(|top| doc.get_node(top))
+            .transpose()?
+            .flatten()
+            .filter(|top| top.kind == NodeKind::Project)
+            .ok_or_else(|| KeelError::Storage(format!("{node} is in no project")))?;
+        let workflows = doc.workflows()?;
+        let workflow = project
+            .workflow
+            .and_then(|held| workflows.iter().position(|flow| flow.id == held));
+        Ok(Self {
+            project: project.id,
+            workflow,
+            workflows,
+        })
+    }
+
+    /// The status `node` is shown with: its stored status when its project has no workflow the
+    /// document holds, otherwise what [`fallback_status_among`] resolves it to. `None` for a node
+    /// with no stored status, and for a workflow with no live status to show.
+    pub(crate) fn status(&self, node: &Node) -> Option<StatusId> {
+        let stored = node.status?;
+        match self.workflow {
+            None => Some(stored),
+            Some(at) => fallback_status_among(&self.workflows[at], stored, &self.workflows),
+        }
+    }
+}
+
+/// The most ancestors [`ShownIn::of`] climbs: more than any tree the hierarchy allows holds, so
+/// that a tree that loops ends the walk.
+const MAX_ANCESTORS: usize = 4_096;
+
+/// The rows of a listing of the children of `parent`, which `nodes` are: each is shown under
+/// `parent` (the nodes below its deleted children included), whatever its place in the tree.
+pub(crate) fn child_page(
+    doc: &WorkspaceDoc,
+    parent: NodeId,
+    nodes: Vec<Node>,
+) -> Result<ItemPage, KeelError> {
+    if nodes.is_empty() {
+        return Ok(ItemPage {
+            rows: Vec::new(),
+            total: 0,
+        });
+    }
+    let shown = ShownIn::of(doc, parent)?;
+    let total = nodes.len() as u64;
+    let rows = nodes
+        .into_iter()
+        .map(|node| ItemRow {
+            shown_status: shown.status(&node),
+            shown_parent: Some(parent),
+            project: shown.project,
+            node,
+        })
+        .collect();
+    Ok(ItemPage { rows, total })
+}
+
 /// The item with this ID. Without `include_deleted`, a deleted item and one that is shown
 /// nowhere read as absent, and `parent` is the node it is shown under (its parent in the tree
 /// unless that is deleted); with it, every item is there and `parent` is its parent in the tree.
@@ -819,7 +907,10 @@ pub(crate) fn get_item(
             Placement::Root | Placement::Hidden => return Ok(None),
         }
     };
+    let shown = ShownIn::of(doc, id)?;
     Ok(Some(ItemDetail {
+        shown_status: shown.status(&node),
+        project: shown.project,
         node,
         parent,
         description: doc.description_text(id)?,

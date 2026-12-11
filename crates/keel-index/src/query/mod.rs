@@ -15,6 +15,18 @@
 //! the caller then answers from the document ([`query_items_in_document`]). A query that is
 //! beyond the limits of the filter fails with [`IndexError::Query`] before anything is read.
 //!
+//! # What an answer holds
+//!
+//! A page is [`ItemRows`]: the rows of the page in order, each with the facts a client shows it by
+//! ([`ItemFacts`]: the status it is shown with, the node it is shown under, its project), and the
+//! number of nodes the whole query matches, the other pages included. The page, the count and the
+//! facts are statements of the one read transaction above, so they describe one state of the
+//! file: a write by another connection between them is not seen. The status is the `eff_status`
+//! the filter and the sort read (see `compile`), so a filter on a status and the row's status
+//! cannot disagree; the node a row is shown under comes from [`keel_domain::placement`], the
+//! rule `visible_children` and the commands use (the parent in the tree for a query that
+//! includes deleted nodes).
+//!
 //! # Read-time rules
 //!
 //! The index stores the document as it is, so the rules of ARCHITECTURE.md section 4.1 that
@@ -39,19 +51,56 @@
 mod compile;
 mod fts;
 
-use keel_domain::{ItemQuery, NodeId, ReadError, WorkspaceRead};
-use rusqlite::params_from_iter;
+use std::collections::HashMap;
+
+use keel_domain::{ItemQuery, NodeId, Placement, ReadError, StatusId, WorkspaceRead, placement};
+use rusqlite::{Transaction, params_from_iter};
 
 use crate::error::IndexError;
 use crate::open::Index;
+use crate::read::IndexPlace;
 
 pub use fts::search_items_in_document;
+
+/// What the index holds of a row of a page besides its ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemFacts {
+    pub id: NodeId,
+    /// The status the node is shown with: the one `keel_domain::fallback_status_among` gives
+    /// (see `compile::SHOWN_STATUS`). `None` for a node with no stored status (a project), and
+    /// when the project's workflow has no live `todo` status to fall back to, which workflow
+    /// validation refuses.
+    pub shown_status: Option<StatusId>,
+    /// The node the row is shown under: the parent in the tree, or the nearest live ancestor
+    /// when that parent is deleted, and the parent in the tree whatever it is when the query
+    /// includes deleted nodes. `None` for a project.
+    pub shown_parent: Option<NodeId>,
+    /// The project at the root of the node's tree; a project's own ID for a project.
+    pub project: NodeId,
+}
+
+/// A page of an item query or a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRows {
+    /// The rows of the page, in the order the query gives.
+    pub rows: Vec<ItemFacts>,
+    /// How many nodes the query selects in all, whatever its page.
+    pub total: u64,
+}
+
+impl ItemRows {
+    /// The IDs of the rows, in order.
+    #[must_use]
+    pub fn ids(&self) -> Vec<NodeId> {
+        self.rows.iter().map(|row| row.id).collect()
+    }
+}
 
 /// What [`Index::query_items`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemList {
-    /// The IDs of the page, in order.
-    Items(Vec<NodeId>),
+    /// The page, in order, and the number of matches.
+    Items(ItemRows),
     /// The file records another document version than the one asked for, so it says nothing
     /// about the document the caller holds.
     OtherVersion,
@@ -70,13 +119,15 @@ pub(crate) fn parse_ids(ids: &[String]) -> Result<Vec<NodeId>, IndexError> {
 }
 
 impl Index {
-    /// The page of nodes `query` selects, in the order it asks for.
+    /// The page of nodes `query` selects, in the order it asks for, with the facts each row is
+    /// shown by and the number of nodes the whole query selects.
     ///
     /// # Errors
     ///
     /// [`IndexError::Query`] when the query is beyond the limits of the filter,
     /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
-    /// holds an ID that is not one.
+    /// holds an ID that is not one, or a node on the page that is in no project or shown
+    /// nowhere.
     pub fn query_items(&self, query: &ItemQuery, version: &[u8]) -> Result<ItemList, IndexError> {
         self.query_items_with(query, version, &|| {})
     }
@@ -107,17 +158,124 @@ impl Index {
         }
         between();
         let compiled = compile::compile(&snapshot, query)?;
-        let mut statement = snapshot.prepare(&compiled.sql)?;
-        let ids = statement
-            .query_map(params_from_iter(compiled.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        parse_ids(&ids).map(ItemList::Items)
+        read_page(&snapshot, &compiled, query.include_deleted).map(ItemList::Items)
     }
 }
 
-/// The page of nodes `query` selects in the document `doc`, answered by an index built from it
+/// Runs the statements of `compiled` in `snapshot`: the page, the count and the facts of the
+/// rows of the page. `include_deleted` is the query's: the node a row is shown under is then its
+/// parent in the tree.
+pub(crate) fn read_page(
+    snapshot: &Transaction<'_>,
+    compiled: &compile::Compiled,
+    include_deleted: bool,
+) -> Result<ItemRows, IndexError> {
+    let mut statement = snapshot.prepare(&compiled.sql)?;
+    let ids = statement
+        .query_map(params_from_iter(compiled.params.iter()), |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let ids = parse_ids(&ids)?;
+    let counted: i64 = snapshot.query_row(
+        &compiled.count_sql,
+        params_from_iter(compiled.count_params.iter()),
+        |row| row.get(0),
+    )?;
+    let total = u64::try_from(counted).map_err(|_| {
+        IndexError::Read(ReadError::new(format!(
+            "the index counted {counted} nodes, which is not a count"
+        )))
+    })?;
+    let rows = facts(snapshot, &ids, include_deleted)?;
+    Ok(ItemRows { rows, total })
+}
+
+/// The facts of the nodes `ids`, in that order.
+fn facts(
+    snapshot: &Transaction<'_>,
+    ids: &[NodeId],
+    include_deleted: bool,
+) -> Result<Vec<ItemFacts>, IndexError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks: Vec<String> = (1..=ids.len()).map(|at| format!("?{at}")).collect();
+    let sql = format!(
+        "SELECT n.id, n.project_id, n.parent_id, n.eff_status FROM {} WHERE n.id IN ({})",
+        compile::SHOWN_STATUS,
+        marks.join(", "),
+    );
+    let mut statement = snapshot.prepare(&sql)?;
+    let found = statement
+        .query_map(
+            params_from_iter(ids.iter().map(ToString::to_string)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut by_id = HashMap::new();
+    for (id, project, parent, status) in found {
+        let node: NodeId = parse(&id)?;
+        by_id.insert(node, (project, parent, status));
+    }
+    let place = IndexPlace::new(snapshot);
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (project, parent, status) = by_id.remove(id).ok_or_else(|| {
+            IndexError::Read(ReadError::new(format!(
+                "the index lists node {id} and holds no row for it"
+            )))
+        })?;
+        let project = project.ok_or_else(|| {
+            IndexError::Read(ReadError::new(format!(
+                "the index lists node {id}, which is in no project"
+            )))
+        })?;
+        let shown_parent = if include_deleted {
+            parent.as_deref().map(parse).transpose()?
+        } else {
+            match placement(&place, *id) {
+                Placement::Under(shown) => Some(shown),
+                Placement::Root => None,
+                Placement::Hidden => {
+                    if let Some(err) = place.into_failure() {
+                        return Err(err.into());
+                    }
+                    return Err(IndexError::Read(ReadError::new(format!(
+                        "the index lists node {id}, which is shown nowhere"
+                    ))));
+                }
+            }
+        };
+        rows.push(ItemFacts {
+            id: *id,
+            shown_status: status.as_deref().map(parse).transpose()?,
+            shown_parent,
+            project: parse(&project)?,
+        });
+    }
+    if let Some(err) = place.into_failure() {
+        return Err(err.into());
+    }
+    Ok(rows)
+}
+
+fn parse<T: std::str::FromStr>(id: &str) -> Result<T, IndexError> {
+    id.parse().map_err(|_| {
+        IndexError::Read(ReadError::new(format!(
+            "the index holds ID {id:?}, which is not an ID"
+        )))
+    })
+}
+
+/// The page of rows `query` selects in the document `doc`, answered by an index built from it
 /// in memory for this one query (without history rows, which no item query reads): the way to
 /// answer when there is no usable index file (a read-only workspace has none, another process may
 /// have rewritten the file, or a read of it failed). It costs a read of the whole document, and is exactly as right as the document.
@@ -130,13 +288,13 @@ impl Index {
 pub fn query_items_in_document(
     doc: &dyn WorkspaceRead,
     query: &ItemQuery,
-) -> Result<Vec<NodeId>, IndexError> {
+) -> Result<ItemRows, IndexError> {
     const VERSION: &[u8] = b"document";
     query.validate()?;
     let mut index = Index::in_memory()?;
     index.rebuild(doc, VERSION, false)?;
     match index.query_items(query, VERSION)? {
-        ItemList::Items(ids) => Ok(ids),
+        ItemList::Items(rows) => Ok(rows),
         ItemList::OtherVersion => unreachable!("the index was just rebuilt at this version"),
     }
 }

@@ -47,6 +47,6 @@ pub use error::IndexError;
 pub use history::{HistoryList, HistoryScope, history_in_document};
 pub use incremental::{Applied, IndexChange, IndexSource};
 pub use open::{Index, IndexState, RebuildReason};
-pub use query::{ItemList, query_items_in_document, search_items_in_document};
+pub use query::{ItemFacts, ItemList, ItemRows, query_items_in_document, search_items_in_document};
 pub use read::Listing;
 pub use schema::INDEX_SCHEMA_VERSION;

@@ -291,7 +291,7 @@ function ItemsPane({ project, readOnly }: { project: Node_Serialize; readOnly: b
       {state.status === "error" ? (
         <ErrorState failure={state.failure} onRetry={reload} title="The items could not be loaded" />
       ) : null}
-      {state.status === "ready" && state.data.length === 0 ? (
+      {state.status === "ready" && state.data.rows.length === 0 ? (
         <Empty>
           <EmptyHeader>
             <EmptyTitle>No items yet</EmptyTitle>
@@ -299,15 +299,17 @@ function ItemsPane({ project, readOnly }: { project: Node_Serialize; readOnly: b
           </EmptyHeader>
         </Empty>
       ) : null}
-      {state.status === "ready" && state.data.length > 0 ? (
+      {state.status === "ready" && state.data.rows.length > 0 ? (
         <ul>
-          {state.data.map((item) => (
-            <ItemRow item={item} key={item.id} onChanged={reload} readOnly={readOnly} />
+          {state.data.rows.map((row) => (
+            <ItemRow item={row.node} key={row.node.id} onChanged={reload} readOnly={readOnly} />
           ))}
         </ul>
       ) : null}
-      {state.status === "ready" && state.data.length >= ITEM_PAGE_LIMIT ? (
-        <p>Only the first {ITEM_PAGE_LIMIT} items are shown.</p>
+      {state.status === "ready" && state.data.total > state.data.rows.length ? (
+        <p>
+          Showing the first {state.data.rows.length} of {state.data.total} items.
+        </p>
       ) : null}
       {readOnly ? null : <CreateItemForm onCreated={reload} projectId={project.id} />}
     </section>

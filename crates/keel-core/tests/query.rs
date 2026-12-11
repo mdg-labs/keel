@@ -21,10 +21,10 @@ mod query {
 
     use keel_core::{
         ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction, FieldId, FieldRead,
-        FieldType, Filter, FilterError, ItemQuery, KeelError, LocalDate, MAX_FILTER_DEPTH,
-        MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page, Patch, PersonId, Predicate,
-        Priority, Query, QueryResult, SortKey, SortSpec, StatusCategory, StatusId, TextOp,
-        ValidationError, read_value,
+        FieldType, Filter, FilterError, ItemPage, ItemQuery, KeelError, LocalDate,
+        MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page, Patch, PersonId,
+        Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
+        StatusId, TextOp, ValidationError, read_value,
     };
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
@@ -37,7 +37,7 @@ mod query {
     use crate::support::generator::{
         FIELD_TYPES, World, command, date, pick, seed, value_for, world,
     };
-    use crate::support::reference::Reference;
+    use crate::support::reference::{RefRow, Reference};
 
     // ---- helpers -------------------------------------------------------------------------
 
@@ -45,11 +45,32 @@ mod query {
         core.execute(&author(1), command).unwrap()
     }
 
-    fn nodes(core: &Core, query: ItemQuery) -> Vec<Node> {
+    fn page_of(core: &Core, query: ItemQuery) -> ItemPage {
         match core.query(&Query::Items(query)).unwrap() {
-            QueryResult::Items(nodes) => nodes,
+            QueryResult::Items(page) => page,
             other => panic!("not items: {other:?}"),
         }
+    }
+
+    fn nodes(core: &Core, query: ItemQuery) -> Vec<Node> {
+        page_of(core, query)
+            .rows
+            .into_iter()
+            .map(|row| row.node)
+            .collect()
+    }
+
+    /// The rows of a page as the reference gives them: what each is shown by.
+    fn shown_by(page: &ItemPage) -> Vec<RefRow> {
+        page.rows
+            .iter()
+            .map(|row| RefRow {
+                id: row.node.id,
+                shown_status: row.shown_status,
+                shown_parent: row.shown_parent,
+                project: row.project,
+            })
+            .collect()
     }
 
     fn ids(core: &Core, query: ItemQuery) -> Vec<NodeId> {
@@ -785,7 +806,9 @@ mod query {
         }
     }
 
-    fn check(ops: &[[u8; 4]], recipe: &[u8]) -> Result<(), TestCaseError> {
+    /// A random workspace: the seed and the scaffold, random commands, retitles, and in most
+    /// cases a second replica whose concurrent changes were merged in.
+    fn random_workspace(ops: &[[u8; 4]], recipe: &[u8]) -> Result<(TempDir, Core), TestCaseError> {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         let mut core = create(&dir);
@@ -815,7 +838,7 @@ mod query {
                 world: &view,
             },
         );
-        let mut core = if recipe[0].is_multiple_of(8) {
+        let core = if recipe[0].is_multiple_of(8) {
             core
         } else {
             let view = world(&core);
@@ -831,6 +854,11 @@ mod query {
             )
         };
         prop_assert!(core.index_is_current());
+        Ok((tmp, core))
+    }
+
+    fn check(ops: &[[u8; 4]], recipe: &[u8]) -> Result<(), TestCaseError> {
+        let (_tmp, mut core) = random_workspace(ops, recipe)?;
         let view = world(&core);
         let reference = Reference::new(&view);
         let mut generator = Gen {
@@ -842,10 +870,15 @@ mod query {
         let mut tallied = Vec::new();
         for query in &queries {
             let wanted = reference.run(query);
+            let (rows, total) = reference.rows(query);
+            let page = page_of(&core, query.clone());
             prop_assert_eq!(&ids(&core, query.clone()), &wanted, "indexed {:?}", query);
+            prop_assert_eq!(&shown_by(&page), &rows, "rows of {:?}", query);
+            prop_assert_eq!(page.total, total as u64, "total of {:?}", query);
             tallied.push((query.clone(), wanted.len()));
         }
         tally(&view, &tallied);
+        agree_on_every_node(&core, &reference)?;
 
         // The index goes unavailable: the document answers, and the answer is the same.
         core.fail_next_index_update();
@@ -857,12 +890,76 @@ mod query {
         );
         prop_assert!(!core.index_is_current());
         for query in &queries {
+            let page = page_of(&core, query.clone());
+            let (rows, total) = reference.rows(query);
             prop_assert_eq!(
                 ids(&core, query.clone()),
                 reference.run(query),
                 "from the document {:?}",
                 query
             );
+            prop_assert_eq!(
+                &shown_by(&page),
+                &rows,
+                "rows from the document {:?}",
+                query
+            );
+            prop_assert_eq!(
+                page.total,
+                total as u64,
+                "total from the document {:?}",
+                query
+            );
+        }
+        agree_on_every_node(&core, &reference)?;
+        Ok(())
+    }
+
+    /// `GetItem` and `ListChildren`, which read the document, give every node the facts the
+    /// listing of the whole workspace gives it, and those are the reference's.
+    fn agree_on_every_node(core: &Core, reference: &Reference<'_>) -> Result<(), TestCaseError> {
+        let everything = page_of(
+            core,
+            ItemQuery {
+                page: all(MAX_PAGE_LIMIT),
+                ..ItemQuery::default()
+            },
+        );
+        let (wanted, total) = reference.rows(&ItemQuery {
+            page: all(MAX_PAGE_LIMIT),
+            ..ItemQuery::default()
+        });
+        prop_assert_eq!(&shown_by(&everything), &wanted);
+        prop_assert_eq!(everything.total, total as u64);
+        for row in &everything.rows {
+            let id = row.node.id;
+            if row.node.kind != NodeKind::Project {
+                let detail = crate::common::get_item(core, id, false);
+                let detail = detail.ok_or_else(|| TestCaseError::fail(format!("no item {id}")))?;
+                prop_assert_eq!(&detail.node, &row.node);
+                prop_assert_eq!(Some(detail.parent), row.shown_parent, "parent of {}", id);
+                prop_assert_eq!(detail.shown_status, row.shown_status, "status of {}", id);
+                prop_assert_eq!(detail.project, row.project, "project of {}", id);
+            }
+            let children = match core
+                .query(&Query::ListChildren {
+                    parent: id,
+                    include_deleted: false,
+                })
+                .unwrap()
+            {
+                QueryResult::Items(children) => children,
+                other => panic!("not items: {other:?}"),
+            };
+            prop_assert_eq!(children.total, children.rows.len() as u64);
+            for child in &children.rows {
+                let listed = everything
+                    .rows
+                    .iter()
+                    .find(|listed| listed.node.id == child.node.id)
+                    .ok_or_else(|| TestCaseError::fail(format!("{} not listed", child.node.id)))?;
+                prop_assert_eq!(child, listed, "child {} of {}", child.node.id, id);
+            }
         }
         Ok(())
     }
@@ -1983,6 +2080,602 @@ mod query {
             ),
             ["One"]
         );
+    }
+
+    // ---- the rows of a page and the match count --------------------------------------------------
+
+    static ROW_STATUS_DIFFERS: AtomicUsize = AtomicUsize::new(0);
+    static ROW_PARENT_DIFFERS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Every node of the workspace as a listing shows it, with the match count.
+    fn everything(core: &Core, include_deleted: bool) -> ItemPage {
+        let page = page_of(
+            core,
+            ItemQuery {
+                page: all(MAX_PAGE_LIMIT),
+                include_deleted,
+                ..ItemQuery::default()
+            },
+        );
+        assert_eq!(
+            page.total,
+            page.rows.len() as u64,
+            "the page holds every match"
+        );
+        assert!(page.rows.len() < MAX_PAGE_LIMIT as usize);
+        page
+    }
+
+    /// A filter on the status, the parent or the project of a row returns the rows that say they
+    /// have it, in the order of the listing, and nothing else.
+    fn filters_follow_rows(ops: &[[u8; 4]], recipe: &[u8]) -> Result<(), TestCaseError> {
+        let (_tmp, core) = random_workspace(ops, recipe)?;
+        let view = world(&core);
+        for include_deleted in [false, true] {
+            let listed = everything(&core, include_deleted);
+            let ask = |predicate: Predicate| {
+                page_of(
+                    &core,
+                    ItemQuery {
+                        filter: Filter::Predicate(predicate),
+                        page: all(MAX_PAGE_LIMIT),
+                        include_deleted,
+                        ..ItemQuery::default()
+                    },
+                )
+            };
+            let wanted = |keep: &dyn Fn(&keel_core::ItemRow) -> bool| -> Vec<NodeId> {
+                listed
+                    .rows
+                    .iter()
+                    .filter(|row| keep(row))
+                    .map(|row| row.node.id)
+                    .collect()
+            };
+            let found = |page: &ItemPage| -> Vec<NodeId> {
+                page.rows.iter().map(|row| row.node.id).collect()
+            };
+
+            ROW_STATUS_DIFFERS.fetch_add(
+                usize::from(
+                    listed.rows.iter().any(|row| {
+                        row.node.status.is_some() && row.shown_status != row.node.status
+                    }),
+                ),
+                Ordering::Relaxed,
+            );
+            ROW_PARENT_DIFFERS.fetch_add(
+                usize::from(
+                    !include_deleted
+                        && listed.rows.iter().any(|row| {
+                            view.nodes.iter().any(|(node, parent)| {
+                                node.id == row.node.id && row.shown_parent != Some(*parent)
+                            })
+                        }),
+                ),
+                Ordering::Relaxed,
+            );
+
+            let mut statuses: std::collections::BTreeSet<StatusId> = view
+                .workflows
+                .iter()
+                .flat_map(|flow| flow.statuses.iter().map(|status| status.id))
+                .collect();
+            statuses.extend(listed.rows.iter().filter_map(|row| row.shown_status));
+            for status in statuses {
+                let page = ask(Predicate::Status {
+                    statuses: vec![status],
+                });
+                prop_assert_eq!(
+                    found(&page),
+                    wanted(&|row| row.shown_status == Some(status)),
+                    "status {}, include_deleted {}",
+                    status,
+                    include_deleted
+                );
+                prop_assert_eq!(page.total, page.rows.len() as u64);
+                prop_assert!(page.rows.iter().all(|row| row.shown_status == Some(status)));
+            }
+            let mut parents: std::collections::BTreeSet<Option<NodeId>> =
+                listed.rows.iter().map(|row| row.shown_parent).collect();
+            parents.insert(None);
+            for parent in parents {
+                let page = ask(Predicate::Parent { parent });
+                prop_assert_eq!(
+                    found(&page),
+                    wanted(&|row| row.shown_parent == parent),
+                    "parent {:?}, include_deleted {}",
+                    parent,
+                    include_deleted
+                );
+                prop_assert_eq!(page.total, page.rows.len() as u64);
+            }
+            let projects: std::collections::BTreeSet<NodeId> =
+                listed.rows.iter().map(|row| row.project).collect();
+            for project in projects {
+                let page = ask(Predicate::Project {
+                    projects: vec![project],
+                });
+                prop_assert_eq!(
+                    found(&page),
+                    wanted(&|row| row.project == project),
+                    "project {}, include_deleted {}",
+                    project,
+                    include_deleted
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// On random workspaces (merged states with statuses that were deleted or belong to another
+    /// workflow, nodes below deleted parents, deleted nodes), a node is returned by a filter on
+    /// status S exactly when its row's `shown_status` is S, and likewise for the parent and the
+    /// project.
+    #[test]
+    fn rows_match_filters() {
+        let mut runner = TestRunner::new(Config {
+            cases: 128,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let strategy = (
+            proptest::collection::vec(any::<[u8; 4]>(), 1..24),
+            proptest::collection::vec(any::<u8>(), 64..96),
+        );
+        runner
+            .run(&strategy, |(ops, recipe)| {
+                filters_follow_rows(&ops, &recipe)
+            })
+            .unwrap();
+        let reached = |counter: &AtomicUsize| counter.load(Ordering::Relaxed);
+        println!(
+            "reached over 128 cases: {} with a shown status that is not the stored one, {} with a node shown under another parent than its own",
+            reached(&ROW_STATUS_DIFFERS),
+            reached(&ROW_PARENT_DIFFERS),
+        );
+        assert!(
+            reached(&ROW_STATUS_DIFFERS) > 10,
+            "rows shown with another status than the stored one: {}",
+            reached(&ROW_STATUS_DIFFERS)
+        );
+        assert!(
+            reached(&ROW_PARENT_DIFFERS) > 3,
+            "rows shown under another parent: {}",
+            reached(&ROW_PARENT_DIFFERS)
+        );
+    }
+
+    /// Replica A deletes a status while replica B sets an item to it: after the merge the row
+    /// shows the status of the same category that is still live, and the node keeps the one it was
+    /// given. `GetItem` and `ListChildren` say the same, and so does a filter on either status.
+    #[test]
+    fn shown_status_after_status_delete_merge() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let (todo, doing, _done) = standard_statuses(&core);
+        let workflow = crate::common::list_workflows(&core, false)[0].id;
+        let review = match run(
+            &mut core,
+            Command::AddStatus {
+                workflow,
+                name: "Review".to_owned(),
+                category: StatusCategory::InProgress,
+                color: "blue".to_owned(),
+                after: Some(doing),
+            },
+        )
+        .created
+        .as_slice()
+        {
+            [ChangedEntity::Workflow(_), ChangedEntity::Status(status)]
+            | [ChangedEntity::Status(status)] => *status,
+            other => panic!("not a status: {other:?}"),
+        };
+        let stuck = make(&mut core, NodeKind::Task, keel, "Stuck");
+        let steady = make(&mut core, NodeKind::Task, keel, "Steady");
+        let core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(
+                    &author(1),
+                    Command::DeleteStatus {
+                        status: review,
+                        move_items_to: doing,
+                    },
+                )
+                .unwrap();
+            },
+            |b| {
+                b.execute(
+                    &author(2),
+                    Command::SetStatus {
+                        id: stuck,
+                        status: review,
+                    },
+                )
+                .unwrap();
+            },
+        );
+
+        let listed = everything(&core, false);
+        let row = |id: NodeId| {
+            listed
+                .rows
+                .iter()
+                .find(|row| row.node.id == id)
+                .unwrap_or_else(|| panic!("{id} is not listed"))
+        };
+        assert_eq!(row(stuck).node.status, Some(review));
+        assert_eq!(row(stuck).shown_status, Some(doing));
+        assert_eq!(row(steady).node.status, Some(todo));
+        assert_eq!(row(steady).shown_status, Some(todo));
+        assert_eq!(row(stuck).shown_parent, Some(keel));
+        assert_eq!(row(stuck).project, keel);
+        // The project is no item: it has no status to show.
+        assert_eq!(row(keel).shown_status, None);
+        assert_eq!(row(keel).shown_parent, None);
+        assert_eq!(row(keel).project, keel);
+
+        let detail = crate::common::get_item(&core, stuck, false).unwrap();
+        assert_eq!(detail.node.status, Some(review));
+        assert_eq!(detail.shown_status, Some(doing));
+        assert_eq!(detail.project, keel);
+        let QueryResult::Items(children) = core
+            .query(&Query::ListChildren {
+                parent: keel,
+                include_deleted: false,
+            })
+            .unwrap()
+        else {
+            panic!("not items");
+        };
+        let child = children
+            .rows
+            .iter()
+            .find(|row| row.node.id == stuck)
+            .unwrap();
+        assert_eq!(child.node.status, Some(review));
+        assert_eq!(child.shown_status, Some(doing));
+
+        let on = |status: StatusId| {
+            page_of(
+                &core,
+                only(predicate(Predicate::Status {
+                    statuses: vec![status],
+                })),
+            )
+        };
+        assert_eq!(on(doing).rows.len(), 1);
+        assert_eq!(on(doing).rows[0].node.id, stuck);
+        assert_eq!(on(review).rows.len(), 0);
+        assert_eq!(on(review).total, 0);
+    }
+
+    /// A node below a deleted parent is shown under its nearest live ancestor by `GetItem`,
+    /// `ListChildren` and a listing alike; with `include_deleted` it is under its parent.
+    #[test]
+    fn get_item_under_a_deleted_parent_reports_the_shown_parent() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let task = make(&mut core, NodeKind::Task, keel, "Task");
+        let core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(&author(1), Command::DeleteItem { id: epic })
+                    .unwrap();
+            },
+            |b| {
+                b.execute(
+                    &author(2),
+                    Command::MoveItem {
+                        id: task,
+                        new_parent: epic,
+                        after: None,
+                    },
+                )
+                .unwrap();
+            },
+        );
+
+        let detail = crate::common::get_item(&core, task, false).unwrap();
+        assert_eq!(
+            detail.parent, keel,
+            "shown under the project, not the deleted epic"
+        );
+        assert_eq!(detail.project, keel);
+        let listed = everything(&core, false);
+        let row = listed.rows.iter().find(|row| row.node.id == task).unwrap();
+        assert_eq!(row.shown_parent, Some(keel));
+        assert!(listed.rows.iter().all(|row| row.node.id != epic));
+        let QueryResult::Items(children) = core
+            .query(&Query::ListChildren {
+                parent: keel,
+                include_deleted: false,
+            })
+            .unwrap()
+        else {
+            panic!("not items");
+        };
+        let child = children
+            .rows
+            .iter()
+            .find(|row| row.node.id == task)
+            .unwrap();
+        assert_eq!(child.shown_parent, Some(keel));
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::Parent { parent: Some(keel) }))
+            ),
+            [task]
+        );
+
+        // With deleted nodes, the tree is shown as it is.
+        let detail = crate::common::get_item(&core, task, true).unwrap();
+        assert_eq!(detail.parent, epic);
+        let listed = everything(&core, true);
+        let row = listed.rows.iter().find(|row| row.node.id == task).unwrap();
+        assert_eq!(row.shown_parent, Some(epic));
+        assert_eq!(row.project, keel);
+    }
+
+    /// Paging through 1,000 matches with 50 rows a page reports 1,000 on every page, the pages
+    /// past the last and the largest offset included, for an item query and for a search.
+    #[test]
+    fn total_counts_all_pages() {
+        let (_tmp, core, _keel) = big_workspace(1_000);
+        let query = |offset| ItemQuery {
+            filter: predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Task],
+            }),
+            sort: vec![
+                SortSpec {
+                    key: SortKey::Title,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key: SortKey::DueDate,
+                    direction: Direction::Descending,
+                },
+            ],
+            page: Page { limit: 50, offset },
+            include_deleted: false,
+        };
+        for page in 0..22 {
+            let found = page_of(&core, query(page * 50));
+            assert_eq!(found.total, 1_000, "page {page}");
+            assert_eq!(
+                found.rows.len(),
+                if page < 20 { 50 } else { 0 },
+                "page {page}"
+            );
+        }
+        assert_eq!(page_of(&core, query(u32::MAX)).total, 1_000);
+
+        let search = |offset| match core
+            .query(&Query::Search(SearchQuery {
+                text: "task".to_owned(),
+                page: Page { limit: 50, offset },
+                ..SearchQuery::default()
+            }))
+            .unwrap()
+        {
+            QueryResult::Items(page) => page,
+            other => panic!("not items: {other:?}"),
+        };
+        for page in 0..22 {
+            let found = search(page * 50);
+            assert_eq!(found.total, 1_000, "search page {page}");
+            assert_eq!(
+                found.rows.len(),
+                if page < 20 { 50 } else { 0 },
+                "search page {page}"
+            );
+        }
+        assert_eq!(search(u32::MAX).total, 1_000);
+
+        // A query that matches nothing counts nothing; one that matches one counts one.
+        let none = page_of(
+            &core,
+            only(predicate(Predicate::Title {
+                op: TextOp::Equals,
+                value: "no such title".to_owned(),
+            })),
+        );
+        assert_eq!((none.rows.len(), none.total), (0, 0));
+        let one = page_of(
+            &core,
+            ItemQuery {
+                filter: predicate(Predicate::Kind {
+                    kinds: vec![NodeKind::Project],
+                }),
+                page: all(5),
+                ..ItemQuery::default()
+            },
+        );
+        assert_eq!((one.rows.len(), one.total), (1, 1));
+    }
+
+    /// Every list answer is the same when the index file cannot answer and the document does:
+    /// the rows, the shown fields, the order and the total.
+    #[test]
+    fn rows_without_index() {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let (todo, doing, _done) = standard_statuses(&core);
+        let workflow = crate::common::list_workflows(&core, false)[0].id;
+        let review = match run(
+            &mut core,
+            Command::AddStatus {
+                workflow,
+                name: "Review".to_owned(),
+                category: StatusCategory::InProgress,
+                color: "blue".to_owned(),
+                after: Some(doing),
+            },
+        )
+        .created
+        .as_slice()
+        {
+            [ChangedEntity::Workflow(_), ChangedEntity::Status(status)]
+            | [ChangedEntity::Status(status)] => *status,
+            other => panic!("not a status: {other:?}"),
+        };
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let adopted = make(&mut core, NodeKind::Task, keel, "Adopted");
+        let stuck = make(&mut core, NodeKind::Task, keel, "Stuck");
+        for title in ["Gone", "Same", "Same", "Same"] {
+            make(&mut core, NodeKind::Task, keel, title);
+        }
+        let mut core = merged(
+            &tmp,
+            core,
+            |a| {
+                a.execute(&author(1), Command::DeleteItem { id: epic })
+                    .unwrap();
+                a.execute(
+                    &author(1),
+                    Command::DeleteStatus {
+                        status: review,
+                        move_items_to: doing,
+                    },
+                )
+                .unwrap();
+            },
+            |b| {
+                b.execute(
+                    &author(2),
+                    Command::MoveItem {
+                        id: adopted,
+                        new_parent: epic,
+                        after: None,
+                    },
+                )
+                .unwrap();
+                b.execute(
+                    &author(2),
+                    Command::SetStatus {
+                        id: stuck,
+                        status: review,
+                    },
+                )
+                .unwrap();
+            },
+        );
+        let titled = |text: &str| SearchQuery {
+            text: text.to_owned(),
+            ..SearchQuery::default()
+        };
+        let questions: Vec<Query> = vec![
+            Query::Items(ItemQuery::default()),
+            Query::Items(ItemQuery {
+                include_deleted: true,
+                ..ItemQuery::default()
+            }),
+            Query::Items(ItemQuery {
+                sort: vec![SortSpec {
+                    key: SortKey::Status,
+                    direction: Direction::Descending,
+                }],
+                page: Page {
+                    limit: 2,
+                    offset: 1,
+                },
+                ..only(predicate(Predicate::Status {
+                    statuses: vec![todo, doing, review],
+                }))
+            }),
+            Query::Items(ItemQuery {
+                page: Page {
+                    limit: 3,
+                    offset: 1_000,
+                },
+                ..only(predicate(Predicate::Parent { parent: Some(keel) }))
+            }),
+            Query::Items(ItemQuery {
+                page: Page {
+                    limit: 0,
+                    offset: 0,
+                },
+                ..ItemQuery::default()
+            }),
+            Query::Search(titled("same")),
+            Query::Search(SearchQuery {
+                page: Page {
+                    limit: 1,
+                    offset: 1,
+                },
+                ..titled("t")
+            }),
+            Query::Search(SearchQuery {
+                page: Page {
+                    limit: 5,
+                    offset: 500,
+                },
+                ..titled("t")
+            }),
+            Query::Search(titled("-")),
+            Query::ListChildren {
+                parent: keel,
+                include_deleted: false,
+            },
+            Query::ListChildren {
+                parent: keel,
+                include_deleted: true,
+            },
+            Query::ListChildren {
+                parent: epic,
+                include_deleted: false,
+            },
+            Query::GetItem {
+                id: adopted,
+                include_deleted: false,
+            },
+            Query::GetItem {
+                id: adopted,
+                include_deleted: true,
+            },
+            Query::GetItem {
+                id: stuck,
+                include_deleted: false,
+            },
+        ];
+        let answers = |core: &Core| -> Vec<String> {
+            questions
+                .iter()
+                .map(|question| format!("{:?}", core.query(question)))
+                .collect()
+        };
+        let indexed = answers(&core);
+        assert!(core.index_is_current());
+
+        // The answers are not all empty, and the rows have what they are tested for.
+        let page = page_of(&core, ItemQuery::default());
+        let row = |id| page.rows.iter().find(|row| row.node.id == id).unwrap();
+        assert_eq!(row(stuck).shown_status, Some(doing));
+        assert_eq!(row(adopted).shown_parent, Some(keel));
+        assert_eq!(page.total, 7);
+        assert!(indexed[3].contains("total: 6"), "{}", indexed[3]);
+        assert!(
+            indexed[4].contains("Err"),
+            "a page of 0 is refused: {}",
+            indexed[4]
+        );
+        assert!(indexed[8].contains("total: 0"), "{}", indexed[8]);
+
+        core.fail_next_index_update();
+        run(
+            &mut core,
+            Command::RenameWorkspace {
+                name: "Renamed".to_owned(),
+            },
+        );
+        assert!(!core.index_is_current());
+        let from_document = answers(&core);
+        for (at, (left, right)) in indexed.iter().zip(&from_document).enumerate() {
+            assert_eq!(left, right, "{:?}", questions[at]);
+        }
     }
 
     // ---- the benchmark -----------------------------------------------------------------------

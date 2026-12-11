@@ -102,6 +102,8 @@ function fakeShell(options: { readOnly?: boolean } = {}) {
   const state = {
     projects: [] as Node_Serialize[],
     items: [] as Node_Serialize[],
+    /** The match count the `items` answers report instead of the number of rows. */
+    itemsTotal: null as number | null,
     /**
      * What the next call answers instead, once, by command name; `core_query` and `core_execute`
      * are told apart by the type of the query or command (`core_query:items`).
@@ -160,7 +162,18 @@ function fakeShell(options: { readOnly?: boolean } = {}) {
           return executed({ type: "project", id });
         }
         case "core_query:items":
-          return { type: "items", value: state.items } satisfies QueryResult_Serialize;
+          return {
+            type: "items",
+            value: {
+              rows: state.items.map((item) => ({
+                node: item,
+                shown_status: item.status,
+                shown_parent: "p1",
+                project: "p1",
+              })),
+              total: state.itemsTotal ?? state.items.length,
+            },
+          } satisfies QueryResult_Serialize;
         case "core_execute:create_item": {
           const { title, parent } = tagged as unknown as { title: string; parent: string };
           const id = `i${state.items.length + 1}`;
@@ -361,7 +374,7 @@ describe("the projects", () => {
 
   it("shows an error, never an empty list, when the core answers with another kind of result", async () => {
     const shell = fakeShell();
-    shell.state.wrongAnswer = { type: "items", value: [] };
+    shell.state.wrongAnswer = { type: "items", value: { rows: [], total: 0 } };
     renderScreen();
 
     expect(await screen.findByText("The projects could not be loaded")).toBeTruthy();
@@ -413,6 +426,23 @@ describe("the items of a project", () => {
       sort: [{ key: { type: "rank" } }],
       page: { limit: 1000 },
     });
+  });
+
+  it("says how many items there are when the page holds only some of them", async () => {
+    const shell = fakeShell();
+    shell.state.items.push(node("i1", "task", "WEB-1", "First"), node("i2", "task", "WEB-2", "Second"));
+    shell.state.itemsTotal = 1500;
+    await openProject(shell);
+    expect(await screen.findByText("Showing the first 2 of 1500 items.")).toBeTruthy();
+    expect(screen.getByText("WEB-2 Second")).toBeTruthy();
+  });
+
+  it("says nothing of a page cut short when the page holds every item", async () => {
+    const shell = fakeShell();
+    shell.state.items.push(node("i1", "task", "WEB-1", "First"));
+    await openProject(shell);
+    await screen.findByText("WEB-1 First");
+    expect(screen.queryByText(/Showing the first/)).toBeNull();
   });
 
   it("shows the loading state while the items load", async () => {

@@ -124,7 +124,7 @@ mod normalize {
 
     fn ids(core: &Core, filter: Filter) -> Vec<NodeId> {
         match core.query(&Query::Items(query(filter))).unwrap() {
-            QueryResult::Items(nodes) => nodes.into_iter().map(|node| node.id).collect(),
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node.id).collect(),
             other => panic!("not items: {other:?}"),
         }
     }
@@ -1389,7 +1389,7 @@ mod normalize {
             ..keel_core::SearchQuery::default()
         };
         match core.query(&Query::Search(query)).unwrap() {
-            QueryResult::Items(nodes) => nodes.into_iter().map(|node| node.id).collect(),
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node.id).collect(),
             other => panic!("not items: {other:?}"),
         }
     }

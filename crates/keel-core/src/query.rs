@@ -2,17 +2,17 @@
 
 use keel_domain::{
     FieldDef, HistoryEntity, HistoryPage, ItemQuery, Marker, Node, NodeId, NodeKind, Page,
-    PeerInfo, Person, SearchQuery, Timestamp, Workflow, Workspace, WorkspaceRead, check_page,
-    search_terms,
+    PeerInfo, Person, SearchQuery, StatusId, Timestamp, Workflow, Workspace, WorkspaceRead,
+    check_page, search_terms,
 };
 use keel_index::{
-    HistoryList, HistoryScope, Index, IndexError, ItemList, Listing, history_in_document,
+    HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, Listing, history_in_document,
     query_items_in_document, search_items_in_document,
 };
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{get_item, list_children, project_nodes};
+use crate::commands::{child_page, get_item, list_children, project_nodes};
 use crate::error::{KeelError, ValidationError};
 use crate::pipeline::DocSource;
 
@@ -73,7 +73,9 @@ pub enum Query {
     /// shown nowhere has none, and every other has the live nodes shown under it: its live
     /// children in sibling order, then the live nodes below its deleted children, whatever their
     /// kind (a task that was moved under an epic deleted at the same time is listed under the
-    /// project, and a subtask below a deleted task under the epic), by rank and then ID.
+    /// project, and a subtask below a deleted task under the epic), by rank and then ID. The
+    /// answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
+    /// `parent` as the `shown_parent` of every row.
     ListChildren {
         parent: NodeId,
         #[serde(default)]
@@ -82,7 +84,9 @@ pub enum Query {
     /// One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
     /// order the query's sort gives, followed by `rank` and ID so that the order is total. The
     /// filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
-    /// [`QueryResult::Items`]. A query beyond the limits there is refused with
+    /// [`QueryResult::Items`], an [`ItemPage`] whose rows carry what they are shown by and whose
+    /// `total` counts every match, the other pages included (a page past the last is empty with
+    /// the same total). A query beyond the limits there is refused with
     /// [`ValidationError::Filter`].
     ///
     /// Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes
@@ -168,10 +172,58 @@ pub enum Query {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ItemDetail {
+    /// The node as stored: `node.status` is the status the document holds, which may be one that
+    /// was deleted or belongs to another workflow.
     pub node: Node,
+    /// The node the item is shown under (see [`Query::GetItem`]): its parent in the tree, or the
+    /// nearest live ancestor when that parent is deleted, and with `include_deleted` its parent
+    /// in the tree.
     pub parent: NodeId,
+    /// The status the item is shown with, as on [`ItemRow::shown_status`].
+    pub shown_status: Option<StatusId>,
+    /// The project the item is in.
+    pub project: NodeId,
     /// The Markdown description, empty when none was written.
     pub description: String,
+}
+
+/// A node of a listing with the facts a client shows it by, so that it applies no rule of its
+/// own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ItemRow {
+    /// The node as stored: `node.status` is the status the document holds, which may be one that
+    /// was deleted or belongs to another workflow.
+    pub node: Node,
+    /// The status the node is shown with, and the one a filter on a status selects it by: its
+    /// stored status when that is a live status of its project's workflow (or the document holds
+    /// no workflow for the project); otherwise the workflow's first live status of the category the stored one has
+    /// where it lives, else the workflow's first live `todo` status
+    /// ([`fallback_status_among`](keel_domain::fallback_status_among)). `None` for a node with no
+    /// stored status (a project) and when the workflow has no live `todo` status to fall back to,
+    /// which workflow validation refuses.
+    pub shown_status: Option<StatusId>,
+    /// The node the row is shown under: its parent in the tree, or the nearest live ancestor
+    /// when that parent is deleted (ARCHITECTURE.md section 4.1), and with `include_deleted` its
+    /// parent in the tree. `None` for a project.
+    pub shown_parent: Option<NodeId>,
+    /// The project at the root of the node's tree; a project's own ID for a project.
+    pub project: NodeId,
+}
+
+/// One page of a listing: the rows asked for, and how many nodes the listing holds in all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ItemPage {
+    /// The rows of the page, in the order of the query.
+    pub rows: Vec<ItemRow>,
+    /// How many nodes the query matches, the other pages included: the same on every page of a
+    /// query, and the rows of a page past the last are empty with this total.
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = keel_domain::wire::FiniteNumber)
+    )]
+    pub total: u64,
 }
 
 /// What a [`Query`] returns.
@@ -191,7 +243,8 @@ pub enum QueryResult {
     Project(Option<Box<Node>>),
     /// `None` when there is no such item, or it is hidden.
     Item(Option<Box<ItemDetail>>),
-    Items(Vec<Node>),
+    /// The page [`Query::Items`], [`Query::Search`] and [`Query::ListChildren`] ask for.
+    Items(ItemPage),
     /// The page [`Query::History`] and [`Query::Activity`] ask for.
     History(HistoryPage),
     /// The markers [`Query::Markers`] asks for, in a fixed order.
@@ -264,10 +317,11 @@ pub(crate) fn run(
                 }
                 _ => None,
             };
-            QueryResult::Items(match indexed {
+            let children = match indexed {
                 Some(children) => children,
                 None => list_children(doc, *parent, *include_deleted)?,
-            })
+            };
+            QueryResult::Items(child_page(doc, *parent, children)?)
         }
         Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
         Query::Search(search) => QueryResult::Items(search_page(doc, index, search)?),
@@ -324,22 +378,49 @@ fn items_page(
     doc: &WorkspaceDoc,
     index: Option<(&Index, &[u8])>,
     items: &ItemQuery,
-) -> Result<Vec<Node>, KeelError> {
+) -> Result<ItemPage, KeelError> {
     items.validate().map_err(ValidationError::from)?;
     let indexed = index.and_then(|(index, version)| {
-        let Ok(ItemList::Items(ids)) = index.query_items(items, version) else {
+        let Ok(ItemList::Items(found)) = index.query_items(items, version) else {
             return None;
         };
-        nodes_by_id(doc, &ids).ok().flatten()
+        page_of(doc, &found).ok().flatten()
     });
-    if let Some(nodes) = indexed {
-        return Ok(nodes);
+    if let Some(page) = indexed {
+        return Ok(page);
     }
-    let ids = query_items_in_document(&DocSource(doc), items).map_err(|err| match err {
+    let found = query_items_in_document(&DocSource(doc), items).map_err(|err| match err {
         IndexError::Query(refused) => ValidationError::from(refused).into(),
         other => KeelError::Storage(other.to_string()),
     })?;
-    nodes_by_id(doc, &ids)?.ok_or_else(|| {
+    own_page(doc, &found)
+}
+
+/// The rows the index found, with their nodes read from the document. `None` when the document
+/// lacks one of the nodes.
+fn page_of(doc: &WorkspaceDoc, found: &ItemRows) -> Result<Option<ItemPage>, StoreError> {
+    let mut rows = Vec::with_capacity(found.rows.len());
+    for facts in &found.rows {
+        let Some(node) = doc.get_node(facts.id)? else {
+            return Ok(None);
+        };
+        rows.push(ItemRow {
+            node,
+            shown_status: facts.shown_status,
+            shown_parent: facts.shown_parent,
+            project: facts.project,
+        });
+    }
+    Ok(Some(ItemPage {
+        rows,
+        total: found.total,
+    }))
+}
+
+/// [`page_of`] for rows an index built from the document itself found: a node the document lacks
+/// is an error.
+fn own_page(doc: &WorkspaceDoc, found: &ItemRows) -> Result<ItemPage, KeelError> {
+    page_of(doc, found)?.ok_or_else(|| {
         KeelError::Storage("the document lacks a node its own index lists".to_owned())
     })
 }
@@ -348,7 +429,8 @@ fn items_page(
 /// (another version in the file, a read that fails, a node the document lacks, no index at all)
 /// the same search runs on an index built from the document in memory, which reads the whole
 /// document and tokenizes every title and description, so that the answer is the document's in
-/// every case. A text with no term is answered with an empty page without either.
+/// every case. A text with no term is answered with an empty page (and a total of 0) without
+/// either.
 ///
 /// # Errors
 ///
@@ -361,27 +443,28 @@ fn search_page(
     doc: &WorkspaceDoc,
     index: Option<(&Index, &[u8])>,
     search: &SearchQuery,
-) -> Result<Vec<Node>, KeelError> {
+) -> Result<ItemPage, KeelError> {
     search.validate().map_err(ValidationError::from)?;
     if search_terms(&search.text).next().is_none() {
-        return Ok(Vec::new());
+        return Ok(ItemPage {
+            rows: Vec::new(),
+            total: 0,
+        });
     }
     let indexed = index.and_then(|(index, version)| {
-        let Ok(ItemList::Items(ids)) = index.search_items(search, version) else {
+        let Ok(ItemList::Items(found)) = index.search_items(search, version) else {
             return None;
         };
-        nodes_by_id(doc, &ids).ok().flatten()
+        page_of(doc, &found).ok().flatten()
     });
-    if let Some(nodes) = indexed {
-        return Ok(nodes);
+    if let Some(page) = indexed {
+        return Ok(page);
     }
-    let ids = search_items_in_document(&DocSource(doc), search).map_err(|err| match err {
+    let found = search_items_in_document(&DocSource(doc), search).map_err(|err| match err {
         IndexError::Query(refused) => ValidationError::from(refused).into(),
         other => KeelError::Storage(other.to_string()),
     })?;
-    nodes_by_id(doc, &ids)?.ok_or_else(|| {
-        KeelError::Storage("the document lacks a node its own index lists".to_owned())
-    })
+    own_page(doc, &found)
 }
 
 /// The page of history `scope` selects. The index answers when it records exactly `version`;

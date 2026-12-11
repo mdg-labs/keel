@@ -33,12 +33,25 @@ fn node_kind(tag: &str) -> Option<NodeKind> {
 
 /// The `nodes` rows as [`keel_domain::placement`] reads the tree. A read that fails is kept in
 /// `failed` and reads as a node that is not there, and the caller returns the error.
-struct IndexPlace<'a> {
+pub(crate) struct IndexPlace<'a> {
     conn: &'a Transaction<'a>,
     failed: std::cell::RefCell<Option<rusqlite::Error>>,
 }
 
-impl IndexPlace<'_> {
+impl<'a> IndexPlace<'a> {
+    pub(crate) fn new(conn: &'a Transaction<'a>) -> Self {
+        Self {
+            conn,
+            failed: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// The read that failed, if one did: the answers of [`placement`] up to then are not to be
+    /// trusted.
+    pub(crate) fn into_failure(self) -> Option<rusqlite::Error> {
+        self.failed.into_inner()
+    }
+
     fn row<T>(
         &self,
         node: NodeId,
@@ -47,12 +60,8 @@ impl IndexPlace<'_> {
     ) -> Option<T> {
         let found = self
             .conn
-            .query_row(
-                &format!("SELECT {columns} FROM nodes WHERE id = ?1"),
-                [node.to_string()],
-                read,
-            )
-            .optional();
+            .prepare_cached(&format!("SELECT {columns} FROM nodes WHERE id = ?1"))
+            .and_then(|mut statement| statement.query_row([node.to_string()], read).optional());
         match found {
             Ok(found) => found,
             Err(err) => {
@@ -140,12 +149,9 @@ impl Index {
         if deleted {
             return Ok(Listing::Children(Vec::new()));
         }
-        let place = IndexPlace {
-            conn: &snapshot,
-            failed: std::cell::RefCell::new(None),
-        };
+        let place = IndexPlace::new(&snapshot);
         let hidden = placement(&place, parent) == Placement::Hidden;
-        if let Some(err) = place.failed.into_inner() {
+        if let Some(err) = place.into_failure() {
             return Err(err.into());
         }
         if hidden {

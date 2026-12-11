@@ -564,6 +564,7 @@ mod tests {
             panic!("the item exists");
         };
         assert_eq!(detail.node.title, "First");
+        assert_eq!(detail.project, project);
         assert_eq!(
             detail.node.field_values[&field],
             serde_json::json!({ "type": "number", "value": 3.5 })
@@ -582,7 +583,10 @@ mod tests {
         .unwrap() else {
             panic!("children");
         };
-        assert_eq!(children.len(), 1);
+        assert_eq!(children.rows.len(), 1);
+        assert_eq!(children.total, 1);
+        assert_eq!(children.rows[0].shown_parent, Some(project));
+        assert_eq!(children.rows[0].project, project);
         let items = ItemQuery {
             filter: Filter::Predicate(Predicate::Parent {
                 parent: Some(project),
@@ -598,7 +602,8 @@ mod tests {
         let QueryResult::Items(listed) = query(&fixture, Query::Items(items)).unwrap() else {
             panic!("items");
         };
-        assert_eq!(listed[0].id, item);
+        assert_eq!(listed.rows[0].node.id, item);
+        assert_eq!(listed.total, 1);
 
         // batch: two commands, one commit
         let batch = execute(
@@ -646,7 +651,8 @@ mod tests {
         let QueryResult::Items(found) = query(&fixture, Query::Search(search)).unwrap() else {
             panic!("search answers items");
         };
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(found.total, 1);
         queries.push(Query::History {
             entity: HistoryEntity::Node(item),
             page: Page::default(),
@@ -896,7 +902,7 @@ mod tests {
         else {
             panic!("items");
         };
-        assert!(items.iter().any(|node| node.title == "Renamed"));
+        assert!(items.rows.iter().any(|row| row.node.title == "Renamed"));
 
         // The forwarder of the new attempt works: a change sends core-changed.
         let (sender, receiver) = std::sync::mpsc::channel();

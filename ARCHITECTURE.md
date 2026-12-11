@@ -143,6 +143,16 @@ description); `History` and `Activity` run on a temporary in-memory index of the
 history, which walks the whole change log. The recorded version and the rows of one read are one
 SQLite read transaction.
 
+`Query::Items`, `Query::Search` and `Query::ListChildren` answer an `ItemPage`: the rows of the page
+and `total`, the number of nodes the query matches whatever its page. A row is the node as stored
+and the facts a client shows it by, so that the UI applies no rule of its own: `shown_status` (the
+status of section 4.1 rows 1-2, which a filter on a status selects by), `shown_parent` (the parent,
+or the nearest live ancestor when the parent is deleted; with `include_deleted` the parent in the
+tree) and `project`. For `Items` and `Search` the page, the count and the facts of its rows are
+statements of the one read transaction above, from the same expression the filters and sorts use
+for the status; `ListChildren` and `GetItem` (which carries `shown_status` and `project` next to
+its `parent`) take the same facts from the document.
+
 `Query::Search` is a full-text search over titles and descriptions (FTS5, tokenizer `unicode61` with
 `remove_diacritics 2`, Q12). Each term of the text (a piece between whitespace or control
 characters) is quoted and matched as a prefix: the tokens it is made of must follow one another in

@@ -935,7 +935,7 @@ mod history {
                 .query(&Query::Items(keel_core::ItemQuery::default()))
                 .unwrap()
             {
-                QueryResult::Items(found) => found.len(),
+                QueryResult::Items(found) => found.rows.len(),
                 other => panic!("not items: {other:?}"),
             };
 

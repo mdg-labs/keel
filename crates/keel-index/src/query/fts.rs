@@ -29,10 +29,9 @@
 //! statistics of the whole table), then the node's `rank`, then its ID. Rows with the same text
 //! have the same score, so the last two decide the order of any ties.
 
-use keel_domain::{NodeId, SearchQuery, WorkspaceRead, search_terms};
-use rusqlite::params_from_iter;
+use keel_domain::{SearchQuery, WorkspaceRead, search_terms};
 
-use super::{ItemList, compile, parse_ids};
+use super::{ItemList, ItemRows, compile, read_page};
 use crate::error::IndexError;
 use crate::open::Index;
 
@@ -45,8 +44,9 @@ fn match_expression<'a>(terms: impl Iterator<Item = &'a str>) -> Option<String> 
 }
 
 impl Index {
-    /// The page of nodes `query` finds, best match first. An empty page when the text has no
-    /// term, whatever the file records.
+    /// The page of nodes `query` finds, best match first, with the facts each row is shown by
+    /// and the number of nodes the whole search finds. An empty page with a total of 0 when the
+    /// text has no term, whatever the file records.
     ///
     /// # Errors
     ///
@@ -78,7 +78,10 @@ impl Index {
     ) -> Result<ItemList, IndexError> {
         query.validate()?;
         let Some(expression) = match_expression(search_terms(&query.text)) else {
-            return Ok(ItemList::Items(Vec::new()));
+            return Ok(ItemList::Items(ItemRows {
+                rows: Vec::new(),
+                total: 0,
+            }));
         };
         let snapshot = self.conn.unchecked_transaction()?;
         let recorded: Option<Vec<u8>> = snapshot.query_row(
@@ -91,17 +94,11 @@ impl Index {
         }
         between();
         let compiled = compile::compile_search(&snapshot, query, &expression)?;
-        let mut statement = snapshot.prepare(&compiled.sql)?;
-        let ids = statement
-            .query_map(params_from_iter(compiled.params.iter()), |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        parse_ids(&ids).map(ItemList::Items)
+        read_page(&snapshot, &compiled, query.include_deleted).map(ItemList::Items)
     }
 }
 
-/// The page of nodes `query` finds in the document `doc`, answered by an index built from it in
+/// The page of rows `query` finds in the document `doc`, answered by an index built from it in
 /// memory for this one query (without history rows, which no search reads): the way to answer
 /// when there is no usable index file (a read-only workspace has none, another process may have
 /// rewritten the file, or a read of it failed). It costs a read of the whole document and the
@@ -116,16 +113,19 @@ impl Index {
 pub fn search_items_in_document(
     doc: &dyn WorkspaceRead,
     query: &SearchQuery,
-) -> Result<Vec<NodeId>, IndexError> {
+) -> Result<ItemRows, IndexError> {
     const VERSION: &[u8] = b"document";
     query.validate()?;
     if search_terms(&query.text).next().is_none() {
-        return Ok(Vec::new());
+        return Ok(ItemRows {
+            rows: Vec::new(),
+            total: 0,
+        });
     }
     let mut index = Index::in_memory()?;
     index.rebuild(doc, VERSION, false)?;
     match index.search_items(query, VERSION)? {
-        ItemList::Items(ids) => Ok(ids),
+        ItemList::Items(rows) => Ok(rows),
         ItemList::OtherVersion => unreachable!("the index was just rebuilt at this version"),
     }
 }

@@ -106,7 +106,7 @@ mod query {
 
     fn found(index: &Index, version: &[u8], query: &SearchQuery) -> Vec<NodeId> {
         match index.search_items(query, version).unwrap() {
-            ItemList::Items(ids) => ids,
+            ItemList::Items(rows) => rows.ids(),
             ItemList::OtherVersion => panic!("the file records another version"),
         }
     }
@@ -331,7 +331,7 @@ mod query {
         assert_eq!(count(), before, "no statement of a text ran");
         // The same texts through a document alone give the same answers.
         for text in HOSTILE {
-            let list = search_items_in_document(&doc, &search(text)).unwrap();
+            let list = search_items_in_document(&doc, &search(text)).unwrap().ids();
             assert_eq!(
                 at(&list),
                 expected(&CORPUS, text),
@@ -434,9 +434,15 @@ mod query {
             // The file may record any version: the answer does not depend on it.
             assert_eq!(
                 index.search_items(&search(text), b"another").unwrap(),
-                ItemList::Items(Vec::new())
+                ItemList::Items(keel_index::ItemRows {
+                    rows: Vec::new(),
+                    total: 0
+                })
             );
-            assert_eq!(search_items_in_document(&doc, &search(text)).unwrap(), []);
+            assert_eq!(
+                search_items_in_document(&doc, &search(text)).unwrap().ids(),
+                []
+            );
         }
     }
 
@@ -634,7 +640,7 @@ mod query {
             })
             .unwrap()
         {
-            ItemList::Items(ids) => ids,
+            ItemList::Items(rows) => rows.ids(),
             ItemList::OtherVersion => panic!("the version was checked before the write"),
         };
         assert_eq!(seen, before);
