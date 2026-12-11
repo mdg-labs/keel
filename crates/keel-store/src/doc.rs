@@ -1,9 +1,9 @@
 //! The workspace document: one Loro document holding every entity of a workspace.
 //!
-//! The root containers are `meta`, `people`, `peers`, `workflows`, `fields` (maps) and `tree`
-//! (the movable tree of nodes); ARCHITECTURE.md section 4 lists their rows. The typed accessors
-//! live next to the entity they map: [`entities`](crate::entities) for people, peers, workflows
-//! and field definitions, [`tree`](crate::tree) for nodes and their place in the hierarchy,
+//! The root containers are `meta`, `people`, `peers`, `workflows`, `fields`, `views` (maps) and
+//! `tree` (the movable tree of nodes); ARCHITECTURE.md section 4 lists their rows. The typed
+//! accessors live next to the entity they map: [`entities`](crate::entities) for people, peers,
+//! workflows, field definitions and saved views, [`tree`](crate::tree) for nodes and their place in the hierarchy,
 //! [`text`](crate::text) for descriptions.
 //!
 //! Writes accumulate in the document until [`WorkspaceDoc::commit`] closes them as one change
@@ -32,13 +32,14 @@ use crate::error::StoreError;
 /// The schema version a new document is written with and the newest this client opens for
 /// writing. Raising it needs a migration from the previous version in the registry and a
 /// fixture of that version (see the `migrate` module).
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 pub(crate) const META: &str = "meta";
 pub(crate) const PEOPLE: &str = "people";
 pub(crate) const PEERS: &str = "peers";
 pub(crate) const WORKFLOWS: &str = "workflows";
 pub(crate) const FIELDS: &str = "fields";
+pub(crate) const VIEWS: &str = "views";
 pub(crate) const TREE: &str = "tree";
 
 /// The bytes of a Loro blob before its checksummed part: 4 bytes of magic, 12 reserved bytes

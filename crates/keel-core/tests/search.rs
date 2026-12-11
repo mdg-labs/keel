@@ -639,8 +639,8 @@ mod query {
         use keel_store::{PeerPolicy, Store};
 
         const TO_V2: &[Migration] = &[Migration {
-            from: 2,
-            to: 3,
+            from: keel_store::CURRENT_SCHEMA_VERSION,
+            to: keel_store::CURRENT_SCHEMA_VERSION + 1,
             name: "test-noop",
             apply: |_, _| Ok(()),
         }];

@@ -1316,8 +1316,8 @@ mod normalize {
     #[test]
     fn a_workspace_of_a_newer_schema_is_never_repaired() {
         const TO_V2: &[Migration] = &[Migration {
-            from: 2,
-            to: 3,
+            from: keel_store::CURRENT_SCHEMA_VERSION,
+            to: keel_store::CURRENT_SCHEMA_VERSION + 1,
             name: "noop",
             apply: |_, _| Ok(()),
         }];

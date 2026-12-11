@@ -745,6 +745,32 @@ mod tests {
         };
         assert_eq!(of_the_page, []);
 
+        // saved views: no command writes one yet, so the lists are empty and an ID has none
+        for scope in [None, Some(project)] {
+            queries.push(Query::ListViews {
+                scope,
+                include_deleted: true,
+            });
+            let QueryResult::Views(views) = query(
+                &fixture,
+                Query::ListViews {
+                    scope,
+                    include_deleted: true,
+                },
+            )
+            .unwrap() else {
+                panic!("views");
+            };
+            assert!(views.views.is_empty() && views.unreadable.is_empty());
+        }
+        let stranger = keel_core::ViewId::generate(&keel_core::SystemIdSource::new());
+        queries.push(Query::GetView { id: stranger });
+        let QueryResult::View(absent) = query(&fixture, Query::GetView { id: stranger }).unwrap()
+        else {
+            panic!("a view answer");
+        };
+        assert_eq!(absent, None);
+
         // The run above used every variant of `Query` the core has.
         assert_eq!(
             queries.iter().map(tag_of).collect::<BTreeSet<_>>(),

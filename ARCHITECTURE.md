@@ -19,7 +19,8 @@ bindings: `core_execute` takes any core `Command` and `core_query` any `Query`, 
 acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
 window shows one workspace screen on them (the projects, and the items of the selected project,
 which can be created and retitled); the app has no routes yet. The Board, List, Gantt and Calendar
-views, the CLI and the MCP server are not implemented.
+views, the CLI and the MCP server are not implemented. The document also holds saved views, read
+through `ListViews` and `GetView`; no command writes one yet.
 
 ## 1. Goals and constraints
 
@@ -249,7 +250,7 @@ erDiagram
 | `workflows` | map `WorkflowId → { name, statuses, transitions?, created_at/by, updated_at/by, deleted_at/by? }`; `statuses` is a map `StatusId → { name, category: todo \| in_progress \| done, color, rank, deleted_at/by? }`, read in `rank` order with ties broken by status ID; `transitions` is the optional allow-list, a list of `[from, to]` status ID pairs, absent when every move is allowed |
 | `fields` | map `FieldId → { name, type, options, required, created_at/by, updated_at/by, deleted_at/by? }`; `options` is a map `OptionId → { name, rank, deleted_at/by? }`, read in `rank` order with ties broken by option ID |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
-| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter AST, sort, group_by, columns }` (M2, added by a migration) |
+| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter, sort, group_by?, columns, rank, created_at/by, updated_at/by, deleted_at/by? }`; every property is a key of the row, so replicas that change different properties both keep their change; `scope`, `filter`, `sort`, `group_by` and `columns` are each one JSON text value: `scope` is `{"type":"workspace"}` or `{"type":"project","project":NodeId}`, `filter` the filter AST, `sort` a list of `{key, direction}`, `group_by` a tagged key (status, assignee, priority, kind, parent, custom field), absent for none, `columns` a list of tagged keys; two replicas that change the same one keep the later write whole. Read in `rank` order with ties broken by view ID; a row that cannot be read is reported beside the views, not dropped. Added by the migration from version 2 (`add-views`), which writes nothing but the version: a root map exists without being created |
 | `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4, added by a migration) |
 
 **Node (tree item)** — stored as the tree node's metadata map:
@@ -282,9 +283,10 @@ of the deleted item, in the same commit. A node is deleted when it has a tombsto
 mark. Restoring the item clears its tombstone and every mark in its project that names it, so
 exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
 Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
-shows that subtree again. The document schema version is 2; the migration from version 1
+shows that subtree again. The document schema version is 3; the migration from version 1
 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
-document, and leaves a node whose only deleted ancestor is a project unmarked.
+document, and leaves a node whose only deleted ancestor is a project unmarked; the migration from
+version 2 (`add-views`) adds the `views` root map.
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -405,7 +407,7 @@ is named, the project roots, rather than the whole workspace; the markers on sta
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
 | Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
-| Schema version in the document | `meta.schema_version` (currently 2); `keel-store::migrate` |
+| Schema version in the document | `meta.schema_version` (currently 3); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |

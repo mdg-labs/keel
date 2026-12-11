@@ -2,8 +2,8 @@
 
 use keel_domain::{
     FieldDef, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId, NodeKey,
-    NodeKind, Page, PeerInfo, Person, SearchQuery, StatusId, Timestamp, Workflow, Workspace,
-    WorkspaceRead, check_page, search_terms,
+    NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp, UnreadableView,
+    ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page, search_terms,
 };
 use keel_index::{
     HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
@@ -171,6 +171,26 @@ pub enum Query {
     /// document does not change, and a change in between can move a node to the other side of
     /// a page boundary (shown twice or not at all), or change the scores that order the nodes.
     Search(SearchQuery),
+    /// The saved views of one scope, ordered by `rank` and then by ID; deleted ones only with
+    /// `include_deleted`. Without `scope` they are the views of the whole workspace
+    /// ([`ViewScope::Workspace`]); with `scope` set to a project, the views of that project only
+    /// (the workspace's views are not among them, and neither is a view of another project). The
+    /// project is not looked up: a project that does not exist, or was deleted, has the views
+    /// that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
+    /// answer, whatever the scope and `include_deleted` (its scope is not known). The views are
+    /// read from the document and returned as stored: a view whose filter, sort, grouping or
+    /// columns name a deleted or missing field, status, person or project is listed unchanged,
+    /// and a read writes nothing. The answer is [`QueryResult::Views`].
+    ListViews {
+        #[serde(default)]
+        scope: Option<NodeId>,
+        #[serde(default)]
+        include_deleted: bool,
+    },
+    /// One saved view, live or deleted, as stored (see [`Query::ListViews`]); the answer is
+    /// [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
+    /// is an error, not `None`.
+    GetView { id: ViewId },
     /// The markers of the states merge normalization tolerates (see the
     /// [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
     /// shown under (its parent, or the nearest live ancestor when the parent is deleted), a
@@ -250,6 +270,16 @@ pub struct ItemPage {
     pub total: u64,
 }
 
+/// The saved views [`Query::ListViews`] answers with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct ViewList {
+    /// The views asked for, by `rank`, then ID.
+    pub views: Vec<SavedView>,
+    /// The views of the document that could not be read, by ID, whatever was asked for.
+    pub unreadable: Vec<UnreadableView>,
+}
+
 /// What a [`Query`] returns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -273,6 +303,10 @@ pub enum QueryResult {
     History(HistoryPage),
     /// The markers [`Query::Markers`] asks for, in a fixed order.
     Markers(Vec<Marker>),
+    /// The views [`Query::ListViews`] asks for.
+    Views(ViewList),
+    /// `None` when there is no view with that ID.
+    View(Option<Box<SavedView>>),
 }
 
 /// Answers `query` from the document, and from `index` for `Items`, `Search`, `ItemByKey`,
@@ -354,6 +388,11 @@ pub(crate) fn run(
         }
         Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
         Query::Search(search) => QueryResult::Items(search_page(doc, index, search)?),
+        Query::ListViews {
+            scope,
+            include_deleted,
+        } => QueryResult::Views(list_views(doc, *scope, *include_deleted)?),
+        Query::GetView { id } => QueryResult::View(doc.get_view(*id)?.map(Box::new)),
         Query::Markers { nodes } => {
             QueryResult::Markers(crate::normalize::read_markers(doc, nodes.as_deref())?)
         }
@@ -369,6 +408,28 @@ pub(crate) fn run(
             &HistoryScope::Activity { since: *since },
             *page,
         )?),
+    })
+}
+
+/// The views of one scope in the order [`Query::ListViews`] documents.
+fn list_views(
+    doc: &WorkspaceDoc,
+    scope: Option<NodeId>,
+    include_deleted: bool,
+) -> Result<ViewList, KeelError> {
+    let wanted = scope.map_or(ViewScope::Workspace, |project| ViewScope::Project {
+        project,
+    });
+    let stored = doc.views()?;
+    let mut views: Vec<SavedView> = stored
+        .views
+        .into_iter()
+        .filter(|view| view.scope == wanted && (include_deleted || view.is_live()))
+        .collect();
+    views.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    Ok(ViewList {
+        views,
+        unreadable: stored.unreadable,
     })
 }
 

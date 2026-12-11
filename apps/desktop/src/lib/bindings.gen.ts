@@ -211,6 +211,9 @@ export type Client =
 /**  Migrations and merge normalization. */
 "system";
 
+/**  A column of a list view: a built-in field of a node, or a custom field. */
+export type ColumnKey = { type: "title" } | { type: "key" } | { type: "kind" } | { type: "status" } | { type: "assignees" } | { type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "custom"; field: FieldId };
+
 /**  A write. Every command family adds the variants it needs. */
 export type Command = Command_Serialize | Command_Deserialize;
 
@@ -929,6 +932,9 @@ export type Filter_Serialize =
 /**  At least one of them; false for none. */
 { type: "or"; value: Filter_Serialize[] } | { type: "not"; value: Filter_Serialize } | { type: "predicate"; value: Predicate_Serialize };
 
+/**  What a board splits its items into columns by. */
+export type GroupKey = { type: "status" } | { type: "assignee" } | { type: "priority" } | { type: "kind" } | { type: "parent" } | { type: "custom"; field: FieldId };
+
 /**
  *  The commit a record comes from, named by its first change (the library may store a large
  *  commit as several consecutive changes of one peer).
@@ -1509,7 +1515,11 @@ export type QueryResult_Deserialize =
 /**  The page [`Query::History`] and [`Query::Activity`] ask for. */
 { type: "history"; value: HistoryPage_Deserialize } | 
 /**  The markers [`Query::Markers`] asks for, in a fixed order. */
-{ type: "markers"; value: Marker[] };
+{ type: "markers"; value: Marker[] } | 
+/**  The views [`Query::ListViews`] asks for. */
+{ type: "views"; value: ViewList_Deserialize } | 
+/**  `None` when there is no view with that ID. */
+{ type: "view"; value?: SavedView_Deserialize | null };
 
 /**  What a [`Query`] returns. */
 export type QueryResult_Serialize = 
@@ -1524,27 +1534,31 @@ export type QueryResult_Serialize =
 /**  The page [`Query::History`] and [`Query::Activity`] ask for. */
 { type: "history"; value: HistoryPage_Serialize } | 
 /**  The markers [`Query::Markers`] asks for, in a fixed order. */
-{ type: "markers"; value: Marker[] };
+{ type: "markers"; value: Marker[] } | 
+/**  The views [`Query::ListViews`] asks for. */
+{ type: "views"; value: ViewList_Serialize } | 
+/**  `None` when there is no view with that ID. */
+{ type: "view"; value: SavedView_Serialize | null };
 
 /**  A read. Every query family adds the variants it needs. */
 export type Query_Deserialize = 
 /**  The workspace row. */
-({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The peers that wrote to the workspace, and the person and client behind each. */
-({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
  *  (an assignee that was deleted is resolved through it).
  */
-({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
-({ type: "list_projects"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_projects"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The workflows, oldest first (by creation time, then ID); deleted ones only with
  *  `include_deleted`. Each carries every status it ever had: the live ones in display order
  *  are `Workflow::live_statuses`.
  */
-({ type: "list_workflows"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_workflows"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
  *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
@@ -1552,12 +1566,12 @@ export type Query_Deserialize =
  *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
  *  filter: its `enabled_fields` still lists a deleted field.
  */
-({ type: "list_fields"; project?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
+({ type: "list_fields"; project?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
  *  One project, live or deleted: its key prefix and item counter stay readable after a
  *  delete.
  */
-({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
@@ -1565,7 +1579,7 @@ export type Query_Deserialize =
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
  *  with `include_deleted` it is the parent in the tree.
  */
-({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
  *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
@@ -1587,7 +1601,7 @@ export type Query_Deserialize =
  *  `include_deleted`). Answered from the index when it is current and from the document
  *  otherwise, with the same result.
  */
-({ type: "item_by_key"; key: string; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "item_by_key"; key: string; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The children of a project or item. With `include_deleted` they are the tree's children in
  *  sibling order, deleted ones included. Without it a project or item that is deleted or
@@ -1598,7 +1612,7 @@ export type Query_Deserialize =
  *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
  *  `parent` as the `shown_parent` of every row.
  */
-({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; since?: never } | 
+({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
@@ -1637,7 +1651,7 @@ export type Query_Deserialize =
  *  [`QueryResult::History`]. Every page is its own query: a command in between can move
  *  an entry across a page boundary.
  */
-({ type: "history"; entity: HistoryEntity; page?: Page_Deserialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
+({ type: "history"; entity: HistoryEntity; page?: Page_Deserialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One page of the history of the whole workspace, newest first, in the order of
  *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
@@ -1645,7 +1659,7 @@ export type Query_Deserialize =
  *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
  *  the answer are those of [`Query::History`].
  */
-({ type: "activity"; since?: Timestamp | null; page?: Page_Deserialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never } | 
+({ type: "activity"; since?: Timestamp | null; page?: Page_Deserialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
  *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
@@ -1669,6 +1683,25 @@ export type Query_Deserialize =
 	type: "search",
 } & SearchQuery_Deserialize | 
 /**
+ *  The saved views of one scope, ordered by `rank` and then by ID; deleted ones only with
+ *  `include_deleted`. Without `scope` they are the views of the whole workspace
+ *  ([`ViewScope::Workspace`]); with `scope` set to a project, the views of that project only
+ *  (the workspace's views are not among them, and neither is a view of another project). The
+ *  project is not looked up: a project that does not exist, or was deleted, has the views
+ *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
+ *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
+ *  read from the document and returned as stored: a view whose filter, sort, grouping or
+ *  columns name a deleted or missing field, status, person or project is listed unchanged,
+ *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ */
+({ type: "list_views"; scope?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  One saved view, live or deleted, as stored (see [`Query::ListViews`]); the answer is
+ *  [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
+ *  is an error, not `None`.
+ */
+({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
  *  The markers of the states merge normalization tolerates (see the
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
@@ -1685,27 +1718,27 @@ export type Query_Deserialize =
  *  never from the index, so they are the same with and without a usable index. The answer
  *  is [`QueryResult::Markers`].
  */
-({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; since?: never };
+({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 
 /**  A read. Every query family adds the variants it needs. */
 export type Query_Serialize = 
 /**  The workspace row. */
-({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The peers that wrote to the workspace, and the person and client behind each. */
-({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
  *  (an assignee that was deleted is resolved through it).
  */
-({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
-({ type: "list_projects"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_projects"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The workflows, oldest first (by creation time, then ID); deleted ones only with
  *  `include_deleted`. Each carries every status it ever had: the live ones in display order
  *  are `Workflow::live_statuses`.
  */
-({ type: "list_workflows"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "list_workflows"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
  *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
@@ -1713,12 +1746,12 @@ export type Query_Serialize =
  *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
  *  filter: its `enabled_fields` still lists a deleted field.
  */
-({ type: "list_fields"; project: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; since?: never } | 
+({ type: "list_fields"; project: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
  *  One project, live or deleted: its key prefix and item counter stay readable after a
  *  delete.
  */
-({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
@@ -1726,7 +1759,7 @@ export type Query_Serialize =
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
  *  with `include_deleted` it is the parent in the tree.
  */
-({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
  *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
@@ -1748,7 +1781,7 @@ export type Query_Serialize =
  *  `include_deleted`). Answered from the index when it is current and from the document
  *  otherwise, with the same result.
  */
-({ type: "item_by_key"; key: string; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+({ type: "item_by_key"; key: string; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The children of a project or item. With `include_deleted` they are the tree's children in
  *  sibling order, deleted ones included. Without it a project or item that is deleted or
@@ -1759,7 +1792,7 @@ export type Query_Serialize =
  *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
  *  `parent` as the `shown_parent` of every row.
  */
-({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; since?: never } | 
+({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
  *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
@@ -1798,7 +1831,7 @@ export type Query_Serialize =
  *  [`QueryResult::History`]. Every page is its own query: a command in between can move
  *  an entry across a page boundary.
  */
-({ type: "history"; entity: HistoryEntity; page: Page_Serialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; since?: never } | 
+({ type: "history"; entity: HistoryEntity; page: Page_Serialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One page of the history of the whole workspace, newest first, in the order of
  *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
@@ -1806,7 +1839,7 @@ export type Query_Serialize =
  *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
  *  the answer are those of [`Query::History`].
  */
-({ type: "activity"; since: Timestamp | null; page: Page_Serialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never } | 
+({ type: "activity"; since: Timestamp | null; page: Page_Serialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never } | 
 /**
  *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
  *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
@@ -1830,6 +1863,25 @@ export type Query_Serialize =
 	type: "search",
 } & SearchQuery_Serialize | 
 /**
+ *  The saved views of one scope, ordered by `rank` and then by ID; deleted ones only with
+ *  `include_deleted`. Without `scope` they are the views of the whole workspace
+ *  ([`ViewScope::Workspace`]); with `scope` set to a project, the views of that project only
+ *  (the workspace's views are not among them, and neither is a view of another project). The
+ *  project is not looked up: a project that does not exist, or was deleted, has the views
+ *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
+ *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
+ *  read from the document and returned as stored: a view whose filter, sort, grouping or
+ *  columns name a deleted or missing field, status, person or project is listed unchanged,
+ *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ */
+({ type: "list_views"; scope: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  One saved view, live or deleted, as stored (see [`Query::ListViews`]); the answer is
+ *  [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
+ *  is an error, not `None`.
+ */
+({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
  *  The markers of the states merge normalization tolerates (see the
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
@@ -1846,10 +1898,51 @@ export type Query_Serialize =
  *  never from the index, so they are the same with and without a usable index. The answer
  *  is [`QueryResult::Markers`].
  */
-({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; since?: never };
+({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 
 /**  A position among siblings, as an order-preserving string. */
 export type Rank = string;
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView = SavedView_Serialize | SavedView_Deserialize;
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView_Deserialize = {
+	id: ViewId,
+	name: string,
+	kind: ViewKind,
+	scope: ViewScope,
+	filter: Filter_Deserialize,
+	/**  The order of the items, before the tie-breakers an item query always appends. */
+	sort: SortSpec_Deserialize[],
+	/**  What a board groups by; `None` for a view that does not group. */
+	group_by?: GroupKey | null,
+	/**  The columns of a list, in display order; empty when the client picks its own. */
+	columns: ColumnKey[],
+	/**  The view's place among the views of a list: ascending, ties by ID. */
+	rank: Rank,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView_Serialize = {
+	id: ViewId,
+	name: string,
+	kind: ViewKind,
+	scope: ViewScope,
+	filter: Filter_Serialize,
+	/**  The order of the items, before the tie-breakers an item query always appends. */
+	sort: SortSpec_Serialize[],
+	/**  What a board groups by; `None` for a view that does not group. */
+	group_by: GroupKey | null,
+	/**  The columns of a list, in display order; empty when the client picks its own. */
+	columns: ColumnKey[],
+	/**  The view's place among the views of a list: ascending, ties by ID. */
+	rank: Rank,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
 
 /**
  *  A full-text search over the titles and descriptions of nodes: the words typed, a filter that
@@ -2077,6 +2170,12 @@ export type Tombstone_Serialize = {
 	cascaded_from?: NodeId,
 };
 
+/**  A view the document holds that could not be read, and why. Its ID is the key of its row. */
+export type UnreadableView = {
+	id: ViewId,
+	reason: string,
+};
+
 /**
  *  Why a type change cleared the value an item held: the reasons of the domain's conversion
  *  table (`keel_domain::DropReason`), in a form that can be sent and compared.
@@ -2104,6 +2203,34 @@ export type ValueDropReason =
  *  compares it for equality and does not read it.
  */
 export type Version = string;
+
+/**  A saved view. */
+export type ViewId = string;
+
+/**  How a view shows its items. */
+export type ViewKind = "list" | "board" | "gantt" | "calendar";
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList = ViewList_Serialize | ViewList_Deserialize;
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList_Deserialize = {
+	/**  The views asked for, by `rank`, then ID. */
+	views: SavedView_Deserialize[],
+	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableView[],
+};
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList_Serialize = {
+	/**  The views asked for, by `rank`, then ID. */
+	views: SavedView_Serialize[],
+	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableView[],
+};
+
+/**  What a view belongs to: the whole workspace, or one project. */
+export type ViewScope = { type: "workspace" } | { type: "project"; project: NodeId };
 
 /**  A named, ordered set of statuses and, optionally, the moves between them that are allowed. */
 export type Workflow = Workflow_Serialize | Workflow_Deserialize;

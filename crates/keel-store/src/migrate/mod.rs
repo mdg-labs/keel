@@ -42,6 +42,7 @@
 //! fresh operation ID on each replica, so concurrent migrations would create two nodes carrying
 //! one ID. A migration must not create nodes unless the step is made safe against that first.
 
+mod add_views;
 mod mark_descendants;
 mod registry;
 

@@ -136,7 +136,7 @@ pub use event::{
 };
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use normalize::Normalized;
-pub use query::{ItemDetail, ItemPage, ItemRow, Query, QueryResult};
+pub use query::{ItemDetail, ItemPage, ItemRow, Query, QueryResult, ViewList};
 
 pub use keel_domain::{
     Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,
@@ -155,6 +155,9 @@ pub use keel_domain::{
     WorkspaceId, Write, allowed_parent, check_name, check_required, check_transition, completeness,
     convert_value, default_workflow_template, fallback_status, initial_status, read_value,
     search_terms, validate, validate_raw, validate_status_mapping, would_create_cycle,
+};
+pub use keel_domain::{
+    ColumnKey, GroupKey, SavedView, UnreadableView, ViewError, ViewKind, ViewScope,
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
 

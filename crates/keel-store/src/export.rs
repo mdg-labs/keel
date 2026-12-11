@@ -7,7 +7,7 @@
 
 use loro::{LoroMap, LoroValue, TreeID, TreeParentId};
 
-use crate::doc::{FIELDS, META, PEERS, PEOPLE, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{FIELDS, META, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
 use crate::tree::loro_to_json;
 
 fn plain(value: &LoroValue) -> serde_json::Value {
@@ -15,13 +15,13 @@ fn plain(value: &LoroValue) -> serde_json::Value {
 }
 
 impl WorkspaceDoc {
-    /// The document as sorted-key JSON: `meta`, `people`, `peers`, `workflows`, `fields` and
-    /// `tree`.
+    /// The document as sorted-key JSON: `meta`, `people`, `peers`, `workflows`, `fields`, `views`
+    /// and `tree`.
     #[must_use]
     pub fn canonical_export(&self) -> serde_json::Value {
         let root = |name: &str| plain(&self.doc.get_map(name).get_deep_value());
         let mut export = serde_json::Map::new();
-        for name in [FIELDS, META, PEERS, PEOPLE] {
+        for name in [FIELDS, META, PEERS, PEOPLE, VIEWS] {
             export.insert(name.to_owned(), root(name));
         }
         export.insert("tree".to_owned(), self.export_children(TreeParentId::Root));

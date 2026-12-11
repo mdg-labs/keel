@@ -21,10 +21,11 @@ mod query {
 
     use keel_core::{
         AuthorContext, ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction,
-        FieldId, FieldRead, FieldType, Filter, FilterError, ItemPage, ItemQuery, KeelError,
-        LocalDate, MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind, Page,
-        Patch, PersonId, Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec,
-        StatusCategory, StatusId, TextOp, ValidationError, read_value,
+        FieldId, FieldRead, FieldType, Filter, FilterError, IdSourceExt, ItemPage, ItemQuery,
+        KeelError, LocalDate, MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind,
+        Page, Patch, PersonId, Predicate, Priority, Query, QueryResult, SearchQuery,
+        SeededIdSource, SortKey, SortSpec, StatusCategory, StatusId, TextOp, ValidationError,
+        read_value,
     };
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
@@ -2046,8 +2047,8 @@ mod query {
         use keel_store::{PeerPolicy, Store};
 
         const TO_V2: &[Migration] = &[Migration {
-            from: 2,
-            to: 3,
+            from: keel_store::CURRENT_SCHEMA_VERSION,
+            to: keel_store::CURRENT_SCHEMA_VERSION + 1,
             name: "test-noop",
             apply: |_, _| Ok(()),
         }];
@@ -3379,5 +3380,192 @@ mod query {
             median <= Duration::from_millis(50),
             "the query took {median:?}"
         );
+    }
+
+    // ---- saved views ---------------------------------------------------------------------
+
+    /// A folder of schema version 2: the committed fixture, written as a workspace folder.
+    fn version_2_folder(tmp: &TempDir) -> std::path::PathBuf {
+        let bytes = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("keel-store")
+                .join("tests")
+                .join("fixtures")
+                .join("schema-v2.bin"),
+        )
+        .unwrap();
+        let doc = keel_store::WorkspaceDoc::from_snapshot(&bytes).unwrap();
+        let dir = tmp.path("v2");
+        keel_store::Store::create(
+            &dir,
+            doc.workspace_id().unwrap(),
+            &keel_core::SeededIdSource::new(7),
+            &keel_core::FixedClock::new(keel_core::Timestamp::from_millis(1)),
+        )
+        .unwrap();
+        std::fs::write(dir.join("doc").join("snapshot-1.bin"), bytes).unwrap();
+        dir
+    }
+
+    fn list_views(
+        core: &Core,
+        scope: Option<NodeId>,
+        include_deleted: bool,
+    ) -> keel_core::ViewList {
+        match core
+            .query(&Query::ListViews {
+                scope,
+                include_deleted,
+            })
+            .unwrap()
+        {
+            QueryResult::Views(list) => list,
+            other => panic!("not views: {other:?}"),
+        }
+    }
+
+    fn get_view(core: &Core, id: keel_core::ViewId) -> Option<keel_core::SavedView> {
+        match core.query(&Query::GetView { id }).unwrap() {
+            QueryResult::View(view) => view.map(|view| *view),
+            other => panic!("not a view: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_views_empty_after_migration() {
+        let tmp = TempDir::new();
+        let dir = version_2_folder(&tmp);
+        let core = Core::open(&dir, config(1, 91)).unwrap();
+        assert!(!core.is_read_only());
+        let QueryResult::Workspace(Some(workspace)) = core.query(&Query::Workspace).unwrap() else {
+            panic!("a workspace row");
+        };
+        assert_eq!(workspace.schema_version, keel_store::CURRENT_SCHEMA_VERSION);
+        assert_eq!(workspace.schema_version, 3, "migrated from 2");
+
+        for include_deleted in [false, true] {
+            for scope in [None, Some(project_id(&core, "KEEL"))] {
+                let list = list_views(&core, scope, include_deleted);
+                assert!(list.views.is_empty() && list.unreadable.is_empty());
+            }
+        }
+        let missing: keel_core::ViewId = SeededIdSource::new(3).next_id();
+        assert_eq!(get_view(&core, missing), None);
+    }
+
+    fn sample_view(
+        n: u32,
+        name: &str,
+        scope: keel_core::ViewScope,
+        rank: keel_core::Rank,
+    ) -> keel_core::SavedView {
+        let ids = SeededIdSource::new(u64::from(n) + 500);
+        keel_core::SavedView {
+            id: ids.next_id(),
+            name: name.to_owned(),
+            kind: keel_core::ViewKind::List,
+            scope,
+            filter: Filter::default(),
+            sort: Vec::new(),
+            group_by: None,
+            columns: Vec::new(),
+            rank,
+            audit: keel_core::Audit::created(
+                keel_core::Timestamp::from_millis(10),
+                crate::common::person(1),
+            ),
+            tombstone: None,
+        }
+    }
+
+    #[test]
+    fn list_views_by_scope_in_rank_order_and_get_view_as_stored() {
+        use keel_core::{Rank, ViewScope};
+
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let project = {
+            let mut core = create(&dir);
+            run(&mut core, create_project("Alpha", "ALPHA"));
+            project_id(&core, "ALPHA")
+        };
+        let low = Rank::first();
+        let high = Rank::after(&low);
+        let mut dangling = sample_view(
+            4,
+            "Dangling",
+            ViewScope::Project { project },
+            Rank::after(&high),
+        );
+        // It names a status, a person and a field that this workspace does not have, and a
+        // project that it does not have either.
+        dangling.filter = Filter::And(vec![
+            Filter::Predicate(Predicate::Status {
+                statuses: vec![SeededIdSource::new(61).next_id()],
+            }),
+            Filter::Predicate(Predicate::Project {
+                projects: vec![SeededIdSource::new(62).next_id()],
+            }),
+        ]);
+        dangling.group_by = Some(keel_core::GroupKey::Custom {
+            field: SeededIdSource::new(63).next_id(),
+        });
+        let mut deleted = sample_view(5, "Deleted", ViewScope::Workspace, low.clone());
+        deleted.tombstone = Some(keel_core::Tombstone::new(
+            keel_core::Timestamp::from_millis(20),
+            crate::common::person(1),
+        ));
+        let views = [
+            sample_view(1, "Second", ViewScope::Workspace, high.clone()),
+            sample_view(2, "First", ViewScope::Workspace, low.clone()),
+            sample_view(
+                3,
+                "In the project",
+                ViewScope::Project { project },
+                low.clone(),
+            ),
+            dangling.clone(),
+            deleted.clone(),
+        ];
+        {
+            let (mut store, _) =
+                keel_store::Store::open(&dir, &keel_store::PeerPolicy::new(author(1))).unwrap();
+            for (n, view) in views.iter().enumerate() {
+                let meta = keel_domain::CommitMeta::new(
+                    SeededIdSource::new(700 + n as u64).next_id(),
+                    author(1),
+                    "put_view",
+                    keel_core::Timestamp::from_millis(30),
+                );
+                store
+                    .command(&meta, |doc| doc.put_view(view))
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+
+        let core = Core::open(&dir, config(1, 92)).unwrap();
+        let names = |list: keel_core::ViewList| -> Vec<String> {
+            assert_eq!(list.unreadable.len(), 0);
+            list.views.into_iter().map(|view| view.name).collect()
+        };
+        assert_eq!(names(list_views(&core, None, false)), ["First", "Second"]);
+        assert_eq!(
+            names(list_views(&core, None, true)),
+            ["Deleted", "First", "Second"],
+            "equal ranks go by ID"
+        );
+        assert_eq!(
+            names(list_views(&core, Some(project), false)),
+            ["In the project", "Dangling"]
+        );
+        let other: NodeId = SeededIdSource::new(64).next_id();
+        assert_eq!(list_views(&core, Some(other), true).views.len(), 0);
+
+        // The views come back as they were stored, references that resolve to nothing included,
+        // deleted ones too.
+        assert_eq!(get_view(&core, dangling.id), Some(dangling));
+        assert_eq!(get_view(&core, deleted.id), Some(deleted));
     }
 }

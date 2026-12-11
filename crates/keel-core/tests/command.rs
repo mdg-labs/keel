@@ -747,7 +747,7 @@ mod command {
         let b_dir = tmp.path("b");
         copy_dir(&a_dir, &b_dir);
 
-        // B changes the name (C1); a client that knows schema version 2 then migrates B (C2,
+        // B changes the name (C1); a client that knows the next schema version then migrates B (C2,
         // which depends on C1).
         let mut b = Core::open(&b_dir, config(2, 2)).unwrap();
         b.execute(&author(2), rename("From B")).unwrap();
@@ -793,8 +793,8 @@ mod command {
         // a document of the version it understands.
         assert!(a.import_updates(&c1).unwrap().changed);
         let expected = KeelError::ReadOnly {
-            doc_version: 3,
-            supported: 2,
+            doc_version: keel_store::CURRENT_SCHEMA_VERSION + 1,
+            supported: keel_store::CURRENT_SCHEMA_VERSION,
         };
         assert_eq!(a.import_updates(&c2), Err(expected));
         assert!(!a.is_read_only());
@@ -821,8 +821,8 @@ mod command {
     }
 
     const TO_V2: &[Migration] = &[Migration {
-        from: 2,
-        to: 3,
+        from: keel_store::CURRENT_SCHEMA_VERSION,
+        to: keel_store::CURRENT_SCHEMA_VERSION + 1,
         name: "test-add-person",
         apply: |doc, context| {
             doc.put_person(&Person {
@@ -841,7 +841,7 @@ mod command {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         drop(create(&dir, "Newer"));
-        // A client that knows schema version 2 migrates the workspace.
+        // A client that knows the next schema version migrates the workspace.
         let (newer, report) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
@@ -862,8 +862,8 @@ mod command {
         let blob = core.export_updates_since(&Version::empty()).unwrap();
         // Every command is refused, valid or not, and so is an import.
         let expected = KeelError::ReadOnly {
-            doc_version: 3,
-            supported: 2,
+            doc_version: keel_store::CURRENT_SCHEMA_VERSION + 1,
+            supported: keel_store::CURRENT_SCHEMA_VERSION,
         };
         for command in [rename("Written"), rename(""), batch(vec![rename("One")])] {
             assert_eq!(core.execute(&author(2), command), Err(expected.clone()));

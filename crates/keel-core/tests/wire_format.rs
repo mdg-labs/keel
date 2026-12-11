@@ -5,6 +5,8 @@
 //! (`Executed`, `ChangeEvent`, `Version`, `KeelError`) are fixed at the end. The answers of
 //! `Items`, `Search` and `ListChildren` (`items`) and of `GetItem` (`item_detail`) are the forms
 //! of the pages with their shown fields and the match count, written when those answers got them.
+//! The same holds for `ListViews`, `GetView` and their answers (`views`, `view`), recorded when
+//! saved views were added.
 
 #![allow(clippy::too_many_lines)]
 
@@ -180,6 +182,14 @@ fn queries() -> Vec<(&'static str, Query)> {
         ),
         ("get_project", Query::GetProject { id: id(1) }),
         (
+            "list_views",
+            Query::ListViews {
+                scope: Some(id(1)),
+                include_deleted: true,
+            },
+        ),
+        ("get_view", Query::GetView { id: id(9) }),
+        (
             "get_item",
             Query::GetItem {
                 id: id(6),
@@ -247,6 +257,33 @@ fn queries() -> Vec<(&'static str, Query)> {
     ]
 }
 
+fn saved_view() -> keel_core::SavedView {
+    keel_core::SavedView {
+        id: id(9),
+        name: "Open work".to_owned(),
+        kind: keel_core::ViewKind::Board,
+        scope: keel_core::ViewScope::Project { project: id(1) },
+        filter: Filter::Predicate(Predicate::Status {
+            statuses: vec![id(3)],
+        }),
+        sort: vec![SortSpec {
+            key: SortKey::Custom { field: id(5) },
+            direction: Direction::Descending,
+        }],
+        group_by: Some(keel_core::GroupKey::Custom { field: id(5) }),
+        columns: vec![
+            keel_core::ColumnKey::DueDate,
+            keel_core::ColumnKey::Custom { field: id(5) },
+        ],
+        rank: keel_core::Rank::first(),
+        audit: keel_core::Audit::created(
+            keel_core::Timestamp::from_millis(1_700_000_000_000),
+            id(4),
+        ),
+        tombstone: None,
+    }
+}
+
 fn results() -> Vec<(&'static str, QueryResult)> {
     vec![
         ("workspace", QueryResult::Workspace(None)),
@@ -271,6 +308,19 @@ fn results() -> Vec<(&'static str, QueryResult)> {
             }),
         ),
         ("markers", QueryResult::Markers(Vec::new())),
+        (
+            "views",
+            QueryResult::Views(keel_core::ViewList {
+                views: vec![saved_view()],
+                unreadable: vec![keel_core::UnreadableView {
+                    id: id(10),
+                    reason: "view 018f0000-0000-7000-8000-00000000000a is malformed: name: missing"
+                        .to_owned(),
+                }],
+            }),
+        ),
+        ("view", QueryResult::View(Some(Box::new(saved_view())))),
+        ("view_absent", QueryResult::View(None)),
         (
             "items",
             QueryResult::Items(ItemPage {
@@ -430,6 +480,14 @@ const QUERY_FIXTURES: &[(&str, &str)] = &[
         "markers",
         r#"{"type":"markers","nodes":["018f0000-0000-7000-8000-000000000006"]}"#,
     ),
+    (
+        "list_views",
+        r#"{"type":"list_views","scope":"018f0000-0000-7000-8000-000000000001","include_deleted":true}"#,
+    ),
+    (
+        "get_view",
+        r#"{"type":"get_view","id":"018f0000-0000-7000-8000-000000000009"}"#,
+    ),
 ];
 
 const RESULT_FIXTURES: &[(&str, &str)] = &[
@@ -446,6 +504,15 @@ const RESULT_FIXTURES: &[(&str, &str)] = &[
         r#"{"type":"history","value":{"entries":[],"total":7}}"#,
     ),
     ("markers", r#"{"type":"markers","value":[]}"#),
+    (
+        "views",
+        r#"{"type":"views","value":{"views":[{"id":"018f0000-0000-7000-8000-000000000009","name":"Open work","kind":"board","scope":{"type":"project","project":"018f0000-0000-7000-8000-000000000001"},"filter":{"type":"predicate","value":{"type":"status","statuses":["018f0000-0000-7000-8000-000000000003"]}},"sort":[{"key":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"direction":"descending"}],"group_by":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"columns":[{"type":"due_date"},{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"}],"rank":"80","audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000000,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":null}],"unreadable":[{"id":"018f0000-0000-7000-8000-00000000000a","reason":"view 018f0000-0000-7000-8000-00000000000a is malformed: name: missing"}]}}"#,
+    ),
+    (
+        "view",
+        r#"{"type":"view","value":{"id":"018f0000-0000-7000-8000-000000000009","name":"Open work","kind":"board","scope":{"type":"project","project":"018f0000-0000-7000-8000-000000000001"},"filter":{"type":"predicate","value":{"type":"status","statuses":["018f0000-0000-7000-8000-000000000003"]}},"sort":[{"key":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"direction":"descending"}],"group_by":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"columns":[{"type":"due_date"},{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"}],"rank":"80","audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000000,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":null}}"#,
+    ),
+    ("view_absent", r#"{"type":"view","value":null}"#),
     (
         "items",
         r#"{"type":"items","value":{"rows":[{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"shown_status":"018f0000-0000-7000-8000-000000000008","shown_parent":"018f0000-0000-7000-8000-000000000001","project":"018f0000-0000-7000-8000-000000000001"}],"total":5}}"#,

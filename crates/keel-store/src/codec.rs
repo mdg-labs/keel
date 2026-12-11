@@ -135,6 +135,17 @@ impl Reader {
             .transpose()
     }
 
+    /// A text value holding the JSON of a `T`.
+    pub(crate) fn json<T: DeserializeOwned>(&self, key: &str) -> Result<T> {
+        serde_json::from_str(&self.str(key)?).map_err(|err| self.bad(key, err))
+    }
+
+    pub(crate) fn opt_json<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        self.opt_str(key)?
+            .map(|text| serde_json::from_str(&text).map_err(|err| self.bad(key, err)))
+            .transpose()
+    }
+
     pub(crate) fn timestamp(&self, key: &str) -> Result<Timestamp> {
         self.i64(key).map(Timestamp::from_millis)
     }

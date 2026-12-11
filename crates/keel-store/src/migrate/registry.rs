@@ -11,12 +11,20 @@ use crate::error::StoreError;
 /// raises the constant and adds its step here together with a fixture of the previous version
 /// (`tests/fixtures/schema-v<N>.bin`); `migrate::registry_is_contiguous` and
 /// `migrate::fixtures_cover_every_version_below_current` fail when either is missing.
-pub(super) const SHIPPED: &[Migration] = &[Migration {
-    from: 1,
-    to: 2,
-    name: "mark-descendants-of-deleted-nodes",
-    apply: super::mark_descendants::apply,
-}];
+pub(super) const SHIPPED: &[Migration] = &[
+    Migration {
+        from: 1,
+        to: 2,
+        name: "mark-descendants-of-deleted-nodes",
+        apply: super::mark_descendants::apply,
+    },
+    Migration {
+        from: 2,
+        to: 3,
+        name: "add-views",
+        apply: super::add_views::apply,
+    },
+];
 
 /// The first schema version any document has had; the oldest a migration can start from.
 const FIRST_VERSION: u32 = 1;

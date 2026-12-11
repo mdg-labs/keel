@@ -1,10 +1,10 @@
 //! Document migrations: the registry, the committed schema fixtures, the migration runner and
 //! the read-only mode for documents newer than this client.
 //!
-//! The shipped registry has no step while the current schema version is 1, so the framework is
-//! proven with a migration that only exists here: version 1 to 2, which writes one person under
-//! an ID derived from the workspace. It reaches the store through `Store::open_with_registry`,
-//! the entry point `keel-store` keeps for tests.
+//! The shipped steps are proven on the committed fixtures. The framework itself is proven with
+//! migrations that only exist here, such as version 1 to 2, which writes one person under an ID
+//! derived from the workspace. They reach the store through `Store::open_with_registry`, the
+//! entry point `keel-store` keeps for tests.
 //!
 //! Every test works in a temporary directory it creates and removes.
 
@@ -120,13 +120,16 @@ mod migrate {
         Registry::new(TO_V2, 2)
     }
 
-    /// The registry of a client one version ahead of this build: its shipped steps and a third
+    /// The registry of a client one version ahead of this build: its shipped steps and one more
     /// version that writes one person.
     fn newer() -> Registry {
         let mut steps = Registry::shipped().migrations().to_vec();
-        steps.push(step(2, STEP_A, add_person));
+        steps.push(step(CURRENT_SCHEMA_VERSION, STEP_A, add_person));
         // A test registry lives as long as the process.
-        Registry::new(Box::leak(steps.into_boxed_slice()), 3)
+        Registry::new(
+            Box::leak(steps.into_boxed_slice()),
+            CURRENT_SCHEMA_VERSION + 1,
+        )
     }
 
     // The folder and the fixtures.
@@ -184,6 +187,134 @@ mod migrate {
             .unwrap();
         commit(&mut doc, 2);
         doc
+    }
+
+    /// The document `schema-v2.bin` is a snapshot of: content written by the code of schema
+    /// version 2, with fixed IDs, peer and timestamps. Two people (one deleted), a workflow, a
+    /// custom field, a project with a task and its description, an epic that was deleted with the
+    /// live task and subtask below it (marked by the deletion), and a task deleted on its own.
+    /// The committed file was written before the `views` map existed and is never rewritten; this
+    /// builds the same content at the current version, and
+    /// `the_v2_fixture_holds_what_the_generator_writes` compares the two but for the version.
+    #[allow(clippy::too_many_lines)]
+    fn v2_document() -> WorkspaceDoc {
+        use crate::common::node;
+        use keel_domain::{
+            FieldDef, FieldOption, FieldType, NodeKind, Rank, Status, StatusCategory, Tombstone,
+            Workflow,
+        };
+
+        let mut doc = new_doc(1);
+        doc.put_workspace(&Workspace {
+            id: id(1),
+            name: "Home".to_owned(),
+            schema_version: 2,
+            audit: audit(),
+        })
+        .unwrap();
+        doc.put_person(&Person {
+            id: id(0x10),
+            kind: PersonKind::Human,
+            display_name: "Ada".to_owned(),
+            email: Some("ada@example.com".to_owned()),
+            audit: audit(),
+            tombstone: None,
+        })
+        .unwrap();
+        doc.put_person(&Person {
+            id: id(0x11),
+            kind: PersonKind::Agent,
+            display_name: "Claude".to_owned(),
+            email: None,
+            audit: audit(),
+            tombstone: Some(Tombstone::new(Timestamp::from_millis(5_000), id(0x10))),
+        })
+        .unwrap();
+        doc.put_workflow(&Workflow {
+            id: id(0x20),
+            name: "Default".to_owned(),
+            statuses: vec![
+                Status {
+                    id: id(0x40),
+                    name: "To do".to_owned(),
+                    category: StatusCategory::Todo,
+                    color: "gray".to_owned(),
+                    rank: Rank::first(),
+                    tombstone: None,
+                },
+                Status {
+                    id: id(0x41),
+                    name: "Done".to_owned(),
+                    category: StatusCategory::Done,
+                    color: "green".to_owned(),
+                    rank: Rank::after(&Rank::first()),
+                    tombstone: None,
+                },
+            ],
+            transitions: None,
+            audit: audit(),
+            tombstone: None,
+        })
+        .unwrap();
+        doc.put_field(&FieldDef {
+            id: id(0x30),
+            name: "Size".to_owned(),
+            field_type: FieldType::SingleSelect,
+            options: vec![FieldOption {
+                id: id(0x50),
+                name: "Small".to_owned(),
+                rank: Rank::first(),
+                tombstone: None,
+            }],
+            required: false,
+            audit: audit(),
+            tombstone: None,
+        })
+        .unwrap();
+        commit(&mut doc, 1);
+        doc.create_node(&project(1, "KEEL"), None, Position::Last)
+            .unwrap();
+        doc.create_node(&task(2, 1), Some(node_id(1)), Position::Last)
+            .unwrap();
+        doc.splice_description(node_id(2), 0, 0, "The first task")
+            .unwrap();
+        doc.create_node(
+            &node(NodeKind::Epic, 3, "KEEL-2", "An epic"),
+            Some(node_id(1)),
+            Position::Last,
+        )
+        .unwrap();
+        doc.create_node(&task(4, 3), Some(node_id(3)), Position::Last)
+            .unwrap();
+        doc.create_node(
+            &node(NodeKind::Subtask, 5, "KEEL-4", "A subtask"),
+            Some(node_id(4)),
+            Position::Last,
+        )
+        .unwrap();
+        doc.create_node(&task(6, 5), Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut doc, 2);
+        doc.set_tombstone(
+            node_id(6),
+            &Tombstone::new(Timestamp::from_millis(10), id(0x10)),
+        )
+        .unwrap();
+        doc.set_tombstone(
+            node_id(3),
+            &Tombstone::new(Timestamp::from_millis(20), id(0x10)),
+        )
+        .unwrap();
+        doc.set_mark(node_id(4), node_id(3)).unwrap();
+        doc.set_mark(node_id(5), node_id(3)).unwrap();
+        commit(&mut doc, 3);
+        doc
+    }
+
+    fn v2_folder(tmp: &TempDir, name: &str) -> PathBuf {
+        let dir = tmp.path(name);
+        folder_from(&dir, &fixture(2));
+        dir
     }
 
     fn fixture(version: u32) -> Vec<u8> {
@@ -327,6 +458,211 @@ mod migrate {
     }
 
     #[test]
+    fn the_v2_fixture_holds_what_the_generator_writes() {
+        let committed = WorkspaceDoc::from_snapshot(&fixture(2)).unwrap();
+        assert_eq!(committed.schema_version().unwrap(), 2);
+        let mut generated = v2_document().canonical_export();
+        generated["meta"]["schema_version"] = serde_json::json!(2);
+        assert_eq!(
+            committed.canonical_export(),
+            generated,
+            "schema-v2.bin differs from what `v2_document` builds"
+        );
+        // It is a document with content: nodes, tombstones and deletion marks.
+        assert_eq!(committed.nodes().unwrap().len(), 6);
+        assert_eq!(committed.people().unwrap().len(), 2);
+        assert_eq!(committed.mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        assert_eq!(committed.mark_of(node_id(5)).unwrap(), Some(node_id(3)));
+        assert!(
+            committed
+                .get_node(node_id(3))
+                .unwrap()
+                .unwrap()
+                .tombstone
+                .is_some()
+        );
+        assert!(
+            committed
+                .get_node(node_id(6))
+                .unwrap()
+                .unwrap()
+                .tombstone
+                .is_some()
+        );
+        // A document of version 2 holds no view.
+        assert_eq!(committed.views().unwrap().views.len(), 0);
+    }
+
+    #[test]
+    fn v2_to_v3_adds_views() {
+        let tmp = TempDir::new();
+        let dir = v2_folder(&tmp, "ws");
+        let v2_export = WorkspaceDoc::from_snapshot(&fixture(2))
+            .unwrap()
+            .canonical_export();
+        assert_eq!(v2_export["meta"]["schema_version"], serde_json::json!(2));
+        assert_eq!(v2_export["views"], serde_json::json!({}));
+
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only);
+        assert_eq!(report.migrated.len(), 1, "only the step from version 2 ran");
+        let applied: AppliedMigration = report.migrated[0];
+        assert_eq!(
+            (applied.name, applied.from, applied.to),
+            ("add-views", 2, 3)
+        );
+        let commit_meta = store
+            .doc()
+            .read_commit_meta(applied.change)
+            .unwrap()
+            .expect("the commit is in the document");
+        assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        assert_eq!(commit_meta.client, Client::System);
+        assert_eq!(commit_meta.command, "migrate:add-views");
+
+        // The document is the version 2 document at version 3 and nothing else: the people, the
+        // nodes with their tombstones and marks, and an empty `views` map.
+        assert_eq!(store.doc().schema_version().unwrap(), 3);
+        let mut expected = v2_export;
+        expected["meta"]["schema_version"] = serde_json::json!(3);
+        assert_eq!(store.doc().canonical_export(), expected);
+        let stored = store.doc().views().unwrap();
+        assert!(stored.views.is_empty() && stored.unreadable.is_empty());
+        assert_eq!(store.doc().mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        drop(store);
+
+        // It is on disk: a later open finds version 3 and writes nothing.
+        let before = folder_state(&dir);
+        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(again.migrated.len(), 0);
+        assert_eq!(store.doc().schema_version().unwrap(), 3);
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn two_replicas_that_migrate_one_v2_document_share_one_views_map() {
+        use keel_domain::{ColumnKey, Filter, Rank, SavedView, ViewKind, ViewScope};
+
+        fn view(n: u32, name: &str) -> SavedView {
+            SavedView {
+                id: id(0x6000 + n),
+                name: name.to_owned(),
+                kind: ViewKind::List,
+                scope: ViewScope::Workspace,
+                filter: Filter::default(),
+                sort: Vec::new(),
+                group_by: None,
+                columns: vec![ColumnKey::Title],
+                rank: Rank::first(),
+                audit: audit(),
+                tombstone: None,
+            }
+        }
+
+        let tmp = TempDir::new();
+        let (a, b) = (v2_folder(&tmp, "a"), v2_folder(&tmp, "b"));
+        // Each replica migrates on its own, then writes a view of its own.
+        let (mut store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
+        let (mut store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
+        assert_eq!(report_a.migrated.len(), 1);
+        assert_eq!(report_b.migrated.len(), 1);
+        store_a
+            .command(&meta(1), |doc| doc.put_view(&view(1, "From A")))
+            .unwrap()
+            .unwrap();
+        store_b
+            .command(&meta(2), |doc| doc.put_view(&view(2, "From B")))
+            .unwrap()
+            .unwrap();
+        drop((store_a, store_b));
+
+        copy_dir(&peer_dir(&a, report_a.peer), &peer_dir(&b, report_a.peer));
+        copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
+        let (store_a, merged_a) = Store::open(&a, &policy(1)).unwrap();
+        let (store_b, merged_b) = Store::open(&b, &policy(2)).unwrap();
+        assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
+        assert_eq!(store_a.doc().schema_version().unwrap(), 3);
+
+        let export = store_a.doc().canonical_export();
+        assert_eq!(export, store_b.doc().canonical_export());
+        let names: Vec<String> = store_a
+            .doc()
+            .views()
+            .unwrap()
+            .views
+            .into_iter()
+            .map(|view| view.name)
+            .collect();
+        assert_eq!(names, ["From A", "From B"], "both views are in the one map");
+        assert_eq!(export["views"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn v3_document_is_read_only_for_v2() {
+        use keel_domain::{Filter, Rank, SavedView, ViewKind, ViewScope};
+
+        // A client that knows schema version 2: this build's registry without its last step.
+        let steps = &Registry::shipped().migrations()[..1];
+        let v2_client = Registry::new(steps, 2);
+        v2_client.check().unwrap();
+
+        // A version 3 workspace that already holds a view, written by this build.
+        let tmp = TempDir::new();
+        let dir = v2_folder(&tmp, "ws");
+        let (mut store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(report.migrated.len(), 1);
+        store
+            .command(&meta(1), |doc| {
+                doc.put_view(&SavedView {
+                    id: id(0x6001),
+                    name: "Open".to_owned(),
+                    kind: ViewKind::Board,
+                    scope: ViewScope::Workspace,
+                    filter: Filter::default(),
+                    sort: Vec::new(),
+                    group_by: None,
+                    columns: Vec::new(),
+                    rank: Rank::first(),
+                    audit: audit(),
+                    tombstone: None,
+                })
+            })
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let before = folder_state(&dir);
+
+        // Another person than the one that wrote it: a read-only open takes no slot either.
+        let (mut store, report) =
+            Store::open_with_registry(&dir, &policy(2), &v2_client, &clock()).unwrap();
+        assert!(report.read_only);
+        assert_eq!(report.migrated.len(), 0);
+        assert!(store.is_read_only());
+        assert_eq!(store.doc().schema_version().unwrap(), 3);
+        // Reads work, the view included.
+        assert_eq!(store.doc().views().unwrap().views.len(), 1);
+        assert_eq!(store.doc().nodes().unwrap().len(), 6);
+
+        // Every write API refuses, and the write closure never runs.
+        let expected = StoreError::ReadOnly {
+            doc_version: 3,
+            supported: 2,
+        };
+        let mut ran = false;
+        let refused = store.command(&meta(2), |_| {
+            ran = true;
+            Ok(())
+        });
+        assert_eq!(refused, Err(expected.clone()));
+        assert!(!ran);
+        assert_eq!(store.compact().unwrap_err(), expected);
+        drop(store);
+
+        assert_eq!(folder_state(&dir), before, "no file of the folder changed");
+    }
+
+    #[test]
     fn fixtures_cover_every_version_below_current() {
         // A schema change raises the constant and needs the previous version's fixture, which
         // is the document the new migration is proven on. Version 1 always has one.
@@ -391,10 +727,11 @@ mod migrate {
         let dir = tmp.path("ws");
         folder_from(&dir, &bytes);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
         assert_eq!(report.migrated[0].name, "mark-descendants-of-deleted-nodes");
+        assert_eq!(report.migrated[1].name, "add-views");
         let doc = store.doc();
-        assert_eq!(doc.schema_version().unwrap(), 2);
+        assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         // The nearest deleted ancestor marks every live node below it, however deep.
         assert_eq!(doc.mark_of(node_id(4)).unwrap(), Some(node_id(3)));
         assert_eq!(doc.mark_of(node_id(6)).unwrap(), Some(node_id(3)));
@@ -631,8 +968,8 @@ mod migrate {
         let (migrated, first) = Store::open(&dir, &policy(1)).unwrap();
         assert_eq!(
             first.migrated.len(),
-            1,
-            "the version 1 fixture is migrated once"
+            2,
+            "the version 1 fixture is migrated by each step once"
         );
         drop(migrated);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
@@ -717,12 +1054,16 @@ mod migrate {
 
     // Documents newer than the client.
 
-    /// A folder written by a client that knows schema version 3, as a client that knows only
-    /// version 2 (this build's) sees it. With `compacted` the new version is in a snapshot, otherwise in a log.
+    /// A folder written by a client that knows the schema version after this build's, as this
+    /// build sees it. With `compacted` the new version is in a snapshot, otherwise in a log.
     fn folder_newer_than_the_client(tmp: &TempDir, compacted: bool) -> PathBuf {
         let dir = v1_folder(tmp, "ws");
         let (mut store, report) = open_with(&dir, &newer(), 1);
-        assert_eq!(report.migrated.len(), 2);
+        assert_eq!(
+            report.migrated.len(),
+            usize::try_from(CURRENT_SCHEMA_VERSION).unwrap(),
+            "every step from version 1, the one past this build's included"
+        );
         if compacted {
             store.compact().unwrap();
         }
@@ -753,7 +1094,10 @@ mod migrate {
             assert!(store.is_read_only());
 
             // Reads work.
-            assert_eq!(store.doc().schema_version().unwrap(), 3);
+            assert_eq!(
+                store.doc().schema_version().unwrap(),
+                CURRENT_SCHEMA_VERSION + 1
+            );
             let migrated = store.doc().get_person(derived_person(STEP_A)).unwrap();
             assert!(migrated.is_some());
             assert_eq!(store.doc().nodes().unwrap().len(), 2);
@@ -761,7 +1105,7 @@ mod migrate {
 
             // Every write API refuses, and the write closure never runs.
             let expected = StoreError::ReadOnly {
-                doc_version: 3,
+                doc_version: CURRENT_SCHEMA_VERSION + 1,
                 supported: CURRENT_SCHEMA_VERSION,
             };
             let mut ran = false;
@@ -807,10 +1151,10 @@ mod migrate {
     fn compaction_that_takes_in_a_newer_schema_makes_the_store_read_only() {
         let tmp = TempDir::new();
         let dir = v1_folder(&tmp, "ws");
-        // A client that knows version 2 has the workspace open (migrating it) ...
+        // A client of this build has the workspace open (migrating it) ...
         let (mut old, report) = Store::open(&dir, &policy(1)).unwrap();
         assert!(!report.read_only);
-        // ... while a client that knows version 3 migrates it further and ends.
+        // ... while a client that knows the next version migrates it further and ends.
         let (ahead, migrated) = open_with(&dir, &newer(), 2);
         assert_eq!(migrated.migrated.len(), 1);
         drop(ahead);
@@ -819,12 +1163,15 @@ mod migrate {
         // Compaction imports the migration. It writes no snapshot (one written here would be
         // by a client that does not understand its schema) and the store stops writing.
         let expected = StoreError::ReadOnly {
-            doc_version: 3,
+            doc_version: CURRENT_SCHEMA_VERSION + 1,
             supported: CURRENT_SCHEMA_VERSION,
         };
         assert_eq!(old.compact().unwrap_err(), expected);
         assert!(old.is_read_only());
-        assert_eq!(old.doc().schema_version().unwrap(), 3);
+        assert_eq!(
+            old.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION + 1
+        );
         let mut ran = false;
         let refused = old.command(&meta(1), |_| {
             ran = true;
@@ -840,7 +1187,7 @@ mod migrate {
         let (store, report) = open_with(&dir, &newer(), 2);
         assert!(
             report.migrated.is_empty(),
-            "the document was already at version 3"
+            "the document was already at the newer version"
         );
         assert!(
             store

@@ -1,4 +1,4 @@
-//! People, peers, workflows and custom field definitions as document rows.
+//! People, peers, workflows, custom field definitions and saved views as document rows.
 //!
 //! Each is a map from the entity's ID to a row map, and rows that hold further collections (a
 //! workflow's statuses, a field's options) keep them as child maps keyed by their own IDs, so
@@ -12,13 +12,13 @@
 use std::collections::BTreeMap;
 
 use keel_domain::{
-    FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person, PersonId, Rank, Status,
-    StatusId, Workflow, WorkflowId,
+    FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person, PersonId, Rank, SavedView,
+    Status, StatusId, UnreadableView, ViewId, Workflow, WorkflowId,
 };
 use loro::{LoroMap, LoroValue, ValueOrContainer};
 
 use crate::codec::{Reader, Result, Writer, enum_name};
-use crate::doc::{FIELDS, PEERS, PEOPLE, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{FIELDS, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
 use crate::error::StoreError;
 
 fn row_map(root: &LoroMap, id: impl std::fmt::Display) -> Result<LoroMap> {
@@ -164,7 +164,124 @@ fn read_field(row: LoroMap, id: FieldId) -> Result<FieldDef> {
     })
 }
 
+fn read_view(row: LoroMap, id: ViewId) -> Result<SavedView> {
+    let row = Reader::new(row, "view", id);
+    Ok(SavedView {
+        id,
+        name: row.str("name")?,
+        kind: row.named("kind")?,
+        scope: row.json("scope")?,
+        filter: row.json("filter")?,
+        sort: row.json("sort")?,
+        group_by: row.opt_json("group_by")?,
+        columns: row.json("columns")?,
+        rank: row.parse::<Rank>("rank")?,
+        audit: row.audit()?,
+        tombstone: row.tombstone()?,
+    })
+}
+
+/// The JSON a view property is stored as. A value that does not read back as the same type is
+/// refused rather than stored: serde writes a number that is not finite as `null`.
+fn view_json<T: serde::Serialize + serde::de::DeserializeOwned>(
+    id: ViewId,
+    key: &str,
+    value: &T,
+) -> Result<String> {
+    let text = serde_json::to_string(value)
+        .map_err(|err| StoreError::malformed("view", id, format!("{key}: {err}")))?;
+    serde_json::from_str::<T>(&text).map_err(|err| {
+        StoreError::malformed("view", id, format!("{key} does not read back: {err}"))
+    })?;
+    Ok(text)
+}
+
+/// The saved views of a document: those that could be read, and those that could not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredViews {
+    /// The readable views, live and deleted, in ID order.
+    pub views: Vec<SavedView>,
+    /// The rows that could not be read, in ID order, each with the reason.
+    pub unreadable: Vec<UnreadableView>,
+}
+
 impl WorkspaceDoc {
+    /// Writes a saved view. Every property is a key of its own in the view's row, and a key the
+    /// row already holds with the same value is not written, so a replica that changes the name
+    /// of a view it read and writes it back adds only the name (and the audit fields it
+    /// changed), and the changes of two replicas to different properties both survive a merge.
+    /// The filter, sort, scope and columns are each one stored value, so two replicas that
+    /// change the same one keep the later write whole.
+    ///
+    /// The view is not validated here (`SavedView::validate` is the command layer's to call).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when a property cannot be encoded so that it reads back (a filter
+    /// holding a number that is not finite), [`StoreError::Crdt`] when the library refuses a write. Nothing is written
+    /// for the first.
+    pub fn put_view(&mut self, view: &SavedView) -> Result<()> {
+        let scope = view_json(view.id, "scope", &view.scope)?;
+        let filter = view_json(view.id, "filter", &view.filter)?;
+        let sort = view_json(view.id, "sort", &view.sort)?;
+        let columns = view_json(view.id, "columns", &view.columns)?;
+        let group_by = view
+            .group_by
+            .as_ref()
+            .map(|group| view_json(view.id, "group_by", group))
+            .transpose()?;
+        let row = row_map(&self.doc.get_map(VIEWS), view.id)?;
+        let row = Writer::new(&row);
+        row.set("name", view.name.as_str())?;
+        row.set("kind", enum_name(&view.kind))?;
+        row.set("scope", scope)?;
+        row.set("filter", filter)?;
+        row.set("sort", sort)?;
+        row.set_opt("group_by", group_by.map(LoroValue::from))?;
+        row.set("columns", columns)?;
+        row.set("rank", view.rank.as_str())?;
+        row.audit(&view.audit)?;
+        row.tombstone(view.tombstone.as_ref())
+    }
+
+    /// The saved view with this ID, live or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a view.
+    pub fn get_view(&self, id: ViewId) -> Result<Option<SavedView>> {
+        row_of(&self.doc.get_map(VIEWS), id)
+            .map(|row| read_view(row, id))
+            .transpose()
+    }
+
+    /// Every saved view, deleted ones included. A row that cannot be read as a view (a property
+    /// missing or of another shape, such as a view type a newer client wrote) is reported in
+    /// [`StoredViews::unreadable`] and does not keep the other views from being read; the rest
+    /// of the document is read as stored, and no view is repaired or written by reading.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when an entry of the `views` map is not a row or its key is not
+    /// a view ID.
+    pub fn views(&self) -> Result<StoredViews> {
+        let mut views = Vec::new();
+        let mut unreadable = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(VIEWS), "view")? {
+            let id: ViewId = parse_key("view", &key)?;
+            match read_view(row, id) {
+                Ok(view) => views.push(view),
+                Err(err) => unreadable.push(UnreadableView {
+                    id,
+                    reason: err.to_string(),
+                }),
+            }
+        }
+        views.sort_by_key(|view| view.id);
+        unreadable.sort_by_key(|view| view.id);
+        Ok(StoredViews { views, unreadable })
+    }
+
     /// Writes a person.
     ///
     /// # Errors
@@ -338,4 +455,66 @@ pub(crate) fn read_workspace_row(doc: &WorkspaceDoc) -> Result<Option<keel_domai
         schema_version: doc.schema_version()?,
         audit: meta.audit()?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use keel_domain::{
+        Audit, Filter, FixedClock, IdSourceExt, SeededIdSource, Timestamp, ViewKind, ViewScope,
+    };
+
+    use super::*;
+
+    fn complete(ids: &SeededIdSource) -> SavedView {
+        SavedView {
+            id: ids.next_id(),
+            name: "Complete".to_owned(),
+            kind: ViewKind::List,
+            scope: ViewScope::Workspace,
+            filter: Filter::default(),
+            sort: Vec::new(),
+            group_by: None,
+            columns: Vec::new(),
+            rank: Rank::first(),
+            audit: Audit::created(Timestamp::from_millis(1), ids.next_id()),
+            tombstone: None,
+        }
+    }
+
+    #[test]
+    fn a_row_that_is_not_a_whole_view_is_reported_and_the_others_are_read() {
+        let ids = SeededIdSource::new(5);
+        let clock = FixedClock::new(Timestamp::from_millis(1));
+        let mut doc = WorkspaceDoc::new(ids.next_id(), &ids, &clock).unwrap();
+        let whole = complete(&ids);
+        doc.put_view(&whole).unwrap();
+
+        // A row that holds only a name, as a merge with a writer that wrote less would leave.
+        let half: ViewId = ids.next_id();
+        let row = row_map(&doc.doc.get_map(VIEWS), half).unwrap();
+        row.insert("name", "Half").unwrap();
+        // A row of a kind of view this build does not know.
+        let unknown = SavedView {
+            id: ids.next_id(),
+            ..complete(&ids)
+        };
+        doc.put_view(&unknown).unwrap();
+        row_map(&doc.doc.get_map(VIEWS), unknown.id)
+            .unwrap()
+            .insert("kind", "timeline")
+            .unwrap();
+
+        let stored = doc.views().unwrap();
+        assert_eq!(stored.views, std::slice::from_ref(&whole));
+        let mut expected = vec![half, unknown.id];
+        expected.sort();
+        let reported: Vec<ViewId> = stored.unreadable.iter().map(|view| view.id).collect();
+        assert_eq!(reported, expected);
+        assert!(stored.unreadable.iter().all(|view| !view.reason.is_empty()));
+        assert!(
+            doc.get_view(half).is_err(),
+            "asking for the unreadable view is an error, not an absent view"
+        );
+        assert_eq!(doc.get_view(whole.id).unwrap(), Some(whole));
+    }
 }

@@ -471,8 +471,8 @@ mod history {
     }
 
     const TO_V2: &[Migration] = &[Migration {
-        from: 2,
-        to: 3,
+        from: keel_store::CURRENT_SCHEMA_VERSION,
+        to: keel_store::CURRENT_SCHEMA_VERSION + 1,
         name: "test-rename",
         apply: |doc, context| {
             doc.put_person(&keel_core::Person {
@@ -504,7 +504,7 @@ mod history {
         .unwrap();
         drop(newer);
 
-        // This client does not know schema version 2: read-only, no index, answered from the
+        // This client does not know the next schema version: read-only, no index, answered from the
         // document.
         let core = Core::open(&dir, config(1, 600)).unwrap();
         assert!(core.is_read_only());

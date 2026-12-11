@@ -7,7 +7,8 @@
 //! person, peer and node entities, their display keys, the hierarchy rules for the tree, and the
 //! status workflows with their transition, fallback and switching rules, and the custom field
 //! definitions with their typed values, validation and type-change conversions. The filter AST
-//! with the sort and page of an item query sits next to them. The commit
+//! with the sort and page of an item query sits next to them, and the saved views that store
+//! one. The commit
 //! metadata every command records and the read trait the document implements close the layer the
 //! store and the index share.
 
@@ -27,6 +28,7 @@ pub mod person;
 pub mod rank;
 pub mod read;
 pub mod time;
+pub mod view;
 #[cfg(feature = "specta")]
 pub mod wire;
 pub mod workflow;
@@ -71,6 +73,7 @@ pub use person::{PeerInfo, Person, PersonError, PersonKind};
 pub use rank::{Rank, RankError};
 pub use read::{NodeEntry, ReadError, WorkspaceRead};
 pub use time::{Clock, DateError, FixedClock, LocalDate, SteppingClock, SystemClock, Timestamp};
+pub use view::{ColumnKey, GroupKey, SavedView, UnreadableView, ViewError, ViewKind, ViewScope};
 pub use workflow::{
     Status, StatusCategory, Workflow, WorkflowError, check_transition, default_workflow_template,
     fallback_status, fallback_status_among, initial_status, validate_status_mapping,

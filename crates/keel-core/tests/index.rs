@@ -508,8 +508,8 @@ mod index {
     }
 
     const TO_V2: &[Migration] = &[Migration {
-        from: 2,
-        to: 3,
+        from: keel_store::CURRENT_SCHEMA_VERSION,
+        to: keel_store::CURRENT_SCHEMA_VERSION + 1,
         name: "test-add-person",
         apply: |doc, context| {
             doc.put_person(&Person {
@@ -545,7 +545,7 @@ mod index {
         let keel = project_id(&core, "KEEL");
         make(&mut core, NodeKind::Task, keel, "One");
         drop(core);
-        // A client that knows schema version 2 migrates the workspace; this one opens it
+        // A client that knows the next schema version migrates the workspace; this one opens it
         // read-only.
         let (newer, _) = Store::open_with_registry(
             &dir,
