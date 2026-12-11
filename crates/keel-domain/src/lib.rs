@@ -27,6 +27,8 @@ pub mod person;
 pub mod rank;
 pub mod read;
 pub mod time;
+#[cfg(feature = "specta")]
+pub mod wire;
 pub mod workflow;
 pub mod workspace;
 

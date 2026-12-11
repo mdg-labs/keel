@@ -10,11 +10,11 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
   commands,
-  type ItemQuery_Deserialize,
   type Node_Serialize,
+  type Query_Deserialize,
   type WorkspaceInfo_Serialize,
 } from "@/lib/bindings.gen";
-import { call, type Failure, useAction, useCoreChanged, useLoaded } from "./call";
+import { ask, call, execute, type Failure, useAction, useCoreChanged, useLoaded } from "./call";
 
 /** The most items one request asks for: the core's largest page (`MAX_PAGE_LIMIT`). */
 const ITEM_PAGE_LIMIT = 1000;
@@ -62,7 +62,7 @@ function CreateProjectForm({ onCreated }: { onCreated: () => void }) {
   const [key, setKey] = useState("");
   const run = useCallback(
     (input: { name: string; keyPrefix: string }) =>
-      call(commands.projectCreate({ name: input.name, key_prefix: input.keyPrefix })),
+      execute({ type: "create_project", name: input.name, key_prefix: input.keyPrefix }),
     [],
   );
   const { start, pending, failure } = useAction(run);
@@ -114,7 +114,7 @@ function ProjectsPane({
   onSelect: (project: Node_Serialize) => void;
   readOnly: boolean;
 }) {
-  const load = useCallback(() => call(commands.projectsList()), []);
+  const load = useCallback(() => ask({ type: "list_projects" }, "projects"), []);
   const { state, reload } = useLoaded(load);
   useCoreChanged(reload);
 
@@ -157,7 +157,7 @@ function CreateItemForm({ projectId, onCreated }: { projectId: string; onCreated
   const [title, setTitle] = useState("");
   const run = useCallback(
     (input: string) =>
-      call(commands.itemCreate({ kind: "task", parent: projectId, title: input })),
+      execute({ type: "create_item", kind: "task", parent: projectId, title: input }),
     [projectId],
   );
   const { start, pending, failure } = useAction(run);
@@ -201,7 +201,7 @@ function ItemRow({
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(item.title);
   const run = useCallback(
-    (input: string) => call(commands.itemUpdate({ id: item.id, title: input })),
+    (input: string) => execute({ type: "update_item", id: item.id, title: input }),
     [item.id],
   );
   const { start, pending, failure, clear } = useAction(run);
@@ -264,8 +264,9 @@ function ItemRow({
   );
 }
 
-function itemsOf(projectId: string): ItemQuery_Deserialize {
+function itemsOf(projectId: string): Query_Deserialize {
   return {
+    type: "items",
     filter: {
       type: "and",
       value: [
@@ -279,7 +280,7 @@ function itemsOf(projectId: string): ItemQuery_Deserialize {
 }
 
 function ItemsPane({ project, readOnly }: { project: Node_Serialize; readOnly: boolean }) {
-  const load = useCallback(() => call(commands.itemsQuery(itemsOf(project.id))), [project.id]);
+  const load = useCallback(() => ask(itemsOf(project.id), "items"), [project.id]);
   const { state, reload } = useLoaded(load);
   useCoreChanged(reload);
 

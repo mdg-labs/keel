@@ -13,13 +13,13 @@ convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
 random order, and the suite checks that they end with equal documents and equal query answers, that
 the document keeps the domain invariants, and that the incrementally updated index equals a
 rebuild. The Tauri shell opens the first workspace under the data directory when the app starts
-(and creates one when there is none) and exposes six Tauri commands on the core through generated
-bindings (`workspace_info`, `projects_list`, `project_create`, `items_query`, `item_create`,
-`item_update`), next to `app_info`, with a `core-changed` event. The window shows one workspace
-screen on them (the projects, and the items of the selected project, which can be created and
-retitled); the app has no routes yet. The rest of the core's commands and queries (workflows, fields, moving and
-deleting items, history) have no Tauri command, and the Board, List, Gantt and Calendar views, the
-CLI and the MCP server are not implemented.
+(and creates one when there is none) and exposes the whole core to the UI through generated
+bindings: `core_execute` takes any core `Command` and `core_query` any `Query`, next to
+`workspace_info` (which opens the workspace again after a failed start and names the person the app
+acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
+window shows one workspace screen on them (the projects, and the items of the selected project,
+which can be created and retitled); the app has no routes yet. The Board, List, Gantt and Calendar
+views, the CLI and the MCP server are not implemented.
 
 ## 1. Goals and constraints
 
@@ -78,7 +78,7 @@ flowchart TB
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
 | `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
 | `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
-| `apps/desktop/src-tauri` | Tauri app: window, plugins, one Tauri command per core command/query family, event forwarding, binding generation. No business rules. | `keel-core` only |
+| `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`) and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
 | `keel-mcp` | `keel-mcp` binary: stdio MCP server; tools = core commands and queries. | `keel-core` only |
 | `apps/desktop/src` | React UI: routes, views, components (coss ui), TanStack Query over the generated bindings. Never touches storage. | generated bindings |

@@ -61,6 +61,7 @@ impl Person {
 /// An entry of the document's `peers` map: the person and client behind a CRDT peer ID. A peer
 /// belongs to one person and one client kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct PeerInfo {
     pub peer: PeerId,
     pub person: PersonId,

@@ -1,0 +1,579 @@
+//! The JSON form of the commands, queries and results that already had one before the types
+//! gained their `specta::Type` derives (ADR-0008). Each fixture below was recorded from the
+//! serialization of the crate as it was before those derives were added; a derive or a wire-type
+//! attribute that changes a form fails here. The forms of the types that had none before
+//! (`Executed`, `ChangeEvent`, `Version`, `KeelError`) are fixed at the end.
+
+#![allow(clippy::too_many_lines)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use keel_core::{
+    ChangedEntity, Command, Direction, FieldType, Filter, HistoryEntity, HistoryPage, ItemQuery,
+    NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Predicate, Priority, Query, QueryResult,
+    SearchQuery, SortKey, SortSpec, StatusCategory,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use common::{TempDir, author, create, create_project};
+
+fn id<T: std::str::FromStr>(n: u8) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    format!("018f0000-0000-7000-8000-0000000000{n:02x}")
+        .parse()
+        .unwrap()
+}
+
+fn commands() -> Vec<(&'static str, Command)> {
+    let project: NodeId = id(1);
+    vec![
+        (
+            "workspace",
+            Command::RenameWorkspace {
+                name: "Home".to_owned(),
+            },
+        ),
+        (
+            "person",
+            Command::CreatePerson {
+                kind: PersonKind::Agent,
+                display_name: "Claude".to_owned(),
+                email: None,
+            },
+        ),
+        (
+            "project",
+            Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: Some(id(2)),
+            },
+        ),
+        (
+            "item_create",
+            Command::CreateItem {
+                kind: NodeKind::Task,
+                parent: project,
+                title: "First".to_owned(),
+                after: None,
+                status: Some(id(3)),
+                assignees: BTreeSet::from([id(4)]),
+                start_date: Some("2026-12-01".parse().unwrap()),
+                due_date: None,
+                priority: Some(Priority::High),
+                fields: BTreeMap::from([(id(5), json!({"n": [1, 2.5, null, "x"]}))]),
+            },
+        ),
+        (
+            "item_update",
+            Command::UpdateItem {
+                id: id(6),
+                title: Some("Renamed".to_owned()),
+                start_date: Patch::Keep,
+                due_date: Patch::Set("2026-12-31".parse().unwrap()),
+                priority: Patch::Clear,
+            },
+        ),
+        (
+            "item_reorder",
+            Command::ReorderItem {
+                id: id(6),
+                between: (Some(id(7)), None),
+            },
+        ),
+        (
+            "workflow_create",
+            Command::CreateWorkflow {
+                name: "Flow".to_owned(),
+                statuses: vec![NewStatus {
+                    name: "Open".to_owned(),
+                    category: StatusCategory::InProgress,
+                    color: "blue".to_owned(),
+                }],
+            },
+        ),
+        (
+            "workflow_transitions",
+            Command::SetTransitions {
+                workflow: id(2),
+                transitions: Some(vec![(id(3), id(8))]),
+            },
+        ),
+        (
+            "workflow_project",
+            Command::SetProjectWorkflow {
+                project,
+                workflow: id(2),
+                mapping: BTreeMap::from([(id(3), id(8))]),
+            },
+        ),
+        (
+            "field_create",
+            Command::CreateField {
+                name: "Estimate".to_owned(),
+                field_type: FieldType::SingleSelect,
+                options: vec!["S".to_owned(), "M".to_owned()],
+            },
+        ),
+        (
+            "field_value",
+            Command::SetFieldValue {
+                item: id(6),
+                field: id(5),
+                value: Some(json!(3.5)),
+            },
+        ),
+        (
+            "batch",
+            Command::Batch {
+                commands: vec![
+                    Command::DeleteItem { id: id(6) },
+                    Command::RestoreItem { id: id(6) },
+                ],
+            },
+        ),
+    ]
+}
+
+fn queries() -> Vec<(&'static str, Query)> {
+    let filter = Filter::And(vec![
+        Filter::Predicate(Predicate::Parent {
+            parent: Some(id(1)),
+        }),
+        Filter::Not(Box::new(Filter::Predicate(Predicate::NoPriority))),
+    ]);
+    vec![
+        ("workspace", Query::Workspace),
+        ("peers", Query::Peers),
+        (
+            "list_people",
+            Query::ListPeople {
+                include_deleted: true,
+            },
+        ),
+        (
+            "list_projects",
+            Query::ListProjects {
+                include_deleted: false,
+            },
+        ),
+        (
+            "list_workflows",
+            Query::ListWorkflows {
+                include_deleted: false,
+            },
+        ),
+        (
+            "list_fields",
+            Query::ListFields {
+                project: Some(id(1)),
+                include_deleted: false,
+            },
+        ),
+        ("get_project", Query::GetProject { id: id(1) }),
+        (
+            "get_item",
+            Query::GetItem {
+                id: id(6),
+                include_deleted: true,
+            },
+        ),
+        (
+            "list_children",
+            Query::ListChildren {
+                parent: id(1),
+                include_deleted: false,
+            },
+        ),
+        (
+            "items",
+            Query::Items(ItemQuery {
+                filter: filter.clone(),
+                sort: vec![SortSpec {
+                    key: SortKey::Custom { field: id(5) },
+                    direction: Direction::Descending,
+                }],
+                page: Page {
+                    limit: 10,
+                    offset: 20,
+                },
+                include_deleted: false,
+            }),
+        ),
+        (
+            "history",
+            Query::History {
+                entity: HistoryEntity::Node(id(6)),
+                page: Page::default(),
+            },
+        ),
+        (
+            "activity",
+            Query::Activity {
+                since: Some(keel_core::Timestamp::from_millis(1_700_000_000_000)),
+                page: Page::default(),
+            },
+        ),
+        (
+            "search",
+            Query::Search(SearchQuery {
+                text: "plan".to_owned(),
+                filter,
+                page: Page::default(),
+                include_deleted: false,
+            }),
+        ),
+        (
+            "markers",
+            Query::Markers {
+                nodes: Some(vec![id(6)]),
+            },
+        ),
+    ]
+}
+
+fn results() -> Vec<(&'static str, QueryResult)> {
+    vec![
+        ("workspace", QueryResult::Workspace(None)),
+        ("projects", QueryResult::Projects(Vec::new())),
+        ("project", QueryResult::Project(None)),
+        ("item", QueryResult::Item(None)),
+        (
+            "history",
+            QueryResult::History(HistoryPage {
+                entries: Vec::new(),
+                total: 7,
+            }),
+        ),
+        ("markers", QueryResult::Markers(Vec::new())),
+        ("items", QueryResult::Items(vec![node()])),
+    ]
+}
+
+fn node() -> keel_core::Node {
+    serde_json::from_value(json!({
+        "id": "018f0000-0000-7000-8000-000000000006",
+        "kind": "task",
+        "title": "First",
+        "key": "ALPHA-1",
+        "key_aliases": ["ALPHA-9"],
+        "status": "018f0000-0000-7000-8000-000000000003",
+        "workflow": null,
+        "enabled_fields": [],
+        "next_item_number": null,
+        "assignees": ["018f0000-0000-7000-8000-000000000004"],
+        "start_date": "2026-12-01",
+        "due_date": null,
+        "priority": "low",
+        "rank": "80",
+        "field_values": {"018f0000-0000-7000-8000-000000000005": [1, "a", {"b": null}]},
+        "attachments": [{
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            "file_name": "a.txt",
+            "size": 12,
+            "media_type": "text/plain",
+            "added_by": "018f0000-0000-7000-8000-000000000004",
+            "added_at": 1_700_000_000_000_i64
+        }],
+        "audit": {
+            "created_at": 1_700_000_000_000_i64,
+            "created_by": "018f0000-0000-7000-8000-000000000004",
+            "updated_at": 1_700_000_000_001_i64,
+            "updated_by": "018f0000-0000-7000-8000-000000000004"
+        },
+        "tombstone": {
+            "deleted_at": 1_700_000_000_002_i64,
+            "deleted_by": "018f0000-0000-7000-8000-000000000004",
+            "cascaded_from": "018f0000-0000-7000-8000-000000000001"
+        }
+    }))
+    .unwrap()
+}
+
+/// Recorded before the `specta` derives were added: `(name, JSON)`.
+const COMMAND_FIXTURES: &[(&str, &str)] = &[
+    ("workspace", r#"{"type":"rename_workspace","name":"Home"}"#),
+    (
+        "person",
+        r#"{"type":"create_person","kind":"agent","display_name":"Claude","email":null}"#,
+    ),
+    (
+        "project",
+        r#"{"type":"create_project","name":"Alpha","key_prefix":"ALPHA","workflow":"018f0000-0000-7000-8000-000000000002"}"#,
+    ),
+    (
+        "item_create",
+        r#"{"type":"create_item","kind":"task","parent":"018f0000-0000-7000-8000-000000000001","title":"First","after":null,"status":"018f0000-0000-7000-8000-000000000003","assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"high","fields":{"018f0000-0000-7000-8000-000000000005":{"n":[1,2.5,null,"x"]}}}"#,
+    ),
+    (
+        "item_update",
+        r#"{"type":"update_item","id":"018f0000-0000-7000-8000-000000000006","title":"Renamed","start_date":{"type":"keep"},"due_date":{"type":"set","value":"2026-12-31"},"priority":{"type":"clear"}}"#,
+    ),
+    (
+        "item_reorder",
+        r#"{"type":"reorder_item","id":"018f0000-0000-7000-8000-000000000006","between":["018f0000-0000-7000-8000-000000000007",null]}"#,
+    ),
+    (
+        "workflow_create",
+        r#"{"type":"create_workflow","name":"Flow","statuses":[{"name":"Open","category":"in_progress","color":"blue"}]}"#,
+    ),
+    (
+        "workflow_transitions",
+        r#"{"type":"set_transitions","workflow":"018f0000-0000-7000-8000-000000000002","transitions":[["018f0000-0000-7000-8000-000000000003","018f0000-0000-7000-8000-000000000008"]]}"#,
+    ),
+    (
+        "workflow_project",
+        r#"{"type":"set_project_workflow","project":"018f0000-0000-7000-8000-000000000001","workflow":"018f0000-0000-7000-8000-000000000002","mapping":{"018f0000-0000-7000-8000-000000000003":"018f0000-0000-7000-8000-000000000008"}}"#,
+    ),
+    (
+        "field_create",
+        r#"{"type":"create_field","name":"Estimate","field_type":"single_select","options":["S","M"]}"#,
+    ),
+    (
+        "field_value",
+        r#"{"type":"set_field_value","item":"018f0000-0000-7000-8000-000000000006","field":"018f0000-0000-7000-8000-000000000005","value":3.5}"#,
+    ),
+    (
+        "batch",
+        r#"{"type":"batch","commands":[{"type":"delete_item","id":"018f0000-0000-7000-8000-000000000006"},{"type":"restore_item","id":"018f0000-0000-7000-8000-000000000006"}]}"#,
+    ),
+];
+
+const QUERY_FIXTURES: &[(&str, &str)] = &[
+    ("workspace", r#"{"type":"workspace"}"#),
+    ("peers", r#"{"type":"peers"}"#),
+    (
+        "list_people",
+        r#"{"type":"list_people","include_deleted":true}"#,
+    ),
+    (
+        "list_projects",
+        r#"{"type":"list_projects","include_deleted":false}"#,
+    ),
+    (
+        "list_workflows",
+        r#"{"type":"list_workflows","include_deleted":false}"#,
+    ),
+    (
+        "list_fields",
+        r#"{"type":"list_fields","project":"018f0000-0000-7000-8000-000000000001","include_deleted":false}"#,
+    ),
+    (
+        "get_project",
+        r#"{"type":"get_project","id":"018f0000-0000-7000-8000-000000000001"}"#,
+    ),
+    (
+        "get_item",
+        r#"{"type":"get_item","id":"018f0000-0000-7000-8000-000000000006","include_deleted":true}"#,
+    ),
+    (
+        "list_children",
+        r#"{"type":"list_children","parent":"018f0000-0000-7000-8000-000000000001","include_deleted":false}"#,
+    ),
+    (
+        "items",
+        r#"{"type":"items","filter":{"type":"and","value":[{"type":"predicate","value":{"type":"parent","parent":"018f0000-0000-7000-8000-000000000001"}},{"type":"not","value":{"type":"predicate","value":{"type":"no_priority"}}}]},"sort":[{"key":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"direction":"descending"}],"page":{"limit":10,"offset":20},"include_deleted":false}"#,
+    ),
+    (
+        "history",
+        r#"{"type":"history","entity":{"type":"node","id":"018f0000-0000-7000-8000-000000000006"},"page":{"limit":100,"offset":0}}"#,
+    ),
+    (
+        "activity",
+        r#"{"type":"activity","since":1700000000000,"page":{"limit":100,"offset":0}}"#,
+    ),
+    (
+        "search",
+        r#"{"type":"search","text":"plan","filter":{"type":"and","value":[{"type":"predicate","value":{"type":"parent","parent":"018f0000-0000-7000-8000-000000000001"}},{"type":"not","value":{"type":"predicate","value":{"type":"no_priority"}}}]},"page":{"limit":100,"offset":0},"include_deleted":false}"#,
+    ),
+    (
+        "markers",
+        r#"{"type":"markers","nodes":["018f0000-0000-7000-8000-000000000006"]}"#,
+    ),
+];
+
+const RESULT_FIXTURES: &[(&str, &str)] = &[
+    ("workspace", r#"{"type":"workspace","value":null}"#),
+    ("projects", r#"{"type":"projects","value":[]}"#),
+    ("project", r#"{"type":"project","value":null}"#),
+    ("item", r#"{"type":"item","value":null}"#),
+    (
+        "history",
+        r#"{"type":"history","value":{"entries":[],"total":7}}"#,
+    ),
+    ("markers", r#"{"type":"markers","value":[]}"#),
+    (
+        "items",
+        r#"{"type":"items","value":[{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}}]}"#,
+    ),
+];
+
+fn fixture(fixtures: &'static [(&'static str, &'static str)], name: &str) -> &'static str {
+    fixtures
+        .iter()
+        .find(|(fixture, _)| *fixture == name)
+        .unwrap_or_else(|| panic!("no fixture named {name}"))
+        .1
+}
+
+fn check<T>(fixtures: &'static [(&'static str, &'static str)], samples: Vec<(&'static str, T)>)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    assert_eq!(
+        samples.len(),
+        fixtures.len(),
+        "every fixture has a sample and every sample a fixture"
+    );
+    for (name, sample) in samples {
+        let recorded: Value = serde_json::from_str(fixture(fixtures, name)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&sample).unwrap(),
+            recorded,
+            "the JSON of {name} changed"
+        );
+        assert_eq!(
+            serde_json::from_value::<T>(recorded).unwrap(),
+            sample,
+            "{name} no longer reads back from its recorded JSON"
+        );
+    }
+}
+
+#[test]
+fn commands_keep_their_json_form() {
+    check(COMMAND_FIXTURES, commands());
+}
+
+#[test]
+fn queries_keep_their_json_form() {
+    check(QUERY_FIXTURES, queries());
+}
+
+#[test]
+fn query_results_keep_their_json_form() {
+    check(RESULT_FIXTURES, results());
+}
+
+fn is_lower_hex(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.len() % 2 == 0 && text.bytes().all(|b| b"0123456789abcdef".contains(&b))
+    })
+}
+
+#[test]
+fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_describe() {
+    let tmp = TempDir::new();
+    let mut core = create(&tmp.path("ws"));
+    let subscription = core.subscribe();
+    let before = serde_json::to_value(core.version().unwrap()).unwrap();
+
+    let executed = core
+        .execute(&author(1), create_project("Alpha", "ALPHA"))
+        .unwrap();
+    let json = serde_json::to_value(&executed).unwrap();
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["change", "changed", "command_id", "created", "version"]
+    );
+    assert_eq!(json["command_id"], executed.command_id.to_string());
+    // A peer is a `u64`: it travels as decimal text, a counter as a number.
+    let change = json["change"].as_object().unwrap();
+    assert!(
+        change["peer"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+    );
+    assert!(change["counter"].is_i64());
+    assert_eq!(change.len(), 2);
+    let ChangedEntity::Project(project) = executed.created[0] else {
+        panic!("a project was created");
+    };
+    let entity = serde_json::to_value(executed.created[0]).unwrap();
+    assert_eq!(entity["type"], "project");
+    assert_eq!(json["created"], json!([entity.clone()]));
+    assert_eq!(json["changed"], json!([entity]));
+    // The version is the hex of its bytes: equal versions are equal text, a change moves it.
+    assert!(is_lower_hex(&json["version"]));
+    assert_ne!(json["version"], before);
+    assert_eq!(
+        json["version"],
+        serde_json::to_value(core.version().unwrap()).unwrap()
+    );
+
+    // The event for the command carries the same command and version.
+    let event = subscription.try_recv().expect("the command sent an event");
+    let event = serde_json::to_value(&event).unwrap();
+    assert_eq!(event["command_id"], json["command_id"]);
+    assert_eq!(event["entities"], json["changed"]);
+    assert_eq!(event["version"], json["version"]);
+    assert_eq!(event.as_object().unwrap().len(), 3);
+
+    // A command that changes nothing made no commit and leaves the version as it was.
+    let unchanged = core
+        .execute(
+            &author(1),
+            keel_core::Command::RenameProject {
+                id: project,
+                name: "Alpha".to_owned(),
+            },
+        )
+        .unwrap();
+    let unchanged = serde_json::to_value(&unchanged).unwrap();
+    assert_eq!(unchanged["change"], Value::Null);
+    assert_eq!(unchanged["created"], json!([]));
+    assert_eq!(unchanged["changed"], json!([]));
+    assert_eq!(unchanged["version"], json["version"]);
+}
+
+#[test]
+fn a_core_error_serializes_as_its_kind_and_message_with_the_values_a_screen_acts_on() {
+    use keel_core::{KeelError, ValidationError};
+
+    let cases = [
+        (
+            KeelError::from(ValidationError::EmptyBatch),
+            json!({ "kind": "validation", "message": "invalid: a batch holds no command" }),
+        ),
+        (
+            KeelError::NotFound {
+                entity: "project",
+                id: "p1".to_owned(),
+            },
+            json!({ "kind": "not_found", "entity": "project", "id": "p1", "message": "project p1 does not exist" }),
+        ),
+        (
+            KeelError::ReadOnly {
+                doc_version: 9,
+                supported: 2,
+            },
+            json!({
+                "kind": "read_only",
+                "doc_version": 9,
+                "supported": 2,
+                "message": "the document has schema version 9; this Keel supports up to 2 and opens it read-only"
+            }),
+        ),
+        (
+            KeelError::Conflict("moved".to_owned()),
+            json!({ "kind": "conflict", "message": "conflict: moved" }),
+        ),
+        (
+            KeelError::Storage("disk".to_owned()),
+            json!({ "kind": "storage", "message": "storage: disk" }),
+        ),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(serde_json::to_value(&error).unwrap(), expected, "{error:?}");
+    }
+}

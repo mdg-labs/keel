@@ -189,6 +189,7 @@ pub const SYSTEM_PERSON: PersonId = PersonId::SYSTEM;
 ///
 /// Serialized as a decimal string: a `u64` does not fit a JavaScript number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = String))]
 pub struct PeerId(u64);
 
 impl PeerId {

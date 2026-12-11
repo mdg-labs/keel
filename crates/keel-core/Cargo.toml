@@ -14,6 +14,9 @@ specta = ["dep:specta", "keel-domain/specta"]
 # ships: nothing in the workspace does, and no script or workflow builds with `--all-features`.
 # `cargo test -p keel-core --features inject-sort-bug --test convergence` is expected to fail.
 inject-sort-bug = ["keel-index/inject-sort-bug"]
+# Helpers for tests of crates that cannot reach the storage crates (`test_support`). Test-only:
+# only a dev-dependency turns it on, and nothing that ships does.
+test-support = []
 
 [dependencies]
 keel-domain = { path = "../keel-domain" }

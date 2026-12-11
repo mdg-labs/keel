@@ -94,6 +94,7 @@ impl<T> Patch<T> {
 
 /// A write. Every command family adds the variants it needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Command {
@@ -153,6 +154,10 @@ pub enum Command {
         due_date: Option<LocalDate>,
         priority: Option<Priority>,
         #[serde(default)]
+        #[cfg_attr(
+            feature = "specta",
+            specta(type = BTreeMap<FieldId, keel_domain::wire::JsonValue>)
+        )]
         fields: BTreeMap<FieldId, serde_json::Value>,
     },
     /// Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
@@ -347,6 +352,7 @@ pub enum Command {
     SetFieldValue {
         item: NodeId,
         field: FieldId,
+        #[cfg_attr(feature = "specta", specta(type = Option<keel_domain::wire::JsonValue>))]
         value: Option<serde_json::Value>,
     },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds

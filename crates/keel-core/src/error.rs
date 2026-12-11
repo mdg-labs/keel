@@ -6,6 +6,7 @@ use keel_domain::{
     WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
+use serde::{Serialize, Serializer};
 
 /// Why a command or an import is not valid. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -98,6 +99,11 @@ pub enum ValidationError {
 }
 
 /// Why a command, query or import failed.
+///
+/// A client receives it as `{ "kind": ..., "message": ... }`, with the fields of the kind that a
+/// screen can act on (see `KeelErrorWire`): the error types of the domain nested in it are not
+/// part of the wire form. Its TypeScript type is that wire form, exported under the name
+/// `KeelError`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeelError {
@@ -140,5 +146,63 @@ impl From<StoreError> for KeelError {
 impl From<ReadError> for KeelError {
     fn from(err: ReadError) -> Self {
         Self::Storage(err.to_string())
+    }
+}
+
+/// A core error as a client receives it (the `KeelError` type of the bindings): its kind, the
+/// message to show and the values a screen can act on.
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename = "KeelError", rename_all = "snake_case")]
+enum KeelErrorWire {
+    /// The command or input breaks a rule. Nothing was written.
+    Validation { message: String },
+    /// The command names something that does not exist.
+    NotFound {
+        entity: String,
+        id: String,
+        message: String,
+    },
+    /// The workspace was written by a newer Keel: it can be read and not changed.
+    ReadOnly {
+        doc_version: u32,
+        supported: u32,
+        message: String,
+    },
+    /// The command no longer fits the document.
+    Conflict { message: String },
+    /// Reading or writing the workspace failed.
+    Storage { message: String },
+}
+
+impl Serialize for KeelError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let message = self.to_string();
+        match self {
+            Self::Validation(_) => KeelErrorWire::Validation { message },
+            Self::NotFound { entity, id } => KeelErrorWire::NotFound {
+                entity: (*entity).to_owned(),
+                id: id.clone(),
+                message,
+            },
+            Self::ReadOnly {
+                doc_version,
+                supported,
+            } => KeelErrorWire::ReadOnly {
+                doc_version: *doc_version,
+                supported: *supported,
+                message,
+            },
+            Self::Conflict(_) => KeelErrorWire::Conflict { message },
+            Self::Storage(_) => KeelErrorWire::Storage { message },
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "specta")]
+impl specta::Type for KeelError {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        KeelErrorWire::definition(types)
     }
 }

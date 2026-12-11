@@ -20,13 +20,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, Client, Command, Core, CoreConfig, IdSource, IdSourceExt, KeelError, NewPerson,
-    PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription, SystemIdSource,
-    WorkspaceId, default_data_dir_with,
+    AuthorContext, Client, Command, Core, CoreConfig, Executed, IdSource, IdSourceExt, KeelError,
+    NewPerson, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription,
+    SystemIdSource, WorkspaceId, default_data_dir_with,
 };
 use uuid::Uuid;
 
-use crate::commands::{CommandError, CommandOutcome, WorkspaceInfo};
+use crate::commands::{CommandError, WorkspaceInfo};
 
 /// The folder of the data directory that holds one folder per workspace.
 const WORKSPACES_DIR: &str = "workspaces";
@@ -63,14 +63,12 @@ impl Session {
         (session, subscription)
     }
 
-    fn core(&self) -> Result<MutexGuard<'_, Core>, CommandError> {
+    fn core(&self) -> Result<MutexGuard<'_, Core>, KeelError> {
         // A command that panicked while holding the core may have left it half-way: refuse
         // rather than carry on with it.
-        self.core
-            .lock()
-            .map_err(|_: PoisonError<_>| CommandError::Other {
-                message: "an earlier command failed unexpectedly; restart Keel".to_owned(),
-            })
+        self.core.lock().map_err(|_: PoisonError<_>| {
+            KeelError::Storage("an earlier command failed unexpectedly; restart Keel".to_owned())
+        })
     }
 
     /// The person and client every command of this app runs as.
@@ -80,17 +78,13 @@ impl Session {
     }
 
     /// Runs `command` as the app's author.
-    pub fn execute(&self, command: Command) -> Result<CommandOutcome, CommandError> {
-        let executed = self.core()?.execute(&self.author, command)?;
-        Ok(CommandOutcome {
-            created: executed.created,
-            changed: executed.changed,
-        })
+    pub fn execute(&self, command: Command) -> Result<Executed, KeelError> {
+        self.core()?.execute(&self.author, command)
     }
 
     /// Answers `query`.
-    pub fn query(&self, query: &Query) -> Result<QueryResult, CommandError> {
-        Ok(self.core()?.query(query)?)
+    pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
+        self.core()?.query(query)
     }
 
     /// The workspace, the person the app acts as and whether commands are refused.

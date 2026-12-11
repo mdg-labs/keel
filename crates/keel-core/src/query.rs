@@ -18,6 +18,7 @@ use crate::pipeline::DocSource;
 
 /// A read. Every query family adds the variants it needs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Query {
@@ -165,6 +166,7 @@ pub enum Query {
 
 /// An item with the parts that are not on its node row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ItemDetail {
     pub node: Node,
     pub parent: NodeId,
@@ -174,6 +176,7 @@ pub struct ItemDetail {
 
 /// What a [`Query`] returns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum QueryResult {

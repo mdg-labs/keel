@@ -108,10 +108,10 @@ pub struct Node {
     pub due_date: Option<LocalDate>,
     pub priority: Option<Priority>,
     pub rank: Rank,
-    // Left out of the TypeScript type: `serde_json::Value` holds 64-bit integers, which ADR-0008
-    // forbids on the wire type. Serialization is unchanged; the typed value model that replaces
-    // the raw JSON brings the field back.
-    #[cfg_attr(feature = "specta", specta(skip))]
+    #[cfg_attr(
+        feature = "specta",
+        specta(type = BTreeMap<FieldId, crate::wire::JsonValue>)
+    )]
     pub field_values: BTreeMap<FieldId, serde_json::Value>,
     pub attachments: Vec<AttachmentRef>,
     pub audit: Audit,

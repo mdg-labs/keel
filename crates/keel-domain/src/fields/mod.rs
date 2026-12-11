@@ -41,6 +41,7 @@ pub use validate::{MAX_TEXT_CHARS, validate, validate_raw};
 
 /// What kind of value a field holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum FieldType {
     Text,
@@ -115,6 +116,7 @@ pub trait FieldLookup {
 
 /// One choice of a select field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct FieldOption {
     pub id: OptionId,
     pub name: String,
@@ -132,6 +134,7 @@ impl FieldOption {
 
 /// The definition of a custom field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct FieldDef {
     pub id: FieldId,
     pub name: String,

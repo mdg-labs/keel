@@ -1,18 +1,23 @@
 //! The change events a [`Core`](crate::Core) sends to its subscribers, and the document version
 //! they carry.
 
+use std::fmt::Write as _;
 use std::sync::mpsc::Receiver;
 
 use keel_domain::{
     CommandId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId, WorkflowId,
     WorkspaceId,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// A version of the workspace document: which changes of which peers it holds. Opaque; compare
 /// versions for equality, or hand one to
 /// [`Core::export_updates_since`](crate::Core::export_updates_since).
+///
+/// Sent to a client as the lower-case hex of its bytes, the same for equal versions: a client
+/// compares it for equality and does not read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(specta::Type), specta(type = String))]
 pub struct Version(pub(crate) keel_store::Version);
 
 impl Version {
@@ -23,8 +28,19 @@ impl Version {
     }
 }
 
+impl Serialize for Version {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut hex = String::new();
+        for byte in self.0.to_bytes() {
+            write!(hex, "{byte:02x}").map_err(serde::ser::Error::custom)?;
+        }
+        serializer.serialize_str(&hex)
+    }
+}
+
 /// The commit one command made: its last operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ChangeRef {
     pub peer: PeerId,
     pub counter: i32,
@@ -110,7 +126,8 @@ pub enum ChangedEntity {
 
 /// The document changed. Sent once per command that changed it, after the change is on disk,
 /// and never for a command that failed or changed nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ChangeEvent {
     /// The command that made the change; `None` for changes that arrived from elsewhere
     /// (updates imported from another replica, or records another process wrote that a

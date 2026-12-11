@@ -78,6 +78,7 @@ pub const MAX_HISTORY_VALUE_SIZE: usize = 65_536;
 
 /// An entity that has history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HistoryEntity {
@@ -141,6 +142,7 @@ impl HistoryEntity {
 
 /// How the author of an entry was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum Attribution {
     /// The commit's own metadata names the author. Every commit a Keel command makes.
@@ -178,6 +180,7 @@ impl Attribution {
 
 /// What kind of identity an author is, as the workspace's people say now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthorKind {
     Human,
@@ -211,6 +214,7 @@ impl AuthorKind {
 /// The commit a record comes from, named by its first change (the library may store a large
 /// commit as several consecutive changes of one peer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct HistoryChange {
     /// The peer that wrote the commit.
     pub peer: PeerId,
@@ -224,6 +228,7 @@ pub struct HistoryChange {
 
 /// The characters or entries a text or a list gained and lost in one commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SizeDelta {
     pub added: u32,
     pub removed: u32,
@@ -231,13 +236,16 @@ pub struct SizeDelta {
 
 /// One field an entity's commit changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct FieldChange {
     /// The field. Fields of an entity's sub-rows are prefixed by their place (`fields.<id>` for
     /// the custom values of a node, `statuses.<id>.name` for the name of a workflow's status).
     pub field: String,
     /// The value before the commit; `null` when the field held none.
+    #[cfg_attr(feature = "specta", specta(type = crate::wire::JsonValue))]
     pub old: serde_json::Value,
     /// The value after the commit; `null` when the commit cleared the field.
+    #[cfg_attr(feature = "specta", specta(type = crate::wire::JsonValue))]
     pub new: serde_json::Value,
     /// For a text (a description) or a list (attachments): how much it changed. `old` and `new`
     /// are `null` then.
@@ -325,6 +333,7 @@ pub struct HistoryRecord {
 
 /// A [`HistoryRecord`] with its author's kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct HistoryEntry {
     pub change: HistoryChange,
     pub command_id: CommandId,
@@ -359,12 +368,14 @@ impl HistoryEntry {
 
 /// One page of history, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct HistoryPage {
     /// The entries of the page: newest `ts` first, then latest `change.lamport`, then by
     /// `change.peer` (compared as text) and `change.counter`, highest first, then by entity; the
     /// order is total and the same on every replica.
     pub entries: Vec<HistoryEntry>,
     /// How many entries the whole query matches, the other pages included.
+    #[cfg_attr(feature = "specta", specta(type = crate::wire::FiniteNumber))]
     pub total: u64,
 }
 

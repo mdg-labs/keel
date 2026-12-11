@@ -44,11 +44,8 @@ fn bindings<R: Runtime>() -> Builder<R> {
         .commands(collect_commands![
             app_info::<R>,
             commands::workspace_info,
-            commands::projects_list,
-            commands::project_create,
-            commands::items_query,
-            commands::item_create,
-            commands::item_update,
+            commands::core_execute,
+            commands::core_query,
         ])
         .events(collect_events![CoreChanged])
 }
@@ -61,10 +58,7 @@ fn forward_changes<R: Runtime>(
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn_blocking(move || {
         while let Some(change) = changes.recv() {
-            let event = CoreChanged {
-                entities: change.entities,
-            };
-            if let Err(err) = event.emit(&app) {
+            if let Err(err) = CoreChanged(change).emit(&app) {
                 eprintln!("keel: could not send core-changed: {err}");
             }
         }

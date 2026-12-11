@@ -6,6 +6,7 @@ use crate::ids::{PersonId, SYSTEM_PERSON};
 
 /// The kind of process a change came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum Client {
     /// The desktop app.

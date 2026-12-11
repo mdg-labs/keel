@@ -67,6 +67,7 @@ pub enum WorkflowError {
 
 /// One step of a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Status {
     pub id: StatusId,
     pub name: String,
@@ -87,6 +88,7 @@ impl Status {
 
 /// A named, ordered set of statuses and, optionally, the moves between them that are allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Workflow {
     pub id: WorkflowId,
     pub name: String,

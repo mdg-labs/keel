@@ -5,8 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
 import type {
   CommandError,
+  Executed_Serialize,
+  KeelError,
   NodeKind,
   Node_Serialize,
+  QueryResult_Serialize,
   WorkspaceInfo_Serialize,
 } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
@@ -31,6 +34,7 @@ function node(id: string, kind: NodeKind, key: string, title: string): Node_Seri
     due_date: null,
     priority: null,
     rank: "80",
+    field_values: {},
     attachments: [],
     audit,
     tombstone: null,
@@ -54,16 +58,59 @@ function info(readOnly = false): WorkspaceInfo_Serialize {
 
 type Call = { command: string; payload: unknown };
 
+/** A command or query as the shell reads it: a tag, and the fields its variant requires. */
+type Tagged = { type: string } & Record<string, unknown>;
+
+/**
+ * Tauri rejects a call whose argument does not deserialize with a plain string. The core's
+ * variants require these fields (the others are optional and default).
+ */
+const REQUIRED: Record<string, string[]> = {
+  create_project: ["name", "key_prefix"],
+  create_item: ["kind", "parent", "title"],
+  update_item: ["id"],
+  list_projects: [],
+  items: [],
+};
+
+function read(argument: unknown, name: "command" | "query"): Tagged {
+  const value = (argument as Record<string, unknown>)[name] as Tagged | undefined;
+  const required = value && typeof value.type === "string" ? REQUIRED[value.type] : undefined;
+  if (!value || !required) {
+    throw `invalid args \`${name}\` for command: unknown variant \`${String(value?.type)}\``;
+  }
+  const missing = required.filter((field) => !(field in value));
+  if (missing.length > 0) {
+    throw `invalid args \`${name}\` for command: missing field \`${missing[0]}\``;
+  }
+  return value;
+}
+
+function executed(...changed: Executed_Serialize["changed"]): Executed_Serialize {
+  return {
+    command_id: "c1",
+    change: changed.length > 0 ? { peer: "1", counter: 1 } : null,
+    version: "01",
+    created: changed,
+    changed,
+  };
+}
+
 /** An in-memory stand-in for the shell's commands that records what the screen sent. */
 function fakeShell(options: { readOnly?: boolean } = {}) {
   const calls: Call[] = [];
   const state = {
     projects: [] as Node_Serialize[],
     items: [] as Node_Serialize[],
-    /** What the next call of a command answers instead, once. */
+    /**
+     * What the next call answers instead, once, by command name; `core_query` and `core_execute`
+     * are told apart by the type of the query or command (`core_query:items`).
+     */
     failNext: new Map<string, () => never>(),
-    /** A command waits for its gate before it answers. */
+    /** A command waits for its gate before it answers; keyed like `failNext`. */
     gates: new Map<string, Promise<void>>(),
+    /** The answer of `core_query:items` and `core_query:list_projects` of another kind, once. */
+    wrongAnswer: null as QueryResult_Serialize | null,
     /**
      * Starting failed with this error. As in the shell, it answers every `workspace_info` until
      * one asks to retry after the cause is gone (`startupFixed`).
@@ -74,13 +121,20 @@ function fakeShell(options: { readOnly?: boolean } = {}) {
   mockIPC(
     async (command, payload) => {
       calls.push({ command, payload });
-      await state.gates.get(command);
-      const failure = state.failNext.get(command);
+      const tagged =
+        command === "core_execute"
+          ? read(payload, "command")
+          : command === "core_query"
+            ? read(payload, "query")
+            : null;
+      const key = tagged ? `${command}:${tagged.type}` : command;
+      await state.gates.get(key);
+      const failure = state.failNext.get(key);
       if (failure) {
-        state.failNext.delete(command);
+        state.failNext.delete(key);
         failure();
       }
-      switch (command) {
+      switch (key) {
         case "app_info":
           return { name: "Keel", version: "0.0.0" };
         case "workspace_info": {
@@ -91,31 +145,36 @@ function fakeShell(options: { readOnly?: boolean } = {}) {
           }
           return info(options.readOnly);
         }
-        case "projects_list":
-          return state.projects;
-        case "project_create": {
-          const { name, key_prefix } = (payload as { project: { name: string; key_prefix: string } })
-            .project;
+        case "core_query:list_projects": {
+          if (state.wrongAnswer) {
+            const answer = state.wrongAnswer;
+            state.wrongAnswer = null;
+            return answer;
+          }
+          return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
+        }
+        case "core_execute:create_project": {
+          const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
           const id = `p${state.projects.length + 1}`;
           state.projects.push(node(id, "project", key_prefix, name));
-          return { created: [{ type: "project", id }], changed: [{ type: "project", id }] };
+          return executed({ type: "project", id });
         }
-        case "items_query":
-          return state.items;
-        case "item_create": {
-          const { title, parent } = (payload as { item: { title: string; parent: string } }).item;
+        case "core_query:items":
+          return { type: "items", value: state.items } satisfies QueryResult_Serialize;
+        case "core_execute:create_item": {
+          const { title, parent } = tagged as unknown as { title: string; parent: string };
           const id = `i${state.items.length + 1}`;
           state.items.push(node(id, "task", `${parent}-${state.items.length + 1}`, title));
-          return { created: [{ type: "item", id }], changed: [{ type: "item", id }] };
+          return executed({ type: "item", id });
         }
-        case "item_update": {
-          const { id, title } = (payload as { update: { id: string; title: string } }).update;
+        case "core_execute:update_item": {
+          const { id, title } = tagged as unknown as { id: string; title?: string };
           const item = state.items.find((candidate) => candidate.id === id);
           if (item && title) item.title = title;
-          return { created: [], changed: [{ type: "item", id }] };
+          return executed({ type: "item", id });
         }
         default:
-          throw new Error(`unexpected command ${command}`);
+          throw new Error(`unexpected command ${key}`);
       }
     },
     { shouldMockEvents: true },
@@ -123,7 +182,7 @@ function fakeShell(options: { readOnly?: boolean } = {}) {
   return { calls, state };
 }
 
-function refuse(error: CommandError) {
+function refuse(error: CommandError | KeelError) {
   return () => {
     // The shell rejects with the serialized error, an object.
     throw error;
@@ -233,7 +292,7 @@ describe("the projects", () => {
     const shell = fakeShell();
     let release = () => {};
     shell.state.gates.set(
-      "projects_list",
+      "core_query:list_projects",
       new Promise<void>((resolve) => {
         release = resolve;
       }),
@@ -259,8 +318,8 @@ describe("the projects", () => {
     expect(project).toBeTruthy();
     expect(screen.queryByText("No projects yet")).toBeNull();
     expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("");
-    expect(shell.calls.find((call) => call.command === "project_create")?.payload).toEqual({
-      project: { name: "Website", key_prefix: "WEB" },
+    expect(shell.calls.find((call) => call.command === "core_execute")?.payload).toEqual({
+      command: { type: "create_project", name: "Website", key_prefix: "WEB" },
     });
   });
 
@@ -269,7 +328,7 @@ describe("the projects", () => {
     renderScreen();
     await screen.findByText("No projects yet");
     shell.state.failNext.set(
-      "project_create",
+      "core_execute:create_project",
       refuse({ kind: "validation", message: "invalid: the key prefix WEB is already used" }),
     );
 
@@ -286,7 +345,10 @@ describe("the projects", () => {
   it("shows an error, never an empty list, when the projects cannot be loaded", async () => {
     const shell = fakeShell();
     shell.state.projects.push(node("p1", "project", "WEB", "Website"));
-    shell.state.failNext.set("projects_list", refuse({ kind: "storage", message: "storage: disk" }));
+    shell.state.failNext.set(
+      "core_query:list_projects",
+      refuse({ kind: "storage", message: "storage: disk" }),
+    );
     renderScreen();
 
     expect(await screen.findByText("The projects could not be loaded")).toBeTruthy();
@@ -297,6 +359,16 @@ describe("the projects", () => {
     expect(await screen.findByRole("button", { name: "WEB Website" })).toBeTruthy();
   });
 
+  it("shows an error, never an empty list, when the core answers with another kind of result", async () => {
+    const shell = fakeShell();
+    shell.state.wrongAnswer = { type: "items", value: [] };
+    renderScreen();
+
+    expect(await screen.findByText("The projects could not be loaded")).toBeTruthy();
+    expect(screen.getByText("The core answered list_projects with items, not projects")).toBeTruthy();
+    expect(screen.queryByText("No projects yet")).toBeNull();
+  });
+
   it("loads the projects again when the core reports a change", async () => {
     const shell = fakeShell();
     renderScreen();
@@ -304,7 +376,11 @@ describe("the projects", () => {
 
     shell.state.projects.push(node("p9", "project", "ELSE", "From elsewhere"));
     await act(async () => {
-      await emit("core-changed", { entities: [{ type: "project", id: "p9" }] });
+      await emit("core-changed", {
+        command_id: "c9",
+        entities: [{ type: "project", id: "p9" }],
+        version: "0a",
+      });
     });
     expect(await screen.findByRole("button", { name: "ELSE From elsewhere" })).toBeTruthy();
   });
@@ -322,10 +398,11 @@ describe("the items of a project", () => {
     const shell = fakeShell();
     await openProject(shell);
     expect(await screen.findByText("No items yet")).toBeTruthy();
-    const query = shell.calls.find((call) => call.command === "items_query")?.payload as {
-      query: unknown;
-    };
+    const query = shell.calls.find(
+      (call) => call.command === "core_query" && JSON.stringify(call.payload).includes('"items"'),
+    )?.payload as { query: unknown };
     expect(query.query).toEqual({
+      type: "items",
       filter: {
         type: "and",
         value: [
@@ -342,7 +419,7 @@ describe("the items of a project", () => {
     const shell = fakeShell();
     let release = () => {};
     shell.state.gates.set(
-      "items_query",
+      "core_query:items",
       new Promise<void>((resolve) => {
         release = resolve;
       }),
@@ -365,8 +442,8 @@ describe("the items of a project", () => {
 
     expect(await screen.findByText("p1-1 Write the docs")).toBeTruthy();
     expect(screen.queryByText("No items yet")).toBeNull();
-    expect(shell.calls.find((call) => call.command === "item_create")?.payload).toEqual({
-      item: { kind: "task", parent: "p1", title: "Write the docs" },
+    expect(shell.calls.find((call) => call.command === "core_execute")?.payload).toEqual({
+      command: { type: "create_item", kind: "task", parent: "p1", title: "Write the docs" },
     });
   });
 
@@ -375,7 +452,7 @@ describe("the items of a project", () => {
     await openProject(shell);
     await screen.findByText("No items yet");
     shell.state.failNext.set(
-      "item_create",
+      "core_execute:create_item",
       refuse({ kind: "read_only", doc_version: 9, supported: 2, message: "the document is newer" }),
     );
     type("Task title", "Nope");
@@ -395,8 +472,8 @@ describe("the items of a project", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("WEB-1 New title")).toBeTruthy();
-    expect(shell.calls.find((call) => call.command === "item_update")?.payload).toEqual({
-      update: { id: "i1", title: "New title" },
+    expect(shell.calls.find((call) => call.payload && JSON.stringify(call.payload).includes("update_item"))?.payload).toEqual({
+      command: { type: "update_item", id: "i1", title: "New title" },
     });
   });
 
@@ -406,7 +483,7 @@ describe("the items of a project", () => {
     await openProject(shell);
     await screen.findByText("WEB-1 Old title");
     shell.state.failNext.set(
-      "item_update",
+      "core_execute:update_item",
       refuse({ kind: "validation", message: "invalid: the title is empty" }),
     );
 
@@ -424,7 +501,7 @@ describe("the items of a project", () => {
     const shell = fakeShell();
     shell.state.items.push(node("i1", "task", "WEB-1", "A task"));
     shell.state.failNext.set(
-      "items_query",
+      "core_query:items",
       refuse({ kind: "validation", message: "invalid: the page limit is out of range" }),
     );
     await openProject(shell);

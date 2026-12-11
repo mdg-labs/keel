@@ -391,6 +391,7 @@ pub fn search_terms(text: &str) -> impl Iterator<Item = &str> {
 /// At most [`MAX_SEARCH_TEXT_CHARS`] characters and [`MAX_SEARCH_TERMS`] terms, besides the
 /// limits of the filter and the page. [`SearchQuery::validate`] refuses a query beyond them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct SearchQuery {
     pub text: String,
     #[serde(default)]

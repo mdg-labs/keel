@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[serde(transparent)]
 pub struct Timestamp(
     // Milliseconds stay exact in a JavaScript number until the year 287396 (ADR-0008).
-    #[cfg_attr(feature = "specta", specta(type = f64))] i64,
+    #[cfg_attr(feature = "specta", specta(type = crate::wire::FiniteNumber))] i64,
 );
 
 impl Timestamp {

@@ -28,6 +28,10 @@ uuid = "1.29.3"
 # The TypeScript exporter only runs in the `export_bindings` test (scripts/check-bindings.sh), so it
 # stays out of the app build.
 [dev-dependencies]
+# Test-only helpers of the core (a workspace newer than this build), which the shell cannot build
+# itself: it does not reach the storage crates.
+keel-core = { path = "../../../crates/keel-core", features = ["specta", "test-support"] }
+serde_json = "1.0.157"
 specta-typescript = "=0.0.16"
 tauri = { version = "2.13", features = ["test"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }

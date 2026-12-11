@@ -67,7 +67,7 @@ pub struct AttachmentRef {
     pub sha256: Sha256Hex,
     pub file_name: String,
     /// Bytes; exact in a JavaScript number up to 8 PiB (ADR-0008).
-    #[cfg_attr(feature = "specta", specta(type = f64))]
+    #[cfg_attr(feature = "specta", specta(type = crate::wire::FiniteNumber))]
     pub size: u64,
     pub media_type: String,
     pub added_by: PersonId,

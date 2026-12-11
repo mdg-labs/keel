@@ -98,6 +98,7 @@ use keel_domain::{
     AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Timestamp, WorkspaceId,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
+use serde::Serialize;
 
 use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
@@ -108,7 +109,8 @@ use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
 
 /// What [`Core::execute`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Executed {
     /// Names this execution. The commit records it, so history can name the command; when
     /// `change` is `None` it is recorded nowhere.

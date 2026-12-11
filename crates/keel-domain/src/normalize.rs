@@ -197,6 +197,7 @@ impl Violation {
 
 /// What a name marker is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NamedEntity {
     Status {
@@ -210,6 +211,7 @@ pub enum NamedEntity {
 
 /// What a client shows next to an entity whose state is tolerated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Marker {
     /// The node's kind does not fit the node it is shown under; the fix is to move it, and

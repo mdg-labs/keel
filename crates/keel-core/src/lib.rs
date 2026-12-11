@@ -119,6 +119,9 @@ mod event;
 pub mod normalize;
 mod pipeline;
 mod query;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support;
 
 pub use commands::{Command, NewPerson, NewStatus, Patch, default_data_dir, default_data_dir_with};
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};

@@ -1,6 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueryResult_Serialize } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
 import App from "./App";
 
@@ -32,8 +33,11 @@ describe("App", () => {
               },
               read_only: false,
             };
-          case "projects_list":
-            return [];
+          case "core_query": {
+            // The answer of `ListProjects` as the bindings type it (`QueryResult_Serialize`).
+            const answer: QueryResult_Serialize = { type: "projects", value: [] };
+            return answer;
+          }
           default:
             throw new Error(`unexpected command ${command}`);
         }
