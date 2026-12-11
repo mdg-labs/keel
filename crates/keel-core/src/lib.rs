@@ -116,6 +116,7 @@ mod config;
 mod core;
 mod error;
 mod event;
+pub mod normalize;
 mod pipeline;
 mod query;
 
@@ -126,6 +127,7 @@ pub use error::{KeelError, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
 };
+pub use normalize::Normalized;
 pub use query::{ItemDetail, Query, QueryResult};
 
 pub use keel_domain::{
@@ -146,6 +148,7 @@ pub use keel_domain::{
     convert_value, default_workflow_template, fallback_status, initial_status, read_value,
     search_terms, validate, validate_raw, validate_status_mapping, would_create_cycle,
 };
+pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
 
 #[cfg(test)]
 mod tests {

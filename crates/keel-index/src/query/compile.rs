@@ -22,27 +22,46 @@ pub(crate) struct Compiled {
     pub(crate) params: Vec<Value>,
 }
 
-/// The nodes below a deleted node (the deleted ones themselves are left out by their own
-/// column). `UNION`, not `UNION ALL`: a parent loop, which the tree never produces, ends the
-/// walk.
-const HIDDEN: &str = "WITH RECURSIVE hidden(id) AS (
-    SELECT id FROM nodes WHERE deleted <> 0
+/// What a default listing leaves out besides the deleted nodes themselves (`hidden`), and where
+/// the nodes that stay are shown (`cut`).
+///
+/// * `cut(id, anchor)` holds the deleted nodes that hang below a live node (or below a chain of
+///   deleted nodes that ends at one), each with that live node, its nearest live ancestor.
+/// * A live node whose parent is in `cut` is shown under the anchor (ARCHITECTURE.md section
+///   4.1, "moved under a node that was deleted concurrently"), whatever kind it is and whatever
+///   kind the anchor is: a subtask below a deleted task is shown under the epic, as it is.
+/// * Everything below a deleted root, a deleted project in practice, has no live ancestor and is
+///   hidden, and so is everything below a hidden node: `hidden` is the closure over the
+///   children.
+///
+/// `UNION`, not `UNION ALL`: a parent loop, which the tree never produces, ends the walk.
+const HIDDEN: &str = "WITH RECURSIVE cut(id, anchor) AS (
+    SELECT d.id, d.parent_id FROM nodes d JOIN nodes p ON p.id = d.parent_id
+        WHERE d.deleted <> 0 AND p.deleted = 0
+    UNION
+    SELECT c.id, u.anchor FROM nodes c JOIN cut u ON c.parent_id = u.id WHERE c.deleted <> 0
+), seed(id) AS (
+    SELECT id FROM nodes WHERE parent_id IN
+        (SELECT id FROM nodes WHERE parent_id IS NULL AND deleted <> 0)
+), hidden(id) AS (
+    SELECT id FROM seed
     UNION
     SELECT c.id FROM nodes c JOIN hidden h ON c.parent_id = h.id
 ) ";
 
 /// `nodes` with the status each item is shown with (`eff_status`) and the workflow of its
-/// project (`eff_workflow`), as `keel_domain::fallback_status` resolves them without a previous
-/// workflow:
+/// project (`eff_workflow`), as `keel_domain::fallback_status_among` resolves them:
 ///
 /// * A project without a workflow the index holds, or an item outside any project, keeps its
 ///   stored status and has no workflow.
 /// * A live status of the project's workflow is shown as itself.
 /// * Otherwise (deleted, or not in that workflow at all) the first live status of the
-///   workflow, by rank and then ID, in the category the stored status has there; a status the
-///   workflow does not know has no category, and the workflow's first live `todo` status is
-///   shown, as it is when the category has no live status left (no status at all when there
-///   is no live `todo` either, which a workflow refuses to be without).
+///   workflow, by rank and then ID, in the category the stored status has where it lives: in
+///   the project's workflow when it holds the status, else in the workflow with the lowest ID
+///   that does (a previous workflow of the project; status IDs are unique across workflows). A
+///   status no workflow holds has no category, and the workflow's first live `todo` status is
+///   shown, as it is when the category has no live status left (no status at all when there is
+///   no live `todo` either, which a workflow refuses to be without).
 const SHOWN_STATUS: &str = "(SELECT b.*, p.workflow_id AS eff_workflow, CASE
     WHEN b.status_id IS NULL THEN NULL
     WHEN p.workflow_id IS NULL
@@ -53,8 +72,11 @@ const SHOWN_STATUS: &str = "(SELECT b.*, p.workflow_id AS eff_workflow, CASE
     ELSE COALESCE(
         (SELECT f.id FROM statuses f
             WHERE f.workflow_id = p.workflow_id AND f.deleted = 0
-            AND f.category = (SELECT k.category FROM statuses k
-                WHERE k.workflow_id = p.workflow_id AND k.id = b.status_id)
+            AND f.category = COALESCE(
+                (SELECT k.category FROM statuses k
+                    WHERE k.workflow_id = p.workflow_id AND k.id = b.status_id),
+                (SELECT k.category FROM statuses k WHERE k.id = b.status_id
+                    ORDER BY k.workflow_id LIMIT 1))
             ORDER BY f.rank, f.id LIMIT 1),
         (SELECT f.id FROM statuses f
             WHERE f.workflow_id = p.workflow_id AND f.deleted = 0 AND f.category = 'todo'
@@ -86,6 +108,7 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         params: Vec::new(),
         fields: HashMap::new(),
         uses_shown_status: false,
+        adopting: !query.include_deleted,
     };
     let condition = compiler.filter(&query.filter)?;
 
@@ -151,6 +174,7 @@ pub(crate) fn compile_search(
         params: Vec::new(),
         fields: HashMap::new(),
         uses_shown_status: false,
+        adopting: !query.include_deleted,
     };
     let condition = compiler.filter(&query.filter)?;
     let found = compiler.bind(Value::Text(expression.to_owned()));
@@ -193,6 +217,9 @@ struct Compiler<'a> {
     /// exist or is deleted, whose values are hidden.
     fields: HashMap<FieldId, Option<FieldType>>,
     uses_shown_status: bool,
+    /// Whether the statement has the `cut` table of [`HIDDEN`]: a default listing, in which a
+    /// node under a deleted parent is placed under the nearest live ancestor.
+    adopting: bool,
 }
 
 fn text(value: &(impl ToString + ?Sized)) -> Value {
@@ -275,7 +302,17 @@ impl Compiler<'_> {
             Predicate::Parent {
                 parent: Some(parent),
             } => {
-                format!("n.parent_id = {}", self.bind(text(parent)))
+                let parent = self.bind(text(parent));
+                if self.adopting {
+                    format!(
+                        "((n.parent_id = {parent} AND NOT EXISTS (SELECT 1 FROM nodes q \
+                         WHERE q.id = n.parent_id AND q.deleted <> 0)) \
+                         OR n.id IN (SELECT c.id FROM nodes c JOIN cut u ON c.parent_id = u.id \
+                         WHERE c.deleted = 0 AND u.anchor = {parent}))"
+                    )
+                } else {
+                    format!("n.parent_id = {parent}")
+                }
             }
             Predicate::Parent { parent: None } => "n.parent_id IS NULL".to_owned(),
             Predicate::Status { statuses } => {

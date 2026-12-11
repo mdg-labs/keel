@@ -295,7 +295,7 @@ mod query {
             all
         );
 
-        // Below a deleted node is hidden with it.
+        // What was below a deleted node is deleted with it.
         run(&mut core, Command::DeleteItem { id: epic });
         assert_eq!(found(&core, "alpha"), BTreeSet::from([loose]));
         assert_eq!(
@@ -316,7 +316,7 @@ mod query {
         );
         assert_eq!(
             to_set(ids(&core, with_deleted("alpha", only_deleted))),
-            BTreeSet::from([epic, gone])
+            BTreeSet::from([epic, below, gone])
         );
 
         run(&mut core, Command::RestoreItem { id: epic });
@@ -635,12 +635,12 @@ mod query {
 
     #[test]
     fn search_in_a_read_only_workspace_is_answered_from_the_document() {
-        use keel_store::test_support::{Migration, Registry};
+        use keel_store::test_support::Migration;
         use keel_store::{PeerPolicy, Store};
 
         const TO_V2: &[Migration] = &[Migration {
-            from: 1,
-            to: 2,
+            from: 2,
+            to: 3,
             name: "test-noop",
             apply: |_, _| Ok(()),
         }];
@@ -652,7 +652,7 @@ mod query {
         let (newer, _) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
-            &Registry::new(TO_V2, 2),
+            &crate::common::ahead_of_this_build(TO_V2),
             &keel_core::SteppingClock::new(keel_core::Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();

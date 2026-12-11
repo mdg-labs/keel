@@ -282,6 +282,35 @@ pub fn fallback_status(
         .or_else(|| initial_status(workflow))
 }
 
+/// [`fallback_status`] for a caller that holds every workflow of the document instead of one
+/// the project followed before: the workflow that owns a status the current one does not know
+/// is found by the status, since status IDs are unique across workflows. Should two workflows
+/// both hold the ID (a document no command writes), the one with the lowest workflow ID owns it.
+///
+/// This is the one rule for the status an item is shown with, in full:
+///
+/// 1. a live status of the project's workflow is shown as itself;
+/// 2. otherwise the status was deleted from that workflow or belongs to another one, and the
+///    item is shown with the workflow's first live status, by rank and then ID, of the
+///    category the status has where it lives;
+/// 3. when that category has no live status in the workflow, or no workflow holds the status,
+///    the workflow's first live `todo` status ([`initial_status`]).
+#[must_use]
+pub fn fallback_status_among<'a>(
+    workflow: &Workflow,
+    status: StatusId,
+    workflows: impl IntoIterator<Item = &'a Workflow>,
+) -> Option<StatusId> {
+    if workflow.status(status).is_some() {
+        return fallback_status(workflow, status, None);
+    }
+    let owner = workflows
+        .into_iter()
+        .filter(|other| other.id != workflow.id && other.status(status).is_some())
+        .min_by_key(|other| other.id);
+    fallback_status(workflow, status, owner)
+}
+
 /// Checks the mapping a project switching from `old` to `new` supplies for the statuses its
 /// items use: every used status needs an entry, and every entry must point at a live status of
 /// `new`.
@@ -806,6 +835,61 @@ mod fallback_for_deleted_status {
         assert_eq!(
             fallback_status(&flow, id(0x41), Some(&previous)),
             Some(id(1))
+        );
+    }
+
+    #[test]
+    fn a_status_found_among_all_workflows_resolves_by_the_category_of_its_owner() {
+        let flow = standard();
+        let previous = workflow(
+            0x21,
+            vec![
+                status(0x41, "Open", Todo, false),
+                status(0x42, "Shipped", Done, false),
+                status(0x43, "Blocked", InProgress, false),
+            ],
+        );
+        let unrelated = workflow(0x22, vec![status(0x51, "Other", Done, false)]);
+        let all = [unrelated, previous, flow.clone()];
+        let shown = |held| fallback_status_among(&flow, id(held), &all);
+        assert_eq!(shown(0x42), Some(id(3)), "done stays done");
+        assert_eq!(shown(0x43), Some(id(2)), "in progress stays in progress");
+        assert_eq!(shown(0x41), Some(id(1)));
+        assert_eq!(shown(2), Some(id(2)), "a live status is itself");
+        assert_eq!(shown(0x77), Some(id(1)), "unknown: the initial status");
+    }
+
+    #[test]
+    fn a_status_deleted_from_the_workflow_resolves_by_its_own_category_among_all() {
+        let flow = workflow(
+            1,
+            vec![
+                status(1, "To do", Todo, false),
+                status(2, "Doing", InProgress, true),
+                status(3, "Review", InProgress, false),
+                status(4, "Done", Done, false),
+            ],
+        );
+        assert_eq!(
+            fallback_status_among(&flow, id(2), std::iter::empty()),
+            Some(id(3))
+        );
+    }
+
+    #[test]
+    fn two_workflows_holding_one_status_id_resolve_to_the_lowest_workflow_id() {
+        let flow = standard();
+        let low = workflow(0x21, vec![status(0x42, "Shipped", Done, false)]);
+        let high = workflow(0x22, vec![status(0x42, "Holding", InProgress, false)]);
+        let forward = [low.clone(), high.clone()];
+        let backward = [high, low];
+        assert_eq!(
+            fallback_status_among(&flow, id(0x42), &forward),
+            Some(id(3))
+        );
+        assert_eq!(
+            fallback_status_among(&flow, id(0x42), &backward),
+            Some(id(3))
         );
     }
 

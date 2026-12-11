@@ -43,6 +43,12 @@ mod read {
             &Tombstone::new(Timestamp::from_millis(9_000), id(0x100)),
         )
         .unwrap();
+        // The deletion marks what hangs below the node, as `DeleteItem` writes it.
+        let mut below = doc.children(Some(before[0])).unwrap();
+        while let Some(node) = below.pop() {
+            below.extend(doc.children(Some(node)).unwrap());
+            doc.set_mark(node, before[0]).unwrap();
+        }
         commit(doc, 2);
         let second = token(doc);
         let after = live_children(doc, project);

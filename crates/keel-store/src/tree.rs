@@ -8,7 +8,12 @@
 //!
 //! Nodes are never removed from the tree. A deleted node keeps its place and carries
 //! `deleted_at` and `deleted_by` (ADR-0003: Loro's own delete would hide the node's whole
-//! subtree, including children created concurrently).
+//! subtree, including children created concurrently). Deleting a node also marks the
+//! descendants it has at that moment: each gets `deleted_with`, the ID of the node whose
+//! deletion marked it. A node is deleted when it has a tombstone of its own or a mark; the two
+//! are separate keys, so a node that was deleted on its own while an ancestor's deletion marked
+//! it is restored by neither alone. The tombstone [`WorkspaceDoc::get_node`] returns is the
+//! node's own, or else one built from the marking node's (`cascaded_from` names it).
 //!
 //! The metadata map of a node:
 //!
@@ -22,6 +27,7 @@
 //! | `fields` | map from field ID to the stored value `{"type", "value"}`, one entry per field |
 //! | `attachments` | list of `{sha256, file_name, size, media_type, added_by, added_at}` |
 //! | `created_at/by`, `updated_at/by`, `deleted_at/by` | audit and tombstone |
+//! | `deleted_with` | node ID of the ancestor whose deletion marked this node, absent when none |
 //! | `description` | a text container holding Markdown (see [`text`](crate::text)) |
 
 use std::collections::BTreeMap;
@@ -453,8 +459,70 @@ impl WorkspaceDoc {
             field_values: custom,
             attachments,
             audit: row.audit()?,
-            tombstone: row.tombstone()?,
+            tombstone: self.tombstone_of(&row)?,
         })
+    }
+
+    /// The tombstone a node row stands for: its own, or else the one its mark stands for. A mark
+    /// names the node whose deletion made it; that node's tombstone gives the time and the
+    /// person, and a mark whose node has none (it was restored without clearing the mark) reads
+    /// as a deletion at time 0 by the system person.
+    fn tombstone_of(&self, row: &Reader) -> Result<Option<Tombstone>> {
+        if let Some(own) = row.tombstone()? {
+            return Ok(Some(own));
+        }
+        let Some(root) = row.opt_parse::<NodeId>("deleted_with")? else {
+            return Ok(None);
+        };
+        let marking = match self.by_id.get(&root) {
+            Some(tree_id) => {
+                let meta = self.tree.get_meta(*tree_id).map_err(StoreError::crdt)?;
+                Reader::new(meta, "node", root).tombstone()?
+            }
+            None => None,
+        };
+        Ok(Some(Tombstone::cascaded(
+            marking.map_or(keel_domain::Timestamp::from_millis(0), |t| t.deleted_at),
+            marking.map_or(keel_domain::SYSTEM_PERSON, |t| t.deleted_by),
+            root,
+        )))
+    }
+
+    /// The node whose deletion marked `node`, when one did. This is the stored mark, which a
+    /// node with a tombstone of its own can hold as well.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when the node does not exist, [`StoreError::Malformed`] when
+    /// the mark is not an ID.
+    pub fn mark_of(&self, node: NodeId) -> Result<Option<NodeId>> {
+        let tree_id = self.tree_id(node)?;
+        let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
+        Reader::new(meta, "node", node).opt_parse("deleted_with")
+    }
+
+    /// Marks `node` as deleted by the deletion of its ancestor `root`. The node's own tombstone
+    /// is not touched.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when the node does not exist.
+    pub fn set_mark(&mut self, node: NodeId, root: NodeId) -> Result<()> {
+        let tree_id = self.tree_id(node)?;
+        let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
+        Writer::new(&meta).set("deleted_with", root.to_string())
+    }
+
+    /// Removes the mark of `node`; writes nothing when it has none. The node's own tombstone
+    /// is not touched.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownNode`] when the node does not exist.
+    pub fn clear_mark(&mut self, node: NodeId) -> Result<()> {
+        let tree_id = self.tree_id(node)?;
+        let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
+        Writer::new(&meta).clear("deleted_with")
     }
 
     /// Writes the fields of an existing node: every field of `node` except its place in the

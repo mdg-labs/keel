@@ -1437,7 +1437,7 @@ mod persist {
     }
 
     /// A remote replica's two changes: C1 adds person 5, and a client that knows schema
-    /// version 2 then migrates it, which is C2 and depends on C1. Returns C1 (with all history
+    /// version 3 then migrates it, which is C2 and depends on C1. Returns C1 (with all history
     /// before it), C2 alone, and the folder of the replica.
     fn schema_raising_chain(tmp: &TempDir, dir: &Path) -> (Vec<u8>, Vec<u8>, PathBuf) {
         let (remote_dir, mut remote) = replica(tmp, dir, "remote", 2);
@@ -1447,8 +1447,7 @@ mod persist {
         drop(remote);
         let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
         let (mut newer, report) =
-            Store::open_with_registry(&remote_dir, &policy(2), &Registry::new(TO_V2, 2), &clock)
-                .unwrap();
+            Store::open_with_registry(&remote_dir, &policy(2), &newer_registry(), &clock).unwrap();
         assert_eq!(report.migrated.len(), 1);
         let c2 = newer.export_updates_since(&after_c1).unwrap();
         drop(newer);
@@ -1470,18 +1469,18 @@ mod persist {
         // C1 alone is fine, and C2 after it is refused for what it does.
         assert!(local.import_updates(&c1).unwrap().changed);
         let expected = StoreError::ReadOnly {
-            doc_version: 2,
-            supported: 1,
+            doc_version: 3,
+            supported: 2,
         };
         assert_eq!(local.import_updates(&c2), Err(expected));
-        assert_eq!(local.doc().schema_version().unwrap(), 1);
+        assert_eq!(local.doc().schema_version().unwrap(), 2);
         assert!(!local.is_read_only());
         add(&mut local, 1);
         drop(local);
 
         let (store, again) = open(&dir, 1);
         assert!(!again.read_only && again.is_clean(), "{again:?}");
-        assert_eq!(store.doc().schema_version().unwrap(), 1);
+        assert_eq!(store.doc().schema_version().unwrap(), 2);
         drop(store);
     }
 
@@ -1520,7 +1519,7 @@ mod persist {
         let written = fs::read(&log).unwrap();
 
         // C1 is fine on its own, but it would make the waiting C2 effective: the document would
-        // be at schema version 2 in a store that writes.
+        // be at schema version 3 in a store that writes.
         let refused = local.import_updates(&c1);
         assert!(
             matches!(refused, Err(StoreError::ImportRejected(_))),
@@ -1533,7 +1532,7 @@ mod persist {
         drop(local);
         let (store, again) = open(&dir, 1);
         assert!(!again.read_only);
-        assert_eq!(store.doc().schema_version().unwrap(), 1);
+        assert_eq!(store.doc().schema_version().unwrap(), 2);
         assert!(!has(&store, 5), "C1 was not accepted");
         drop(store);
     }
@@ -1590,9 +1589,18 @@ mod persist {
         drop(local);
     }
 
+    /// The registry of a client one version ahead of this build: the shipped steps, then
+    /// `TO_V2`'s (the step from this build's version to the next).
+    fn newer_registry() -> Registry {
+        let mut steps = Registry::shipped().migrations().to_vec();
+        steps.extend_from_slice(TO_V2);
+        // A test registry lives as long as the process.
+        Registry::new(Box::leak(steps.into_boxed_slice()), 3)
+    }
+
     const TO_V2: &[Migration] = &[Migration {
-        from: 1,
-        to: 2,
+        from: 2,
+        to: 3,
         name: "test-add-person",
         apply: |doc, _: &MigrationContext| doc.put_person(&person(77)),
     }];
@@ -1605,7 +1613,7 @@ mod persist {
         copy_dir(&dir, &copy);
         let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
         let (mut newer, migrated) =
-            Store::open_with_registry(&copy, &policy(2), &Registry::new(TO_V2, 2), &clock).unwrap();
+            Store::open_with_registry(&copy, &policy(2), &newer_registry(), &clock).unwrap();
         assert_eq!(migrated.migrated.len(), 1);
         let blob = newer.export_updates_since(&Version::empty()).unwrap();
 
@@ -1615,8 +1623,8 @@ mod persist {
         let written = fs::read(&log).unwrap();
         let export = local.doc().canonical_export();
         let expected = StoreError::ReadOnly {
-            doc_version: 2,
-            supported: 1,
+            doc_version: 3,
+            supported: 2,
         };
         assert_eq!(local.import_updates(&blob), Err(expected.clone()));
         assert_eq!(fs::read(&log).unwrap(), written);

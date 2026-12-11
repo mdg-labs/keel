@@ -1,8 +1,9 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, HistoryEntity, HistoryPage, ItemQuery, Node, NodeId, NodeKind, Page, PeerInfo,
-    Person, SearchQuery, Timestamp, Workflow, Workspace, WorkspaceRead, check_page, search_terms,
+    FieldDef, HistoryEntity, HistoryPage, ItemQuery, Marker, Node, NodeId, NodeKind, Page,
+    PeerInfo, Person, SearchQuery, Timestamp, Workflow, Workspace, WorkspaceRead, check_page,
+    search_terms,
 };
 use keel_index::{
     HistoryList, HistoryScope, Index, IndexError, ItemList, Listing, history_in_document,
@@ -56,16 +57,22 @@ pub enum Query {
     /// One project, live or deleted: its key prefix and item counter stay readable after a
     /// delete.
     GetProject { id: NodeId },
-    /// One epic, task or subtask with its description. A deleted item, and one hidden by a
-    /// deleted ancestor, is absent unless `include_deleted`; a project is never an item.
+    /// One epic, task or subtask with its description. A deleted item, and one that is shown
+    /// nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
+    /// `include_deleted`; a project is never an item. `parent` is the node the item is shown
+    /// under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
+    /// with `include_deleted` it is the parent in the tree.
     GetItem {
         id: NodeId,
         #[serde(default)]
         include_deleted: bool,
     },
-    /// The children of a project or item in the tree's sibling order. Without `include_deleted`
-    /// the deleted children are left out, and a project or item that is deleted or hidden by a
-    /// deleted ancestor has no children.
+    /// The children of a project or item. With `include_deleted` they are the tree's children in
+    /// sibling order, deleted ones included. Without it a project or item that is deleted or
+    /// shown nowhere has none, and every other has the live nodes shown under it: its live
+    /// children in sibling order, then the live nodes below its deleted children, whatever their
+    /// kind (a task that was moved under an epic deleted at the same time is listed under the
+    /// project, and a subtask below a deleted task under the epic), by rank and then ID.
     ListChildren {
         parent: NodeId,
         #[serde(default)]
@@ -77,11 +84,19 @@ pub enum Query {
     /// [`QueryResult::Items`]. A query beyond the limits there is refused with
     /// [`ValidationError::Filter`].
     ///
-    /// Deleted nodes, and nodes below a deleted one, are not candidates unless
-    /// `include_deleted`. Every page is its own query against the document as it is then: pages
-    /// of a query are consistent with each other only while the document does not change, and
-    /// a change in between can move a node to the other side of a page boundary (shown twice or
-    /// not at all).
+    /// Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes
+    /// below a deleted project. A live node below a deleted node stays a candidate whatever its
+    /// kind and is the child of its nearest live ancestor for [`Predicate::Parent`], wherever the
+    /// tree keeps it: a task moved under an epic that was deleted concurrently is listed under
+    /// the project, a subtask below a deleted task under the epic (as a misplaced node, see
+    /// `Query::Markers`), and restoring the deleted node puts them under it again
+    /// (ARCHITECTURE.md section 4.1). `ListChildren`, `GetItem`, `Search` and the
+    /// commands follow the same rule, so no query lists a node that another refuses.
+    ///
+    /// Every page is its own query against the document as it is then: pages of a query are
+    /// consistent with each other only while the document does not change, and a change in
+    /// between can move a node to the other side of a page boundary (shown twice or not at
+    /// all).
     Items(ItemQuery),
     /// One page of the history of one entity (a workspace, person, workflow, custom field,
     /// project or item), newest first: what each commit that changed it did, by whom, through
@@ -127,6 +142,25 @@ pub enum Query {
     /// document does not change, and a change in between can move a node to the other side of
     /// a page boundary (shown twice or not at all), or change the scores that order the nodes.
     Search(SearchQuery),
+    /// The markers of the states merge normalization tolerates (see the
+    /// [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
+    /// shown under (its parent, or the nearest live ancestor when the parent is deleted), a
+    /// project whose key prefix an earlier live project has, an item without a value for a
+    /// required field, and a status or a field whose name an earlier live one has. With `nodes`
+    /// they are those of the nodes named, in that order (the nodes of the page of items a
+    /// client shows): that reads each node, its ancestors up to its project, every field
+    /// definition and, when a project is named, the root nodes of the tree, and no other node
+    /// and no workflow, so the cost follows the list, its nodes' depth and the number of
+    /// projects, not the size of the workspace. The markers on statuses and fields belong to no
+    /// node, so they are in the answer only without `nodes`, which reads the whole document. At
+    /// most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
+    /// with [`ValidationError::Filter`]. The markers are read from the document on every call,
+    /// never from the index, so they are the same with and without a usable index. The answer
+    /// is [`QueryResult::Markers`].
+    Markers {
+        #[serde(default)]
+        nodes: Option<Vec<NodeId>>,
+    },
 }
 
 /// An item with the parts that are not on its node row.
@@ -157,6 +191,8 @@ pub enum QueryResult {
     Items(Vec<Node>),
     /// The page [`Query::History`] and [`Query::Activity`] ask for.
     History(HistoryPage),
+    /// The markers [`Query::Markers`] asks for, in a fixed order.
+    Markers(Vec<Marker>),
 }
 
 /// Answers `query` from the document, and from `index` for `Items`, `Search`, `ListProjects`,
@@ -232,6 +268,9 @@ pub(crate) fn run(
         }
         Query::Items(items) => QueryResult::Items(items_page(doc, index, items)?),
         Query::Search(search) => QueryResult::Items(search_page(doc, index, search)?),
+        Query::Markers { nodes } => {
+            QueryResult::Markers(crate::normalize::read_markers(doc, nodes.as_deref())?)
+        }
         Query::History { entity, page } => QueryResult::History(history_page(
             doc,
             index,

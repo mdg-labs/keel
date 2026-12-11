@@ -121,6 +121,8 @@ mod query {
     /// What the random generator reached over a whole run, so that the property is known to
     /// have looked at the cases it is about.
     static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
+    static FOREIGN_STATUSES: AtomicUsize = AtomicUsize::new(0);
+    static ADOPTED: AtomicUsize = AtomicUsize::new(0);
     static STALE: AtomicUsize = AtomicUsize::new(0);
     static DELETED: AtomicUsize = AtomicUsize::new(0);
     static NON_EMPTY: AtomicUsize = AtomicUsize::new(0);
@@ -586,7 +588,8 @@ mod query {
         copy_dir(dir, replica_dir);
         let mut a = Core::open(dir, config(1, 700)).unwrap();
         let mut b = Core::open(replica_dir, config(2, 701)).unwrap();
-        let since = b.version().unwrap();
+        // What `b` has that `a` lacks, which includes the repairs `b` made when it opened.
+        let since = a.version().unwrap();
         let view = world(&a);
         let alpha = view.projects[0].clone();
         let items: Vec<&Node> = view
@@ -596,7 +599,7 @@ mod query {
             .filter(|(node, _)| !view.hidden(node.id))
             .map(|(node, _)| node)
             .collect();
-        let mode = bytes.byte() % 3;
+        let mode = bytes.byte() % 4;
         let item = bytes.choose(&items);
         if let (Some(item), Some(old)) = (item, view.workflow(Some(&alpha))) {
             let live = old.live_statuses();
@@ -636,13 +639,18 @@ mod query {
                             .enumerate()
                             .map(|(at, status)| (status.id, targets[at % targets.len()].id))
                             .collect();
-                        let _ = b.execute(
-                            &author(2),
-                            Command::SetStatus {
-                                id: item.id,
-                                status: status.id,
-                            },
-                        );
+                        // Several edits, so that this replica's write of the status is the
+                        // later one when the two meet, and the item holds a status of the
+                        // old workflow in the merged document.
+                        for hop in [live[0], live[live.len() - 1], live[0], status] {
+                            let _ = b.execute(
+                                &author(2),
+                                Command::SetStatus {
+                                    id: item.id,
+                                    status: hop.id,
+                                },
+                            );
+                        }
                         let _ = a.execute(
                             &author(1),
                             Command::SetProjectWorkflow {
@@ -651,6 +659,36 @@ mod query {
                                 mapping,
                             },
                         );
+                    }
+                }
+                3 => {
+                    // One replica deletes an epic while the other moves a task under it: the
+                    // task is not marked, so the merged document has a live node under a
+                    // deleted one.
+                    let epics: Vec<&&Node> = items
+                        .iter()
+                        .filter(|node| node.kind == NodeKind::Epic && node.is_live())
+                        .collect();
+                    if let Some(epic) = bytes.choose(&epics) {
+                        let tasks: Vec<&&Node> = items
+                            .iter()
+                            .filter(|node| {
+                                node.kind == NodeKind::Task
+                                    && node.is_live()
+                                    && view.parent_of(node.id) != Some(epic.id)
+                            })
+                            .collect();
+                        if let Some(task) = bytes.choose(&tasks) {
+                            let _ = b.execute(
+                                &author(2),
+                                Command::MoveItem {
+                                    id: task.id,
+                                    new_parent: epic.id,
+                                    after: None,
+                                },
+                            );
+                            let _ = a.execute(&author(1), Command::DeleteItem { id: epic.id });
+                        }
                     }
                 }
                 _ => {
@@ -699,14 +737,33 @@ mod query {
 
     fn tally(view: &World, queries: &[(ItemQuery, usize)]) {
         let mut fallback = false;
+        let mut foreign = false;
+        let mut adopted = false;
         let mut stale = false;
         let mut deleted = false;
-        for (node, _) in &view.nodes {
+        for (node, parent) in &view.nodes {
             deleted |= !node.is_live();
+            // A live task or epic whose parent is deleted is listed under the nearest live
+            // ancestor.
+            adopted |= node.is_live()
+                && matches!(
+                    node.kind,
+                    keel_core::NodeKind::Task | keel_core::NodeKind::Epic
+                )
+                && view
+                    .nodes
+                    .iter()
+                    .any(|(other, _)| other.id == *parent && !other.is_live());
             if let (Some(status), Some(flow)) =
                 (node.status, view.workflow(view.project_of(node.id)))
             {
                 fallback |= flow.status(status).is_none_or(|found| !found.is_live());
+                // A status of another workflow than the project's.
+                foreign |= flow.status(status).is_none()
+                    && view
+                        .workflows
+                        .iter()
+                        .any(|other| other.id != flow.id && other.status(status).is_some());
             }
             for (field_id, raw) in &node.field_values {
                 if let Some(def) = view.fields.iter().find(|def| def.id == *field_id) {
@@ -715,6 +772,8 @@ mod query {
             }
         }
         FALLBACKS.fetch_add(usize::from(fallback), Ordering::Relaxed);
+        FOREIGN_STATUSES.fetch_add(usize::from(foreign), Ordering::Relaxed);
+        ADOPTED.fetch_add(usize::from(adopted), Ordering::Relaxed);
         STALE.fetch_add(usize::from(stale), Ordering::Relaxed);
         DELETED.fetch_add(usize::from(deleted), Ordering::Relaxed);
         let total = view.everything().len();
@@ -840,6 +899,21 @@ mod query {
             reached(&FALLBACKS) > 10,
             "items on deleted statuses: {}",
             reached(&FALLBACKS)
+        );
+        println!(
+            "{} cases with a status of another workflow, {} with a node listed under the nearest live ancestor",
+            reached(&FOREIGN_STATUSES),
+            reached(&ADOPTED),
+        );
+        assert!(
+            reached(&FOREIGN_STATUSES) > 3,
+            "statuses of another workflow: {}",
+            reached(&FOREIGN_STATUSES)
+        );
+        assert!(
+            reached(&ADOPTED) > 3,
+            "nodes under a deleted parent: {}",
+            reached(&ADOPTED)
         );
         assert!(reached(&STALE) > 10, "stale values: {}", reached(&STALE));
         assert!(
@@ -1003,7 +1077,8 @@ mod query {
         run(&mut core, Command::DeleteItem { id: epic });
         run(&mut core, Command::DeleteItem { id: other });
 
-        // By default a deleted node and everything below it is not there.
+        // By default a deleted node is not there, and neither is what its deletion marked: the
+        // task below the epic.
         assert_eq!(ids(&core, only(Filter::default())), [keel, sibling]);
         assert_eq!(
             ids(&core, only(predicate(Predicate::Deleted { deleted: true }))),
@@ -1017,23 +1092,30 @@ mod query {
             ids(&core, with(Filter::default())),
             [keel, epic, below, other, sibling]
         );
-        // `Deleted` is the node's own tombstone: the task below the epic is hidden, not deleted.
+        // `Deleted` picks the nodes that are deleted: the epic and the task it deleted with it.
         assert_eq!(
             ids(&core, with(predicate(Predicate::Deleted { deleted: true }))),
-            [epic, other]
+            [epic, below, other]
         );
         assert_eq!(
             ids(
                 &core,
                 with(predicate(Predicate::Deleted { deleted: false }))
             ),
-            [keel, below, sibling]
+            [keel, sibling]
         );
 
         run(&mut core, Command::RestoreItem { id: epic });
         assert_eq!(
             ids(&core, only(Filter::default())),
             [keel, epic, below, sibling]
+        );
+        assert_eq!(
+            ids(
+                &core,
+                only(predicate(Predicate::Parent { parent: Some(epic) }))
+            ),
+            [below]
         );
     }
 
@@ -1599,7 +1681,7 @@ mod query {
     }
 
     #[test]
-    fn a_status_of_the_previous_workflow_falls_back_to_the_first_todo() {
+    fn a_status_of_the_previous_workflow_falls_back_to_the_first_status_of_its_category() {
         let (tmp, mut core, keel) = workspace_with_items();
         let (todo, doing, done) = standard_statuses(&core);
         let item = make(&mut core, NodeKind::Task, keel, "Moved");
@@ -1631,6 +1713,7 @@ mod query {
             .find(|f| f.id == alt)
             .unwrap();
         let open = alt_flow.statuses[0].id;
+        let closed = alt_flow.statuses[1].id;
         let old = crate::common::list_workflows(&core, false)[0].clone();
         let mapping: BTreeMap<StatusId, StatusId> = old
             .statuses
@@ -1662,23 +1745,32 @@ mod query {
             },
         );
         assert_eq!(crate::common::item(&core, item).status, Some(done));
+        // The old `done` status reads as the first live `done` status of "Alt", not as its
+        // first `todo` status.
+        let shown = |filter| ids(&core, only(filter));
         assert_eq!(
-            ids(
-                &core,
-                only(predicate(Predicate::Status {
-                    statuses: vec![open]
-                }))
-            ),
+            shown(predicate(Predicate::Status {
+                statuses: vec![closed]
+            })),
             [item]
         );
         assert_eq!(
-            ids(
-                &core,
-                only(predicate(Predicate::StatusCategory {
-                    categories: vec![StatusCategory::Todo]
-                }))
-            ),
+            shown(predicate(Predicate::StatusCategory {
+                categories: vec![StatusCategory::Done]
+            })),
             [item]
+        );
+        assert_eq!(
+            shown(predicate(Predicate::Status {
+                statuses: vec![open]
+            })),
+            Vec::<NodeId>::new()
+        );
+        assert_eq!(
+            shown(predicate(Predicate::StatusCategory {
+                categories: vec![StatusCategory::Todo]
+            })),
+            Vec::<NodeId>::new()
         );
     }
 
@@ -1853,12 +1945,12 @@ mod query {
 
     #[test]
     fn a_read_only_workspace_answers_from_the_document() {
-        use keel_store::test_support::{Migration, Registry};
+        use keel_store::test_support::Migration;
         use keel_store::{PeerPolicy, Store};
 
         const TO_V2: &[Migration] = &[Migration {
-            from: 1,
-            to: 2,
+            from: 2,
+            to: 3,
             name: "test-noop",
             apply: |_, _| Ok(()),
         }];
@@ -1869,7 +1961,7 @@ mod query {
         let (newer, _) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
-            &Registry::new(TO_V2, 2),
+            &crate::common::ahead_of_this_build(TO_V2),
             &keel_core::SteppingClock::new(keel_core::Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();

@@ -13,6 +13,7 @@ use keel_core::{
     SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, Workflow,
 };
 use keel_domain::{CommitMeta, WorkspaceRead};
+use keel_store::test_support::{Migration, Registry};
 use keel_store::{ChangeId, PeerPolicy, Store};
 
 pub struct TempDir(PathBuf);
@@ -286,4 +287,17 @@ pub fn list_workflows(core: &Core, include_deleted: bool) -> Vec<Workflow> {
         QueryResult::Workflows(workflows) => workflows,
         other => panic!("not workflows: {other:?}"),
     }
+}
+
+/// The registry of a client one schema version ahead of this build: the steps this build ships,
+/// then `step`, which must go from this build's version to the next. A workspace it opens is
+/// newer than this build understands.
+pub fn ahead_of_this_build(step: &'static [Migration]) -> Registry {
+    let mut steps = Registry::shipped().migrations().to_vec();
+    steps.extend_from_slice(step);
+    // A test registry lives as long as the process.
+    Registry::new(
+        Box::leak(steps.into_boxed_slice()),
+        keel_store::CURRENT_SCHEMA_VERSION + 1,
+    )
 }

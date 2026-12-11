@@ -7,11 +7,16 @@ use crate::doc::CURRENT_SCHEMA_VERSION;
 use crate::error::StoreError;
 
 /// The migrations this build ships: one entry per step from schema version 1 up to
-/// [`CURRENT_SCHEMA_VERSION`], so it is empty while the current version is 1. A schema change
+/// [`CURRENT_SCHEMA_VERSION`]. A schema change
 /// raises the constant and adds its step here together with a fixture of the previous version
 /// (`tests/fixtures/schema-v<N>.bin`); `migrate::registry_is_contiguous` and
 /// `migrate::fixtures_cover_every_version_below_current` fail when either is missing.
-pub(super) const SHIPPED: &[Migration] = &[];
+pub(super) const SHIPPED: &[Migration] = &[Migration {
+    from: 1,
+    to: 2,
+    name: "mark-descendants-of-deleted-nodes",
+    apply: super::mark_descendants::apply,
+}];
 
 /// The first schema version any document has had; the oldest a migration can start from.
 const FIRST_VERSION: u32 = 1;

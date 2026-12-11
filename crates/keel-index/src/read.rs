@@ -1,7 +1,7 @@
 //! The reads the index answers.
 
-use keel_domain::{NodeId, ReadError};
-use rusqlite::OptionalExtension;
+use keel_domain::{NodeId, NodeKind, PlaceView, Placement, ReadError, TreeView, placement};
+use rusqlite::{OptionalExtension, Transaction};
 
 use crate::error::IndexError;
 use crate::open::Index;
@@ -20,11 +20,74 @@ pub enum Listing {
     OtherVersion,
 }
 
+/// The kind a row's tag stands for.
+fn node_kind(tag: &str) -> Option<NodeKind> {
+    Some(match tag {
+        "project" => NodeKind::Project,
+        "epic" => NodeKind::Epic,
+        "task" => NodeKind::Task,
+        "subtask" => NodeKind::Subtask,
+        _ => return None,
+    })
+}
+
+/// The `nodes` rows as [`keel_domain::placement`] reads the tree. A read that fails is kept in
+/// `failed` and reads as a node that is not there, and the caller returns the error.
+struct IndexPlace<'a> {
+    conn: &'a Transaction<'a>,
+    failed: std::cell::RefCell<Option<rusqlite::Error>>,
+}
+
+impl IndexPlace<'_> {
+    fn row<T>(
+        &self,
+        node: NodeId,
+        columns: &str,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Option<T> {
+        let found = self
+            .conn
+            .query_row(
+                &format!("SELECT {columns} FROM nodes WHERE id = ?1"),
+                [node.to_string()],
+                read,
+            )
+            .optional();
+        match found {
+            Ok(found) => found,
+            Err(err) => {
+                self.failed.borrow_mut().get_or_insert(err);
+                None
+            }
+        }
+    }
+}
+
+impl TreeView for IndexPlace<'_> {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.row(node, "parent_id", |row| row.get::<_, Option<String>>(0))
+            .flatten()
+            .and_then(|id| id.parse().ok())
+    }
+}
+
+impl PlaceView for IndexPlace<'_> {
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        self.row(node, "kind", |row| row.get::<_, String>(0))
+            .and_then(|tag| node_kind(&tag))
+    }
+
+    fn is_live(&self, node: NodeId) -> bool {
+        self.row(node, "deleted", |row| row.get::<_, bool>(0)) == Some(false)
+    }
+}
+
 impl Index {
-    /// The children of `parent` that a default listing shows, in sibling order: the ones that
-    /// are not deleted, provided that `parent` and every ancestor of it is not deleted either.
-    /// A deleted node hides its whole subtree, which is found here by walking the ancestors, so
-    /// no row of a subtree changes when its root is deleted or restored.
+    /// The children of `parent` that a default listing shows: none when `parent` is deleted or
+    /// shown nowhere (see [`keel_domain::placement`]); otherwise its live children in sibling
+    /// order, then the live nodes below its deleted children, whatever their kind, by rank and
+    /// then ID. The walk below the deleted children reads only the deleted nodes
+    /// there and their children, never the rest of the tree.
     ///
     /// The recorded document version and every row read are one read transaction, so they come
     /// from one state of the file even while another connection (another process on the same
@@ -63,35 +126,52 @@ impl Index {
             return Ok(Listing::OtherVersion);
         }
         between();
-        let parent = parent.to_string();
-        let held: Option<i64> = snapshot
-            .query_row("SELECT 1 FROM nodes WHERE id = ?1", [&parent], |row| {
-                row.get(0)
-            })
+        let parent_text = parent.to_string();
+        let held: Option<bool> = snapshot
+            .query_row(
+                "SELECT deleted FROM nodes WHERE id = ?1",
+                [&parent_text],
+                |row| row.get(0),
+            )
             .optional()?;
-        if held.is_none() {
+        let Some(deleted) = held else {
             return Ok(Listing::NoSuchNode);
-        }
-        // UNION, not UNION ALL: a parent loop, which the tree never produces, ends the walk.
-        let hidden: i64 = snapshot.query_row(
-            "WITH RECURSIVE chain(id, parent_id, deleted) AS (
-                 SELECT id, parent_id, deleted FROM nodes WHERE id = ?1
-                 UNION
-                 SELECT n.id, n.parent_id, n.deleted FROM nodes n JOIN chain c ON n.id = c.parent_id
-             )
-             SELECT count(*) FROM chain WHERE deleted <> 0",
-            [&parent],
-            |row| row.get(0),
-        )?;
-        if hidden > 0 {
+        };
+        if deleted {
             return Ok(Listing::Children(Vec::new()));
         }
-        let mut query = snapshot.prepare_cached(
+        let place = IndexPlace {
+            conn: &snapshot,
+            failed: std::cell::RefCell::new(None),
+        };
+        let hidden = placement(&place, parent) == Placement::Hidden;
+        if let Some(err) = place.failed.into_inner() {
+            return Err(err.into());
+        }
+        if hidden {
+            return Ok(Listing::Children(Vec::new()));
+        }
+        let mut own = snapshot.prepare_cached(
             "SELECT id FROM nodes WHERE parent_id = ?1 AND deleted = 0 ORDER BY position",
         )?;
-        let ids = query
-            .query_map([&parent], |row| row.get::<_, String>(0))?
+        let mut ids = own
+            .query_map([&parent_text], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
+        // The live nodes below deleted children, whatever their kind.
+        // UNION, not UNION ALL: a parent loop, which the tree never produces, ends the walk.
+        let mut adopted = snapshot.prepare_cached(
+            "WITH RECURSIVE below(id) AS (
+                 SELECT id FROM nodes WHERE parent_id = ?1 AND deleted <> 0
+                 UNION
+                 SELECT c.id FROM nodes c JOIN below b ON c.parent_id = b.id WHERE c.deleted <> 0
+             )
+             SELECT c.id FROM nodes c WHERE c.deleted = 0
+                 AND c.parent_id IN (SELECT id FROM below) ORDER BY c.rank, c.id",
+        )?;
+        let found = adopted
+            .query_map([&parent_text], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.extend(found);
         ids.iter()
             .map(|id| {
                 id.parse().map_err(|_| {

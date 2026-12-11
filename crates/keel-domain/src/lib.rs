@@ -22,6 +22,7 @@ pub mod history;
 pub mod ids;
 pub mod keys;
 pub mod node;
+pub mod normalize;
 pub mod person;
 pub mod rank;
 pub mod read;
@@ -44,7 +45,9 @@ pub use filter::{
     MAX_SEARCH_TEXT_CHARS, MAX_SORT_KEYS, Page, Predicate, SearchQuery, SortKey, SortSpec, TextOp,
     search_terms,
 };
-pub use hierarchy::{TreeView, allowed_parent, would_create_cycle};
+pub use hierarchy::{
+    PlaceView, Placement, TreeView, allowed_parent, placement, would_create_cycle,
+};
 pub use history::{
     Attribution, AuthorKind, FieldChange, HistoryChange, HistoryEntity, HistoryEntry, HistoryPage,
     HistoryRecord, HistoryRecords, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_CHARS,
@@ -58,13 +61,17 @@ pub use ids::{
 };
 pub use keys::{ItemKey, KeyError, NodeKey, ProjectKey};
 pub use node::{Node, NodeError, NodeKind, NodeLookup, Priority};
+pub use normalize::{
+    Analysis, Handling, Marker, NamedEntity, Renumber, Repairs, Respace, SetCounter, Snapshot,
+    Ties, Violation, analyze, has_earlier_prefix, incomplete_fields, markers, respace_ties,
+};
 pub use person::{PeerInfo, Person, PersonError, PersonKind};
 pub use rank::{Rank, RankError};
 pub use read::{NodeEntry, ReadError, WorkspaceRead};
 pub use time::{Clock, DateError, FixedClock, LocalDate, SteppingClock, SystemClock, Timestamp};
 pub use workflow::{
     Status, StatusCategory, Workflow, WorkflowError, check_transition, default_workflow_template,
-    fallback_status, initial_status, validate_status_mapping,
+    fallback_status, fallback_status_among, initial_status, validate_status_mapping,
 };
 pub use workspace::{Workspace, WorkspaceError};
 

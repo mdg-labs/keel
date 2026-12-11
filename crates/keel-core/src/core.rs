@@ -45,13 +45,19 @@
 //! [`Core::export_updates_since`] and [`Core::import_updates`] exchange changes with another
 //! replica of the workspace (another local process now, the relay later). An import is made
 //! durable by the store before it returns, and sends a change event without a command ID.
+//! Then, when it took in changes, the core normalizes the document (the
+//! [`normalize`](crate::normalize) module): it repairs the states a merge can leave behind that
+//! no command writes, with commits of the system author (`SYSTEM_PERSON`, client `system`),
+//! and sends one more event for each repair commit. A repair that fails never fails the import;
+//! see [`Imported::normalized`]. [`Core::open`] normalizes the same way.
 //!
 //! # The index
 //!
 //! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
 //! command that made a commit updates the index with the entities it changed before the
 //! subscribers are told, so a query issued on an event sees the change; an import and a
-//! compaction that took in changes rebuild it, because the changes they bring are not itemised.
+//! compaction that took in changes rebuild it, because the changes they bring are not itemised
+//! (an import rebuilds once, after its repairs).
 //! [`Core::open`] brings the index current before it returns: a file that is missing, damaged,
 //! of another schema or recorded at another document version is rebuilt. The `pipeline` module
 //! docs say what a failing index does (queries use the document until the index is rebuilt,
@@ -80,7 +86,10 @@
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
 //! as many records or bytes as [`CompactionPolicy`] allows. A compaction that cannot run (another
 //! process has the workspace open) or fails never fails the command that triggered it; it is
-//! tried again after the log has grown by a quarter of the record threshold.
+//! tried again after the log has grown by a quarter of the record threshold. A compaction that
+//! took in the changes of processes that ended since this one loaded is followed by
+//! normalization, as an import is, before the index is brought current (one rebuild for both),
+//! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -94,6 +103,7 @@ use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan};
 use crate::config::{CoreConfig, SharedClock, SharedIds};
 use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
+use crate::normalize::{self, Normalized};
 use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
 
@@ -122,8 +132,12 @@ pub struct Imported {
     pub changed: bool,
     /// Whether some of the imported changes wait for changes the document does not have yet.
     pub pending: bool,
-    /// The document version after the import.
+    /// The document version after the import and the repairs normalization made after it.
     pub version: Version,
+    /// What normalization did after the import (see the [`normalize`](crate::normalize)
+    /// module docs). A repair that failed is reported here and does not fail the import, which
+    /// is durable before normalization starts.
+    pub normalized: Normalized,
 }
 
 /// One open workspace.
@@ -148,6 +162,12 @@ pub struct Core {
     /// A test hook: called with the core as a subscriber could see it, right before an event is
     /// sent.
     event_probe: Option<EventProbe>,
+    /// What normalization did at the last open or import that took in changes.
+    normalized: Normalized,
+    /// A test hook: the repair commit of the next import this names fails.
+    fail_repair: Option<(usize, usize)>,
+    /// The most passes an import's normalization makes.
+    max_passes: u32,
 }
 
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
@@ -249,6 +269,9 @@ impl Core {
             rank_cache: None,
             after_commit: None,
             event_probe: None,
+            normalized: Normalized::default(),
+            fail_repair: None,
+            max_passes: normalize::MAX_PASSES,
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
@@ -262,13 +285,43 @@ impl Core {
     }
 
     /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
-    /// queries work, and every command returns [`KeelError::ReadOnly`].
+    /// queries work, and every command returns [`KeelError::ReadOnly`]. Any other workspace is
+    /// normalized first (see the [`normalize`](crate::normalize) module docs): the states a
+    /// merge left in it are repaired by commits of the system author before the index is
+    /// brought current, and a repair that cannot be made does not stop the workspace from
+    /// opening ([`normalization`](Self::normalization) says what happened).
     ///
     /// # Errors
     ///
     /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open.
     pub fn open(dir: &Path, config: CoreConfig) -> Result<Self, KeelError> {
-        let (store, _report) = Store::open(dir, &config.store_policy())?;
+        Self::open_hooked(dir, config, normalize::MAX_PASSES, None)
+    }
+
+    /// [`open`](Self::open) that normalizes with at most `max_passes` passes, and fails the
+    /// repair commit `fail_at` names (its index, and the number of steps it writes first), so
+    /// that a test can show what a bound that is hit and a repair that fails leave. Not part of
+    /// the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`open`](Self::open).
+    #[doc(hidden)]
+    pub fn open_hooked(
+        dir: &Path,
+        config: CoreConfig,
+        max_passes: u32,
+        fail_at: Option<(usize, usize)>,
+    ) -> Result<Self, KeelError> {
+        let (mut store, _report) = Store::open(dir, &config.store_policy())?;
+        // Before the index catches up, so that a repair costs no second rebuild.
+        let outcome = normalize::run(&mut store, &config, fail_at, max_passes);
+        if outcome.failed.is_some() {
+            // The failed commit may have left writes pending in the document: it is read again
+            // from what is on disk.
+            drop(store);
+            store = Store::open(dir, &config.store_policy())?.0;
+        }
         let mut index = IndexPipeline::off();
         if !store.is_read_only() {
             index.start(&store.index_path(), store.doc());
@@ -284,6 +337,9 @@ impl Core {
             rank_cache: None,
             after_commit: None,
             event_probe: None,
+            normalized: outcome.report,
+            fail_repair: None,
+            max_passes,
         })
     }
 
@@ -323,6 +379,22 @@ impl Core {
     /// [`KeelError::Storage`] when the core is closed.
     pub fn canonical_export(&self) -> Result<serde_json::Value, KeelError> {
         Ok(self.store()?.doc().canonical_export())
+    }
+
+    /// What normalization did at the last [`open`](Self::open) or import that took in changes.
+    #[must_use]
+    pub const fn normalization(&self) -> &Normalized {
+        &self.normalized
+    }
+
+    /// Every domain rule the document breaks and how each is handled; see
+    /// [`normalize::check_invariants`](crate::normalize::check_invariants).
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the document cannot be read.
+    pub fn check_invariants(&self) -> Result<Vec<keel_domain::Violation>, KeelError> {
+        normalize::check_invariants(self.store()?.doc())
     }
 
     /// Runs a read.
@@ -494,20 +566,40 @@ impl Core {
             Ok(report) => report,
             Err(err) => return Err(self.failed(err)),
         };
-        let version = self.version()?;
+        let imported = self.version()?;
+        let mut normalized = Normalized::default();
+        let mut repairs = Vec::new();
+        if report.changed {
+            // The import is durable. Whatever normalization does from here, the import
+            // succeeded: a failure is in `normalized`, and the next open or import repairs.
+            (normalized, repairs) = self.normalize_after_taking_in();
+        }
+        // One index update for the import and its repairs.
         self.sync_index();
+        let version = self.version().unwrap_or_else(|_| imported.clone());
         if report.changed {
             self.emit(&ChangeEvent {
                 command_id: None,
                 entities: Vec::new(),
-                version: version.clone(),
+                version: imported,
             });
+        }
+        for repair in repairs {
+            self.emit(&ChangeEvent {
+                command_id: Some(repair.command_id),
+                entities: repair.entities,
+                version: repair.version,
+            });
+        }
+        if report.changed {
+            self.normalized = normalized.clone();
         }
         self.compact_if_due();
         Ok(Imported {
             changed: report.changed,
             pending: report.pending,
             version,
+            normalized,
         })
     }
 
@@ -588,13 +680,42 @@ impl Core {
         if let (Some(before), Some(after)) = (before, after)
             && before != after
         {
+            // What the compaction took in is normalized as an import is, and the index is
+            // brought current once for both. A repair that fails does not fail the command that
+            // triggered the compaction: the reason is in `normalization`.
+            let (normalized, repairs) = self.normalize_after_taking_in();
+            self.normalized = normalized;
             self.sync_index();
             self.emit(&ChangeEvent {
                 command_id: None,
                 entities: Vec::new(),
                 version: Version(after),
             });
+            for repair in repairs {
+                self.emit(&ChangeEvent {
+                    command_id: Some(repair.command_id),
+                    entities: repair.entities,
+                    version: repair.version,
+                });
+            }
         }
+    }
+
+    /// Normalizes the document after it took in changes of other replicas or processes (an
+    /// import, a compaction), writing the repairs as the system. A repair that fails is in the
+    /// report and never an error: what was taken in is durable, the half-written commit is
+    /// dropped by opening the store again, and the next open, import or compaction that takes in
+    /// changes recomputes the repair. The index is not touched: the caller brings it current once.
+    fn normalize_after_taking_in(&mut self) -> (Normalized, Vec<normalize::Committed>) {
+        let fail_at = self.fail_repair.take();
+        let Some(store) = self.store.as_mut() else {
+            return (Normalized::default(), Vec::new());
+        };
+        let outcome = normalize::run(store, &self.config, fail_at, self.max_passes);
+        if let Some(err) = outcome.failed {
+            drop(self.failed(err));
+        }
+        (outcome.report, outcome.committed)
     }
 
     /// A test hook: the next command fails once `steps` of its steps are written, as the
@@ -602,6 +723,15 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: the next import that takes in changes fails the repair commit with this
+    /// index (from 0) after it wrote `steps` steps, and makes at most `max_passes` passes from
+    /// now on. Not part of the API.
+    #[doc(hidden)]
+    pub fn fail_next_repair(&mut self, commit: usize, steps: usize, max_passes: u32) {
+        self.fail_repair = Some((commit, steps));
+        self.max_passes = max_passes;
     }
 
     /// A test hook: `hook` runs after every command's commit is durable and before the index

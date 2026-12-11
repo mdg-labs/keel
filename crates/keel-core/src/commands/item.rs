@@ -14,12 +14,32 @@
 //!
 //! # Deleted items and what hangs below them
 //!
-//! A deleted item carries a tombstone and keeps its place. Its descendants are hidden with it
-//! without being written to: restoring the item brings back every descendant that was not
-//! deleted itself, and one that was deleted before its ancestor stays deleted. A hidden
-//! descendant cannot be changed: every command that edits, moves, deletes or restores it, and
-//! every create or move under a deleted node, is refused ([`ValidationError::AncestorDeleted`])
-//! until the ancestor is restored. An edit of a deleted item is refused too
+//! A deleted item carries a tombstone and keeps its place, and deleting it marks every
+//! descendant it has at that moment (`deleted_with` names the deleted item; see `keel-store`).
+//! A deleted descendant is as deleted as the item: it is listed nowhere and refuses every
+//! command ([`ValidationError::EntityDeleted`]). Restoring the item clears its tombstone and
+//! every mark that names it, wherever in the project the marked node is now (a node another
+//! replica moved out of the subtree while the item was being deleted comes back too), so exactly
+//! the nodes it deleted come back, and a descendant that was deleted on its own, before or at
+//! the same time, stays deleted. A node marked by two deletions holds one mark, the one written
+//! last: restoring the node it names clears it, and restoring the other leaves it deleted
+//! until then. Both commands are one commit, whatever the size of the subtree; deleting reads
+//! the subtree and restoring reads the nodes of the project.
+//!
+//! A node that is live below a deleted one got there by some other change: it was moved under
+//! the node, or created there, by a replica that had not seen the deletion, or it is a marked
+//! node that was restored on its own while the node above it was still deleted. It is not
+//! hidden: it is shown under its nearest live ancestor, whatever its kind
+//! ([`keel_domain::placement`]), is read and changed like any other, and returns under its
+//! parent when the parent is restored. When the hierarchy does not allow its kind under the
+//! node it is shown under (a subtask below a deleted task is shown under the epic) it is a
+//! misplaced node: shown as it is, with the `misplaced` marker, and moved by nobody; moving it
+//! under a node that allows it ([`MoveItem`](crate::Command::MoveItem), which checks the new
+//! parent as for any item) clears the condition, and every other command applies to it as to
+//! any live item. The only nodes shown nowhere are those with no live ancestor, below a deleted
+//! project (deleting a project marks nothing: it hides the whole project), which no query lists
+//! and `GetItem` does not return, and which refuse every command
+//! ([`ValidationError::AncestorDeleted`]). An edit of a deleted item is refused
 //! ([`ValidationError::EntityDeleted`]).
 //!
 //! # What changes nothing
@@ -33,9 +53,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
     Audit, FieldId, IdSourceExt, ItemKey, LocalDate, Node, NodeId, NodeKey, NodeKind, NodeLookup,
-    PersonId, Priority, Rank, Status, StatusId, Tombstone, TreeView, Workflow, WorkflowError,
-    Write, allowed_parent, check_required, check_transition, fallback_status, initial_status,
-    validate_raw, would_create_cycle,
+    PersonId, PlaceView, Placement, Priority, Rank, RankError, Status, StatusId, Tombstone,
+    TreeView, Workflow, WorkflowError, Write, allowed_parent, check_required, check_transition,
+    fallback_status_among, initial_status, placement, respace_ties, validate_raw,
+    would_create_cycle,
 };
 use keel_store::WorkspaceDoc;
 
@@ -124,7 +145,7 @@ fn deleted_ancestor(draft: &Draft, id: NodeId) -> Result<Option<NodeId>, KeelErr
     Ok(None)
 }
 
-/// A live item that no deleted ancestor hides: the only kind the edits apply to.
+/// A live item that is shown somewhere: the only kind the edits apply to.
 pub(super) fn editable(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
     let item = existing(draft, id)?;
     if !item.is_live() {
@@ -137,17 +158,23 @@ pub(super) fn editable(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
     Ok(item)
 }
 
+/// Refuses a node that is shown nowhere (see [`keel_domain::placement`]), naming the nearest
+/// deleted ancestor that hides it.
 fn hidden_check(draft: &Draft, node: &Node) -> Result<(), KeelError> {
-    match deleted_ancestor(draft, node.id)? {
-        Some(ancestor) => Err(invalid(ValidationError::AncestorDeleted {
-            id: node.id.to_string(),
-            ancestor,
-        })),
-        None => Ok(()),
+    if placement(draft, node.id) != Placement::Hidden {
+        return Ok(());
     }
+    let ancestor = match deleted_ancestor(draft, node.id)? {
+        Some(ancestor) => ancestor,
+        None => draft.parent(node.id).unwrap_or(node.id),
+    };
+    Err(invalid(ValidationError::AncestorDeleted {
+        id: node.id.to_string(),
+        ancestor,
+    }))
 }
 
-/// A project or item a new child or a moved item can go under: live, and not hidden.
+/// A project or item a new child or a moved item can go under: live, and shown.
 fn visible_parent(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
     let parent = draft.node(id)?.ok_or_else(|| KeelError::NotFound {
         entity: "parent",
@@ -416,9 +443,10 @@ pub(super) fn set_status(
     let workflow = workflow_of(draft, &project)?;
     // An item whose status was deleted, or came from another workflow, moves from the status
     // the workflow shows it with.
+    let workflows = draft.workflows()?;
     let from = current
         .status
-        .and_then(|held| fallback_status(&workflow, held, None))
+        .and_then(|held| fallback_status_among(&workflow, held, &workflows))
         .or_else(|| initial_status(&workflow))
         .ok_or_else(|| invalid(WorkflowError::NoLiveTodoStatus))?;
     let live = workflow.status(status).is_some_and(Status::is_live);
@@ -507,12 +535,59 @@ pub(super) fn reorder(
     between: (Option<NodeId>, Option<NodeId>),
     steps: &mut Vec<Step>,
 ) -> Result<(), KeelError> {
-    let current = editable(draft, id)?;
+    let mut current = editable(draft, id)?;
     let project = project_of(draft, id)?;
     let lower = neighbour(draft, id, project, between.0)?;
     let upper = neighbour(draft, id, project, between.1)?;
-    let lower = lower.as_ref().map(|node| &node.rank);
-    let upper = upper.as_ref().map(|node| &node.rank);
+    let mut lower_rank = lower.as_ref().map(|node| node.rank.clone());
+    let mut upper_rank = upper.as_ref().map(|node| node.rank.clone());
+    if let (Some(lower), Some(upper)) = (&lower, &upper)
+        && lower.rank == upper.rank
+    {
+        // Two neighbours with one rank (a merge made them) leave no room between them. The group
+        // they are in is given ranks by the rule normalization uses, in this commit, and the item
+        // goes between them as they are now.
+        let shared = lower.rank.clone();
+        let held = project_ranks(draft, project)?;
+        let ties = respace_ties(&held);
+        if ties.no_room.contains(&shared) {
+            return Err(invalid(RankError::NoRoom {
+                lower: shared.clone(),
+                upper: shared,
+            }));
+        }
+        for respace in ties.respaces.iter().filter(|r| r.from == shared) {
+            let node = draft
+                .node(respace.item)?
+                .ok_or_else(|| KeelError::NotFound {
+                    entity: "item",
+                    id: respace.item.to_string(),
+                })?;
+            if respace.item == lower.id {
+                lower_rank = Some(respace.to.clone());
+            }
+            if respace.item == upper.id {
+                upper_rank = Some(respace.to.clone());
+            }
+            put(
+                draft,
+                Node {
+                    rank: respace.to.clone(),
+                    ..node
+                },
+                steps,
+            );
+        }
+        current = editable(draft, id)?;
+        // The group is in ID order, which is the order it was shown in; a caller that named
+        // the two the other way round gets the item between them all the same.
+        if let (Some(low), Some(high)) = (&lower_rank, &upper_rank)
+            && low > high
+        {
+            std::mem::swap(&mut lower_rank, &mut upper_rank);
+        }
+    }
+    let (lower, upper) = (lower_rank.as_ref(), upper_rank.as_ref());
     if lower.is_none_or(|lower| *lower < current.rank)
         && upper.is_none_or(|upper| current.rank < *upper)
     {
@@ -522,6 +597,26 @@ pub(super) fn reorder(
     draft.note_rank(project, &rank);
     put(draft, Node { rank, ..current }, steps);
     Ok(())
+}
+
+/// The rank of every item below `project`, deleted ones and those at any depth included, in the
+/// tree as the commands planned so far leave it.
+fn project_ranks(draft: &Draft, project: NodeId) -> Result<Vec<(NodeId, Rank)>, KeelError> {
+    let mut found = Vec::new();
+    let mut stack = draft.children(project)?;
+    let mut seen = HashSet::from([project]);
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node) {
+            return Err(KeelError::Conflict(format!(
+                "the tree has a loop through {node}"
+            )));
+        }
+        stack.extend(draft.children(node)?);
+        if let Some(item) = draft.node(node)? {
+            found.push((node, item.rank));
+        }
+    }
+    Ok(found)
 }
 
 /// The item a reorder is relative to: another item of the same project.
@@ -558,6 +653,25 @@ pub(super) fn delete(
         }));
     }
     hidden_check(draft, &current)?;
+    // The descendants the node has now, in the draft's tree: those that are live are marked, and
+    // those that are deleted already keep the tombstone or the mark they have.
+    let mut below = draft.children(id)?;
+    let mut seen = HashSet::from([id]);
+    let mut at = 0;
+    let mut marked = Vec::new();
+    while at < below.len() {
+        let node = below[at];
+        at += 1;
+        if !seen.insert(node) {
+            return Err(KeelError::Conflict(format!(
+                "the tree has a loop through {node}"
+            )));
+        }
+        below.extend(draft.children(node)?);
+        if let Some(descendant) = draft.node(node)?.filter(Node::is_live) {
+            marked.push(descendant);
+        }
+    }
     put(
         draft,
         Node {
@@ -566,6 +680,16 @@ pub(super) fn delete(
         },
         steps,
     );
+    for descendant in marked {
+        steps.push(Step::Mark {
+            node: descendant.id,
+            root: id,
+        });
+        draft.set_item(Node {
+            tombstone: Some(Tombstone::cascaded(env.at, env.by, id)),
+            ..descendant
+        });
+    }
     Ok(())
 }
 
@@ -581,7 +705,9 @@ pub(super) fn restore(
             id: id.to_string(),
         }));
     }
+    // The node comes back where it is shown, which has to be somewhere.
     hidden_check(draft, &current)?;
+    // The node itself: its own tombstone and a mark it holds go.
     put(
         draft,
         Node {
@@ -590,29 +716,109 @@ pub(super) fn restore(
         },
         steps,
     );
+    steps.push(Step::Unmark {
+        node: id,
+        root: None,
+    });
+    // Every mark that names the node is cleared, wherever the marked node is now: below the node,
+    // or moved elsewhere in the project by a replica that had not seen the deletion (an item
+    // never leaves its project). That reads the nodes of the project, as `ReorderItem` does for
+    // tied ranks; the cost follows the project, not the workspace. A mark that names another
+    // node (on a node that was marked by two deletions, the last write is the one it holds)
+    // stays.
+    let project = project_of(draft, id)?;
+    let mut below = draft.children(project)?;
+    let mut seen = HashSet::from([project]);
+    let mut at = 0;
+    while at < below.len() {
+        let node = below[at];
+        at += 1;
+        if !seen.insert(node) {
+            return Err(KeelError::Conflict(format!(
+                "the tree has a loop through {node}"
+            )));
+        }
+        below.extend(draft.children(node)?);
+        if node == id {
+            continue;
+        }
+        let Some(descendant) = draft.node(node)? else {
+            continue;
+        };
+        // A node that is not deleted holds no mark.
+        let marked_by_node = descendant.tombstone.is_some()
+            && (descendant
+                .tombstone
+                .is_some_and(|t| t.cascaded_from == Some(id))
+                || draft.doc.mark_of(node)? == Some(id));
+        if marked_by_node {
+            steps.push(Step::Unmark {
+                node,
+                root: Some(id),
+            });
+            // What it holds after the mark is gone: its own tombstone, when it has one.
+            let own = descendant.tombstone.filter(|t| t.cascaded_from.is_none());
+            draft.set_item(Node {
+                tombstone: own,
+                ..descendant
+            });
+        }
+    }
     Ok(())
 }
 
-/// The item with this ID. Without `include_deleted`, a deleted item and one hidden by a deleted
-/// ancestor read as absent; a project is never an item.
+/// The document as [`keel_domain::placement`] reads it.
+struct DocPlace<'a>(&'a WorkspaceDoc);
+
+impl TreeView for DocPlace<'_> {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.0.parent(node)
+    }
+}
+
+impl PlaceView for DocPlace<'_> {
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        // A document that cannot be read holds no node.
+        self.0.get_node(node).ok().flatten().map(|found| found.kind)
+    }
+
+    fn is_live(&self, node: NodeId) -> bool {
+        self.0
+            .get_node(node)
+            .ok()
+            .flatten()
+            .is_some_and(|found| found.is_live())
+    }
+}
+
+/// The item with this ID. Without `include_deleted`, a deleted item and one that is shown
+/// nowhere read as absent, and `parent` is the node it is shown under (its parent in the tree
+/// unless that is deleted); with it, every item is there and `parent` is its parent in the tree.
+/// A project is never an item.
 pub(crate) fn get_item(
     doc: &WorkspaceDoc,
     id: NodeId,
     include_deleted: bool,
 ) -> Result<Option<ItemDetail>, KeelError> {
-    let draft = Draft::new(doc);
     let Some(node) = doc
         .get_node(id)?
         .filter(|node| node.kind != NodeKind::Project)
     else {
         return Ok(None);
     };
-    if !include_deleted && (!node.is_live() || deleted_ancestor(&draft, id)?.is_some()) {
-        return Ok(None);
-    }
-    let parent = doc
+    let tree_parent = doc
         .parent(id)
         .ok_or_else(|| KeelError::Storage(format!("item {id} has no parent")))?;
+    let parent = if include_deleted {
+        tree_parent
+    } else if !node.is_live() {
+        return Ok(None);
+    } else {
+        match placement(&DocPlace(doc), id) {
+            Placement::Under(shown) => shown,
+            Placement::Root | Placement::Hidden => return Ok(None),
+        }
+    };
     Ok(Some(ItemDetail {
         node,
         parent,
@@ -620,29 +826,60 @@ pub(crate) fn get_item(
     }))
 }
 
-/// The children of a project or item in the tree's sibling order. Without `include_deleted`
-/// the deleted children are left out, and so is every child of a node that is deleted or hidden
-/// by a deleted ancestor.
+/// The children of a project or item. With `include_deleted` they are the tree's children in
+/// sibling order, deleted ones included. Without it, a project or item that is deleted or shown
+/// nowhere has none, and every other has the live nodes shown under it: its live children in
+/// sibling order, then the live nodes below its deleted children, whatever their kind (a task
+/// moved under an epic that was deleted at the same time is listed under the project, and a
+/// subtask below a deleted task under the epic), by rank and then ID.
 pub(crate) fn list_children(
     doc: &WorkspaceDoc,
     parent: NodeId,
     include_deleted: bool,
 ) -> Result<Vec<Node>, KeelError> {
-    let draft = Draft::new(doc);
     let node = doc.get_node(parent)?.ok_or_else(|| KeelError::NotFound {
         entity: "node",
         id: parent.to_string(),
     })?;
-    if !include_deleted && (!node.is_live() || deleted_ancestor(&draft, parent)?.is_some()) {
+    if include_deleted {
+        let mut children = Vec::new();
+        for child in doc.children(Some(parent))? {
+            if let Some(found) = doc.get_node(child)? {
+                children.push(found);
+            }
+        }
+        return Ok(children);
+    }
+    if !node.is_live() || placement(&DocPlace(doc), parent) == Placement::Hidden {
         return Ok(Vec::new());
     }
-    let mut children = Vec::new();
+    let mut own = Vec::new();
+    let mut deleted = Vec::new();
     for child in doc.children(Some(parent))? {
-        if let Some(found) = doc.get_node(child)?
-            && (include_deleted || found.is_live())
-        {
-            children.push(found);
+        match doc.get_node(child)? {
+            Some(found) if found.is_live() => own.push(found),
+            Some(_) => deleted.push(child),
+            None => {}
         }
     }
-    Ok(children)
+    let mut adopted = Vec::new();
+    let mut seen = HashSet::new();
+    let mut at = 0;
+    while at < deleted.len() {
+        let below = deleted[at];
+        at += 1;
+        if !seen.insert(below) {
+            continue;
+        }
+        for child in doc.children(Some(below))? {
+            match doc.get_node(child)? {
+                Some(found) if found.is_live() => adopted.push(found),
+                Some(_) => deleted.push(child),
+                None => {}
+            }
+        }
+    }
+    adopted.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    own.extend(adopted);
+    Ok(own)
 }

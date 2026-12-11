@@ -26,10 +26,11 @@
 //! restored entity is the row it was before it was deleted; the commit's metadata says who
 //! deleted or restored it and when.
 //!
-//! The item commands (`item`) follow the same split. They add that a deleted item hides its
-//! whole subtree without writing to it: a descendant keeps its own state, and the item commands
-//! refuse every write to a descendant of a deleted node (edit, move, delete, restore, and a
-//! move or create under one) until the ancestor is restored.
+//! The item commands (`item`) follow the same split. Deleting an item marks every descendant it
+//! has that is live, in the same commit, and restoring it clears the marks it made; a node that
+//! is live below a deleted one (it got there by a concurrent change) is shown under its nearest
+//! live ancestor and is edited like any other, and the item commands refuse a node that is
+//! shown nowhere ([`ValidationError::AncestorDeleted`]).
 //!
 //! The workflow commands (`workflow`) edit a workflow's statuses and switch a project to another
 //! workflow. A status command names the status and finds the workflow that holds it; deleting a
@@ -52,8 +53,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
     Audit, FieldDef, FieldId, FieldLookup, FieldType, LocalDate, Node, NodeId, NodeKind,
-    NodeLookup, OptionId, Person, PersonId, PersonKind, Priority, Rank, Status, StatusCategory,
-    StatusId, Timestamp, TreeView, Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
+    NodeLookup, OptionId, Person, PersonId, PersonKind, PlaceView, Priority, Rank, Status,
+    StatusCategory, StatusId, Timestamp, TreeView, Workflow, WorkflowId, Workspace, WorkspaceId,
+    WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -130,8 +132,8 @@ pub enum Command {
     /// Brings a deleted project back as it was; restoring a project that is not deleted is
     /// refused.
     RestoreProject { id: NodeId },
-    /// Adds an epic, task or subtask under `parent`, which must be live and not hidden by a
-    /// deleted ancestor, and of a kind the hierarchy allows (an epic or task under a project,
+    /// Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
+    /// below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
     /// a task also under an epic, a subtask under a task). The item takes the project's next
     /// display key, goes right after the child `after` of `parent` (last when `None`), and
     /// takes the project's last rank. `status` defaults to the workflow's initial status and
@@ -187,16 +189,31 @@ pub enum Command {
     },
     /// Gives a live item a rank between the ranks of two other items of its project (`None` is
     /// the start or the end of the list), for flat views and board columns. The tree's order
-    /// does not change. An item whose rank is already between them is left as it is.
+    /// does not change. An item whose rank is already between them is left as it is. When the
+    /// two neighbours have one rank (a merge, or two reorders into one gap that named the same
+    /// neighbours, gave them it) there is no room between them: the items that share that rank
+    /// are given new ranks by the rule normalization uses (the highest ID keeps the rank, the
+    /// others go between the next smaller rank and it), in the same commit, and the item goes
+    /// between the neighbours as they are then. Doing so reads the items of the project. The
+    /// same ranks given to items elsewhere in the project are left to normalization.
     ReorderItem {
         id: NodeId,
         between: (Option<NodeId>, Option<NodeId>),
     },
-    /// Deletes an item (a tombstone on it). Its descendants are hidden with it and stay as they
-    /// are. Deleting a deleted item is refused.
+    /// Deletes an item (a tombstone on it) and marks every descendant it has that is not deleted
+    /// already as deleted with it, in the same commit: they are listed nowhere and refuse every
+    /// command, and a descendant that was deleted on its own keeps its own deletion. A node that
+    /// another replica moved under the item, or created there, before it saw the deletion is not
+    /// marked: it stays live and is shown under its nearest live ancestor. A node marked by two
+    /// deletions holds the mark that was written last. Deleting a deleted item is refused, and
+    /// so is deleting one that is shown nowhere.
     DeleteItem { id: NodeId },
-    /// Brings a deleted item back as it was, and with it its descendants that were not deleted
-    /// themselves; restoring an item that is not deleted is refused.
+    /// Brings a deleted item back as it was, and with it every node its deletion marked,
+    /// wherever in the project that node is now (reading the nodes of the project); a
+    /// descendant that was deleted on its own stays deleted. Restoring an item that is not
+    /// deleted is refused, and so is restoring one that would be shown nowhere (below a deleted
+    /// project). An item restored while the node above it is still deleted is live and shown
+    /// under its nearest live ancestor.
     RestoreItem { id: NodeId },
     /// Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
     /// needs at least one `todo` and one `done` status, and no two names that are the same
@@ -250,9 +267,10 @@ pub enum Command {
     /// Makes a live project follow another live workflow and moves every item of the project,
     /// deleted and hidden ones included, to `mapping[status it is shown with]`. The mapping must
     /// name a live status of the new workflow for every status the items are shown with (a
-    /// status that was deleted from the old workflow resolves as `fallback_status` says). The
-    /// project already following the workflow is refused. The new workflow's allow-list does not
-    /// apply to this move.
+    /// status that was deleted from the old workflow, or belongs to a workflow the project
+    /// followed before, resolves as `fallback_status_among` says). The project already
+    /// following the workflow is refused. The new workflow's allow-list does not apply to this
+    /// move.
     SetProjectWorkflow {
         project: NodeId,
         workflow: WorkflowId,
@@ -432,6 +450,16 @@ enum Step {
         id: NodeId,
         text: String,
     },
+    /// Marks a node as deleted by the deletion of its ancestor `root`.
+    Mark {
+        node: NodeId,
+        root: NodeId,
+    },
+    /// Removes the mark of a node: any mark with `root` `None`, the mark `root` made otherwise.
+    Unmark {
+        node: NodeId,
+        root: Option<NodeId>,
+    },
 }
 
 /// What [`apply`] wrote.
@@ -503,10 +531,6 @@ pub(crate) struct Draft<'a> {
 }
 
 impl<'a> Draft<'a> {
-    pub(crate) fn new(doc: &'a WorkspaceDoc) -> Self {
-        Self::with_last_ranks(doc, None)
-    }
-
     /// A draft that takes `last_ranks`, when given, for the highest item rank of each project
     /// in `doc` instead of reading it from the document.
     pub(crate) fn with_last_ranks(doc: &'a WorkspaceDoc, last_ranks: Option<LastRanks>) -> Self {
@@ -534,6 +558,26 @@ impl<'a> Draft<'a> {
 
     fn set_item(&mut self, item: Node) {
         self.items.insert(item.id, item);
+    }
+
+    /// The children of `parent` in the tree as the commands planned so far leave them, in no
+    /// particular order: the document's, without those a command moved elsewhere, and those a
+    /// command created or moved under it.
+    pub(crate) fn children(&self, parent: NodeId) -> Result<Vec<NodeId>, KeelError> {
+        let mut found: Vec<NodeId> = match self.doc.children(Some(parent)) {
+            Ok(held) => held
+                .into_iter()
+                .filter(|child| self.parents.get(child).is_none_or(|moved| *moved == parent))
+                .collect(),
+            Err(StoreError::UnknownNode(_)) => Vec::new(),
+            Err(err) => return Err(err.into()),
+        };
+        for (child, placed) in &self.parents {
+            if *placed == parent && !found.contains(child) {
+                found.push(*child);
+            }
+        }
+        Ok(found)
     }
 
     /// The rank after every item of `project`, deleted ones included.
@@ -696,6 +740,20 @@ impl TreeView for Draft<'_> {
     }
 }
 
+impl PlaceView for Draft<'_> {
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        // A document that cannot be read holds no node.
+        self.node(node).ok().flatten().map(|found| found.kind)
+    }
+
+    fn is_live(&self, node: NodeId) -> bool {
+        self.node(node)
+            .ok()
+            .flatten()
+            .is_some_and(|found| found.is_live())
+    }
+}
+
 impl FieldLookup for Draft<'_> {
     fn is_live_person(&self, person: PersonId) -> bool {
         NodeLookup::is_live_person(self, person)
@@ -718,6 +776,19 @@ impl NodeLookup for Draft<'_> {
             })
         })
     }
+}
+
+/// A plan that rewrites nodes the document already holds, the projects first: the repairs of
+/// merge normalization. It is not a [`Command`]: nothing a client sends reaches it, and the
+/// nodes are not checked against the command rules, because they repair states those rules
+/// refuse. A node whose stored fields already equal the given ones writes nothing.
+pub(crate) fn rewrite_nodes(name: &'static str, projects: Vec<Node>, items: Vec<Node>) -> Plan {
+    let steps = projects
+        .into_iter()
+        .map(Step::PutProject)
+        .chain(items.into_iter().map(Step::PutItem))
+        .collect();
+    Plan { name, steps }
 }
 
 /// Checks that `name` is a valid name for the workspace `id` before the workspace is created.
@@ -1107,6 +1178,20 @@ pub(crate) fn apply(
             Step::SetDescription { id, text } => {
                 if doc.set_description(*id, text)? {
                     applied.record(ChangedEntity::Item(*id));
+                }
+            }
+            Step::Mark { node, root } => {
+                if doc.mark_of(*node)? != Some(*root) {
+                    doc.set_mark(*node, *root)?;
+                    applied.record(ChangedEntity::Item(*node));
+                }
+            }
+            Step::Unmark { node, root } => {
+                if let Some(held) = doc.mark_of(*node)?
+                    && root.is_none_or(|wanted| wanted == held)
+                {
+                    doc.clear_mark(*node)?;
+                    applied.record(ChangedEntity::Item(*node));
                 }
             }
         }

@@ -36,9 +36,9 @@
 //!
 //! `SetProjectWorkflow` moves every item of the project, deleted and hidden ones included, to
 //! the mapped status of the status the item is shown with in the old workflow
-//! ([`fallback_status`]), so the mapping asks for no status that only deleted items hold unless
-//! the old workflow still shows them with it. The project's `workflow` field and every item
-//! status change in the same plan. Asking for the workflow the project already follows is
+//! ([`fallback_status_among`]), so the mapping asks for no status that only deleted items hold
+//! unless the old workflow still shows them with it. The project's `workflow` field and every
+//! item status change in the same plan. Asking for the workflow the project already follows is
 //! refused, as the domain rule says: a switch needs a mapping and the caller's view is stale.
 //! The new workflow's allow-list does not apply to the move.
 //!
@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
     Audit, IdSourceExt, Node, NodeId, NodeKind, Rank, Status, StatusCategory, StatusId, Tombstone,
-    Workflow, WorkflowError, WorkflowId, WorkspaceRead, fallback_status, initial_status,
+    Workflow, WorkflowError, WorkflowId, WorkspaceRead, fallback_status_among, initial_status,
     validate_status_mapping,
 };
 use serde::{Deserialize, Serialize};
@@ -414,11 +414,12 @@ pub(super) fn set_project_workflow(
         .unwrap_or_default();
     // The status each item is shown with in the old workflow; an item that holds a deleted
     // status, or none, is mapped from the status it falls back to.
+    let workflows = draft.workflows()?;
     let mut shown = Vec::with_capacity(items.len());
     for item in items {
         let from = item
             .status
-            .and_then(|held| fallback_status(&old, held, None))
+            .and_then(|held| fallback_status_among(&old, held, &workflows))
             .or_else(|| initial_status(&old))
             .ok_or_else(|| invalid(WorkflowError::NoLiveTodoStatus))?;
         shown.push((item, from));

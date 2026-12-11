@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::PersonId;
+use crate::ids::{NodeId, PersonId};
 use crate::time::Timestamp;
 
 /// When and by whom an entity was created and last changed.
@@ -39,10 +39,17 @@ impl Audit {
 
 /// The deletion marker of a soft-deleted entity. An entity without one is live; restoring
 /// removes it.
+///
+/// A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+/// descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+/// did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+/// on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tombstone {
     pub deleted_at: Timestamp,
     pub deleted_by: PersonId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascaded_from: Option<NodeId>,
 }
 
 impl Tombstone {
@@ -51,6 +58,18 @@ impl Tombstone {
         Self {
             deleted_at: at,
             deleted_by: by,
+            cascaded_from: None,
+        }
+    }
+
+    /// The tombstone of a node deleted by the deletion of its ancestor `root`, made at `at` by
+    /// `by`.
+    #[must_use]
+    pub const fn cascaded(at: Timestamp, by: PersonId, root: NodeId) -> Self {
+        Self {
+            deleted_at: at,
+            deleted_by: by,
+            cascaded_from: Some(root),
         }
     }
 }

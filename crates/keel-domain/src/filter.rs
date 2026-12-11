@@ -16,13 +16,14 @@
 //!   character, a non-ASCII letter included, compares exactly (`É` and `é` differ). There is no
 //!   pattern syntax: `%`, `_` and quotes in a value are ordinary characters.
 //! * **Status** predicates see the status an item is *shown* with, as
-//!   [`fallback_status`](crate::fallback_status) resolves it against the workflow of the item's
-//!   project, without a previous workflow: a live status of that workflow is shown as itself;
-//!   one that was deleted is shown as the workflow's first live status of its category; one the
-//!   workflow does not know (it belongs to the project's earlier workflow), or whose category
-//!   has no live status left, as the workflow's first live `todo` status. A filter on that
-//!   status or its category therefore returns the item. An item whose project has no workflow
-//!   keeps its stored status, which has no category.
+//!   [`fallback_status_among`](crate::fallback_status_among) resolves it against the workflow of
+//!   the item's project (its full rule is stated there): a live status of that workflow is shown
+//!   as itself; one that was deleted, or that belongs to another workflow (the project's
+//!   earlier one), is shown as the workflow's first live status of the category the status has
+//!   where it lives; one whose category has no live status left, or that no workflow holds, as
+//!   the workflow's first live `todo` status. A filter on that status or its category therefore
+//!   returns the item. An item whose project has no workflow keeps its stored status, which has
+//!   no category.
 //! * **Custom fields** are read against the field's current definition (`read_value`, which
 //!   [`crate::read_value`] documents): a value of another type than the field's now reads as empty. A field
 //!   that does not exist or is deleted has no value on any node. An operator that does not fit
@@ -89,6 +90,8 @@ pub enum FilterError {
     SearchTextTooLong,
     #[error("the search text has more than {MAX_SEARCH_TERMS} terms")]
     TooManySearchTerms,
+    #[error("a list of nodes holds more than {MAX_PAGE_LIMIT} IDs")]
+    TooManyNodes,
 }
 
 /// A condition on a node: a tree over [`Predicate`]s.
@@ -190,7 +193,9 @@ pub enum Predicate {
     Project {
         projects: Vec<NodeId>,
     },
-    /// The node's direct parent; `None` is the roots.
+    /// The node's direct parent; `None` is the roots. Without `include_deleted`, a node whose
+    /// tree parent is deleted is the child of its nearest live ancestor instead (see
+    /// [`ItemQuery`]).
     Parent {
         parent: Option<NodeId>,
     },
@@ -293,8 +298,13 @@ impl Default for Page {
 
 /// A query for nodes: a condition, an order and a page.
 ///
-/// Deleted nodes, and nodes below a deleted one, are not candidates unless `include_deleted`;
-/// with it, [`Predicate::Deleted`] picks them out.
+/// Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+/// picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+/// stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+/// the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+/// listed under the project, a subtask below a deleted task is listed under the epic, and
+/// restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+/// `include_deleted` lists every node, each under its tree parent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemQuery {
     #[serde(default)]
@@ -360,8 +370,10 @@ pub fn search_terms(text: &str) -> impl Iterator<Item = &str> {
 /// * **Order.** Best match first (the FTS5 `bm25` score), then the node's `rank`, then its ID,
 ///   so the order is total.
 /// * **Candidates.** The filter and `include_deleted` are those of [`ItemQuery`]: a node that
-///   is deleted, or lies below a deleted one, is a candidate only with `include_deleted`, and the
-///   filter's read-time rules apply to the matches.
+///   is deleted, or is shown nowhere (see [`ItemQuery`]), is a candidate only with
+///   `include_deleted`, a live node below a deleted one is a candidate and is the child of its
+///   nearest live ancestor for the `Parent` predicate, and the filter's read-time rules apply to
+///   the matches.
 ///
 /// # Limits
 ///

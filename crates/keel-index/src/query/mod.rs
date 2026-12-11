@@ -22,7 +22,12 @@
 //! (see [`Filter`](keel_domain::Filter)) is derived from the project's workflow rows, so deleting
 //! a status or switching a workflow changes what a query returns without any item row being
 //! written again, and a custom value that does not read as a value of its field's current type
-//! has no row in `field_values` and so reads as empty.
+//! has no row in `field_values` and so reads as empty. The same holds for where a node is
+//! shown: a live node whose tree parent is deleted (it was moved or created there by a replica
+//! that had not seen the deletion, or restored on its own; what a deletion marks is deleted
+//! itself) is listed under its nearest live ancestor, whatever its kind, and is hidden only when
+//! it has none (below a deleted project) (see [`ItemQuery`]), computed from the `deleted` and
+//! `parent_id` columns of the rows that are there.
 //!
 //! # Order
 //!

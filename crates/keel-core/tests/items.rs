@@ -1121,8 +1121,13 @@ mod items {
         let deleted = core
             .execute(&author(1), Command::DeleteItem { id: task })
             .unwrap();
-        assert_eq!(deleted.changed, [ChangedEntity::Item(task)]);
-        // The task and what hangs below it are hidden.
+        // The deletion marks the descendants the task had that were live: the subtask, and not
+        // the one that was deleted before.
+        assert_eq!(
+            deleted.changed,
+            [ChangedEntity::Item(task), ChangedEntity::Item(sub)]
+        );
+        // The task and what hangs below it are deleted, and shown nowhere.
         assert_eq!(child_ids(&core, epic), [sibling]);
         assert_eq!(child_ids(&core, task), []);
         assert!(get_item(&core, task, false).is_none());
@@ -1133,7 +1138,23 @@ mod items {
             .map(|node| node.id)
             .collect();
         assert_eq!(all, [task, sibling]);
-        assert_eq!(item_with_deleted(&core, sub), sub_before);
+        // The subtask is deleted with the task and otherwise as it was.
+        let marked = item_with_deleted(&core, sub);
+        assert_eq!(
+            marked.tombstone,
+            Some(Tombstone::cascaded(
+                tombstone_of_task_at(&core, task).deleted_at,
+                person(1),
+                task
+            ))
+        );
+        assert_eq!(
+            Node {
+                tombstone: None,
+                ..marked
+            },
+            sub_before
+        );
         assert_eq!(
             children(&core, task, true)
                 .iter()
@@ -1144,7 +1165,7 @@ mod items {
         let tombstone = item_with_deleted(&core, task).tombstone.unwrap();
         assert_eq!(tombstone.deleted_by, person(1));
 
-        // Deleting it again is refused, and so is every write to the hidden subtree.
+        // Deleting it again is refused, and so is every write to the subtree it deleted.
         let version = core.version().unwrap();
         let error = core
             .execute(&author(1), Command::DeleteItem { id: task })
@@ -1153,10 +1174,6 @@ mod items {
             refused(error),
             ValidationError::AlreadyDeleted { entity: "item", .. }
         ));
-        let hidden = ValidationError::AncestorDeleted {
-            id: sub.to_string(),
-            ancestor: task,
-        };
         for command in [
             retitle(sub, "Edit"),
             Command::DeleteItem { id: sub },
@@ -1169,20 +1186,14 @@ mod items {
             let error = core.execute(&author(1), command).unwrap_err();
             let error = refused(error);
             assert!(
-                error == hidden || matches!(error, ValidationError::ParentKind { .. }),
+                matches!(
+                    error,
+                    ValidationError::EntityDeleted { entity: "item", .. }
+                        | ValidationError::AlreadyDeleted { entity: "item", .. }
+                ),
                 "{error:?}"
             );
         }
-        let error = core
-            .execute(&author(1), Command::RestoreItem { id: early })
-            .unwrap_err();
-        assert_eq!(
-            refused(error),
-            ValidationError::AncestorDeleted {
-                id: early.to_string(),
-                ancestor: task
-            }
-        );
         let error = core.execute(&author(1), retitle(task, "Edit")).unwrap_err();
         assert!(matches!(
             refused(error),
@@ -1207,12 +1218,15 @@ mod items {
         ));
         assert_eq!(core.version().unwrap(), version);
 
-        // Restoring brings the task and the subtask that was not deleted on its own back,
-        // unchanged, in the same place. The subtask deleted before stays deleted.
+        // Restoring brings the task and the subtask its deletion marked back, unchanged, in the
+        // same place. The subtask deleted before stays deleted.
         let restored = core
             .execute(&author(1), Command::RestoreItem { id: task })
             .unwrap();
-        assert_eq!(restored.changed, [ChangedEntity::Item(task)]);
+        assert_eq!(
+            restored.changed,
+            [ChangedEntity::Item(task), ChangedEntity::Item(sub)]
+        );
         assert_eq!(child_ids(&core, epic), [task, sibling]);
         assert_eq!(get_item(&core, task, false).unwrap(), task_before);
         assert_eq!(item(&core, sub), sub_before);
@@ -1240,6 +1254,10 @@ mod items {
             ],
         );
         drop(tmp);
+    }
+
+    fn tombstone_of_task_at(core: &Core, id: NodeId) -> Tombstone {
+        item_with_deleted(core, id).tombstone.unwrap()
     }
 
     fn item_with_deleted(core: &Core, id: NodeId) -> Node {

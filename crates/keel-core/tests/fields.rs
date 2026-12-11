@@ -793,12 +793,12 @@ mod fields {
         let error = refuse(&mut core, set_cmd(task, size, None));
         assert_eq!(field_error(error), FieldError::FieldDeleted(size));
 
-        // A deleted item, and one hidden by a deleted ancestor, take none either.
+        // A deleted item, and one deleted with its ancestor, take none either.
         run(&mut core, Command::DeleteItem { id: epic });
         let error = refuse(&mut core, set_cmd(below, note, Some(json!("x"))));
         assert!(matches!(
             refused(error),
-            ValidationError::AncestorDeleted { .. }
+            ValidationError::EntityDeleted { .. }
         ));
         run(&mut core, Command::DeleteItem { id: fresh });
         let error = refuse(&mut core, set_cmd(fresh, note, Some(json!("x"))));

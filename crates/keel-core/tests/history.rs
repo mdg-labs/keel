@@ -22,7 +22,7 @@ mod history {
         Workflow,
     };
     use keel_domain::{FilterError, MAX_PAGE_LIMIT};
-    use keel_store::test_support::{Migration, Registry};
+    use keel_store::test_support::Migration;
     use keel_store::{PeerPolicy, Store};
     use serde_json::{Value, json};
 
@@ -471,8 +471,8 @@ mod history {
     }
 
     const TO_V2: &[Migration] = &[Migration {
-        from: 1,
-        to: 2,
+        from: 2,
+        to: 3,
         name: "test-rename",
         apply: |doc, context| {
             doc.put_person(&keel_core::Person {
@@ -498,7 +498,7 @@ mod history {
         let (newer, _) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
-            &Registry::new(TO_V2, 2),
+            &crate::common::ahead_of_this_build(TO_V2),
             &keel_core::SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();

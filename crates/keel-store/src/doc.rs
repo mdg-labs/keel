@@ -32,7 +32,7 @@ use crate::error::StoreError;
 /// The schema version a new document is written with and the newest this client opens for
 /// writing. Raising it needs a migration from the previous version in the registry and a
 /// fixture of that version (see the `migrate` module).
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) const META: &str = "meta";
 pub(crate) const PEOPLE: &str = "people";

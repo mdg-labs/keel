@@ -120,6 +120,15 @@ mod migrate {
         Registry::new(TO_V2, 2)
     }
 
+    /// The registry of a client one version ahead of this build: its shipped steps and a third
+    /// version that writes one person.
+    fn newer() -> Registry {
+        let mut steps = Registry::shipped().migrations().to_vec();
+        steps.push(step(2, STEP_A, add_person));
+        // A test registry lives as long as the process.
+        Registry::new(Box::leak(steps.into_boxed_slice()), 3)
+    }
+
     // The folder and the fixtures.
 
     fn clock() -> FixedClock {
@@ -144,8 +153,10 @@ mod migrate {
             .join(format!("schema-v{version}.bin"))
     }
 
-    /// The document `schema-v1.bin` is a snapshot of: what a version 1 document holds today,
-    /// written with fixed IDs, peer and timestamps so the bytes are the same on every run.
+    /// The document `schema-v1.bin` is a snapshot of: what a version 1 document holds, written
+    /// with fixed IDs, peer and timestamps. The committed file is never rewritten (a released
+    /// version's fixture stays as it is); this builds the same content at the current version, and
+    /// `the_v1_fixture_holds_what_the_generator_writes` compares the two but for the version.
     fn v1_document() -> WorkspaceDoc {
         let mut doc = new_doc(1);
         doc.put_workspace(&Workspace {
@@ -173,17 +184,6 @@ mod migrate {
             .unwrap();
         commit(&mut doc, 2);
         doc
-    }
-
-    /// Regenerates `tests/fixtures/schema-v1.bin`. Run it only when the document layout of
-    /// version 1 changes on purpose (which a released version never does):
-    /// `cargo test -p keel-store migrate::regenerate_fixtures -- --ignored`.
-    #[test]
-    #[ignore = "rewrites the committed fixture"]
-    fn regenerate_fixtures() {
-        let bytes = v1_document().export_snapshot().unwrap();
-        fs::create_dir_all(fixture_path(1).parent().unwrap()).unwrap();
-        fs::write(fixture_path(1), bytes).unwrap();
     }
 
     fn fixture(version: u32) -> Vec<u8> {
@@ -314,10 +314,13 @@ mod migrate {
         // are compared by what they hold, not byte for byte.
         let committed = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
         assert_eq!(committed.schema_version().unwrap(), 1);
+        // The generator builds a document at the current version; everything else is version 1.
+        let mut generated = v1_document().canonical_export();
+        generated["meta"]["schema_version"] = serde_json::json!(1);
         assert_eq!(
             committed.canonical_export(),
-            v1_document().canonical_export(),
-            "schema-v1.bin differs from what `regenerate_fixtures` writes"
+            generated,
+            "schema-v1.bin differs from what `v1_document` builds"
         );
         assert_eq!(committed.nodes().unwrap().len(), 2);
         assert_eq!(committed.people().unwrap().len(), 1);
@@ -345,6 +348,169 @@ mod migrate {
             );
             assert!(!store.is_read_only());
         }
+    }
+
+    // The shipped migration.
+
+    #[test]
+    fn the_shipped_migration_marks_what_hangs_below_a_deleted_node() {
+        use keel_domain::Tombstone;
+
+        // The version 1 fixture, with an epic that was deleted: its live task and the live
+        // subtask below it were hidden by it, a task deleted on its own before stays as it was,
+        // and a task elsewhere is untouched.
+        let mut doc = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
+        let project_node = node_id(1);
+        let epic = crate::common::node(keel_domain::NodeKind::Epic, 3, "KEEL-2", "Epic");
+        let below = task(4, 3);
+        let own = task(5, 4);
+        let sub = crate::common::node(keel_domain::NodeKind::Subtask, 6, "KEEL-5", "Sub");
+        doc.create_node(&epic, Some(project_node), Position::Last)
+            .unwrap();
+        doc.create_node(&below, Some(node_id(3)), Position::Last)
+            .unwrap();
+        doc.create_node(&own, Some(node_id(3)), Position::Last)
+            .unwrap();
+        doc.create_node(&sub, Some(node_id(4)), Position::Last)
+            .unwrap();
+        doc.set_tombstone(
+            node_id(5),
+            &Tombstone::new(Timestamp::from_millis(10), id(0x10)),
+        )
+        .unwrap();
+        doc.set_tombstone(
+            node_id(3),
+            &Tombstone::new(Timestamp::from_millis(20), id(0x10)),
+        )
+        .unwrap();
+        commit(&mut doc, 3);
+        assert_eq!(doc.schema_version().unwrap(), 1);
+        let bytes = doc.export_snapshot().unwrap();
+
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &bytes);
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated[0].name, "mark-descendants-of-deleted-nodes");
+        let doc = store.doc();
+        assert_eq!(doc.schema_version().unwrap(), 2);
+        // The nearest deleted ancestor marks every live node below it, however deep.
+        assert_eq!(doc.mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        assert_eq!(doc.mark_of(node_id(6)).unwrap(), Some(node_id(3)));
+        let marked = doc.get_node(node_id(4)).unwrap().unwrap();
+        assert_eq!(
+            marked.tombstone,
+            Some(Tombstone::cascaded(
+                Timestamp::from_millis(20),
+                id(0x10),
+                node_id(3)
+            ))
+        );
+        // What was deleted on its own, the deleted node and the live nodes elsewhere are not marked.
+        for unmarked in [2, 3, 5] {
+            assert_eq!(
+                doc.mark_of(node_id(unmarked)).unwrap(),
+                None,
+                "node {unmarked}"
+            );
+        }
+        assert!(doc.get_node(node_id(2)).unwrap().unwrap().is_live());
+        assert_eq!(
+            doc.get_node(node_id(5)).unwrap().unwrap().tombstone,
+            Some(Tombstone::new(Timestamp::from_millis(10), id(0x10)))
+        );
+        drop(store);
+
+        // A second open finds a current document and writes nothing.
+        let before = folder_state(&dir);
+        drop(Store::open(&dir, &policy(1)).unwrap());
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn the_shipped_migration_marks_nothing_with_a_deleted_project() {
+        use keel_domain::Tombstone;
+
+        // A project deleted in version 1 hid its task, and still does: the project hides what
+        // is below it and the task carries no mark, so restoring the project restores it. An
+        // epic that was deleted as well marks the task that hangs below it.
+        let mut doc = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
+        let epic = crate::common::node(keel_domain::NodeKind::Epic, 3, "KEEL-2", "Epic");
+        doc.create_node(&epic, Some(node_id(1)), Position::Last)
+            .unwrap();
+        doc.create_node(&task(4, 3), Some(node_id(3)), Position::Last)
+            .unwrap();
+        let gone = Tombstone::new(Timestamp::from_millis(10), id(0x10));
+        doc.set_tombstone(node_id(1), &gone).unwrap();
+        commit(&mut doc, 3);
+        let bytes = doc.export_snapshot().unwrap();
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &bytes);
+        let (store, _) = Store::open(&dir, &policy(1)).unwrap();
+        for node in [2, 3, 4] {
+            assert_eq!(
+                store.doc().mark_of(node_id(node)).unwrap(),
+                None,
+                "node {node}"
+            );
+            assert!(
+                store
+                    .doc()
+                    .get_node(node_id(node))
+                    .unwrap()
+                    .unwrap()
+                    .is_live()
+            );
+        }
+        drop(store);
+
+        // With the epic deleted too, the task is marked by the epic and not by the project.
+        let mut doc = WorkspaceDoc::from_snapshot(&bytes).unwrap();
+        doc.set_tombstone(node_id(3), &gone).unwrap();
+        commit(&mut doc, 4);
+        let dir = tmp.path("ws-epic");
+        folder_from(&dir, &doc.export_snapshot().unwrap());
+        let (store, _) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(store.doc().mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        assert_eq!(store.doc().mark_of(node_id(2)).unwrap(), None);
+        assert_eq!(store.doc().mark_of(node_id(3)).unwrap(), None);
+    }
+
+    #[test]
+    fn replicas_that_migrate_one_document_write_the_same_marks() {
+        use keel_domain::Tombstone;
+
+        let mut doc = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
+        doc.create_node(&task(3, 2), Some(node_id(2)), Position::Last)
+            .unwrap();
+        doc.set_tombstone(
+            node_id(2),
+            &Tombstone::new(Timestamp::from_millis(10), id(0x10)),
+        )
+        .unwrap();
+        commit(&mut doc, 3);
+        let bytes = doc.export_snapshot().unwrap();
+        let tmp = TempDir::new();
+        let (a, b) = (tmp.path("a"), tmp.path("b"));
+        folder_from(&a, &bytes);
+        folder_from(&b, &bytes);
+        let (store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
+        let (store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
+        let alone = store_a.doc().canonical_export();
+        assert_eq!(alone, store_b.doc().canonical_export());
+        drop((store_a, store_b));
+        copy_dir(&peer_dir(&a, report_a.peer), &peer_dir(&b, report_a.peer));
+        copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
+        let (store_a, merged) = Store::open(&a, &policy(1)).unwrap();
+        assert_eq!(merged.migrated.len(), 0);
+        assert_eq!(
+            store_a.doc().canonical_export(),
+            alone,
+            "two migrations are one"
+        );
+        assert_eq!(store_a.doc().mark_of(node_id(3)).unwrap(), Some(node_id(2)));
     }
 
     // The runner.
@@ -462,6 +628,13 @@ mod migrate {
     fn a_current_document_opens_through_store_open_without_a_migration() {
         let tmp = TempDir::new();
         let dir = v1_folder(&tmp, "ws");
+        let (migrated, first) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(
+            first.migrated.len(),
+            1,
+            "the version 1 fixture is migrated once"
+        );
+        drop(migrated);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
         assert!(report.migrated.is_empty() && !report.read_only);
         assert_eq!(
@@ -544,12 +717,12 @@ mod migrate {
 
     // Documents newer than the client.
 
-    /// A folder written by a client that knows schema version 2, as a client that knows only
-    /// version 1 sees it. With `compacted` the new version is in a snapshot, otherwise in a log.
+    /// A folder written by a client that knows schema version 3, as a client that knows only
+    /// version 2 (this build's) sees it. With `compacted` the new version is in a snapshot, otherwise in a log.
     fn folder_newer_than_the_client(tmp: &TempDir, compacted: bool) -> PathBuf {
         let dir = v1_folder(tmp, "ws");
-        let (mut store, report) = open_with(&dir, &v2(), 1);
-        assert_eq!(report.migrated.len(), 1);
+        let (mut store, report) = open_with(&dir, &newer(), 1);
+        assert_eq!(report.migrated.len(), 2);
         if compacted {
             store.compact().unwrap();
         }
@@ -580,7 +753,7 @@ mod migrate {
             assert!(store.is_read_only());
 
             // Reads work.
-            assert_eq!(store.doc().schema_version().unwrap(), 2);
+            assert_eq!(store.doc().schema_version().unwrap(), 3);
             let migrated = store.doc().get_person(derived_person(STEP_A)).unwrap();
             assert!(migrated.is_some());
             assert_eq!(store.doc().nodes().unwrap().len(), 2);
@@ -588,7 +761,7 @@ mod migrate {
 
             // Every write API refuses, and the write closure never runs.
             let expected = StoreError::ReadOnly {
-                doc_version: 2,
+                doc_version: 3,
                 supported: CURRENT_SCHEMA_VERSION,
             };
             let mut ran = false;
@@ -634,24 +807,24 @@ mod migrate {
     fn compaction_that_takes_in_a_newer_schema_makes_the_store_read_only() {
         let tmp = TempDir::new();
         let dir = v1_folder(&tmp, "ws");
-        // A client that knows version 1 has the workspace open ...
+        // A client that knows version 2 has the workspace open (migrating it) ...
         let (mut old, report) = Store::open(&dir, &policy(1)).unwrap();
         assert!(!report.read_only);
-        // ... while a client that knows version 2 migrates it and ends.
-        let (newer, migrated) = open_with(&dir, &v2(), 2);
+        // ... while a client that knows version 3 migrates it further and ends.
+        let (ahead, migrated) = open_with(&dir, &newer(), 2);
         assert_eq!(migrated.migrated.len(), 1);
-        drop(newer);
+        drop(ahead);
         let before = folder_state(&dir);
 
         // Compaction imports the migration. It writes no snapshot (one written here would be
         // by a client that does not understand its schema) and the store stops writing.
         let expected = StoreError::ReadOnly {
-            doc_version: 2,
+            doc_version: 3,
             supported: CURRENT_SCHEMA_VERSION,
         };
         assert_eq!(old.compact().unwrap_err(), expected);
         assert!(old.is_read_only());
-        assert_eq!(old.doc().schema_version().unwrap(), 2);
+        assert_eq!(old.doc().schema_version().unwrap(), 3);
         let mut ran = false;
         let refused = old.command(&meta(1), |_| {
             ran = true;
@@ -664,10 +837,10 @@ mod migrate {
         assert_eq!(folder_state(&dir), before, "the compaction wrote nothing");
 
         // The newer client's changes are all still there.
-        let (store, report) = open_with(&dir, &v2(), 2);
+        let (store, report) = open_with(&dir, &newer(), 2);
         assert!(
             report.migrated.is_empty(),
-            "the document was already at version 2"
+            "the document was already at version 3"
         );
         assert!(
             store

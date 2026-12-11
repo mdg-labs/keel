@@ -24,7 +24,7 @@ mod index {
         PersonId, PersonKind, SYSTEM_PERSON, SteppingClock, Timestamp, Version,
     };
     use keel_index::Index;
-    use keel_store::test_support::{Migration, Registry};
+    use keel_store::test_support::Migration;
     use keel_store::{PeerPolicy, Store};
     use proptest::prelude::*;
 
@@ -311,7 +311,8 @@ mod index {
         let sub_b = make(&mut core, NodeKind::Subtask, task, "Sub B");
         assert_eq!(child_ids(&core, task), [sub_a, sub_b]);
 
-        // The rows of the subtree are not touched by deleting its root.
+        // Deleting the root marks the subtree, so its rows change with it; restoring the root
+        // clears the marks and the rows are as they were.
         let nodes_before = core.index_dump().unwrap().unwrap()["nodes"].clone();
         let subtree = |rows: &[String]| -> Vec<String> {
             rows.iter()
@@ -320,8 +321,8 @@ mod index {
                 .collect()
         };
 
-        // Deleting the task hides its subtasks from the default listing, and so do all of its
-        // own ancestors being deleted; restoring brings them back.
+        // Deleting the task deletes its subtasks, which leave the default listing; restoring
+        // brings them back.
         run(&mut core, Command::DeleteItem { id: task });
         assert_eq!(child_ids(&core, task), []);
         assert_eq!(child_ids(&core, epic), []);
@@ -334,13 +335,17 @@ mod index {
             [sub_a, sub_b]
         );
         assert!(core.index_is_current());
+        let marked = subtree(&core.index_dump().unwrap().unwrap()["nodes"]);
+        assert_eq!(marked.len(), 2);
+        assert_ne!(subtree(&nodes_before), marked, "the rows say deleted now");
+        assert_equals_rebuild(&core, "task deleted");
+
+        run(&mut core, Command::RestoreItem { id: task });
         assert_eq!(
             subtree(&nodes_before),
             subtree(&core.index_dump().unwrap().unwrap()["nodes"])
         );
-        assert_equals_rebuild(&core, "task deleted");
-
-        run(&mut core, Command::RestoreItem { id: task });
+        assert_equals_rebuild(&core, "task restored");
         assert_eq!(child_ids(&core, task), [sub_a, sub_b]);
         assert_eq!(child_ids(&core, epic), [task]);
 
@@ -503,8 +508,8 @@ mod index {
     }
 
     const TO_V2: &[Migration] = &[Migration {
-        from: 1,
-        to: 2,
+        from: 2,
+        to: 3,
         name: "test-add-person",
         apply: |doc, context| {
             doc.put_person(&Person {
@@ -545,7 +550,7 @@ mod index {
         let (newer, _) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
-            &Registry::new(TO_V2, 2),
+            &crate::common::ahead_of_this_build(TO_V2),
             &SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();
@@ -634,38 +639,74 @@ mod index {
         assert_equals_rebuild(&a, "a");
     }
 
-    /// What the default listing of every node should show, computed from the document alone.
+    /// What the default listing of every node should show, computed from the document alone: a
+    /// node that is deleted, or shown nowhere, has no children; any other has its live children
+    /// in sibling order, then the live nodes below its deleted children, whatever their kind,
+    /// by rank and then ID.
     fn expected_listing(world: &World, core: &Core) -> BTreeMap<NodeId, Vec<NodeId>> {
-        let deleted: BTreeSet<NodeId> = world
-            .everything()
-            .into_iter()
-            .filter(|node| !node.is_live())
-            .map(|node| node.id)
-            .collect();
-        let hidden = |id: NodeId| {
-            let mut current = Some(id);
-            while let Some(at) = current {
-                if deleted.contains(&at) {
-                    return true;
+        let everything = world.everything();
+        let node = |id: NodeId| everything.iter().copied().find(|node| node.id == id);
+        let live = |id: NodeId| node(id).is_some_and(Node::is_live);
+        let nearest_live = |from: NodeId| {
+            let mut at = world.parent_of(from);
+            while let Some(up) = at {
+                if live(up) {
+                    return Some(up);
                 }
-                current = world.parent_of(at);
+                at = world.parent_of(up);
+            }
+            None
+        };
+        // Shown somewhere: every step up is to a live parent, or to the nearest live ancestor
+        // when the parent is deleted.
+        let shown = |start: NodeId| {
+            let mut at = start;
+            for _ in 0..1_000 {
+                let Some(parent) = world.parent_of(at) else {
+                    return true;
+                };
+                if live(parent) {
+                    at = parent;
+                    continue;
+                }
+                let Some(anchor) = nearest_live(at) else {
+                    return false;
+                };
+                at = anchor;
             }
             false
         };
-        world
-            .everything()
-            .into_iter()
+        everything
+            .iter()
             .map(|parent| {
-                let shown = if hidden(parent.id) {
-                    Vec::new()
-                } else {
-                    children(core, parent.id, true)
-                        .into_iter()
-                        .filter(Node::is_live)
-                        .map(|node| node.id)
-                        .collect()
-                };
-                (parent.id, shown)
+                if !parent.is_live() || !shown(parent.id) {
+                    return (parent.id, Vec::new());
+                }
+                let mut own = Vec::new();
+                let mut deleted = Vec::new();
+                for child in children(core, parent.id, true) {
+                    if child.is_live() {
+                        own.push(child.id);
+                    } else {
+                        deleted.push(child.id);
+                    }
+                }
+                let mut adopted: Vec<Node> = Vec::new();
+                let mut at = 0;
+                while at < deleted.len() {
+                    let below = deleted[at];
+                    at += 1;
+                    for child in children(core, below, true) {
+                        if child.is_live() {
+                            adopted.push(child);
+                        } else {
+                            deleted.push(child.id);
+                        }
+                    }
+                }
+                adopted.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+                own.extend(adopted.into_iter().map(|node| node.id));
+                (parent.id, own)
             })
             .collect()
     }

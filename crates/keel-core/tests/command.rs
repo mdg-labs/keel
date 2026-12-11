@@ -21,7 +21,7 @@ mod command {
         Subscription, Timestamp, ValidationError, Version, Workspace,
     };
     use keel_domain::CommitMeta;
-    use keel_store::test_support::{Migration, Registry};
+    use keel_store::test_support::Migration;
     use keel_store::{ChangeId, PeerPolicy, Store};
 
     const CHILD_ENV: &str = "KEEL_CORE_CHILD";
@@ -761,7 +761,7 @@ mod command {
         let (mut newer, report) = Store::open_with_registry(
             &b_dir,
             &PeerPolicy::new(author(2)),
-            &Registry::new(TO_V2, 2),
+            &ahead(TO_V2),
             &SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();
@@ -793,8 +793,8 @@ mod command {
         // a document of the version it understands.
         assert!(a.import_updates(&c1).unwrap().changed);
         let expected = KeelError::ReadOnly {
-            doc_version: 2,
-            supported: 1,
+            doc_version: 3,
+            supported: 2,
         };
         assert_eq!(a.import_updates(&c2), Err(expected));
         assert!(!a.is_read_only());
@@ -806,9 +806,23 @@ mod command {
         assert_eq!(name_of(&a), "From A");
     }
 
+    /// The registry of a client one schema version ahead of this build: the steps this build
+    /// ships, then `step`.
+    fn ahead(step: &'static [Migration]) -> keel_store::test_support::Registry {
+        let mut steps = keel_store::test_support::Registry::shipped()
+            .migrations()
+            .to_vec();
+        steps.extend_from_slice(step);
+        // A test registry lives as long as the process.
+        keel_store::test_support::Registry::new(
+            Box::leak(steps.into_boxed_slice()),
+            keel_store::CURRENT_SCHEMA_VERSION + 1,
+        )
+    }
+
     const TO_V2: &[Migration] = &[Migration {
-        from: 1,
-        to: 2,
+        from: 2,
+        to: 3,
         name: "test-add-person",
         apply: |doc, context| {
             doc.put_person(&Person {
@@ -831,7 +845,7 @@ mod command {
         let (newer, report) = Store::open_with_registry(
             &dir,
             &PeerPolicy::new(author(1)),
-            &Registry::new(TO_V2, 2),
+            &ahead(TO_V2),
             &SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
         )
         .unwrap();
@@ -848,8 +862,8 @@ mod command {
         let blob = core.export_updates_since(&Version::empty()).unwrap();
         // Every command is refused, valid or not, and so is an import.
         let expected = KeelError::ReadOnly {
-            doc_version: 2,
-            supported: 1,
+            doc_version: 3,
+            supported: 2,
         };
         for command in [rename("Written"), rename(""), batch(vec![rename("One")])] {
             assert_eq!(core.execute(&author(2), command), Err(expected.clone()));
