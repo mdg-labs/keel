@@ -12,3 +12,6 @@ overrides:
   # GHSA-c6wh-w8c3-cv3g: mocha 12 asks for glob 13, whose latest release is still vulnerable.
   # Remove once mocha resolves a patched glob by itself.
   "glob@<14.0.6": "^14.0.6"
+  # GHSA-4x64-245j-54h4: cheerio-select 2.1.0 and css-select 5 still ask for css-what 6, and no
+  # newer cheerio exists. Remove once cheerio resolves a patched css-what by itself.
+  "css-what@>=3.0.0 <8.1.0": "^8.1.0"
