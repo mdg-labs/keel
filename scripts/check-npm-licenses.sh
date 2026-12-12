@@ -30,8 +30,10 @@ allowed_licenses=(
 )
 
 # Packages exempt from the check, each with the reason it is acceptable, as a JSON array of
-# {"name": "<package>", "reason": "<why>"} objects. Empty: no exemptions.
-allow='[]'
+# {"name": "<package>", "reason": "<why>"} objects.
+allow='[
+  {"name": "isbot", "reason": "Unlicense (public domain dedication), a transitive dependency of @tanstack/react-router; a per-package exception decided by the maintainer, the allowed license list stays as it is."}
+]'
 
 fail() {
   echo "check-npm-licenses: FAILED: $*" >&2

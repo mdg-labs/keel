@@ -1,0 +1,183 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  createMemoryHistory,
+  createRoute,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import App from "@/App";
+import { LAST_OPEN_KEY } from "@/features/shell/device-state";
+import { renderApp } from "@/features/shell/render-app";
+import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { routerOptions } from "./router";
+import { rootRouteOptions } from "./root";
+
+function withProjects(shell: ReturnType<typeof installMockCore>) {
+  shell.state.projects.push(
+    node("p1", "project", "KEEL", "Keel"),
+    node("p2", "project", "WEB", "Website"),
+  );
+}
+
+beforeEach(() => {
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("/", () => {
+  it("shows the empty workspace state when nothing is remembered and there are no projects", async () => {
+    installMockCore();
+    const { router } = await renderApp("/");
+    await expect.element(page.getByText("This workspace is empty", { exact: true })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("asks for a project when nothing is remembered and the workspace has projects", async () => {
+    withProjects(installMockCore());
+    const { router } = await renderApp("/");
+    await expect.element(page.getByText("No project open", { exact: true })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("redirects to the project and the view that were open last", async () => {
+    withProjects(installMockCore());
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p2", view: "board" }));
+    const { router } = await renderApp("/");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("The board view of WEB is not available yet.", { exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p2/board");
+  });
+
+  it("redirects to the list view when that was open last", async () => {
+    withProjects(installMockCore());
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "list" }));
+    const { router } = await renderApp("/");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Keel", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p1/list");
+  });
+
+  it("ignores a remembered value it cannot read", async () => {
+    installMockCore();
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "gantt" }));
+    const { router } = await renderApp("/");
+    await expect.element(page.getByText("This workspace is empty", { exact: true })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("forgets a remembered project that no longer exists instead of redirecting to it again", async () => {
+    installMockCore();
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "gone", view: "list" }));
+    const { router } = await renderApp("/");
+    await expect.element(page.getByText("Project not found", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => window.localStorage.getItem(LAST_OPEN_KEY)).toBeNull();
+
+    await page.getByRole("link", { name: "Back to start", exact: true }).click();
+    await expect.element(page.getByText("This workspace is empty", { exact: true })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/");
+  });
+});
+
+describe("the project routes", () => {
+  it("remembers the project and the view that are open", async () => {
+    withProjects(installMockCore());
+    await renderApp("/projects/p1/list");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Keel", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .poll(() => window.localStorage.getItem(LAST_OPEN_KEY))
+      .toBe(JSON.stringify({ projectId: "p1", view: "list" }));
+
+    await page.getByRole("link", { name: "WEB Website", exact: true }).click();
+    await expect
+      .poll(() => window.localStorage.getItem(LAST_OPEN_KEY))
+      .toBe(JSON.stringify({ projectId: "p2", view: "list" }));
+  });
+
+  it("shows the board placeholder", async () => {
+    withProjects(installMockCore());
+    await renderApp("/projects/p1/board");
+    await expect
+      .element(page.getByText("The board view of KEEL is not available yet.", { exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("says when the project does not exist", async () => {
+    withProjects(installMockCore());
+    await renderApp("/projects/nope/list");
+    await expect.element(page.getByText("Project not found", { exact: true })).toBeInTheDocument();
+    expect(window.localStorage.getItem(LAST_OPEN_KEY)).toBeNull();
+  });
+});
+
+describe("the other routes", () => {
+  it.each([
+    ["/search", "Search"],
+    ["/activity", "Activity"],
+    ["/trash", "Trash"],
+    ["/settings", "Settings"],
+    ["/settings/appearance", "Settings"],
+  ])("renders %s as a page inside the shell", async (path, title) => {
+    installMockCore();
+    await renderApp(path);
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: title, exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+
+  it("shows the not-found page for an unknown route, inside the shell", async () => {
+    installMockCore();
+    await renderApp("/no/such/page");
+    await expect.element(page.getByText("Page not found", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the error boundary", () => {
+  it("renders the error of a route that throws, not a blank window", async () => {
+    installMockCore();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const root = createRootRoute(rootRouteOptions);
+    const boom = createRoute({
+      getParentRoute: () => root,
+      path: "/boom",
+      component: () => {
+        throw new Error("the page broke");
+      },
+    });
+    const router = createRouter({
+      ...routerOptions,
+      routeTree: root.addChildren([boom]),
+      history: createMemoryHistory({ initialEntries: ["/boom"] }),
+    });
+    await renderWithCore(<App router={router} />);
+
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("Something went wrong", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(alert.getByText("the page broke", { exact: true })).toBeInTheDocument();
+    // The shell around the page still works.
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+});

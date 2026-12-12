@@ -7,7 +7,7 @@ type TauriInternals = {
 };
 
 describe("Keel desktop app", () => {
-  it("opens a workspace in the data folder of the run and creates a project through the UI", async () => {
+  it("opens a workspace in the data folder of the run and renders the shell", async () => {
     // Window handles are Tauri window labels. Switching to the main window explicitly also keeps
     // the service from probing window focus through tauri-plugin-wdio, which Keel does not embed.
     await browser.waitUntil(async () => (await browser.getWindowHandles()).includes("main"), {
@@ -25,10 +25,13 @@ describe("Keel desktop app", () => {
     expect(windowTitle).toBe("Keel");
     await expect(browser).toHaveTitle("Keel");
 
-    // A first start creates "My workspace" for the person "Me".
-    const workspaceName = $("h1=My workspace");
-    await workspaceName.waitForDisplayed();
-    await expect($("p=Working as Me")).toBeDisplayed();
+    // A first start creates "My workspace": the sidebar names it, and with no project yet the
+    // sidebar and the page both show the empty workspace state.
+    const sidebar = $('[data-slot="sidebar"]');
+    await sidebar.waitForDisplayed();
+    await expect(sidebar.$("p=My workspace")).toBeDisplayed();
+    await expect(sidebar.$("p=No projects yet")).toBeDisplayed();
+    await expect($("div=This workspace is empty")).toBeDisplayed();
 
     // The app got KEEL_DATA_DIR from the config: its workspace folder is under it.
     const dataDir = process.env.KEEL_E2E_DATA_DIR;
@@ -37,14 +40,5 @@ describe("Keel desktop app", () => {
     const folders = readdirSync(workspaces);
     expect(folders).toHaveLength(1);
     expect(existsSync(path.join(workspaces, folders[0] ?? "", "workspace.json"))).toBe(true);
-
-    await $("input[name=project-name]").waitForDisplayed();
-    await $("input[name=project-name]").setValue("Smoke test");
-    await $("input[name=project-key]").setValue("SMOKE");
-    await $("button=Create project").click();
-
-    const project = $("button=SMOKE Smoke test");
-    await project.waitForDisplayed();
-    await expect(project).toBeDisplayed();
   });
 });

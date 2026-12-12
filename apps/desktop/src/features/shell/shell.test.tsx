@@ -1,0 +1,315 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, refuse } from "@/test/mock-core";
+import { SIDEBAR_OPEN_KEY } from "./device-state";
+import { renderApp } from "./render-app";
+
+/** Holds the answers of a call, keyed as in `state.gates`, until the returned function runs. */
+function hold(shell: ReturnType<typeof installMockCore>, key: string) {
+  let release = () => {};
+  shell.state.gates.set(
+    key,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
+}
+
+function withProjects(shell: ReturnType<typeof installMockCore>) {
+  shell.state.projects.push(
+    node("p1", "project", "KEEL", "Keel"),
+    node("p2", "project", "WEB", "Website"),
+  );
+}
+
+function sidebar() {
+  return document.querySelector("[data-slot=sidebar]");
+}
+
+beforeEach(() => {
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
+});
+
+describe("the workspace", () => {
+  it("shows a loading state until the workspace answers, then the shell with its name", async () => {
+    const shell = installMockCore();
+    const release = hold(shell, "workspace_info");
+    await renderApp();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+    release();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows the typed error of the workspace and retries starting, which succeeds once the cause is gone", async () => {
+    const shell = installMockCore();
+    shell.state.startupError = {
+      kind: "startup",
+      message: "the workspace is held by another process",
+    };
+    await renderApp();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toBeInTheDocument();
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+
+    // The cause is still there: the retry asks the shell to start again and fails again.
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .poll(() => shell.calls.filter((call) => call.command === "workspace_info").length)
+      .toBe(2);
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+
+    shell.state.startupFixed = true;
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+
+    // The first load only asks; every later one asks for a new start.
+    const asked = shell.calls
+      .filter((call) => call.command === "workspace_info")
+      .map((call) => call.payload);
+    expect(asked).toEqual([{ retry: false }, { retry: true }, { retry: true }]);
+  });
+
+  it("shows a failure that is not a typed error, a plain string from Tauri, as an error", async () => {
+    const shell = installMockCore();
+    shell.state.failNext.set("workspace_info", () => {
+      // Tauri rejects an unknown command or a refused argument with a string.
+      throw "command workspace_info not found";
+    });
+    await renderApp();
+    await expect
+      .element(
+        page.getByText("The app could not run the command: command workspace_info not found", {
+          exact: true,
+        }),
+      )
+      .toBeInTheDocument();
+  });
+
+  it("shows a rejected call, one that is an Error, as an error", async () => {
+    const shell = installMockCore();
+    shell.state.failNext.set("workspace_info", () => {
+      throw new Error("the webview lost the shell");
+    });
+    await renderApp();
+    await expect
+      .element(
+        page.getByText("The command did not finish: Error: the webview lost the shell", {
+          exact: true,
+        }),
+      )
+      .toBeInTheDocument();
+  });
+
+  it("says a workspace is read-only", async () => {
+    installMockCore({ readOnly: true });
+    await renderApp();
+    await expect
+      .element(page.getByText("This workspace is read-only", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the sidebar projects", () => {
+  it("lists the projects of the workspace under its name", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    await renderApp();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    const keel = page.getByRole("link", { name: "KEEL Keel", exact: true });
+    const website = page.getByRole("link", { name: "WEB Website", exact: true });
+    await expect.element(keel).toBeInTheDocument();
+    await expect.element(website).toBeInTheDocument();
+    expect(keel.element().getAttribute("href")).toBe("/projects/p1/list");
+    expect(website.element().getAttribute("href")).toBe("/projects/p2/list");
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("shows a loading state, then the empty state", async () => {
+    const shell = installMockCore();
+    const release = hold(shell, "core_query:list_projects");
+    await renderApp();
+    await expect
+      .element(page.getByRole("status", { name: "Loading projects", exact: true }).first())
+      .toBeInTheDocument();
+    expect(document.querySelector("[data-slot=sidebar-menu-skeleton]")).not.toBeNull();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
+    release();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=sidebar-menu-skeleton]")).toBeNull();
+  });
+
+  it("shows an error with a retry, never an empty list, when the projects cannot be loaded", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    shell.state.failNext.set(
+      "core_query:list_projects",
+      refuse({ kind: "storage", message: "the index is rebuilding" }),
+    );
+    await renderApp();
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("The projects could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(alert.getByText("the index is rebuilding", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
+
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an error, never an empty list, when the core answers with another kind of result", async () => {
+    const shell = installMockCore();
+    shell.state.wrongAnswer = { type: "items", value: { rows: [], total: 0 } };
+    await renderApp();
+    await expect
+      .element(page.getByText("The projects could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("loads the projects again when the core reports a change", async () => {
+    const shell = installMockCore();
+    const view = await renderApp();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    await shell.emitChange([{ type: "project", id: "p1" }]);
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel", exact: true }))
+      .toBeInTheDocument();
+    await view.unmount();
+  });
+
+  it("marks the open project and moves the mark when another one opens", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    await renderApp("/projects/p2/board");
+    const keel = page.getByRole("link", { name: "KEEL Keel", exact: true });
+    const website = page.getByRole("link", { name: "WEB Website", exact: true });
+    await expect.element(website).toHaveAttribute("aria-current", "page");
+    await expect.element(website).toHaveAttribute("data-active", "true");
+    await expect.element(keel).not.toHaveAttribute("aria-current");
+    await expect.element(keel).toHaveAttribute("data-active", "false");
+
+    await keel.click();
+    await expect.element(keel).toHaveAttribute("aria-current", "page");
+    await expect.element(website).not.toHaveAttribute("aria-current");
+  });
+});
+
+describe("the sidebar navigation", () => {
+  it("links to search, activity, trash and settings and marks the open one", async () => {
+    installMockCore();
+    await renderApp("/trash");
+    for (const [name, href] of [
+      ["Search", "/search"],
+      ["Activity", "/activity"],
+      ["Trash", "/trash"],
+      ["Settings", "/settings"],
+    ] as const) {
+      const link = page.getByRole("link", { name, exact: true });
+      await expect.element(link).toBeInTheDocument();
+      expect(link.element().getAttribute("href")).toBe(href);
+    }
+    await expect
+      .element(page.getByRole("link", { name: "Trash", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+    await expect
+      .element(page.getByRole("link", { name: "Search", exact: true }))
+      .not.toHaveAttribute("aria-current");
+
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Settings", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+  });
+
+  it("marks settings for a page below it", async () => {
+    installMockCore();
+    await renderApp("/settings/appearance");
+    await expect
+      .element(page.getByRole("link", { name: "Settings", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+  });
+});
+
+describe("the collapse state", () => {
+  it("starts expanded, collapses from the trigger and stays collapsed after a reload", async () => {
+    installMockCore();
+    const first = await renderApp();
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    expect(sidebar()?.getAttribute("data-state")).toBe("expanded");
+
+    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+    expect(sidebar()?.getAttribute("data-state")).toBe("collapsed");
+    expect(window.localStorage.getItem(SIDEBAR_OPEN_KEY)).toBe("false");
+
+    // A reload mounts the app anew over the same device-local storage.
+    await first.unmount();
+    clearMocks();
+    installMockCore();
+    await renderApp();
+    await expect.element(page.getByRole("button", { name: "Toggle Sidebar" })).toBeInTheDocument();
+    expect(sidebar()?.getAttribute("data-state")).toBe("collapsed");
+
+    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+    expect(sidebar()?.getAttribute("data-state")).toBe("expanded");
+    expect(window.localStorage.getItem(SIDEBAR_OPEN_KEY)).toBe("true");
+  });
+});
+
+describe("the theme", () => {
+  it("renders in the light and the dark theme through the class on the root element", async () => {
+    installMockCore();
+    await renderApp();
+    const group = page.getByRole("group", { name: "Theme" });
+    await expect.element(group).toBeInTheDocument();
+
+    await group.getByRole("button", { name: "Dark theme" }).click();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+
+    await group.getByRole("button", { name: "Light theme" }).click();
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+});

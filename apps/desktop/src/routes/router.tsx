@@ -1,0 +1,38 @@
+import { createRouter, type RouterHistory } from "@tanstack/react-router";
+import { homeRoute } from "./home";
+import {
+  activityRoute,
+  searchRoute,
+  settingsIndexRoute,
+  settingsPageRoute,
+  settingsRoute,
+  trashRoute,
+} from "./placeholders";
+import { projectBoardRoute, projectListRoute } from "./project";
+import { RootError, rootRoute } from "./root";
+
+export const routeTree = rootRoute.addChildren([
+  homeRoute,
+  projectListRoute,
+  projectBoardRoute,
+  searchRoute,
+  activityRoute,
+  trashRoute,
+  settingsRoute.addChildren([settingsIndexRoute, settingsPageRoute]),
+]);
+
+/** What every router of the app is built with, whatever its route tree. */
+export const routerOptions = {
+  defaultErrorComponent: RootError,
+};
+
+/** The router of the app: `main.tsx` gives it the history of the window, tests a memory history. */
+export function createAppRouter(history: RouterHistory) {
+  return createRouter({ ...routerOptions, routeTree, history });
+}
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>;
+  }
+}
