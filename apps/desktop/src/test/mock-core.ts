@@ -7,8 +7,11 @@ import type {
   KeelError,
   NodeKind,
   Node_Serialize,
+  Person_Serialize,
   QueryResult_Serialize,
+  Status_Serialize,
   WorkspaceInfo_Serialize,
+  Workflow_Serialize,
 } from "@/lib/bindings.gen";
 
 export const PERSON = "018f0000-0000-7000-8000-000000000001";
@@ -33,6 +36,34 @@ export function node(id: string, kind: NodeKind, key: string, title: string): No
     rank: "80",
     field_values: {},
     attachments: [],
+    audit,
+    tombstone: null,
+  };
+}
+
+/** A person as the core answers it; `deleted` makes it a tombstoned one. */
+export function person(id: string, displayName: string, deleted = false): Person_Serialize {
+  return {
+    id,
+    kind: "human",
+    display_name: displayName,
+    email: null,
+    audit,
+    tombstone: deleted ? { deleted_at: 0, deleted_by: PERSON } : null,
+  };
+}
+
+/** A workflow with the given statuses, in the order given. */
+export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "name" | "category" | "color">[]): Workflow_Serialize {
+  return {
+    id,
+    name: "Default",
+    statuses: statuses.map((status, index) => ({
+      ...status,
+      rank: String(index + 1),
+      tombstone: null,
+    })),
+    transitions: null,
     audit,
     tombstone: null,
   };
@@ -69,6 +100,8 @@ const REQUIRED: Record<string, string[]> = {
   create_item: ["kind", "parent", "title"],
   update_item: ["id"],
   list_projects: [],
+  list_people: [],
+  list_workflows: [],
   items: [],
 };
 
@@ -116,8 +149,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   const state = {
     /** The fixtures `list_projects` answers from and `create_project` adds to. */
     projects: [] as Node_Serialize[],
-    /** The fixtures `items` answers from and `create_item` and `update_item` change. */
+    /** The fixtures `items` answers from (the page asked for) and `create_item` and `update_item` change. */
     items: [] as Node_Serialize[],
+    /** The fixtures `list_people` answers from. */
+    people: [] as Person_Serialize[],
+    /** The fixtures `list_workflows` answers from. */
+    workflows: [] as Workflow_Serialize[],
+    /** The status an item is shown with when that is not its stored one, by item ID. */
+    shownStatus: new Map<string, string | null>(),
     /** The match count the `items` answers report instead of the number of rows. */
     itemsTotal: null as number | null,
     /**
@@ -179,19 +218,29 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         }
         return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
       }
-      case "core_query:items":
+      case "core_query:list_people":
+        return { type: "people", value: state.people } satisfies QueryResult_Serialize;
+      case "core_query:list_workflows":
+        return { type: "workflows", value: state.workflows } satisfies QueryResult_Serialize;
+      case "core_query:items": {
+        const { page } = tagged as unknown as { page?: { limit?: number; offset?: number } };
+        const offset = page?.offset ?? 0;
+        const limit = page?.limit ?? state.items.length;
         return {
           type: "items",
           value: {
-            rows: state.items.map((item) => ({
+            rows: state.items.slice(offset, offset + limit).map((item) => ({
               node: item,
-              shown_status: item.status,
+              shown_status: state.shownStatus.has(item.id)
+                ? (state.shownStatus.get(item.id) ?? null)
+                : item.status,
               shown_parent: "p1",
               project: "p1",
             })),
             total: state.itemsTotal ?? state.items.length,
           },
         } satisfies QueryResult_Serialize;
+      }
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
         const id = `p${state.projects.length + 1}`;

@@ -1,18 +1,27 @@
-import { createRoute, Link, useParams } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
+import { type ReactNode, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ListView } from "@/features/list/list-view";
+import { type ListSort, parseListSearch, sortOf } from "@/features/list/list-search";
 import {
   forgetLastOpen,
   type ProjectView,
   storeLastOpen,
 } from "@/features/shell/device-state";
 import { ErrorState, Loading } from "@/features/shell/states";
+import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
-/** A project's view, until the list and board views replace it. */
-function ProjectPage({ view }: { view: ProjectView }) {
+/** A project's page: its title, and `children` for the project once it is known to exist. */
+function ProjectPage({
+  view,
+  children,
+}: {
+  view: ProjectView;
+  children: (project: Node_Serialize) => ReactNode;
+}) {
   const { projectId } = useParams({ strict: false });
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
   const project = projects.data?.find((candidate) => candidate.id === projectId);
@@ -48,23 +57,49 @@ function ProjectPage({ view }: { view: ProjectView }) {
     );
   }
   return (
-    <section>
+    <section className="flex flex-col gap-4">
       <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
-      <p className="text-muted-foreground text-sm">
-        The {view} view of {project.key} is not available yet.
-      </p>
+      {children(project)}
     </section>
+  );
+}
+
+/** The list of a project: the sort and the open item are in the URL (`ListSearch`). */
+function ProjectList({ project }: { project: Node_Serialize }) {
+  const search = projectListRoute.useSearch();
+  const navigate = useNavigate({ from: projectListRoute.fullPath });
+  return (
+    <ListView
+      onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+      onSortChange={(sort: ListSort) =>
+        void navigate({
+          search: (previous) => ({ ...previous, sort: sort.column, dir: sort.direction }),
+          replace: true,
+        })
+      }
+      projectId={project.id}
+      sort={sortOf(search)}
+    />
   );
 }
 
 export const projectListRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/list",
-  component: () => <ProjectPage view="list" />,
+  validateSearch: parseListSearch,
+  component: () => <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>,
 });
 
 export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
-  component: () => <ProjectPage view="board" />,
+  component: () => (
+    <ProjectPage view="board">
+      {(project) => (
+        <p className="text-muted-foreground text-sm">
+          The board view of {project.key} is not available yet.
+        </p>
+      )}
+    </ProjectPage>
+  ),
 });
