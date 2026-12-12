@@ -1,0 +1,14 @@
+{
+  "01-headings.md": "Closing",
+  "02-lists.md": "Loose item two",
+  "03-task-lists.md": "Pending subtask",
+  "04-code-blocks.md": "A paragraph before the code",
+  "05-links.md": "in a sentence",
+  "06-tables.md": "Unpadded table",
+  "07-hard-breaks.md": "line two after the hard break",
+  "08-umlauts.md": "Die Übersicht zeigt",
+  "09-emphasis.md": "Intraword snake",
+  "10-quotes-rules.md": "Text between rules",
+  "11-realistic.md": "Der Import schlägt fehl",
+  "12-simple.md": "second paragraph"
+}

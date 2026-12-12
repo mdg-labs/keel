@@ -1,0 +1,110 @@
+/* Tiptap renders unstyled HTML (headings, lists, tables, task lists), so the editor needs its own
+   typography. Every colour is a Keel token, so toggling `.dark` on <html> restyles it. */
+.tiptap-content {
+  min-height: 9rem;
+  padding: 0.5rem 0.75rem;
+  outline: none;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+
+.tiptap-content > * + * {
+  margin-top: 0.5rem;
+}
+
+.tiptap-content h1 {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+.tiptap-content h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.tiptap-content h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+.tiptap-content h4,
+.tiptap-content h5,
+.tiptap-content h6 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.tiptap-content ul,
+.tiptap-content ol {
+  padding-left: 1.5rem;
+}
+.tiptap-content ul {
+  list-style: disc;
+}
+.tiptap-content ol {
+  list-style: decimal;
+}
+.tiptap-content ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25rem;
+}
+.tiptap-content ul[data-type="taskList"] li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+.tiptap-content ul[data-type="taskList"] li > label {
+  flex: none;
+  padding-top: 0.2rem;
+}
+.tiptap-content ul[data-type="taskList"] li > div {
+  flex: 1;
+}
+
+.tiptap-content blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 0.75rem;
+  color: var(--muted-foreground);
+}
+.tiptap-content hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.75rem 0;
+}
+.tiptap-content a {
+  color: var(--info-foreground);
+  text-decoration: underline;
+}
+.tiptap-content code {
+  background: var(--code-highlight);
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.25rem;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.8125rem;
+}
+.tiptap-content pre {
+  background: var(--code);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  overflow-x: auto;
+}
+.tiptap-content pre code {
+  background: none;
+  padding: 0;
+}
+.tiptap-content table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.tiptap-content th,
+.tiptap-content td {
+  border: 1px solid var(--border);
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+.tiptap-content th {
+  background: var(--muted);
+  font-weight: 600;
+}
+.tiptap-content .selectedCell {
+  background: var(--accent);
+}
