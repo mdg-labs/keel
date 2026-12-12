@@ -183,7 +183,12 @@ impl<T> Patch<T> {
 /// reason.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    remote = "Self"
+)]
 #[non_exhaustive]
 pub enum Command {
     /// Gives the workspace its name; the first one also writes the workspace row.
@@ -530,6 +535,110 @@ pub enum Command {
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
+}
+
+// The derive generates inherent `serialize` and `deserialize` functions (`remote = "Self"`); the
+// trait impls below add the check of `read_strictly` to the second.
+impl Serialize for Command {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Command {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read_strictly(deserializer, |value| Self::deserialize(value))
+    }
+}
+
+// A command and a query are read strictly: a field the type does not have is refused wherever it
+// is, at any depth, instead of being dropped (a `pgae` next to `page` would run the query
+// without the page). serde's `deny_unknown_fields` cannot do that alone: it does not apply to
+// the unit variants of an internally tagged enum (`Unassigned` in `{"type":"unassigned","x":1}`
+// is read with `x` dropped). The domain types a command carries (filters, sorts, grouping,
+// columns) are also read from stored views, where a field this build does not know must keep
+// being dropped, so they stay lenient and the check is made here, where a `Command` or a `Query`
+// is read: the JSON given is compared with the JSON the value read from it serializes to, and an
+// object key the latter lacks at the same place is refused. That covers every type a command or
+// a query carries, and one added later.
+//
+// The keys of free-form data (the `fields` map of `CreateItem`, the `mapping` of
+// `SetProjectWorkflow`, the value of `SetFieldValue`) are in the serialized value too: an ID key
+// is only read in its canonical form, and a JSON value serializes to itself. A field a client
+// leaves out is not in the given JSON, and a `null` it gives for an optional field is in the
+// serialized value, so neither is refused. No type a command or a query carries skips a field
+// when it serializes; one that did would refuse an explicit `null` for it.
+
+/// Where in `given` an object has a key the same object of `read` lacks: the path of the object
+/// (keys and array positions from the top) and the key.
+fn unknown_field(
+    given: &serde_json::Value,
+    read: &serde_json::Value,
+    path: &mut String,
+) -> Option<(String, String)> {
+    use std::fmt::Write as _;
+
+    use serde_json::Value;
+
+    match (given, read) {
+        (Value::Object(given), Value::Object(read)) => {
+            for (key, inner) in given {
+                let Some(read) = read.get(key) else {
+                    return Some((path.clone(), key.clone()));
+                };
+                let length = path.len();
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(key);
+                let found = unknown_field(inner, read, path);
+                path.truncate(length);
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        (Value::Array(given), Value::Array(read)) => {
+            for (at, (inner, read)) in given.iter().zip(read).enumerate() {
+                let length = path.len();
+                let _ = write!(path, "[{at}]");
+                let found = unknown_field(inner, read, path);
+                path.truncate(length);
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Reads a `T` with `read` from the JSON `deserializer` holds, and refuses the input when it has
+/// an object key that `T` serializes without.
+pub(crate) fn read_strictly<'de, D, T>(
+    deserializer: D,
+    read: fn(&serde_json::Value) -> Result<T, serde_json::Error>,
+) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Serialize,
+{
+    use serde::de::Error;
+
+    let given = serde_json::Value::deserialize(deserializer)?;
+    let value = read(&given).map_err(D::Error::custom)?;
+    let read = serde_json::to_value(&value).map_err(D::Error::custom)?;
+    match unknown_field(&given, &read, &mut String::new()) {
+        Some((at, field)) if at.is_empty() => {
+            Err(D::Error::custom(format!("unknown field `{field}`")))
+        }
+        Some((at, field)) => Err(D::Error::custom(format!(
+            "unknown field `{field}` in `{at}`"
+        ))),
+        None => Ok(value),
+    }
 }
 
 /// Lists every command once: its name, as its commit records it, and, for a command that

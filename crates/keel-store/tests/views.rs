@@ -56,6 +56,69 @@ mod views {
         (a, b)
     }
 
+    // A view a newer build wrote can carry a field this build does not know in its scope, filter,
+    // sort, grouping or columns. The types are lenient where the document is read, so the view is
+    // read with the field dropped; only a command or a query (`create_view`, `items`) refuses
+    // one (`wire_format.rs` in `keel-core`). The row is written the way another build writes it,
+    // as JSON text under the keys `put_view` uses, not through a command.
+    #[test]
+    fn a_stored_view_with_an_unknown_nested_field_still_reads() {
+        let project = id::<NodeId>(1);
+        let written = SavedView {
+            scope: ViewScope::Project { project },
+            filter: Filter::And(vec![Filter::Predicate(Predicate::Unassigned)]),
+            sort: vec![SortSpec {
+                key: SortKey::Title,
+                direction: Direction::Ascending,
+            }],
+            group_by: Some(GroupKey::Status),
+            columns: vec![ColumnKey::Title],
+            ..view(1, "From a newer build")
+        };
+        let mut doc = new_doc(1);
+        put(&mut doc, &written, 1);
+
+        let raw = loro::LoroDoc::new();
+        raw.import(&doc.export_snapshot().unwrap()).unwrap();
+        let Some(loro::ValueOrContainer::Container(loro::Container::Map(row))) =
+            raw.get_map("views").get(&written.id.to_string())
+        else {
+            panic!("the view is a row of the views map");
+        };
+        let newer = [
+            (
+                "scope",
+                format!(r#"{{"type":"project","project":"{project}","archived":true}}"#),
+            ),
+            (
+                "filter",
+                r#"{"type":"and","value":[{"type":"predicate","value":{"type":"unassigned","people":[]},"hint":1}],"future":true}"#.to_owned(),
+            ),
+            (
+                "sort",
+                r#"[{"key":{"type":"title","collate":"nocase"},"direction":"ascending","nulls":"last"}]"#.to_owned(),
+            ),
+            ("group_by", r#"{"type":"status","collapsed":true}"#.to_owned()),
+            ("columns", r#"[{"type":"title","width":10}]"#.to_owned()),
+        ];
+        for (key, json) in newer {
+            row.insert(key, json).unwrap();
+        }
+        raw.commit();
+        let loaded =
+            WorkspaceDoc::from_snapshot(&raw.export(loro::ExportMode::Snapshot).unwrap()).unwrap();
+
+        assert_ne!(
+            loaded.canonical_export(),
+            doc.canonical_export(),
+            "the row was rewritten"
+        );
+        assert_eq!(loaded.get_view(written.id).unwrap(), Some(written.clone()));
+        let stored = loaded.views().unwrap();
+        assert_eq!(stored.views, [written]);
+        assert_eq!(stored.unreadable.len(), 0);
+    }
+
     #[test]
     fn a_view_reads_back_as_written() {
         let mut doc = new_doc(1);

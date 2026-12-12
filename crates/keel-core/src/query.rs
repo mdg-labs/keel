@@ -12,7 +12,7 @@ use keel_index::{
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{child_page, get_item, list_children, project_nodes};
+use crate::commands::{child_page, get_item, list_children, project_nodes, read_strictly};
 use crate::error::{KeelError, ValidationError};
 use crate::pipeline::DocSource;
 
@@ -218,11 +218,9 @@ pub enum Query {
     },
 }
 
-// serde's `deny_unknown_fields` is not applied to the unit variants of an internally tagged enum
-// (`Workspace`, `Peers`): a query that gives one a field is read as the variant with the field
-// dropped. The derive therefore generates inherent `serialize` and `deserialize` functions
-// (`remote = "Self"`), and the trait impls below add the check for those variants: an object
-// that carries a field the query read back from it does not have is refused.
+// The derive generates inherent `serialize` and `deserialize` functions (`remote = "Self"`); the
+// trait impls below add the check of `read_strictly` (an unknown field at any depth, and in the
+// unit variants `Workspace` and `Peers`) to the second.
 impl Serialize for Query {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         Self::serialize(self, serializer)
@@ -231,19 +229,7 @@ impl Serialize for Query {
 
 impl<'de> Deserialize<'de> for Query {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
-
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let query = Self::deserialize(&value).map_err(D::Error::custom)?;
-        let read = serde_json::to_value(&query).map_err(D::Error::custom)?;
-        let unknown = value
-            .as_object()
-            .zip(read.as_object())
-            .and_then(|(given, read)| given.keys().find(|field| !read.contains_key(*field)));
-        match unknown {
-            Some(field) => Err(D::Error::custom(format!("unknown field `{field}`"))),
-            None => Ok(query),
-        }
+        read_strictly(deserializer, |value| Self::deserialize(value))
     }
 }
 

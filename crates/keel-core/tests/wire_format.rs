@@ -18,9 +18,10 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
-    ChangedEntity, Command, Direction, FieldType, Filter, HistoryEntity, HistoryPage, ItemDetail,
-    ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Place,
-    Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
+    ChangedEntity, Command, CustomOp, DateFilter, Direction, FieldType, Filter, HistoryEntity,
+    HistoryPage, ItemDetail, ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page,
+    Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult, SearchQuery, SortKey,
+    SortSpec, StatusCategory,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -1090,5 +1091,615 @@ fn a_patch_with_an_unknown_key_is_refused() {
         }))
         .unwrap_err();
         refused_as_key(&error, "extra");
+    }
+}
+
+fn item_query(extra: &Value) -> Value {
+    let mut query = json!({
+        "type": "items",
+        "filter": { "type": "predicate", "value": { "type": "no_priority" } },
+        "sort": [{ "key": { "type": "title" }, "direction": "ascending" }],
+        "page": { "limit": 10, "offset": 0 },
+        "include_deleted": false,
+    });
+    query.as_object_mut().unwrap().extend(
+        extra
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    query
+}
+
+#[test]
+fn an_item_query_with_a_misspelled_key_next_to_its_page_is_refused() {
+    let error = serde_json::from_value::<Query>(item_query(&json!({ "pgae": { "limit": 1 } })))
+        .unwrap_err();
+    refused_for(&error, "pgae");
+
+    let error = serde_json::from_value::<Query>(json!({
+        "type": "search",
+        "text": "plan",
+        "pgae": { "limit": 1 },
+    }))
+    .unwrap_err();
+    refused_for(&error, "pgae");
+}
+
+#[test]
+fn a_page_with_an_unknown_field_is_refused() {
+    let error = serde_json::from_value::<Query>(item_query(&json!({
+        "page": { "limit": 10, "offset": 0, "ofset": 5 },
+    })))
+    .unwrap_err();
+    refused_for(&error, "ofset");
+
+    for query in [
+        json!({ "type": "activity", "page": { "limit": 10, "cursor": 1 } }),
+        json!({
+            "type": "history",
+            "entity": { "type": "node", "id": id::<NodeId>(6).to_string() },
+            "page": { "limit": 10, "cursor": 1 },
+        }),
+    ] {
+        let error = serde_json::from_value::<Query>(query).unwrap_err();
+        refused_for(&error, "cursor");
+    }
+}
+
+#[test]
+fn a_predicate_with_an_unknown_field_is_refused() {
+    for predicate in [
+        // A variant with fields and a variant without any.
+        json!({ "type": "title", "op": "contains", "value": "x", "vlaue": "y" }),
+        json!({ "type": "unassigned", "people": [] }),
+    ] {
+        let error = serde_json::from_value::<Query>(item_query(&json!({
+            "filter": { "type": "predicate", "value": predicate },
+        })))
+        .unwrap_err();
+        refused_for(
+            &error,
+            if predicate["type"] == "title" {
+                "vlaue"
+            } else {
+                "people"
+            },
+        );
+    }
+}
+
+#[test]
+fn a_filter_with_an_unknown_key_is_refused() {
+    let error = serde_json::from_value::<Query>(item_query(&json!({
+        "filter": { "type": "and", "value": [], "x": 1 },
+    })))
+    .unwrap_err();
+    refused_for(&error, "x");
+}
+
+#[test]
+fn a_view_command_refuses_an_unknown_field_in_every_part_it_carries() {
+    let create = |part: &str, value: Value| {
+        let mut command = json!({
+            "type": "create_view",
+            "name": "View",
+            "kind": "list",
+            "scope": { "type": "workspace" },
+        });
+        command[part] = value;
+        serde_json::from_value::<Command>(command).unwrap_err()
+    };
+    refused_for(
+        &create("scope", json!({ "type": "workspace", "project": 1 })),
+        "project",
+    );
+    refused_for(
+        &create("sort", json!([{ "key": { "type": "title" }, "dir": "x" }])),
+        "dir",
+    );
+    refused_for(
+        &create("sort", json!([{ "key": { "type": "rank", "field": 1 } }])),
+        "field",
+    );
+    refused_for(
+        &create("group_by", json!({ "type": "status", "field": 1 })),
+        "field",
+    );
+    refused_for(
+        &create("columns", json!([{ "type": "title", "field": 1 }])),
+        "field",
+    );
+}
+
+// No command or query carries a `FieldOption`: `CreateField` takes the names of its options, and
+// the stored option (with its ID, rank and tombstone) is only ever part of an answer.
+#[test]
+fn the_options_of_a_new_field_are_names_and_never_option_records() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "create_field",
+        "name": "Size",
+        "field_type": "single_select",
+        "options": [{ "name": "S", "label": "S" }],
+    }))
+    .unwrap_err();
+    assert!(error.to_string().contains("string"), "{error}");
+}
+
+// One sample of every variant of the domain enums a command or a query carries. The functions
+// that number the variants have no wildcard arm, so a variant added to one of the enums does not
+// compile until it is listed here, and then the walk below checks it.
+fn predicate_number(predicate: &Predicate) -> usize {
+    match predicate {
+        Predicate::Title { .. } => 0,
+        Predicate::Kind { .. } => 1,
+        Predicate::Project { .. } => 2,
+        Predicate::Parent { .. } => 3,
+        Predicate::Status { .. } => 4,
+        Predicate::StatusCategory { .. } => 5,
+        Predicate::Assignee { .. } => 6,
+        Predicate::Unassigned => 7,
+        Predicate::Priority { .. } => 8,
+        Predicate::NoPriority => 9,
+        Predicate::StartDate { date } => 10 + date_number(date),
+        Predicate::DueDate { date } => 14 + date_number(date),
+        Predicate::Deleted { .. } => 18,
+        Predicate::Custom { op, .. } => {
+            19 + match op {
+                CustomOp::IsEmpty => 0,
+                CustomOp::Text { .. } => 1,
+                CustomOp::Number { .. } => 2,
+                CustomOp::Date { .. } => 3,
+                CustomOp::Options { .. } => 4,
+                CustomOp::People { .. } => 5,
+                CustomOp::Checkbox { .. } => 6,
+            }
+        }
+    }
+}
+fn date_number(date: &DateFilter) -> usize {
+    match date {
+        DateFilter::Before { .. } => 0,
+        DateFilter::After { .. } => 1,
+        DateFilter::Between { .. } => 2,
+        DateFilter::Empty => 3,
+    }
+}
+fn predicates() -> Vec<Predicate> {
+    let date: keel_core::LocalDate = "2026-12-01".parse().unwrap();
+    let dates = [
+        DateFilter::Before { date },
+        DateFilter::After { date },
+        DateFilter::Between {
+            from: date,
+            to: date,
+        },
+        DateFilter::Empty,
+    ];
+    let ops = vec![
+        CustomOp::IsEmpty,
+        CustomOp::Text {
+            op: keel_core::TextOp::Contains,
+            value: "x".to_owned(),
+        },
+        CustomOp::Number {
+            op: keel_core::Compare::Less,
+            value: 1.5,
+        },
+        CustomOp::Date { date: dates[0] },
+        CustomOp::Options {
+            options: vec![id(11)],
+        },
+        CustomOp::People {
+            people: vec![id(4)],
+        },
+        CustomOp::Checkbox { value: true },
+    ];
+    let mut all = vec![
+        Predicate::Title {
+            op: keel_core::TextOp::Equals,
+            value: "x".to_owned(),
+        },
+        Predicate::Kind {
+            kinds: vec![NodeKind::Task],
+        },
+        Predicate::Project {
+            projects: vec![id(1)],
+        },
+        Predicate::Parent { parent: None },
+        Predicate::Status {
+            statuses: vec![id(3)],
+        },
+        Predicate::StatusCategory {
+            categories: vec![StatusCategory::Done],
+        },
+        Predicate::Assignee {
+            people: vec![id(4)],
+        },
+        Predicate::Unassigned,
+        Predicate::Priority {
+            priorities: vec![Priority::Low],
+        },
+        Predicate::NoPriority,
+        Predicate::Deleted { deleted: false },
+    ];
+    all.extend(
+        dates
+            .iter()
+            .map(|date| Predicate::StartDate { date: *date }),
+    );
+    all.extend(dates.iter().map(|date| Predicate::DueDate { date: *date }));
+    all.extend(
+        ops.into_iter()
+            .map(|op| Predicate::Custom { field: id(5), op }),
+    );
+
+    let numbers: BTreeSet<usize> = all.iter().map(predicate_number).collect();
+    assert_eq!(
+        numbers,
+        (0..26).collect::<BTreeSet<_>>(),
+        "a sample is missing"
+    );
+    all
+}
+
+fn sort_keys() -> Vec<SortKey> {
+    let all = vec![
+        SortKey::Title,
+        SortKey::Status,
+        SortKey::Priority,
+        SortKey::StartDate,
+        SortKey::DueDate,
+        SortKey::CreatedAt,
+        SortKey::UpdatedAt,
+        SortKey::Rank,
+        SortKey::Custom { field: id(5) },
+    ];
+    for key in &all {
+        match key {
+            SortKey::Title
+            | SortKey::Status
+            | SortKey::Priority
+            | SortKey::StartDate
+            | SortKey::DueDate
+            | SortKey::CreatedAt
+            | SortKey::UpdatedAt
+            | SortKey::Rank
+            | SortKey::Custom { .. } => {}
+        }
+    }
+    all
+}
+
+fn group_keys() -> Vec<keel_core::GroupKey> {
+    use keel_core::GroupKey;
+    let all = vec![
+        GroupKey::Status,
+        GroupKey::Assignee,
+        GroupKey::Priority,
+        GroupKey::Kind,
+        GroupKey::Parent,
+        GroupKey::Custom { field: id(5) },
+    ];
+    for key in &all {
+        match key {
+            GroupKey::Status
+            | GroupKey::Assignee
+            | GroupKey::Priority
+            | GroupKey::Kind
+            | GroupKey::Parent
+            | GroupKey::Custom { .. } => {}
+        }
+    }
+    all
+}
+
+fn column_keys() -> Vec<keel_core::ColumnKey> {
+    use keel_core::ColumnKey;
+    let all = vec![
+        ColumnKey::Title,
+        ColumnKey::Key,
+        ColumnKey::Kind,
+        ColumnKey::Status,
+        ColumnKey::Assignees,
+        ColumnKey::Priority,
+        ColumnKey::StartDate,
+        ColumnKey::DueDate,
+        ColumnKey::CreatedAt,
+        ColumnKey::UpdatedAt,
+        ColumnKey::Custom { field: id(5) },
+    ];
+    for key in &all {
+        match key {
+            ColumnKey::Title
+            | ColumnKey::Key
+            | ColumnKey::Kind
+            | ColumnKey::Status
+            | ColumnKey::Assignees
+            | ColumnKey::Priority
+            | ColumnKey::StartDate
+            | ColumnKey::DueDate
+            | ColumnKey::CreatedAt
+            | ColumnKey::UpdatedAt
+            | ColumnKey::Custom { .. } => {}
+        }
+    }
+    all
+}
+
+fn nested_commands() -> Vec<(&'static str, Command)> {
+    let filter = Filter::And(vec![
+        Filter::Or(predicates().into_iter().map(Filter::Predicate).collect()),
+        Filter::Not(Box::new(Filter::Predicate(Predicate::Unassigned))),
+    ]);
+    let sort: Vec<SortSpec> = sort_keys()
+        .into_iter()
+        .map(|key| SortSpec {
+            key,
+            direction: Direction::Ascending,
+        })
+        .collect();
+    let group_by = group_keys();
+    let columns = column_keys();
+    let mut commands = vec![
+        (
+            "view_create_workspace",
+            Command::CreateView {
+                name: "V".to_owned(),
+                kind: keel_core::ViewKind::List,
+                scope: keel_core::ViewScope::Workspace,
+                filter: filter.clone(),
+                sort: sort.clone(),
+                group_by: None,
+                columns: columns.clone(),
+            },
+        ),
+        (
+            "view_update_set",
+            Command::UpdateView {
+                id: id(9),
+                filter: Patch::Set(filter),
+                sort: Patch::Set(sort),
+                group_by: Patch::Keep,
+                columns: Patch::Set(columns),
+            },
+        ),
+    ];
+    commands.extend(group_by.into_iter().map(|key| {
+        (
+            "view_update_group",
+            Command::UpdateView {
+                id: id(9),
+                filter: Patch::Keep,
+                sort: Patch::Keep,
+                group_by: Patch::Set(key),
+                columns: Patch::Keep,
+            },
+        )
+    }));
+    commands
+}
+
+fn nested_queries() -> Vec<(&'static str, Query)> {
+    let filter = Filter::Or(predicates().into_iter().map(Filter::Predicate).collect());
+    let mut queries = vec![
+        (
+            "items",
+            Query::Items(ItemQuery {
+                filter: filter.clone(),
+                sort: sort_keys()
+                    .into_iter()
+                    .map(|key| SortSpec {
+                        key,
+                        direction: Direction::Descending,
+                    })
+                    .collect(),
+                page: Page {
+                    limit: 5,
+                    offset: 1,
+                },
+                include_deleted: true,
+            }),
+        ),
+        (
+            "search",
+            Query::Search(SearchQuery {
+                text: "plan".to_owned(),
+                filter,
+                page: Page::default(),
+                include_deleted: false,
+            }),
+        ),
+    ];
+    for entity in [
+        HistoryEntity::Workspace(id(12)),
+        HistoryEntity::Person(id(4)),
+        HistoryEntity::Workflow(id(2)),
+        HistoryEntity::Field(id(5)),
+        HistoryEntity::View(id(9)),
+        HistoryEntity::Node(id(6)),
+        HistoryEntity::Unplaced,
+    ] {
+        queries.push((
+            "history",
+            Query::History {
+                entity,
+                page: Page::default(),
+            },
+        ));
+    }
+    queries
+}
+
+// Every JSON object of a sample, at any depth, is given a key its type does not have: the
+// command or query must be refused for that key. A type that a command or query carries and that
+// reads leniently fails here for the sample that holds it. The maps whose keys are data (the
+// values of `fields` and `mapping`, the `value` of `set_field_value`) are not types and are left
+// alone.
+fn paths_of_objects(value: &Value, path: &mut Vec<String>, found: &mut Vec<Vec<String>>) {
+    match value {
+        Value::Object(map) => {
+            found.push(path.clone());
+            for (key, inner) in map {
+                let data = matches!(key.as_str(), "fields" | "mapping")
+                    || (key == "value" && map.get("type") == Some(&json!("set_field_value")));
+                if !data {
+                    path.push(key.clone());
+                    paths_of_objects(inner, path, found);
+                    path.pop();
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (index, inner) in items.iter().enumerate() {
+                path.push(index.to_string());
+                paths_of_objects(inner, path, found);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk_objects<T: Serialize + DeserializeOwned>(what: &str, samples: Vec<(&'static str, T)>) {
+    let mut objects = 0;
+    for (name, sample) in samples {
+        let value = serde_json::to_value(&sample).unwrap();
+        let mut paths = Vec::new();
+        paths_of_objects(&value, &mut Vec::new(), &mut paths);
+        for path in paths {
+            let mut changed = value.clone();
+            let mut at = &mut changed;
+            for step in &path {
+                at = match at {
+                    Value::Array(items) => &mut items[step.parse::<usize>().unwrap()],
+                    other => &mut other[step.as_str()],
+                };
+            }
+            at.as_object_mut()
+                .unwrap()
+                .insert("unexpected".to_owned(), json!(1));
+            let error = serde_json::from_value::<T>(changed)
+                .err()
+                .unwrap_or_else(|| panic!("{what} {name}: `unexpected` at {path:?} was accepted"));
+            assert!(
+                error.to_string().contains("unexpected"),
+                "{what} {name} at {path:?}: refused for another reason: {error}"
+            );
+            objects += 1;
+        }
+    }
+    assert!(objects > 0);
+}
+
+#[test]
+fn an_unknown_key_in_any_object_of_a_command_or_query_is_refused() {
+    walk_objects("command", commands());
+    walk_objects("command", nested_commands());
+    walk_objects("query", queries());
+    walk_objects("query", nested_queries());
+}
+
+#[test]
+fn an_unknown_field_is_named_with_where_it_is() {
+    let error = serde_json::from_value::<Query>(item_query(&json!({
+        "sort": [
+            { "key": { "type": "title" } },
+            { "key": { "type": "rank" }, "dir": "x" },
+        ],
+    })))
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unknown field `dir` in `sort[1]`"),
+        "{error}"
+    );
+
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "rename_workspace",
+        "name": "Home",
+        "nmae": "Home",
+    }))
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `nmae`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_unknown_field_in_a_command_of_a_batch_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "batch",
+        "commands": [
+            { "type": "rename_workspace", "name": "Home" },
+            {
+                "type": "create_view",
+                "name": "View",
+                "kind": "list",
+                "scope": { "type": "workspace", "project": 1 },
+            },
+        ],
+    }))
+    .unwrap_err();
+    refused_for(&error, "project");
+}
+
+// What the serialized form leaves out or writes as `null`, and the maps and values whose keys are
+// data, are read as before: only a key no type has is refused.
+#[test]
+fn what_a_client_may_leave_out_or_send_as_null_is_still_accepted() {
+    let project = id::<NodeId>(1).to_string();
+    let command = |value: Value| serde_json::from_value::<Command>(value).unwrap();
+    for email in [
+        json!({}),
+        json!({ "email": null }),
+        json!({ "email": "a@b.c" }),
+    ] {
+        let mut person = json!({ "type": "create_person", "kind": "agent", "display_name": "C" });
+        person
+            .as_object_mut()
+            .unwrap()
+            .extend(email.as_object().unwrap().clone());
+        command(person);
+    }
+    // A task with every optional left out, and the same with each of them sent as `null`.
+    let bare = json!({ "type": "create_item", "kind": "task", "parent": project, "title": "T" });
+    command(bare.clone());
+    let mut nulls = bare;
+    nulls.as_object_mut().unwrap().extend(
+        json!({
+            "status": null, "start_date": null, "due_date": null, "priority": null,
+            "assignees": [], "fields": {}, "place": { "type": "last" },
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    command(nulls);
+    // Free-form data: a map keyed by IDs whose values are any JSON, a value of any shape, a
+    // status mapping.
+    let field = id::<keel_core::FieldId>(5).to_string();
+    command(json!({
+        "type": "create_item", "kind": "task", "parent": project, "title": "T",
+        "fields": { field.clone(): { "any": { "key": [1, { "at": null }] } } },
+    }));
+    command(json!({
+        "type": "set_field_value", "item": id::<NodeId>(6).to_string(), "field": field,
+        "value": { "whatever": { "nested": [{ "x": 1 }] } },
+    }));
+    command(json!({
+        "type": "set_project_workflow", "project": project, "workflow": id::<keel_core::WorkflowId>(2).to_string(),
+        "mapping": { id::<keel_core::StatusId>(3).to_string(): id::<keel_core::StatusId>(8).to_string() },
+    }));
+    // A query without its optional parts, and with a page that holds only some of its keys.
+    for query in [
+        json!({ "type": "items" }),
+        json!({ "type": "items", "page": {}, "sort": [{ "key": { "type": "title" } }] }),
+        json!({ "type": "list_fields", "project": null }),
+    ] {
+        serde_json::from_value::<Query>(query).unwrap();
     }
 }
