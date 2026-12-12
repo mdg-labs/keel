@@ -796,6 +796,61 @@ mod index {
         check_sequence(&[[39, 138, 6, 16]]).unwrap();
     }
 
+    /// The rows a key prefix change rewrites, the keys of the items and their aliases, are the
+    /// rows a rebuild writes, after the change, after a later one that adds to the aliases, after
+    /// an item is created under the new prefix and after a reopen.
+    #[test]
+    fn incremental_equals_rebuild_after_a_key_prefix_change() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        let alpha = seed(&mut core);
+        let extra = make(&mut core, NodeKind::Task, alpha, "Extra");
+        run(&mut core, Command::DeleteItem { id: extra });
+        let rows = |core: &Core, table: &str| core.index_dump().unwrap().unwrap()[table].clone();
+        assert_eq!(rows(&core, "key_aliases"), Vec::<String>::new());
+
+        let done = run(
+            &mut core,
+            Command::SetProjectKeyPrefix {
+                project: alpha,
+                key_prefix: "NEWP".to_owned(),
+            },
+        );
+        assert!(done.change.is_some());
+        assert_equals_rebuild(&core, "after the change");
+        let aliases = rows(&core, "key_aliases");
+        assert_eq!(
+            aliases.len(),
+            2 * 5,
+            "an old and a new key for each of 5 items"
+        );
+        assert!(
+            aliases.iter().any(|row| row.contains("ALPHA-1")),
+            "{aliases:?}"
+        );
+        assert!(
+            rows(&core, "nodes")
+                .iter()
+                .any(|row| row.contains("NEWP-5"))
+        );
+
+        run(
+            &mut core,
+            Command::SetProjectKeyPrefix {
+                project: alpha,
+                key_prefix: "THIRD".to_owned(),
+            },
+        );
+        assert_equals_rebuild(&core, "after a second change");
+        assert_eq!(rows(&core, "key_aliases").len(), 3 * 5);
+        make(&mut core, NodeKind::Task, alpha, "After");
+        assert_equals_rebuild(&core, "after an item under the new prefix");
+        drop(core);
+        let reopened = Core::open(&dir, config(1, 900)).unwrap();
+        assert_equals_rebuild(&reopened, "after a reopen");
+    }
+
     /// A fixed sequence that makes every kind of command succeed at least once, so that the
     /// property above is known to reach the cases it is about. The selectors are from the
     /// generator's own table.
@@ -809,9 +864,9 @@ mod index {
         let mut succeeded: BTreeSet<&'static str> = BTreeSet::new();
         // Each kind is tried with a spread of selectors, in a fixed order that lets the earlier
         // ones create what the later ones need.
-        let order: [u8; 41] = [
+        let order: [u8; 42] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
-            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35,
+            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 47,
         ];
         for kind in order {
             // Moves and reorders need a pair of items that fits, which the diagonal of
@@ -850,6 +905,7 @@ mod index {
             "rename_project",
             "delete_project",
             "restore_project",
+            "set_project_key_prefix",
             "create_item",
             "update_item",
             "set_description",

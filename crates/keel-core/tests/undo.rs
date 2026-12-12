@@ -2344,6 +2344,10 @@ mod undo {
                 workflow: created.id,
                 mapping,
             },
+            Command::SetProjectKeyPrefix {
+                project: f.alpha,
+                key_prefix: "OTHER".to_owned(),
+            },
             Command::ChangeFieldType {
                 field: f.note,
                 new_type: FieldType::Url,
@@ -3888,6 +3892,10 @@ mod undo {
                 run(&mut f.core, Command::DeleteProject { id: alpha });
                 Command::RestoreProject { id: alpha }
             }
+            "set_project_key_prefix" => Command::SetProjectKeyPrefix {
+                project: alpha,
+                key_prefix: "OTHER".to_owned(),
+            },
             "create_item" => create_item(NodeKind::Task, f.epic, "Created"),
             "update_item" => retitle(t1, "Retitled"),
             "set_description" => describe(t1, "text"),
@@ -4080,6 +4088,7 @@ mod undo {
         assert_eq!(
             without,
             [
+                "set_project_key_prefix",
                 "create_workflow",
                 "add_status",
                 "delete_status",
@@ -4123,20 +4132,21 @@ mod undo {
 
     /// The kinds a trial is aimed at more often than the others, because most of the commands the
     /// generator makes of them change nothing or are refused: the selector of each, once for every
-    /// extra pick.
-    const OFTEN: [u8; 24] = [
+    /// extra pick. The last is `set_project_key_prefix`, which has one pick of its own: it
+    /// returns no inverse, so the property only has to reach it.
+    const OFTEN: [u8; 25] = [
         31, 31, 31, 44, 44, 38, 38, 38, 13, 14, 14, 16, 16, 11, 37, 41, 41, 41, 41, 46, 46, 45, 12,
-        29,
+        29, 47,
     ];
 
     /// How many picks a trial's first byte is spread over: a divisor of 256, so that every pick
-    /// is as likely as the others. Every kind has two, the kinds of `OFTEN` more, and the rest
-    /// are the shapes of batch.
+    /// is as likely as the others. Every kind of `SELECTORS` has two, the kinds of `OFTEN` more, and
+    /// the rest are the shapes of batch.
     const PICKS: usize = 128;
 
     /// The shapes of batch the picks left after the kinds' are spread over (see `trial_command`):
     /// `batch_creating` is refused most often, so it has the most.
-    const SHAPES: [usize; 12] = [1, 2, 0, 3, 1, 2, 0, 3, 1, 2, 0, 1];
+    const SHAPES: [usize; 11] = [1, 2, 0, 3, 1, 2, 0, 3, 1, 2, 0];
 
     /// The selector of the command the byte `at` picks among the kinds and the extra picks.
     fn picked(at: usize) -> u8 {
@@ -4148,9 +4158,9 @@ mod undo {
     }
 
     /// The selectors of the kinds `Command::without_inverse` names: `create_workflow`,
-    /// `add_status`, `delete_status`, `set_project_workflow`, `delete_field_option` and
-    /// `change_field_type`.
-    const WITHOUT_INVERSE: [u8; 6] = [17, 19, 24, 25, 32, 33];
+    /// `add_status`, `delete_status`, `set_project_workflow`, `delete_field_option`,
+    /// `change_field_type` and `set_project_key_prefix`.
+    const WITHOUT_INVERSE: [u8; 7] = [17, 19, 24, 25, 32, 33, 47];
 
     /// The item commands of the generator, by the selector that picks them.
     const ITEM_KINDS: [u8; 10] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 38];
@@ -4187,7 +4197,7 @@ mod undo {
         };
         match selector {
             1 => copy.people.retain(Person::is_live),
-            5 | 6 | 36 | 37 => copy.projects.retain(Node::is_live),
+            5 | 6 | 36 | 37 | 47 => copy.projects.retain(Node::is_live),
             7 => copy.projects.retain(|project| !project.is_live()),
             29..=31 => copy.fields.retain(|field| field.field_type.has_options()),
             42 | 43 | 45 => copy.views.retain(SavedView::is_live),
@@ -4717,6 +4727,7 @@ mod undo {
             "set_project_workflow",
             "delete_field_option",
             "change_field_type",
+            "set_project_key_prefix",
         ] {
             let found = tallies.get(label).copied().unwrap_or_default();
             assert!(

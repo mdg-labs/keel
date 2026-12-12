@@ -283,7 +283,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
     let everything = world.everything();
     let items: Vec<&Node> = world.nodes.iter().map(|(node, _)| node).collect();
     let live_workflows = world.live_workflows();
-    Some(match kind % 47 {
+    Some(match kind % 48 {
         0 => Command::CreatePerson {
             kind: if b % 2 == 0 {
                 PersonKind::Human
@@ -692,7 +692,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             }
             for sub in [[b, c, d, kind], [d, kind, b, c]] {
                 let sub = [
-                    if sub[0] % 47 == 39 { 40 } else { sub[0] },
+                    if sub[0] % 48 == 39 { 40 } else { sub[0] },
                     sub[1],
                     sub[2],
                     sub[3],
@@ -780,6 +780,10 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
                     .id,
             }
         }
+        47 => Command::SetProjectKeyPrefix {
+            project: pick(&world.projects, b)?.id,
+            key_prefix: key(n),
+        },
         _ => Command::RenameWorkspace {
             name: format!("Workspace {n}"),
         },

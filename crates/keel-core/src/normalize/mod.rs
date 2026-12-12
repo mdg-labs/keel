@@ -7,12 +7,16 @@
 //! # What happens to each state
 //!
 //! * **Repaired**, with a commit authored by `SYSTEM_PERSON` through client `system`, named
-//!   `normalize_keys` or `normalize_ranks`: a duplicate display key (the later item by
-//!   `(created_at, id)` gets the project's next free number and its old key becomes an alias),
-//!   an item counter that is not past the numbers its project's items hold, and equal ranks
-//!   within a project (the item with the highest ID of each group keeps the rank, the others
-//!   get ranks between the next smaller one and it, in ID order, so no item changes place and
-//!   the project's highest rank stays).
+//!   `normalize_keys` or `normalize_ranks`: an item whose key is under another prefix than the
+//!   one its project holds (the prefix was changed while another replica created the item, or
+//!   two replicas changed it to two prefixes and the register of an item kept the key of the
+//!   one that lost: the item gets the project's prefix with the number it holds, and the key it
+//!   had and the key it gets go to its aliases, as `SetProjectKeyPrefix` does), a duplicate
+//!   display key (the later item by `(created_at, id)` gets the project's next free number and
+//!   its old key becomes an alias), an item counter that is not past the numbers its project's
+//!   items hold, and equal ranks within a project (the item with the highest ID of each group
+//!   keeps the rank, the others get ranks between the next smaller one and it, in ID order, so
+//!   no item changes place and the project's highest rank stays).
 //! * **Tolerated**, nothing written: a deleted status or one of another workflow (read as the
 //!   first live status of the same category, `keel_domain::fallback_status_among`), a live node
 //!   under a deleted parent (every query and command shows it under its nearest live ancestor,
@@ -52,7 +56,12 @@
 //! it leaves no live node under a deleted one.
 //!
 //! A pass reads the whole document (`Loaded`), computes the repairs from it and commits them.
-//! Passes repeat until one finds nothing to repair, at most [`MAX_PASSES`]: a repair is a pure
+//! The keys under a prefix their project left come first, in commits of at most 500 items (like
+//! the other repairs of keys); the document is then read again, because the analysis numbers
+//! the items it renumbers past the keys under the project's prefix. Those keys are not reported
+//! by [`check_invariants`], which lists violations of the domain rules: no merge of the
+//! commands leaves them once a normalization has run. Passes repeat until one finds nothing to
+//! repair, at most [`MAX_PASSES`]: a repair is a pure
 //! function of the document, so the second pass finds nothing unless the first could not
 //! write everything, and a bound that is hit leaves the rest to the next import or open
 //! ([`Normalized::settled`] is `false`). The cost is one read of the nodes, workflows and
@@ -159,13 +168,37 @@ pub(crate) fn run(
     let mut attempt = 0;
     for pass in 1..=max_passes {
         outcome.report.passes = pass;
-        let loaded = match Loaded::read(store.doc()) {
+        let mut loaded = match Loaded::read(store.doc()) {
             Ok(loaded) => loaded,
             Err(err) => {
                 outcome.report.error = Some(err.to_string());
                 return outcome;
             }
         };
+        // Keys under a prefix the project left come first: the analysis reads the keys as they
+        // are, and its duplicate-key repair numbers past the keys under the project's prefix.
+        let stale = repair::stale_prefixes(&loaded);
+        if !stale.is_empty() {
+            for chunk in stale.chunks(repair::MAX_NODES_PER_COMMIT) {
+                let plan = match repair::rekey_plan(store.doc(), chunk) {
+                    Ok(plan) => plan,
+                    Err(err) => {
+                        outcome.report.error = Some(err.to_string());
+                        return outcome;
+                    }
+                };
+                if !commit_plan(store, config, &plan, fail_at, &mut attempt, &mut outcome) {
+                    return outcome;
+                }
+            }
+            loaded = match Loaded::read(store.doc()) {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    outcome.report.error = Some(err.to_string());
+                    return outcome;
+                }
+            };
+        }
         let analysis = analyze(&loaded.snapshot());
         outcome.report.unhandled = analysis
             .violations
@@ -185,23 +218,40 @@ pub(crate) fn run(
                     return outcome;
                 }
             };
-            let fail_after = fail_at.and_then(|(index, steps)| (index == attempt).then_some(steps));
-            attempt += 1;
-            match commit(store, config, &plan, fail_after) {
-                Ok(Some(done)) => {
-                    outcome.report.commits += 1;
-                    outcome.committed.push(done);
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    outcome.report.error = Some(err.to_string());
-                    outcome.failed = Some(err);
-                    return outcome;
-                }
+            if !commit_plan(store, config, &plan, fail_at, &mut attempt, &mut outcome) {
+                return outcome;
             }
         }
     }
     outcome
+}
+
+/// Commits `plan` and records it in `outcome`. `attempt` counts the commits made so far, for
+/// the test hook. `false` when the commit failed: the outcome holds the error and normalization
+/// stops.
+fn commit_plan(
+    store: &mut Store,
+    config: &CoreConfig,
+    plan: &Plan,
+    fail_at: Option<FailAt>,
+    attempt: &mut usize,
+    outcome: &mut Outcome,
+) -> bool {
+    let fail_after = fail_at.and_then(|(index, steps)| (index == *attempt).then_some(steps));
+    *attempt += 1;
+    match commit(store, config, plan, fail_after) {
+        Ok(Some(done)) => {
+            outcome.report.commits += 1;
+            outcome.committed.push(done);
+            true
+        }
+        Ok(None) => true,
+        Err(err) => {
+            outcome.report.error = Some(err.to_string());
+            outcome.failed = Some(err);
+            false
+        }
+    }
 }
 
 /// Commits one repair plan as the system. Only the core's own normalization calls this: the

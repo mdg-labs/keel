@@ -754,6 +754,468 @@ mod normalize {
         assert_clean(&p.b);
     }
 
+    // ---- the key prefix of a project changes --------------------------------------------------
+
+    fn set_prefix(project: NodeId, prefix: &str) -> Command {
+        Command::SetProjectKeyPrefix {
+            project,
+            key_prefix: prefix.to_owned(),
+        }
+    }
+
+    /// Two replicas of a project `KEEL` with six items (its counter is at 7).
+    fn prefix_pair() -> (Pair, NodeId, Vec<NodeId>) {
+        let mut made = None;
+        let p = pair(|core| {
+            let keel = keel(core);
+            let items: Vec<NodeId> = (1..=6)
+                .map(|n| make(core, NodeKind::Task, keel, &format!("Existing {n}")))
+                .collect();
+            made = Some((keel, items));
+        });
+        let (keel, items) = made.unwrap();
+        (p, keel, items)
+    }
+
+    fn any_item(core: &Core, id: NodeId) -> Node {
+        get_item(core, id, true)
+            .unwrap_or_else(|| panic!("no item {id}"))
+            .node
+    }
+
+    fn aliases_of(core: &Core, id: NodeId) -> Vec<String> {
+        any_item(core, id)
+            .key_aliases
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn resolved(core: &Core, key: &str) -> Option<NodeId> {
+        let asked = Query::ItemByKey {
+            key: key.to_owned(),
+            include_deleted: true,
+        };
+        match core.query(&asked).unwrap() {
+            QueryResult::Item(item) => item.map(|detail| detail.node.id),
+            other => panic!("not an item: {other:?}"),
+        }
+    }
+
+    /// Every item of the project, deleted ones included, at any depth.
+    fn every_item(core: &Core, project: NodeId) -> Vec<Node> {
+        let mut found = Vec::new();
+        let mut stack = vec![project];
+        while let Some(parent) = stack.pop() {
+            for child in children(core, parent, true) {
+                stack.push(child.id);
+                found.push(child);
+            }
+        }
+        found
+    }
+
+    /// Every item holds a key under its project's prefix, and no two hold one key.
+    fn assert_keys_fit(core: &Core, project: NodeId) {
+        let prefix = project_prefix(core, project);
+        let items = every_item(core, project);
+        let mut seen = BTreeSet::new();
+        for node in &items {
+            let text = node.key.to_string();
+            assert!(
+                text.starts_with(&format!("{prefix}-")),
+                "{text} is not under {prefix}"
+            );
+            assert!(seen.insert(text.clone()), "{text} is held twice");
+        }
+    }
+
+    fn project_prefix(core: &Core, project_id: NodeId) -> String {
+        project(core, project_id).unwrap().key.to_string()
+    }
+
+    #[test]
+    fn prefix_change_vs_item_create() {
+        let (mut p, keel, items) = prefix_pair();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let late = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late");
+        assert_eq!(key_of(&p.b, late), "KEEL-7");
+
+        // The third replica of the base that takes in both, and repairs once.
+        let c_dir = p.tmp.path("c");
+        copy_dir(&p.a_dir, &c_dir);
+        let mut c = Core::open(&c_dir, config(3, 33)).unwrap();
+        let blob_b = p.b.export_updates_since(&c.version().unwrap()).unwrap();
+        let into_c = c.import_updates(&blob_b).unwrap();
+        assert_eq!(into_c.normalized.commits, 1, "one commit rewrites the key");
+
+        // A and B each repair before they hear of the other's repair, with the same commit.
+        let (into_a, into_b) = exchange(&mut p.a, &mut p.b);
+        assert_eq!(
+            (into_a.normalized.commits, into_b.normalized.commits),
+            (1, 1)
+        );
+        assert!(into_a.normalized.settled && into_b.normalized.settled);
+        settle(&mut p.a, &mut p.b);
+
+        for core in [&p.a, &p.b, &c] {
+            // The late item holds the project's new prefix with its number, and its old key.
+            assert_eq!(project_prefix(core, keel), "NEW");
+            assert_eq!(key_of(core, late), "NEW-7");
+            assert_eq!(aliases_of(core, late), ["KEEL-7", "NEW-7"]);
+            for (number, id) in (1..).zip(&items) {
+                assert_eq!(key_of(core, *id), format!("NEW-{number}"));
+                assert_eq!(
+                    aliases_of(core, *id),
+                    [format!("KEEL-{number}"), format!("NEW-{number}")]
+                );
+            }
+            assert_keys_fit(core, keel);
+            assert_eq!(counter(core, keel), 8);
+            // Both keys resolve to the item, and the old one is the alias.
+            assert_eq!(resolved(core, "KEEL-7"), Some(late));
+            assert_eq!(resolved(core, "NEW-7"), Some(late));
+            assert_clean(core);
+        }
+        assert_index_current(&p.a, "a");
+        assert_index_current(&p.b, "b");
+        // The repairs of the two replicas merge to the one repair.
+        assert_eq!(
+            without_peers(p.a.canonical_export().unwrap()),
+            without_peers(c.canonical_export().unwrap())
+        );
+        // The repair is the system's, named like the other rewrites of keys, and nobody's edit.
+        for entry in history_of(&p.a, late)
+            .iter()
+            .filter(|entry| entry.command == "normalize_keys")
+        {
+            assert_eq!(entry.author, SYSTEM_PERSON);
+            assert_eq!(entry.client, Client::System);
+        }
+        assert!(
+            history_of(&p.a, late)
+                .iter()
+                .any(|entry| entry.command == "normalize_keys"),
+            "the repair is in the history of the item"
+        );
+        let audit = item(&p.a, late).audit;
+        assert_eq!(
+            (audit.updated_at, audit.updated_by),
+            (audit.created_at, audit.created_by)
+        );
+
+        // A normalized document is not written again, by a further exchange or by an open.
+        let version = p.a.version().unwrap();
+        let (into_a, into_b) = exchange(&mut p.a, &mut p.b);
+        assert_eq!(
+            (into_a.normalized.commits, into_b.normalized.commits),
+            (0, 0)
+        );
+        assert_eq!(p.a.version().unwrap(), version);
+        drop(p.a);
+        let reopened = Core::open(&p.a_dir, config(1, 12)).unwrap();
+        assert_eq!(reopened.normalization().commits, 0);
+        assert_eq!(reopened.version().unwrap(), version);
+    }
+
+    #[test]
+    fn prefix_change_vs_item_create_with_the_new_prefix_taking_the_number_too() {
+        let (mut p, keel, _items) = prefix_pair();
+        // A changes the prefix and then creates an item, which takes NEW-7; B creates KEEL-7.
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let from_a = make_as(&mut p.a, 1, NodeKind::Task, keel, "From A");
+        let from_b = make_as(&mut p.b, 2, NodeKind::Task, keel, "From B");
+        assert_eq!(key_of(&p.a, from_a), "NEW-7");
+        assert_eq!(key_of(&p.b, from_b), "KEEL-7");
+        settle(&mut p.a, &mut p.b);
+
+        // B's item is rewritten to NEW-7 and then collides with A's, so the later of the two by
+        // `(created_at, id)` is renumbered by the repair of duplicate keys.
+        let (first, second) = later(&p.a, from_a, from_b);
+        for core in [&p.a, &p.b] {
+            assert_eq!(key_of(core, first), "NEW-7");
+            assert_eq!(key_of(core, second), "NEW-8");
+            assert_keys_fit(core, keel);
+            assert_eq!(counter(core, keel), 9);
+            // What each of them resolves to: the old key to B's item, the key both held to the
+            // item that keeps it.
+            assert_eq!(resolved(core, "KEEL-7"), Some(from_b));
+            assert_eq!(resolved(core, "NEW-7"), Some(first));
+            assert_eq!(resolved(core, "NEW-8"), Some(second));
+            // The aliases each item holds: B's item the key it was created under and the key the
+            // repair gave it, whichever of the two it keeps; A's item the key the renumbering
+            // gave up, if it is the later one. The key two items hold at once is the current key
+            // of the earlier one and an alias of the other, and resolves to the earlier one.
+            assert_eq!(aliases_of(core, from_b), ["KEEL-7", "NEW-7"]);
+            let alias_of_a = if second == from_a {
+                vec!["NEW-7".to_owned()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(aliases_of(core, from_a), alias_of_a);
+            assert_clean(core);
+        }
+        assert_index_current(&p.a, "a");
+        assert_index_current(&p.b, "b");
+    }
+
+    #[test]
+    fn prefix_change_vs_item_create_of_an_item_that_is_deleted_or_hidden() {
+        let (mut p, keel, _items) = prefix_pair();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let task = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late task");
+        let subtask = make_as(&mut p.b, 2, NodeKind::Subtask, task, "Late subtask");
+        let deleted = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late and deleted");
+        p.b.execute(&author(2), Command::DeleteItem { id: deleted })
+            .unwrap();
+        p.b.execute(&author(2), Command::DeleteItem { id: task })
+            .unwrap();
+        settle(&mut p.a, &mut p.b);
+        for core in [&p.a, &p.b] {
+            for (id, key, alias) in [
+                (task, "NEW-7", "KEEL-7"),
+                (subtask, "NEW-8", "KEEL-8"),
+                (deleted, "NEW-9", "KEEL-9"),
+            ] {
+                assert_eq!(any_item(core, id).key.to_string(), key);
+                assert_eq!(aliases_of(core, id), [alias, key]);
+                assert_eq!(resolved(core, alias), Some(id));
+            }
+            assert!(!any_item(core, subtask).is_live(), "the subtask is hidden");
+            assert_keys_fit(core, keel);
+            assert_clean(core);
+        }
+        assert_index_current(&p.a, "a");
+    }
+
+    #[test]
+    fn prefix_change_vs_prefix_change_ends_with_the_prefix_the_project_holds() {
+        // The replica that made more writes before it changed the prefix wins: the register of
+        // the project's prefix keeps the value with the higher logical time.
+        for a_wins in [true, false] {
+            let (mut p, keel, items) = prefix_pair();
+            // B creates an item under the old prefix and then changes the prefix to its own; A
+            // changes it to another one without knowing of the item.
+            let late = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late");
+            let (more, more_by) = if a_wins { (&mut p.a, 1) } else { (&mut p.b, 2) };
+            for n in 0..60 {
+                more.execute(
+                    &author(more_by),
+                    Command::RenameProject {
+                        id: keel,
+                        name: format!("Keel {n}"),
+                    },
+                )
+                .unwrap();
+            }
+            let (a_prefix, b_prefix) = ("AAA", "BBB");
+            run(&mut p.a, set_prefix(keel, a_prefix));
+            p.b.execute(&author(2), set_prefix(keel, b_prefix)).unwrap();
+            settle(&mut p.a, &mut p.b);
+            let winner = project_prefix(&p.a, keel);
+            assert_eq!(winner, if a_wins { a_prefix } else { b_prefix });
+            let loser = if a_wins { b_prefix } else { a_prefix };
+            for core in [&p.a, &p.b] {
+                assert_eq!(project_prefix(core, keel), winner);
+                // Every item holds the winning prefix, including those the losing change
+                // rewrote, and the key it had before both changes, and the key the losing
+                // change gave it, resolve to it.
+                for (number, id) in (1..).zip(items.iter().chain([&late])) {
+                    assert_eq!(key_of(core, *id), format!("{winner}-{number}"));
+                    let held = aliases_of(core, *id);
+                    for key in [format!("KEEL-{number}"), format!("{winner}-{number}")] {
+                        assert!(held.contains(&key), "{key} is not among {held:?}");
+                    }
+                    for prefix in ["KEEL", loser] {
+                        // The losing change never saw the item that B created, unless it is B's.
+                        if prefix == "AAA" && *id == late {
+                            continue;
+                        }
+                        let key = format!("{prefix}-{number}");
+                        assert_eq!(resolved(core, &key), Some(*id), "{key}");
+                    }
+                }
+                assert_keys_fit(core, keel);
+                assert_clean(core);
+            }
+            assert_index_current(&p.a, "a");
+            assert_index_current(&p.b, "b");
+        }
+    }
+
+    #[test]
+    fn prefix_change_vs_project_delete() {
+        let (mut p, keel, items) = prefix_pair();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let late = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late");
+        p.b.execute(&author(2), Command::DeleteProject { id: keel })
+            .unwrap();
+        settle(&mut p.a, &mut p.b);
+        for core in [&p.a, &p.b] {
+            let merged = project(core, keel).unwrap();
+            assert!(!merged.is_live(), "the project is deleted");
+            assert_eq!(merged.key.to_string(), "NEW");
+            for (number, id) in (1..).zip(items.iter().chain([&late])) {
+                assert_eq!(any_item(core, *id).key.to_string(), format!("NEW-{number}"));
+                assert_eq!(
+                    aliases_of(core, *id),
+                    [format!("KEEL-{number}"), format!("NEW-{number}")]
+                );
+            }
+            assert_keys_fit(core, keel);
+            assert_clean(core);
+        }
+        // The deleted project keeps the new prefix reserved.
+        let refused =
+            p.a.execute(&author(1), create_project("Again", "NEW"))
+                .unwrap_err();
+        assert!(matches!(
+            refused,
+            KeelError::Validation(ValidationError::KeyPrefixTaken(_))
+        ));
+        assert_index_current(&p.a, "a");
+    }
+
+    #[test]
+    fn prefix_change_vs_project_create_with_the_new_prefix_leaves_a_duplicate_prefix() {
+        let (mut p, keel, items) = prefix_pair();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        p.b.execute(&author(2), create_project("Other", "NEW"))
+            .unwrap();
+        let (into_a, into_b) = exchange(&mut p.a, &mut p.b);
+        assert_eq!(
+            (into_a.normalized.commits, into_b.normalized.commits),
+            (0, 0),
+            "a duplicate prefix is marked, not written"
+        );
+        assert_eq!(p.a.version().unwrap(), p.b.version().unwrap());
+        let both: Vec<Node> = crate::common::projects(&p.a, false)
+            .into_iter()
+            .filter(|node| node.key.to_string() == "NEW")
+            .collect();
+        assert_eq!(both.len(), 2);
+        let marked_project = both
+            .iter()
+            .max_by_key(|node| (node.audit.created_at, node.id))
+            .unwrap()
+            .id;
+        for core in [&p.a, &p.b] {
+            assert_eq!(
+                marked(core),
+                [Marker::DuplicatePrefix {
+                    project: marked_project
+                }]
+            );
+            assert_eq!(key_of(core, items[0]), "NEW-1");
+            assert_clean(core);
+        }
+    }
+
+    // ---- duplicate_prefix_cleared_by_rename ------------------------------------------------------
+
+    #[test]
+    fn duplicate_prefix_cleared_by_rename() {
+        for rename_the_later in [true, false] {
+            let mut p = pair(|_| {});
+            run(&mut p.a, create_project("Alpha", "ZED"));
+            p.b.execute(&author(2), create_project("Beta", "ZED"))
+                .unwrap();
+            exchange(&mut p.a, &mut p.b);
+            let zed: Vec<Node> = crate::common::projects(&p.a, false)
+                .into_iter()
+                .filter(|node| node.key.to_string() == "ZED")
+                .collect();
+            assert_eq!(zed.len(), 2);
+            let later_project = zed
+                .iter()
+                .max_by_key(|node| (node.audit.created_at, node.id))
+                .unwrap()
+                .id;
+            let earlier_project = zed.iter().find(|node| node.id != later_project).unwrap().id;
+            for core in [&p.a, &p.b] {
+                assert_eq!(
+                    marked(core),
+                    [Marker::DuplicatePrefix {
+                        project: later_project
+                    }]
+                );
+            }
+            // Either replica changes the prefix of one of the two: the marker is gone on both.
+            let renamed = if rename_the_later {
+                later_project
+            } else {
+                earlier_project
+            };
+            p.a.execute(&author(1), set_prefix(renamed, "ZEE")).unwrap();
+            exchange(&mut p.a, &mut p.b);
+            for core in [&p.a, &p.b] {
+                assert_eq!(marked(core), [], "later renamed: {rename_the_later}");
+                assert_eq!(marked_for(core, &[later_project, earlier_project]), []);
+                assert_eq!(project_prefix(core, renamed), "ZEE");
+                assert_clean(core);
+            }
+        }
+    }
+
+    // ---- a failed repair of the prefix ------------------------------------------------------------
+
+    #[test]
+    fn a_failed_prefix_repair_leaves_the_import_standing_and_the_next_open_repairs() {
+        let (mut p, keel, _items) = prefix_pair();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let late = make_as(&mut p.b, 2, NodeKind::Task, keel, "Late");
+        let for_a = p.b.export_updates_since(&p.a.version().unwrap()).unwrap();
+        // The repair's commit fails after its first write.
+        p.a.fail_next_repair(0, 1, MAX_PASSES);
+        let into_a = p.a.import_updates(&for_a).unwrap();
+        assert!(into_a.changed);
+        assert!(into_a.normalized.error.is_some(), "{:?}", into_a.normalized);
+        assert!(!into_a.normalized.settled);
+        assert_eq!(into_a.normalized.commits, 0);
+        // The half-written commit is dropped: the item still holds the old key.
+        assert_eq!(key_of(&p.a, late), "KEEL-7");
+        assert_eq!(aliases_of(&p.a, late), Vec::<String>::new());
+        assert_index_current(&p.a, "after the failed repair");
+
+        drop(p.a);
+        let mut a = Core::open(&p.a_dir, config(1, 12)).unwrap();
+        assert_eq!(a.normalization().commits, 1);
+        assert!(a.normalization().settled);
+        assert_eq!(key_of(&a, late), "NEW-7");
+        assert_eq!(aliases_of(&a, late), ["KEEL-7", "NEW-7"]);
+        assert_index_current(&a, "after the open");
+        settle(&mut a, &mut p.b);
+        assert_keys_fit(&a, keel);
+        assert_clean(&a);
+    }
+
+    #[test]
+    fn a_prefix_repair_of_many_items_is_several_commits() {
+        // 520 items under the old prefix: the 520 keys do not fit one commit.
+        let mut project_made = None;
+        let mut p = pair(|core| project_made = Some(keel(core)));
+        let keel = project_made.unwrap();
+        run(&mut p.a, set_prefix(keel, "NEW"));
+        let batch = Command::Batch {
+            commands: (0..520)
+                .map(|i| create_item(NodeKind::Task, keel, &format!("Item {i}")))
+                .collect(),
+        };
+        p.b.execute(&author(2), batch).unwrap();
+        let (into_a, into_b) = exchange(&mut p.a, &mut p.b);
+        assert_eq!(
+            (into_a.normalized.commits, into_b.normalized.commits),
+            (2, 2),
+            "500 keys and 20 keys"
+        );
+        settle(&mut p.a, &mut p.b);
+        for core in [&p.a, &p.b] {
+            assert_keys_fit(core, keel);
+            assert_eq!(every_item(core, keel).len(), 520);
+            assert_clean(core);
+        }
+    }
+
     // ---- repairs_idempotent --------------------------------------------------------------------
 
     #[test]

@@ -146,7 +146,8 @@ mod convergence {
 
     /// What a whole run must have reached for its result to mean anything, so that a generator
     /// that stops colliding fails the suite instead of passing it: commands accepted, view
-    /// commands accepted, entities written by two replicas in one round, views among them, updates delivered twice and delivered before the
+    /// commands accepted, key prefix changes accepted and written while another replica wrote
+    /// to the same project, entities written by two replicas in one round, views among them, updates delivered twice and delivered before the
     /// ones they build on, simultaneous deliveries, deliveries in which two replicas repaired
     /// the same merged document on their own, cases that made a repair during delivery and that
     /// ended with a tolerated violation, batches that created an item and then deleted or restored
@@ -182,6 +183,20 @@ mod convergence {
                 .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
                 .sum(),
             cases / 8,
+        );
+        need(
+            "set_project_key_prefix commands were accepted",
+            stats
+                .accepted
+                .get("set_project_key_prefix")
+                .copied()
+                .unwrap_or(0),
+            cases / 10,
+        );
+        need(
+            "key prefix changes were written while another replica wrote to the same project",
+            stats.racing_prefix_changes,
+            cases / 12,
         );
         need(
             "restore_view commands were accepted",
@@ -396,10 +411,10 @@ mod convergence {
     /// generated and accepted; this test is what guarantees that each can be.
     #[test]
     fn every_command_variant_is_accepted_by_the_core() {
-        let order: [u8; 47] = [
+        let order: [u8; 48] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
             32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 41, 42, 43, 44, 45,
-            46,
+            46, 47,
         ];
         let tmp = TempDir::new();
         let mut core = rich_core(&tmp.path("rich"));

@@ -288,6 +288,17 @@ export type Command_Deserialize =
  */
 { type: "restore_project"; id: NodeId } | 
 /**
+ *  Changes the key prefix of a live project, read case-insensitively and stored in capitals.
+ *  The prefix must not be the prefix of another project, live or deleted; the project's own
+ *  prefix changes nothing. In the same commit the key of every item of the project, deleted
+ *  and hidden ones included, gets the new prefix with the same number, and the key it had is
+ *  added to the item's `key_aliases`, so that it still resolves, together with the key it
+ *  gets, which keeps a key that a concurrent change of the prefix overwrites resolving. The
+ *  item counter does not change. Returns no inverse: it rewrites the key of every item of
+ *  the project and adds aliases that no command removes.
+ */
+{ type: "set_project_key_prefix"; project: NodeId; key_prefix: string } | 
+/**
  *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
  *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
  *  a task also under an epic, a subtask under a task). The item takes the project's next
@@ -580,6 +591,17 @@ export type Command_Serialize =
  *  refused.
  */
 { type: "restore_project"; id: NodeId } | 
+/**
+ *  Changes the key prefix of a live project, read case-insensitively and stored in capitals.
+ *  The prefix must not be the prefix of another project, live or deleted; the project's own
+ *  prefix changes nothing. In the same commit the key of every item of the project, deleted
+ *  and hidden ones included, gets the new prefix with the same number, and the key it had is
+ *  added to the item's `key_aliases`, so that it still resolves, together with the key it
+ *  gets, which keeps a key that a concurrent change of the prefix overwrites resolving. The
+ *  item counter does not change. Returns no inverse: it rewrites the key of every item of
+ *  the project and adds aliases that no command removes.
+ */
+{ type: "set_project_key_prefix"; project: NodeId; key_prefix: string } | 
 /**
  *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
  *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
@@ -1739,7 +1761,8 @@ export type Query_Deserialize =
 ({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
- *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
+ *  the keys of two items collide and the later one was renumbered, and when the prefix of the
+ *  item's project changed), is `key`; the answer is
  *  [`QueryResult::Item`], with the detail `GetItem` gives.
  * 
  *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
@@ -1919,7 +1942,8 @@ export type Query_Serialize =
 ({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
- *  the keys of two items collide and the later one was renumbered), is `key`; the answer is
+ *  the keys of two items collide and the later one was renumbered, and when the prefix of the
+ *  item's project changed), is `key`; the answer is
  *  [`QueryResult::Item`], with the detail `GetItem` gives.
  * 
  *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is

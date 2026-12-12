@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 use keel_core::{
     AuthorContext, Command, Compare, Core, CustomOp, Direction, FieldType, Filter, HistoryEntity,
-    ItemQuery, KeelError, Node, NodeKind, Page, Predicate, Query, QueryResult, SearchQuery,
-    SortKey, SortSpec, StatusCategory, TextOp,
+    ItemQuery, KeelError, Node, NodeKey, NodeKind, Page, Predicate, Query, QueryResult,
+    SearchQuery, SortKey, SortSpec, StatusCategory, TextOp,
 };
 use keel_domain::Handling;
 
@@ -686,10 +686,27 @@ pub fn queries_without_index(core: &mut Core, author: &AuthorContext) -> Result<
 /// What `Handling::Repaired` and `Handling::Unhandled` violations remain, and whether the
 /// tolerated ones are the same on every replica. After the final exchange no violation that
 /// normalization repairs may remain on any replica, none that it does not know may exist, and
-/// every replica reports the same tolerated ones (they are a function of the document).
+/// every replica reports the same tolerated ones (they are a function of the document). Every
+/// item, deleted and hidden ones included, also holds a key under the prefix of its project:
+/// normalization repairs an item a merge left under a prefix its project left, which
+/// `check_invariants` does not report.
 pub fn invariants(cores: &[&Core]) -> Result<(), String> {
     let mut tolerated: Option<BTreeSet<String>> = None;
     for (at, core) in cores.iter().enumerate() {
+        let held = world(core);
+        for (node, _) in &held.nodes {
+            let (NodeKey::Item(key), Some(project)) = (&node.key, held.project_of(node.id)) else {
+                continue;
+            };
+            if let NodeKey::Project(prefix) = &project.key
+                && key.project() != prefix
+            {
+                return Err(format!(
+                    "[invariants] replica {at} holds the key {key} of item {} in project {prefix}",
+                    node.id
+                ));
+            }
+        }
         let found = core
             .check_invariants()
             .map_err(|e| format!("[invariants] replica {at}: {e:?}"))?;

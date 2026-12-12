@@ -25,6 +25,10 @@ impl Loaded {
         })
     }
 
+    pub(crate) fn nodes(&self) -> &[NodeEntry] {
+        &self.nodes
+    }
+
     pub(crate) fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
             nodes: &self.nodes,

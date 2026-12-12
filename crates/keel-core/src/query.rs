@@ -69,7 +69,8 @@ pub enum Query {
         include_deleted: bool,
     },
     /// The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
-    /// the keys of two items collide and the later one was renumbered), is `key`; the answer is
+    /// the keys of two items collide and the later one was renumbered, and when the prefix of the
+    /// item's project changed), is `key`; the answer is
     /// [`QueryResult::Item`], with the detail `GetItem` gives.
     ///
     /// The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is

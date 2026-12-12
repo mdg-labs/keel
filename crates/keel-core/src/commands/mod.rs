@@ -36,8 +36,8 @@
 //! the command saw, so that a command in a batch is inverted against the commands before it.
 //! Every family computes its own, and its module docs say which command undoes which and which
 //! states have none. The kinds [`Command::without_inverse`] names (a workflow creation, adding or
-//! deleting a status, switching a project's workflow, changing a field's type, deleting a field
-//! option) have none whatever they change. A batch is undone by a batch of its inverses in the
+//! deleting a status, switching a project's workflow, changing a project's key prefix, changing a
+//! field's type, deleting a field option) have none whatever they change. A batch is undone by a batch of its inverses in the
 //! opposite order, and has none when the inverse of one of its commands is not known (a command
 //! that changes nothing needs none).
 //!
@@ -57,6 +57,11 @@
 //! field's type and set or clear the value an item holds. A type change converts or drops, in the
 //! same plan, the value of every item that holds one written as the old type, so the one commit
 //! leaves no item holding a value written as the old type.
+//!
+//! `SetProjectKeyPrefix` (`project`) rewrites the key of every item of the project in the same
+//! plan, and keeps the old key as an alias, so the one commit leaves no item under the old
+//! prefix. An item another replica creates under the old prefix meanwhile is rewritten by merge
+//! normalization (`normalize`).
 //!
 //! The view commands (`view`) create, rename, update, reorder, delete and restore saved views.
 //! A view is one row, so each command plans one write of it; a view a batch has planned is read
@@ -86,7 +91,7 @@ use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangedEntity, DroppedValue};
 
 pub(crate) use item::{child_page, get_item, list_children};
-pub(crate) use project::project_nodes;
+pub(crate) use project::{project_nodes, rekeyed};
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
 pub use workspace::{
@@ -159,6 +164,15 @@ pub enum Command {
     /// Brings a deleted project back as it was; restoring a project that is not deleted is
     /// refused.
     RestoreProject { id: NodeId },
+    /// Changes the key prefix of a live project, read case-insensitively and stored in capitals.
+    /// The prefix must not be the prefix of another project, live or deleted; the project's own
+    /// prefix changes nothing. In the same commit the key of every item of the project, deleted
+    /// and hidden ones included, gets the new prefix with the same number, and the key it had is
+    /// added to the item's `key_aliases`, so that it still resolves, together with the key it
+    /// gets, which keeps a key that a concurrent change of the prefix overwrites resolving. The
+    /// item counter does not change. Returns no inverse: it rewrites the key of every item of
+    /// the project and adds aliases that no command removes.
+    SetProjectKeyPrefix { project: NodeId, key_prefix: String },
     /// Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
     /// below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
     /// a task also under an epic, a subtask under a task). The item takes the project's next
@@ -502,6 +516,9 @@ command_table! {
     RenameProject => "rename_project", None;
     DeleteProject => "delete_project", None;
     RestoreProject => "restore_project", None;
+    SetProjectKeyPrefix => "set_project_key_prefix", Some(
+        "it rewrites the key of every item of the project and adds aliases that no command removes"
+    );
     CreateItem => "create_item", None;
     UpdateItem => "update_item", None;
     SetDescription => "set_description", None;
@@ -1275,6 +1292,10 @@ fn plan_command(
         Command::RenameProject { id, name } => project::rename(draft, env, id, name, steps),
         Command::DeleteProject { id } => project::delete(draft, env, id, steps),
         Command::RestoreProject { id } => project::restore(draft, id, steps),
+        Command::SetProjectKeyPrefix {
+            project,
+            key_prefix,
+        } => project::set_key_prefix(draft, env, project, &key_prefix, steps),
         Command::CreateWorkflow { name, statuses } => {
             no_inverse(workflow::create(draft, env, name, statuses, steps))
         }

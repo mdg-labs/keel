@@ -61,6 +61,13 @@ fn commands() -> Vec<(&'static str, Command)> {
             },
         ),
         (
+            "project_key_prefix",
+            Command::SetProjectKeyPrefix {
+                project,
+                key_prefix: "KEEL".to_owned(),
+            },
+        ),
+        (
             "item_create",
             Command::CreateItem {
                 kind: NodeKind::Task,
@@ -430,6 +437,10 @@ const COMMAND_FIXTURES: &[(&str, &str)] = &[
     (
         "project",
         r#"{"type":"create_project","name":"Alpha","key_prefix":"ALPHA","workflow":"018f0000-0000-7000-8000-000000000002"}"#,
+    ),
+    (
+        "project_key_prefix",
+        r#"{"type":"set_project_key_prefix","project":"018f0000-0000-7000-8000-000000000001","key_prefix":"KEEL"}"#,
     ),
     (
         "item_create",

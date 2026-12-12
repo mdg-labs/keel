@@ -8,6 +8,16 @@
 //! by `(created_at, id)`, the same on every replica. No command deletes a workflow, so that
 //! workflow does not change once a newer one is added.
 //!
+//! `SetProjectKeyPrefix` changes the prefix of a live project and rewrites, in the same plan, the
+//! key of every item of the project (deleted and hidden ones included) to the new prefix with the
+//! same number. The key an item had and the key it gets are added to its `key_aliases`, which
+//! only ever grow, so the old key still resolves and so does the key of a prefix that another
+//! replica's concurrent change of the prefix overwrites (see [`rekeyed`]). Neither the item
+//! counter nor the items' audit fields change: the command edits no item, it renames the prefix
+//! they are shown under. The old prefix is not reserved: once the project has left it, another
+//! project can take it, and a key under it resolves to the item that holds it as its current key
+//! before one that has it as an alias (`Query::ItemByKey`).
+//!
 //! # Inverses
 //!
 //! | Command | Inverse |
@@ -16,6 +26,7 @@
 //! | `RenameProject` | `RenameProject` with the old name |
 //! | `DeleteProject` | `RestoreProject` |
 //! | `RestoreProject` | `DeleteProject` |
+//! | `SetProjectKeyPrefix` | none: it rewrites the key of every item of the project and adds aliases that no command removes |
 //!
 //! A rename that changes nothing has none. A project is one row: creating it writes nothing else,
 //! and deleting and restoring it write its tombstone and nothing else (the items, views and
@@ -32,6 +43,7 @@ use keel_domain::{
 };
 use keel_store::WorkspaceDoc;
 
+use super::workflow::items_by_project;
 use super::{Command, Draft, Env, Inverse, Step};
 use crate::error::{KeelError, ValidationError};
 
@@ -133,6 +145,88 @@ pub(super) fn rename(
     renamed.validate(&*draft).map_err(ValidationError::from)?;
     put(draft, renamed, steps);
     Ok(inverse)
+}
+
+/// Plans the new prefix of a live project and the new key of each of its items, project first.
+/// The inverse is [`Inverse::Nothing`] for the prefix the project has, which writes nothing, and
+/// [`Inverse::Unavailable`] otherwise.
+pub(super) fn set_key_prefix(
+    draft: &mut Draft,
+    env: &Env,
+    id: NodeId,
+    key_prefix: &str,
+    steps: &mut Vec<Step>,
+) -> Result<Inverse, KeelError> {
+    let current = existing(draft, id)?;
+    if !current.is_live() {
+        return Err(ValidationError::EntityDeleted {
+            entity: "project",
+            id: id.to_string(),
+        }
+        .into());
+    }
+    let wanted: ProjectKey = key_prefix
+        .to_ascii_uppercase()
+        .parse()
+        .map_err(ValidationError::from)?;
+    let key = NodeKey::Project(wanted.clone());
+    if current.key == key {
+        return Ok(Inverse::Nothing);
+    }
+    if draft
+        .projects()?
+        .iter()
+        .any(|project| project.id != id && project.key == key)
+    {
+        return Err(ValidationError::KeyPrefixTaken(wanted).into());
+    }
+    let mut moved = Vec::new();
+    for item in items_by_project(draft)?.remove(&id).unwrap_or_default() {
+        moved.extend(rekeyed(item, &wanted)?);
+    }
+    let renamed = Node {
+        key,
+        audit: current.audit.touched(env.at, env.by),
+        ..current
+    };
+    renamed.validate(&*draft).map_err(ValidationError::from)?;
+    put(draft, renamed, steps);
+    for item in moved {
+        draft.set_item(item.clone());
+        steps.push(Step::PutItem(item));
+    }
+    Ok(Inverse::Unavailable)
+}
+
+/// `item` under `prefix`, with the number it holds, or `None` when its key is under it already.
+/// The key it holds now and the key it gets are both added to its aliases, which only ever
+/// grow: another replica that changes the prefix to a third one at the same time writes the item
+/// a key of its own, and the register that holds the key keeps only one of the two, so an alias
+/// is what keeps the key that lost resolving. This is the one rule of the command and of the
+/// repair of an item that a merge left under a prefix its project left.
+pub(crate) fn rekeyed(item: Node, prefix: &ProjectKey) -> Result<Option<Node>, KeelError> {
+    let NodeKey::Item(held) = &item.key else {
+        return Err(KeelError::Conflict(format!(
+            "item {} holds the key {}, which is not an item key",
+            item.id, item.key
+        )));
+    };
+    if held.project() == prefix {
+        return Ok(None);
+    }
+    let new = held.with_project(prefix.clone());
+    let mut aliases = item.key_aliases.clone();
+    for key in [held, &new] {
+        if !aliases.contains(key) {
+            aliases.push(key.clone());
+        }
+    }
+    aliases.sort();
+    Ok(Some(Node {
+        key: NodeKey::Item(new),
+        key_aliases: aliases,
+        ..item
+    }))
 }
 
 pub(super) fn delete(

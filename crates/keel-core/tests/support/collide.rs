@@ -6,7 +6,9 @@
 //! moves, reorders and restores, which [`command_for`] aims better. The strategies here decide
 //! which bytes are drawn, so that replicas aim at the same entities (small selectors pick the
 //! first few items, projects and statuses on every replica, and in some rounds every replica
-//! runs the very same selectors) and the commands that collide are common.
+//! runs the very same selectors, or one replica changes a project's key prefix while the others
+//! create items in it, change its prefix too or create a project with the new prefix) and the
+//! commands that collide are common.
 #![allow(dead_code)]
 
 use proptest::prelude::*;
@@ -18,7 +20,7 @@ use crate::support::generator::{World, command, key};
 /// How often each generator kind (the first selector byte, as `generator::command` reads it)
 /// is drawn, with the command it makes. Every kind has a weight above 0, so every command
 /// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
-pub const KINDS: [(&str, u32); 47] = [
+pub const KINDS: [(&str, u32); 48] = [
     ("create_person", 2),
     ("update_person", 2),
     ("delete_person", 2),
@@ -66,6 +68,7 @@ pub const KINDS: [(&str, u32); 47] = [
     ("reorder_view", 1),
     ("delete_view", 1),
     ("restore_view", 1),
+    ("set_project_key_prefix", 3),
 ];
 
 /// One command's selectors: `[kind, b, c, d]`.
@@ -229,6 +232,22 @@ fn view_restore_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
     })
 }
 
+/// What the replicas run in a round besides their own commands: the first replica changes the
+/// key prefix of the first project, the second creates an item in it (under the old prefix, as
+/// far as it knows), the third changes the prefix to another one and the fourth creates a
+/// project with the first one's new prefix. The prefixes come from the pool `pool_names` draws
+/// from, so that the fourth takes the first's. The commands are refused when there is no project.
+fn prefix_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..3).prop_map(|c| {
+        [
+            vec![[47, 0, c, 2]],
+            vec![[8, 0, 0, 1]],
+            vec![[47, 0, (c + 1) % 3, 2]],
+            vec![[4, 0, c, 2]],
+        ]
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -257,6 +276,7 @@ pub fn case() -> impl Strategy<Value = Case> {
         11 => Just([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
         1 => shared_view_op().prop_map(|op| [vec![op], vec![op], vec![op], vec![op]]),
         1 => view_restore_race(),
+        2 => prefix_race(),
     ];
     let round = (round, extra).prop_map(
         |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
@@ -414,7 +434,10 @@ fn reorder_item(world: &World, b: u8, c: u8) -> Option<Command> {
 
 fn pool_names(next: &mut Command, c: u8, d: u8) {
     match next {
-        Command::CreateProject { key_prefix, .. } if d.is_multiple_of(2) => {
+        Command::CreateProject { key_prefix, .. }
+        | Command::SetProjectKeyPrefix { key_prefix, .. }
+            if d.is_multiple_of(2) =>
+        {
             *key_prefix = key(u32::from(c % 3));
         }
         Command::CreateField { name, .. } if d.is_multiple_of(2) => {

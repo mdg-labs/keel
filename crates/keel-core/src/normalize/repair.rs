@@ -1,12 +1,15 @@
 //! The repairs of normalization as plans: the writes `keel_domain::analyze` found, read back
 //! from the document and cut into commits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use keel_domain::{Node, NodeId, NodeKey, Renumber, Repairs, Respace, SetCounter};
+use keel_domain::{
+    Node, NodeEntry, NodeId, NodeKey, NodeKind, ProjectKey, Renumber, Repairs, Respace, SetCounter,
+};
 use keel_store::WorkspaceDoc;
 
-use crate::commands::{Plan, rewrite_nodes};
+use super::Loaded;
+use crate::commands::{Plan, rekeyed, rewrite_nodes};
 use crate::error::KeelError;
 
 /// The most nodes one repair commit rewrites. A larger repair is several commits; each leaves a
@@ -33,6 +36,66 @@ fn renumbered(doc: &WorkspaceDoc, renumber: &Renumber) -> Result<Node, KeelError
         key_aliases: aliases,
         ..item
     })
+}
+
+/// An item whose key is under another prefix than the one its project holds: the project's
+/// prefix changed while another replica created the item under the old one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rekey {
+    pub item: NodeId,
+    /// The prefix of the project the item is in.
+    pub prefix: ProjectKey,
+}
+
+/// The items, deleted and hidden ones included, whose key is not under the prefix of the project
+/// they are in, in node ID order. Command `SetProjectKeyPrefix` rewrites the keys of the items
+/// it sees, so a merge is the only way to this state. An item that no chain of parents connects
+/// to a project is left to the analysis, which reports it.
+pub(crate) fn stale_prefixes(loaded: &Loaded) -> Vec<Rekey> {
+    let by_id: HashMap<NodeId, &NodeEntry> = loaded
+        .nodes()
+        .iter()
+        .map(|entry| (entry.node.id, entry))
+        .collect();
+    let mut entries: Vec<&NodeEntry> = loaded.nodes().iter().collect();
+    entries.sort_by_key(|entry| entry.node.id);
+    let mut found = Vec::new();
+    for entry in entries {
+        let NodeKey::Item(key) = &entry.node.key else {
+            continue;
+        };
+        let mut top = entry;
+        let mut hops = 0;
+        while let Some(parent) = top.parent.and_then(|id| by_id.get(&id)) {
+            top = parent;
+            hops += 1;
+            if hops > by_id.len() {
+                break;
+            }
+        }
+        if hops > by_id.len() || top.node.kind != NodeKind::Project {
+            continue;
+        }
+        if let NodeKey::Project(prefix) = &top.node.key
+            && key.project() != prefix
+        {
+            found.push(Rekey {
+                item: entry.node.id,
+                prefix: prefix.clone(),
+            });
+        }
+    }
+    found
+}
+
+/// The commit that gives each item its project's prefix with the number it holds and keeps the
+/// key it had among its aliases (`commands::rekeyed`), written against `doc` as it is now.
+pub(crate) fn rekey_plan(doc: &WorkspaceDoc, rekeys: &[Rekey]) -> Result<Plan, KeelError> {
+    let mut items = Vec::with_capacity(rekeys.len());
+    for rekey in rekeys {
+        items.extend(rekeyed(current(doc, rekey.item)?, &rekey.prefix)?);
+    }
+    Ok(rewrite_nodes("normalize_keys", Vec::new(), items))
 }
 
 fn counted(doc: &WorkspaceDoc, project: NodeId, next: u32) -> Result<Node, KeelError> {

@@ -106,6 +106,10 @@ pub struct Stats {
     /// The restores of a view among them that another replica wrote to the same view in the
     /// same round, whatever the other command: summed over rounds.
     pub racing_restores: u64,
+    /// The changes of a project's key prefix among them that another replica wrote to the same
+    /// project in the same round (it created an item in it, or changed its prefix too): summed
+    /// over rounds.
+    pub racing_prefix_changes: u64,
     pub imports: u64,
     pub duplicate_imports: u64,
     /// Imports of an update that builds on changes the replica lacked: the core refuses it and
@@ -157,6 +161,7 @@ impl Stats {
             concurrent_entities: 0,
             concurrent_views: 0,
             racing_restores: 0,
+            racing_prefix_changes: 0,
             imports: 0,
             duplicate_imports: 0,
             refused_imports: 0,
@@ -191,6 +196,7 @@ impl Stats {
         self.concurrent_entities += other.concurrent_entities;
         self.concurrent_views += other.concurrent_views;
         self.racing_restores += other.racing_restores;
+        self.racing_prefix_changes += other.racing_prefix_changes;
         self.imports += other.imports;
         self.duplicate_imports += other.duplicate_imports;
         self.refused_imports += other.refused_imports;
@@ -412,10 +418,12 @@ impl Cluster {
     pub fn commands(&mut self, round: &[Vec<Op>]) -> Result<Vec<bool>, String> {
         let mut written: Vec<HashSet<ChangedEntity>> = Vec::new();
         let mut restored: Vec<HashSet<ChangedEntity>> = Vec::new();
+        let mut prefixed: Vec<HashSet<ChangedEntity>> = Vec::new();
         let mut ran = Vec::new();
         for (at, replica) in self.replicas.iter_mut().enumerate() {
             let mut mine = HashSet::new();
             let mut mine_restored = HashSet::new();
+            let mut mine_prefixed = HashSet::new();
             for op in &round[at] {
                 let world = world(&replica.core);
                 let Some(next) = command_for(&world, &mut replica.counter, *op) else {
@@ -432,6 +440,14 @@ impl Cluster {
                         if name == "restore_view" {
                             mine_restored.extend(done.changed.iter().copied());
                         }
+                        if name == "set_project_key_prefix" {
+                            mine_prefixed.extend(
+                                done.changed
+                                    .iter()
+                                    .copied()
+                                    .filter(|entity| matches!(entity, ChangedEntity::Project(_))),
+                            );
+                        }
                         mine.extend(done.changed);
                     }
                     Ok(_) => self.stats.no_change += 1,
@@ -444,6 +460,7 @@ impl Cluster {
             ran.push(!mine.is_empty());
             written.push(mine);
             restored.push(mine_restored);
+            prefixed.push(mine_prefixed);
         }
         let mut raced = HashSet::new();
         for (at, views) in restored.iter().enumerate() {
@@ -458,6 +475,18 @@ impl Cluster {
             }
         }
         self.stats.racing_restores += u64::try_from(raced.len()).unwrap();
+        let mut raced_prefixes = 0u64;
+        for (at, projects) in prefixed.iter().enumerate() {
+            for project in projects {
+                raced_prefixes += u64::from(
+                    written
+                        .iter()
+                        .enumerate()
+                        .any(|(other, entities)| other != at && entities.contains(project)),
+                );
+            }
+        }
+        self.stats.racing_prefix_changes += raced_prefixes;
         let mut seen = HashSet::new();
         let mut again = HashSet::new();
         for entity in written.iter().flatten() {

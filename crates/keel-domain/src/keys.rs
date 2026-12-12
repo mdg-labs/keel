@@ -102,6 +102,16 @@ impl ItemKey {
     pub fn number(&self) -> u32 {
         self.number.get()
     }
+
+    /// The key with the same number under another project prefix: what an item's key becomes
+    /// when its project's prefix changes.
+    #[must_use]
+    pub fn with_project(&self, project: ProjectKey) -> Self {
+        Self {
+            project,
+            number: self.number,
+        }
+    }
 }
 
 impl fmt::Display for ItemKey {
@@ -260,6 +270,15 @@ mod tests {
         let project: ProjectKey = "KEEL".parse().unwrap();
         assert!(ItemKey::new(project.clone(), 0).is_err());
         assert_eq!(ItemKey::new(project, 7).unwrap().to_string(), "KEEL-7");
+    }
+
+    #[test]
+    fn item_key_moves_to_another_prefix_with_its_number() {
+        let key: ItemKey = "KEEL-42".parse().unwrap();
+        let moved = key.with_project("NEW".parse().unwrap());
+        assert_eq!(moved.to_string(), "NEW-42");
+        assert_eq!(moved.number(), 42);
+        assert_eq!(key.to_string(), "KEEL-42");
     }
 
     #[test]

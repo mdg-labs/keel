@@ -52,7 +52,7 @@
 //! and a `Batch` by a `Batch` of the inverses of its commands in the opposite order. The kinds
 //! [`Command::without_inverse`](crate::Command::without_inverse) names have none whatever they
 //! change (`CreateWorkflow`, `AddStatus`, `DeleteStatus`, `SetProjectWorkflow`,
-//! `DeleteFieldOption` and `ChangeFieldType`).
+//! `SetProjectKeyPrefix`, `DeleteFieldOption` and `ChangeFieldType`).
 //!
 //! A command that changed nothing has none, nor has one whose change no command puts back
 //! exactly:
