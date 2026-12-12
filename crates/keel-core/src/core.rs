@@ -31,6 +31,30 @@
 //! entity either. Rejecting such a command would make a form that saves unchanged values an
 //! error, and recording it would fill history with entries that changed nothing.
 //!
+//! # Undo
+//!
+//! [`Executed::inverse`] is the command that undoes the one just executed, computed from the
+//! state before its write, in the same call: from the draft the commands before it in a batch
+//! left, for a command in a batch. The core keeps no undo stack; the client that wants undo keeps
+//! the inverses it was handed, and executing one is an ordinary command. It is checked against
+//! the document as it is then, written as the person and client that execute it and shown in
+//! history under its own command name, and it returns its own inverse, which redoes the change.
+//! An inverse that no longer fits (the item was deleted since, the status it names was deleted,
+//! the workflow's allow-list forbids the move back) is refused with a typed error and writes
+//! nothing; it is no exception to a rule the original command was held to.
+//!
+//! The item commands have inverses (`CreateItem` is undone by `DeleteItem`, `DeleteItem` by
+//! `RestoreItem`, the edits by an edit that sets what the item held, `Batch` by a `Batch` of the
+//! inverses of its commands in the opposite order). A command that changed nothing has none, nor
+//! has one whose change no command puts back exactly: a `MoveItem` of the first of several
+//! siblings or of an item under a deleted parent, a `ReorderItem` of an item whose rank another
+//! item holds, a `SetFieldValue` over a value written as another type, a `SetStatus` of an item
+//! that stores no status, a `DeleteItem` while another node holds a mark naming the item, a
+//! `RestoreItem` that clears a mark an inverse deletion would not write again (the item's own,
+//! one on a node outside its subtree or that keeps its own tombstone, or one that names a node
+//! live below the item), and a `Batch` with a command of that kind or of another family. The
+//! item commands module docs give the reasons. The other command families return no inverse yet.
+//!
 //! # A write that fails half-way
 //!
 //! The CRDT library has no rollback: a write that fails after the command's first write leaves
@@ -109,7 +133,7 @@ use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
 
 /// What [`Core::execute`] did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct Executed {
     /// Names this execution. The commit records it, so history can name the command; when
@@ -125,6 +149,11 @@ pub struct Executed {
     /// Every entity the command wrote, the created ones included: what the change event
     /// carries. Empty when `change` is `None`.
     pub changed: Vec<ChangedEntity>,
+    /// The command that undoes this one: executed on the state this command left, it brings back
+    /// what this command changed, and it returns its own inverse (redo). `None` when `change` is
+    /// `None`, and when no single command puts the change back: the commands of a family that
+    /// has no inverses yet, and the item changes the item commands' docs name.
+    pub inverse: Option<Command>,
 }
 
 /// What [`Core::import_updates`] did.
@@ -530,12 +559,18 @@ impl Core {
             // Nothing was committed, and an index that is unavailable gets its retry.
             self.sync_index();
         }
+        let inverse = if change.is_some() {
+            plan.inverse.clone()
+        } else {
+            None
+        };
         Ok(Executed {
             command_id,
             change: change.map(ChangeRef::from),
             version,
             created,
             changed,
+            inverse,
         })
     }
 

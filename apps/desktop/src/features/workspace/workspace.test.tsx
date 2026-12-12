@@ -93,6 +93,7 @@ function executed(...changed: Executed_Serialize["changed"]): Executed_Serialize
     version: "01",
     created: changed,
     changed,
+    inverse: null,
   };
 }
 

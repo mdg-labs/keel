@@ -66,7 +66,7 @@ use keel_domain::{
 
 use super::item::{changed, editable, project_of};
 use super::workflow::items_by_project;
-use super::{Draft, Env, Step};
+use super::{Command, Draft, Env, Inverse, Step};
 use crate::error::{KeelError, ValidationError};
 use crate::event::DroppedValue;
 
@@ -585,7 +585,7 @@ pub(super) fn set_value(
     field: FieldId,
     value: Option<serde_json::Value>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     let project = draft
         .project(project_of(draft, id)?)?
@@ -605,7 +605,7 @@ pub(super) fn set_value(
         let parsed = FieldValue::parse(definition.field_type, &raw).map_err(invalid)?;
         let stored = parsed.to_json();
         if held == Some(&stored) {
-            return Ok(());
+            return Ok(Inverse::Nothing);
         }
         let lookup = Held {
             draft,
@@ -622,15 +622,36 @@ pub(super) fn set_value(
     } else {
         check_required(&definition, None, Write::Update { had_value }).map_err(invalid)?;
         if held.is_none_or(serde_json::Value::is_null) {
-            return Ok(());
+            return Ok(Inverse::Nothing);
         }
         serde_json::Value::Null
     };
+    let inverse = value_inverse(&definition, current.id, field, held);
     let mut field_values: BTreeMap<FieldId, serde_json::Value> = current.field_values.clone();
     field_values.insert(field, stored);
     let updated = Node {
         field_values,
         ..current.clone()
     };
-    changed(draft, env, &current, updated, steps)
+    changed(draft, env, &current, updated, steps)?;
+    Ok(inverse)
+}
+
+/// What puts back the value an item held for `field`: setting it again, or clearing the field
+/// when the item held none. A value that was written as another type (a leftover of a type
+/// change) reads as empty and cannot be written again, so a write over it has no inverse.
+fn value_inverse(
+    definition: &FieldDef,
+    item: NodeId,
+    field: FieldId,
+    held: Option<&serde_json::Value>,
+) -> Inverse {
+    let value = match held {
+        None | Some(serde_json::Value::Null) => None,
+        Some(raw) => match (read_value(definition, raw), raw.get("value")) {
+            (FieldRead::Value(_), Some(plain)) => Some(plain.clone()),
+            _ => return Inverse::Unavailable,
+        },
+    };
+    Inverse::Command(Command::SetFieldValue { item, field, value })
 }

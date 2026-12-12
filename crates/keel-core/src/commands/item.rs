@@ -42,6 +42,52 @@
 //! ([`ValidationError::AncestorDeleted`]). An edit of a deleted item is refused
 //! ([`ValidationError::EntityDeleted`]).
 //!
+//! # Inverses
+//!
+//! Every item command returns the command that undoes it, read from the state the command saw (for
+//! a command in a batch, the draft the commands before it left), so that the inverse is computed
+//! in the same call and from the same checks. Executed on the state the command left, it brings
+//! back what the command changed:
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `CreateItem` | `DeleteItem` of the created item (its redo is `RestoreItem`, not a second creation) |
+//! | `UpdateItem` | `UpdateItem` with the old value of each part that changed |
+//! | `SetDescription` | `SetDescription` with the old text |
+//! | `SetStatus` | `SetStatus` with the status the item stored, which the workflow's allow-list checks like any move |
+//! | `SetAssignees` | `SetAssignees` with the old set |
+//! | `SetFieldValue` | `SetFieldValue` with the old value, or a clear when the item held none |
+//! | `MoveItem` | `MoveItem` under the old parent, after the sibling that was before the item |
+//! | `ReorderItem` | `ReorderItem` between the items right below and right above it by rank |
+//! | `DeleteItem` | `RestoreItem` |
+//! | `RestoreItem` | `DeleteItem`, and a `RestoreItem` of each node that was live below the item before |
+//! | `Batch` | `Batch` of the inverses of its commands, in the opposite order |
+//!
+//! A command that changes nothing has none. Some changes no command puts back exactly, and those
+//! commands have none either, rather than one that puts back something else:
+//!
+//! * `MoveItem` of the first of several siblings (it places an item after a sibling or last,
+//!   never first), and of an item whose parent is deleted or shown nowhere (no move goes under
+//!   one);
+//! * `ReorderItem` of an item whose rank another item holds;
+//! * `SetFieldValue` over a value written as another type, which no command writes;
+//! * `SetStatus` of an item that stores no status;
+//! * `DeleteItem` while another node holds a mark that names the item (the restore would clear
+//!   that mark too);
+//! * `RestoreItem` of a node that holds a mark itself (a deletion writes the node's own
+//!   tombstone, not a mark), and a restore that clears the mark of a node that is not below the
+//!   item, of a node that keeps its own tombstone (a deletion marks only live nodes), or that
+//!   leaves live a node that a mark names, among those that were live below the item before
+//!   (restoring them again clears that mark too).
+//!
+//! A batch has an inverse only when the inverse of each of its commands is known; an item
+//! command that changes nothing needs none.
+//!
+//! An inverse is an ordinary command and no exception to any rule: it is refused when the item has
+//! been deleted since, the status or person it names has, or the workflow forbids the move back.
+//! The deletion that undoes a restore is a new one, so the tombstone it writes names the time and
+//! person of the undo.
+//!
 //! # What changes nothing
 //!
 //! Setting what an item holds writes nothing and leaves its audit fields alone: the same
@@ -60,7 +106,7 @@ use keel_domain::{
 };
 use keel_store::WorkspaceDoc;
 
-use super::{Draft, Env, Patch, Step};
+use super::{Command, Draft, Env, Inverse, Patch, Step};
 use crate::error::{KeelError, ValidationError};
 use crate::query::{ItemDetail, ItemPage, ItemRow};
 
@@ -227,7 +273,7 @@ pub(super) fn create(
     env: &Env,
     new: NewItem,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let parent = draft.node(new.parent)?.ok_or_else(|| KeelError::NotFound {
         entity: "parent",
         id: new.parent.to_string(),
@@ -309,10 +355,11 @@ pub(super) fn create(
     };
     steps.push(Step::PutProject(counted.clone()));
     draft.set_project(counted);
-    draft.parents.insert(item.id, new.parent);
+    draft.place(item.id, new.parent, new.after);
     draft.note_rank(project_id, &rank);
+    let id = item.id;
     draft.set_item(item);
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteItem { id }))
 }
 
 /// Checks that `status` is a live status of `workflow`.
@@ -367,7 +414,7 @@ pub(super) fn update(
     id: NodeId,
     edit: Edit,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     let updated = Node {
         title: edit.title.unwrap_or_else(|| current.title.clone()),
@@ -377,9 +424,28 @@ pub(super) fn update(
         ..current.clone()
     };
     if updated == current {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
-    changed(draft, env, &current, updated, steps)
+    // Each part that changes goes back to what it held; a part that does not is left out, so the
+    // inverse does not overwrite a later edit of it.
+    let inverse = Command::UpdateItem {
+        id,
+        title: (updated.title != current.title).then(|| current.title.clone()),
+        start_date: undo_patch(current.start_date, updated.start_date),
+        due_date: undo_patch(current.due_date, updated.due_date),
+        priority: undo_patch(current.priority, updated.priority),
+    };
+    changed(draft, env, &current, updated, steps)?;
+    Ok(Inverse::Command(inverse))
+}
+
+/// The patch that gives a part that held `old` and was set to `new` its value back.
+fn undo_patch<T: PartialEq>(old: Option<T>, new: Option<T>) -> Patch<T> {
+    match (old, new) {
+        (old, new) if old == new => Patch::Keep,
+        (Some(old), _) => Patch::Set(old),
+        (None, _) => Patch::Clear,
+    }
 }
 
 /// Validates `updated`, an edit of `current`, stamps the edit and plans the write.
@@ -410,11 +476,11 @@ pub(super) fn set_description(
     id: NodeId,
     text: String,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     let held = draft.description_text(id)?;
     if held == text {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let touched = Node {
         audit: current.audit.touched(env.at, env.by),
@@ -423,7 +489,7 @@ pub(super) fn set_description(
     put(draft, touched, steps);
     draft.descriptions.insert(id, text.clone());
     steps.push(Step::SetDescription { id, text });
-    Ok(())
+    Ok(Inverse::Command(Command::SetDescription { id, text: held }))
 }
 
 pub(super) fn set_status(
@@ -432,7 +498,7 @@ pub(super) fn set_status(
     id: NodeId,
     status: StatusId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     let project = draft
         .project(project_of(draft, id)?)?
@@ -451,13 +517,19 @@ pub(super) fn set_status(
         check_transition(&workflow, from, status).map_err(invalid)?;
     }
     if current.status == Some(status) {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let updated = Node {
         status: Some(status),
         ..current.clone()
     };
-    changed(draft, env, &current, updated, steps)
+    changed(draft, env, &current, updated, steps)?;
+    // The status the item stores, which is not always the one it is shown with (see
+    // `fallback_status_among`). Moving back goes through the workflow's allow-list like any
+    // other move.
+    Ok(current.status.map_or(Inverse::Unavailable, |old| {
+        Inverse::Command(Command::SetStatus { id, status: old })
+    }))
 }
 
 pub(super) fn set_assignees(
@@ -466,16 +538,20 @@ pub(super) fn set_assignees(
     id: NodeId,
     persons: BTreeSet<PersonId>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     if current.assignees == persons {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let updated = Node {
         assignees: persons,
         ..current.clone()
     };
-    changed(draft, env, &current, updated, steps)
+    changed(draft, env, &current, updated, steps)?;
+    Ok(Inverse::Command(Command::SetAssignees {
+        id,
+        persons: current.assignees,
+    }))
 }
 
 pub(super) fn move_item(
@@ -484,7 +560,7 @@ pub(super) fn move_item(
     new_parent: NodeId,
     after: Option<NodeId>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let item = editable(draft, id)?;
     let parent = draft.node(new_parent)?.ok_or_else(|| KeelError::NotFound {
         entity: "parent",
@@ -517,13 +593,66 @@ pub(super) fn move_item(
             parent: new_parent,
         }));
     }
-    draft.parents.insert(id, new_parent);
+    let inverse = move_inverse(draft, id, new_parent, after)?;
+    draft.place(id, new_parent, after);
     steps.push(Step::MoveItem {
         id,
         parent: new_parent,
         after,
     });
-    Ok(())
+    Ok(inverse)
+}
+
+/// What undoes moving `id` under `new_parent` after `after`, read before the move: a move back
+/// under the parent it has now, after the sibling that is before it now.
+///
+/// There is nothing to undo when the item already sits there. The inverse is
+/// [`Inverse::Unavailable`] for an item that cannot be put back: one that is the first of several
+/// siblings (`MoveItem` places an item after a sibling or last, never first), and one that is
+/// live below a deleted parent (no move goes under one).
+fn move_inverse(
+    draft: &Draft,
+    id: NodeId,
+    new_parent: NodeId,
+    after: Option<NodeId>,
+) -> Result<Inverse, KeelError> {
+    let old_parent = draft
+        .parent(id)
+        .ok_or_else(|| KeelError::Conflict(format!("{id} has no parent")))?;
+    // An item live below a deleted parent cannot be moved back under it: no move goes under a
+    // parent that is deleted or shown nowhere.
+    if visible_parent(draft, old_parent).is_err() {
+        return Ok(Inverse::Unavailable);
+    }
+    let siblings = draft.siblings(old_parent)?;
+    let Some(at) = siblings.iter().position(|sibling| *sibling == id) else {
+        return Err(KeelError::Conflict(format!(
+            "{id} is not among the children of {old_parent}"
+        )));
+    };
+    if old_parent == new_parent {
+        let others: Vec<NodeId> = siblings
+            .iter()
+            .copied()
+            .filter(|sibling| *sibling != id)
+            .collect();
+        let target = after
+            .and_then(|anchor| others.iter().position(|sibling| *sibling == anchor))
+            .map_or(others.len(), |anchor| anchor + 1);
+        if target == at {
+            return Ok(Inverse::Nothing);
+        }
+    }
+    let previous = match at.checked_sub(1) {
+        Some(before) => Some(siblings[before]),
+        None if siblings.len() == 1 => None,
+        None => return Ok(Inverse::Unavailable),
+    };
+    Ok(Inverse::Command(Command::MoveItem {
+        id,
+        new_parent: old_parent,
+        after: previous,
+    }))
 }
 
 pub(super) fn reorder(
@@ -531,11 +660,12 @@ pub(super) fn reorder(
     id: NodeId,
     between: (Option<NodeId>, Option<NodeId>),
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let mut current = editable(draft, id)?;
     let project = project_of(draft, id)?;
     let lower = neighbour(draft, id, project, between.0)?;
     let upper = neighbour(draft, id, project, between.1)?;
+    let old_neighbours = rank_neighbours(draft, project, &current)?;
     let mut lower_rank = lower.as_ref().map(|node| node.rank.clone());
     let mut upper_rank = upper.as_ref().map(|node| node.rank.clone());
     if let (Some(lower), Some(upper)) = (&lower, &upper)
@@ -588,12 +718,41 @@ pub(super) fn reorder(
     if lower.is_none_or(|lower| *lower < current.rank)
         && upper.is_none_or(|upper| current.rank < *upper)
     {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let rank = Rank::place(lower, upper).map_err(invalid)?;
     draft.note_rank(project, &rank);
     put(draft, Node { rank, ..current }, steps);
-    Ok(())
+    Ok(old_neighbours.map_or(Inverse::Unavailable, |between| {
+        Inverse::Command(Command::ReorderItem { id, between })
+    }))
+}
+
+/// The two items a reorder puts an item between: below it and above it, `None` for an end.
+type Between = (Option<NodeId>, Option<NodeId>);
+
+/// The items of `project` right below and right above `item` by rank, which a reorder puts it
+/// back between. `None` when another item holds the rank of `item`: their order is by ID, which
+/// no rank put between two neighbours reproduces. Reads the nodes of the project.
+fn rank_neighbours(
+    draft: &Draft,
+    project: NodeId,
+    item: &Node,
+) -> Result<Option<Between>, KeelError> {
+    let held = project_ranks(draft, project)?;
+    let others = || held.iter().filter(|(other, _)| *other != item.id);
+    if others().any(|(_, rank)| *rank == item.rank) {
+        return Ok(None);
+    }
+    let lower = others()
+        .filter(|(_, rank)| *rank < item.rank)
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+        .map(|(other, _)| *other);
+    let upper = others()
+        .filter(|(_, rank)| *rank > item.rank)
+        .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+        .map(|(other, _)| *other);
+    Ok(Some((lower, upper)))
 }
 
 /// The rank of every item below `project`, deleted ones and those at any depth included, in the
@@ -641,7 +800,7 @@ pub(super) fn delete(
     env: &Env,
     id: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(invalid(ValidationError::AlreadyDeleted {
@@ -650,6 +809,14 @@ pub(super) fn delete(
         }));
     }
     hidden_check(draft, &current)?;
+    // `RestoreItem` clears every mark that names the node, wherever it is in the project. It
+    // puts back what this deletion removes only when no node holds such a mark already (a state
+    // a merge can leave); otherwise it would bring those back too.
+    let inverse = if marks_name_any(draft, project_of(draft, id)?, &HashSet::from([id]))? {
+        Inverse::Unavailable
+    } else {
+        Inverse::Command(Command::RestoreItem { id })
+    };
     // The descendants the node has now, in the draft's tree: those that are live are marked, and
     // those that are deleted already keep the tombstone or the mark they have.
     let mut below = draft.children(id)?;
@@ -688,14 +855,78 @@ pub(super) fn delete(
             ..descendant
         });
     }
-    Ok(())
+    Ok(inverse)
+}
+
+/// Whether `node` was deleted by the deletion of `root`: it holds a mark that names it.
+fn is_marked_by(draft: &Draft, node: &Node, root: NodeId) -> Result<bool, KeelError> {
+    // A node that is not deleted holds no mark.
+    Ok(node.tombstone.is_some()
+        && (node
+            .tombstone
+            .is_some_and(|t| t.cascaded_from == Some(root))
+            || draft.mark_of(node.id)? == Some(root)))
+}
+
+/// Every node below `project`, at any depth, in the tree as the commands planned so far leave
+/// it. Reads the nodes of the project.
+fn project_nodes_below(draft: &Draft, project: NodeId) -> Result<Vec<Node>, KeelError> {
+    let mut found = Vec::new();
+    let mut below = draft.children(project)?;
+    let mut seen = HashSet::from([project]);
+    let mut at = 0;
+    while at < below.len() {
+        let node = below[at];
+        at += 1;
+        if !seen.insert(node) {
+            return Err(KeelError::Conflict(format!(
+                "the tree has a loop through {node}"
+            )));
+        }
+        below.extend(draft.children(node)?);
+        if let Some(item) = draft.node(node)? {
+            found.push(item);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a node of `project` holds a mark that names one of `roots`. Reads the mark of every
+/// node of the project, not the nodes: a node that holds a mark reads as deleted, and a command
+/// that marks one gives it a tombstone in the same plan, so a mark names a root exactly when
+/// [`is_marked_by`] says so.
+fn marks_name_any(
+    draft: &Draft,
+    project: NodeId,
+    roots: &HashSet<NodeId>,
+) -> Result<bool, KeelError> {
+    let mut below = draft.children(project)?;
+    let mut seen = HashSet::from([project]);
+    let mut at = 0;
+    while at < below.len() {
+        let node = below[at];
+        at += 1;
+        if !seen.insert(node) {
+            return Err(KeelError::Conflict(format!(
+                "the tree has a loop through {node}"
+            )));
+        }
+        below.extend(draft.children(node)?);
+        if draft
+            .mark_of(node)?
+            .is_some_and(|root| roots.contains(&root))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn restore(
     draft: &mut Draft,
     id: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if current.is_live() {
         return Err(invalid(ValidationError::NotDeleted {
@@ -705,6 +936,23 @@ pub(super) fn restore(
     }
     // The node comes back where it is shown, which has to be somewhere.
     hidden_check(draft, &current)?;
+    // What is live below the node now, which a deletion of it would mark.
+    let below = subtree(draft, id)?;
+    let below_set: HashSet<NodeId> = below.iter().copied().collect();
+    let mut live_below = Vec::new();
+    for node in &below {
+        if draft.node(*node)?.is_some_and(|found| found.is_live()) {
+            live_below.push(*node);
+        }
+    }
+    // Clearing a mark the node holds itself is not undone by a deletion of it, which writes the
+    // node's own tombstone.
+    let marked_itself = draft.mark_of(id)?.is_some();
+    // The nodes that were live below it are restored again after the deletion marked them, which
+    // also clears every mark that names them: a mark that does is not put back.
+    let project = project_of(draft, id)?;
+    let live_marked = !live_below.is_empty()
+        && marks_name_any(draft, project, &live_below.iter().copied().collect())?;
     // The node itself: its own tombstone and a mark it holds go.
     put(
         draft,
@@ -725,9 +973,52 @@ pub(super) fn restore(
     // tied ranks; the cost follows the project, not the workspace. A mark that names another
     // node (on a node that was marked by two deletions, the last write is the one it holds)
     // stays.
-    let project = project_of(draft, id)?;
-    let mut below = draft.children(project)?;
-    let mut seen = HashSet::from([project]);
+    let mut unmarked = Vec::new();
+    let mut kept_own = false;
+    for descendant in project_nodes_below(draft, project)? {
+        let node = descendant.id;
+        if node == id || !is_marked_by(draft, &descendant, id)? {
+            continue;
+        }
+        steps.push(Step::Unmark {
+            node,
+            root: Some(id),
+        });
+        draft.clear_mark(node);
+        unmarked.push(node);
+        // What it holds after the mark is gone: its own tombstone, when it has one.
+        let own = descendant.tombstone.filter(|t| t.cascaded_from.is_none());
+        kept_own |= own.is_some();
+        draft.set_item(Node {
+            tombstone: own,
+            ..descendant
+        });
+    }
+    // A deletion of the node marks what is live below it, so it puts back what this restore
+    // brought back only when every node the restore unmarked is below the node. The nodes that
+    // were live below it before are restored again, in the same batch, after the deletion
+    // marked them.
+    let all_below = unmarked.iter().all(|node| below_set.contains(node));
+    // A node that keeps its own tombstone is not live, so a deletion does not mark it again.
+    if marked_itself || live_marked || kept_own || !all_below {
+        return Ok(Inverse::Unavailable);
+    }
+    let delete = Command::DeleteItem { id };
+    Ok(Inverse::Command(if live_below.is_empty() {
+        delete
+    } else {
+        Command::Batch {
+            commands: std::iter::once(delete)
+                .chain(live_below.into_iter().map(|id| Command::RestoreItem { id }))
+                .collect(),
+        }
+    }))
+}
+
+/// The descendants of `id` at any depth, in the tree as the commands planned so far leave it.
+fn subtree(draft: &Draft, id: NodeId) -> Result<Vec<NodeId>, KeelError> {
+    let mut below = draft.children(id)?;
+    let mut seen = HashSet::from([id]);
     let mut at = 0;
     while at < below.len() {
         let node = below[at];
@@ -738,33 +1029,8 @@ pub(super) fn restore(
             )));
         }
         below.extend(draft.children(node)?);
-        if node == id {
-            continue;
-        }
-        let Some(descendant) = draft.node(node)? else {
-            continue;
-        };
-        // A node that is not deleted holds no mark.
-        let marked_by_node = descendant.tombstone.is_some()
-            && (descendant
-                .tombstone
-                .is_some_and(|t| t.cascaded_from == Some(id))
-                || draft.mark_of(node)? == Some(id));
-        if marked_by_node {
-            steps.push(Step::Unmark {
-                node,
-                root: Some(id),
-            });
-            draft.clear_mark(node);
-            // What it holds after the mark is gone: its own tombstone, when it has one.
-            let own = descendant.tombstone.filter(|t| t.cascaded_from.is_none());
-            draft.set_item(Node {
-                tombstone: own,
-                ..descendant
-            });
-        }
     }
-    Ok(())
+    Ok(below)
 }
 
 /// The document as [`keel_domain::placement`] reads it.

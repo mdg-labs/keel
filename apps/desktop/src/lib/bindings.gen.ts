@@ -867,6 +867,13 @@ export type Executed_Deserialize = {
 	 *  carries. Empty when `change` is `None`.
 	 */
 	changed: ChangedEntity[],
+	/**
+	 *  The command that undoes this one: executed on the state this command left, it brings back
+	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
+	 *  `None`, and when no single command puts the change back: the commands of a family that
+	 *  has no inverses yet, and the item changes the item commands' docs name.
+	 */
+	inverse?: Command_Deserialize | null,
 };
 
 /**  What [`Core::execute`] did. */
@@ -890,6 +897,13 @@ export type Executed_Serialize = {
 	 *  carries. Empty when `change` is `None`.
 	 */
 	changed: ChangedEntity[],
+	/**
+	 *  The command that undoes this one: executed on the state this command left, it brings back
+	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
+	 *  `None`, and when no single command puts the change back: the commands of a family that
+	 *  has no inverses yet, and the item changes the item commands' docs name.
+	 */
+	inverse: Command_Serialize | null,
 };
 
 /**  One field an entity's commit changed. */

@@ -54,6 +54,7 @@ pub(crate) fn plan_create(
             Step::PutPerson(person),
             Step::PutWorkflow(workflow),
         ],
+        inverse: None,
     })
 }
 

@@ -32,6 +32,13 @@
 //! live ancestor and is edited like any other, and the item commands refuse a node that is
 //! shown nowhere ([`ValidationError::AncestorDeleted`]).
 //!
+//! Planning a command also yields the command that undoes it ([`Inverse`]), read from the draft
+//! the command saw, so that a command in a batch is inverted against the commands before it. The
+//! item commands compute theirs; the commands of every other family yield
+//! [`Inverse::Unavailable`] until they get theirs. A batch is undone by a batch of its inverses in
+//! the opposite order, and has none when the inverse of one of its commands is not known (an item
+//! command that changes nothing needs none).
+//!
 //! The workflow commands (`workflow`) edit a workflow's statuses and switch a project to another
 //! workflow. A status command names the status and finds the workflow that holds it; deleting a
 //! status and switching a project's workflow move the items that hold the old statuses in the
@@ -483,11 +490,32 @@ pub(crate) struct Env<'a> {
     pub ids: &'a SharedIds,
 }
 
-/// A checked command: the commit's command name and the writes, in order.
+/// A checked command: the commit's command name and the writes, in order, and the command that
+/// undoes them.
 #[derive(Debug)]
 pub(crate) struct Plan {
     pub name: &'static str,
     steps: Vec<Step>,
+    /// The command that brings back what the writes change, computed from the state the plan was
+    /// made against; `None` when the plan changes nothing or no command of its family puts the
+    /// change back (see [`Inverse`]).
+    pub inverse: Option<Command>,
+}
+
+/// What undoes one planned command, computed from the state the command saw (for a command in a
+/// batch, the draft the commands before it left).
+///
+/// Every command family returns one from its planning function. The item commands compute theirs
+/// (`item`); a family whose inverses are not computed yet returns [`Inverse::Unavailable`].
+#[derive(Debug)]
+pub(crate) enum Inverse {
+    /// The command changes nothing, so there is nothing to undo.
+    Nothing,
+    /// Executing this command on the state the command leaves brings back what it changed. It
+    /// is a [`Command::Batch`] when one command cannot do it.
+    Command(Command),
+    /// The command changes something no command puts back, or this family has no inverse yet.
+    Unavailable,
 }
 
 #[derive(Debug)]
@@ -596,6 +624,10 @@ pub(crate) struct Draft<'a> {
     /// or moved.
     items: BTreeMap<NodeId, Node>,
     parents: BTreeMap<NodeId, NodeId>,
+    /// Every create and move the commands so far planned, in order: the item, its new parent and
+    /// the sibling it goes after (last when `None`). Replayed over the document's order by
+    /// [`siblings`](Self::siblings).
+    placements: Vec<(NodeId, NodeId, Option<NodeId>)>,
     descriptions: BTreeMap<NodeId, String>,
     /// The marks (`deleted_with`) the commands so far set (`Some(root)`) or cleared (`None`),
     /// over those the document holds.
@@ -620,6 +652,7 @@ impl<'a> Draft<'a> {
             projects: BTreeMap::new(),
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
+            placements: Vec::new(),
             descriptions: BTreeMap::new(),
             marks: BTreeMap::new(),
             last_ranks,
@@ -654,6 +687,34 @@ impl<'a> Draft<'a> {
         for (child, placed) in &self.parents {
             if *placed == parent && !found.contains(child) {
                 found.push(*child);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Puts `id` under `parent`, right after its child `after` (last when `None`), in the tree as
+    /// the commands planned so far leave it.
+    fn place(&mut self, id: NodeId, parent: NodeId, after: Option<NodeId>) {
+        self.parents.insert(id, parent);
+        self.placements.push((id, parent, after));
+    }
+
+    /// The children of `parent`, deleted ones included, in sibling order, in the tree as the
+    /// commands planned so far leave it: the document's order with each planned create and move
+    /// applied the way the store applies it.
+    pub(crate) fn siblings(&self, parent: NodeId) -> Result<Vec<NodeId>, KeelError> {
+        let mut found = match self.doc.children(Some(parent)) {
+            Ok(held) => held,
+            Err(StoreError::UnknownNode(_)) => Vec::new(),
+            Err(err) => return Err(err.into()),
+        };
+        for (id, to, after) in &self.placements {
+            found.retain(|child| child != id);
+            if *to == parent {
+                let at = after
+                    .and_then(|anchor| found.iter().position(|child| *child == anchor))
+                    .map_or(found.len(), |at| at + 1);
+                found.insert(at, *id);
             }
         }
         Ok(found)
@@ -931,7 +992,11 @@ pub(crate) fn rewrite_nodes(name: &'static str, projects: Vec<Node>, items: Vec<
         .map(Step::PutProject)
         .chain(items.into_iter().map(Step::PutItem))
         .collect();
-    Plan { name, steps }
+    Plan {
+        name,
+        steps,
+        inverse: None,
+    }
 }
 
 /// Checks that `name` is a valid name for the workspace `id` before the workspace is created.
@@ -966,54 +1031,52 @@ pub(crate) fn plan(
     let name = command.name();
     let mut draft = Draft::with_last_ranks(doc, last_ranks);
     let mut steps = Vec::new();
-    match command {
+    let inverse = match command {
         Command::Batch { commands } => {
             if commands.is_empty() {
                 return Err(ValidationError::EmptyBatch.into());
             }
+            // Each command's inverse is read from the draft the commands before it left. The
+            // batch is undone by the inverses in the opposite order, each of them in its own.
+            let mut inverses: Vec<Vec<Command>> = Vec::new();
+            let mut available = true;
             for inner in commands {
-                plan_one(inner, &mut draft, env, &mut steps)?;
+                match plan_one(inner, &mut draft, env, &mut steps)? {
+                    Inverse::Nothing => {}
+                    Inverse::Command(Command::Batch { commands }) => inverses.push(commands),
+                    Inverse::Command(undo) => inverses.push(vec![undo]),
+                    Inverse::Unavailable => available = false,
+                }
             }
+            let undo: Vec<Command> = inverses.into_iter().rev().flatten().collect();
+            (available && !undo.is_empty()).then_some(Command::Batch { commands: undo })
         }
-        single => plan_one(single, &mut draft, env, &mut steps)?,
-    }
+        single => match plan_one(single, &mut draft, env, &mut steps)? {
+            Inverse::Command(undo) => Some(undo),
+            Inverse::Nothing | Inverse::Unavailable => None,
+        },
+    };
     let after = draft.last_ranks_after()?;
-    Ok((Plan { name, steps }, after))
+    Ok((
+        Plan {
+            name,
+            steps,
+            inverse,
+        },
+        after,
+    ))
 }
 
+/// Plans one command into `draft` and `steps`, and says what undoes it. The commands of a family
+/// that has no inverses yet answer [`Inverse::Unavailable`].
 #[allow(clippy::too_many_lines)] // one arm per command
 fn plan_one(
     command: Command,
     draft: &mut Draft,
     env: &Env,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     match command {
-        Command::RenameWorkspace { name } => {
-            let (renamed, _) = rename(draft.doc, &name, env.at, env.by)?;
-            renamed.validate().map_err(ValidationError::from)?;
-            steps.push(Step::RenameWorkspace { name });
-        }
-        Command::CreatePerson {
-            kind,
-            display_name,
-            email,
-        } => person::create(draft, env, kind, display_name, email, steps)?,
-        Command::UpdatePerson {
-            id,
-            display_name,
-            email,
-        } => person::update(draft, env, id, display_name, email, steps)?,
-        Command::DeletePerson { id } => person::delete(draft, env, id, steps)?,
-        Command::RestorePerson { id } => person::restore(draft, id, steps)?,
-        Command::CreateProject {
-            name,
-            key_prefix,
-            workflow,
-        } => project::create(draft, env, name, &key_prefix, workflow, steps)?,
-        Command::RenameProject { id, name } => project::rename(draft, env, id, name, steps)?,
-        Command::DeleteProject { id } => project::delete(draft, env, id, steps)?,
-        Command::RestoreProject { id } => project::restore(draft, id, steps)?,
         Command::CreateItem {
             kind,
             parent,
@@ -1041,7 +1104,7 @@ fn plan_one(
                 fields,
             },
             steps,
-        )?,
+        ),
         Command::UpdateItem {
             id,
             title,
@@ -1059,31 +1122,71 @@ fn plan_one(
                 priority,
             },
             steps,
-        )?,
-        Command::SetDescription { id, text } => item::set_description(draft, env, id, text, steps)?,
-        Command::SetStatus { id, status } => item::set_status(draft, env, id, status, steps)?,
+        ),
+        Command::SetDescription { id, text } => item::set_description(draft, env, id, text, steps),
+        Command::SetStatus { id, status } => item::set_status(draft, env, id, status, steps),
         Command::SetAssignees { id, persons } => {
-            item::set_assignees(draft, env, id, persons, steps)?;
+            item::set_assignees(draft, env, id, persons, steps)
         }
         Command::MoveItem {
             id,
             new_parent,
             after,
-        } => item::move_item(draft, id, new_parent, after, steps)?,
-        Command::ReorderItem { id, between } => item::reorder(draft, id, between, steps)?,
-        Command::DeleteItem { id } => item::delete(draft, env, id, steps)?,
-        Command::RestoreItem { id } => item::restore(draft, id, steps)?,
-        Command::CreateWorkflow { name, statuses } => {
-            workflow::create(draft, env, name, statuses, steps)?;
+        } => item::move_item(draft, id, new_parent, after, steps),
+        Command::ReorderItem { id, between } => item::reorder(draft, id, between, steps),
+        Command::DeleteItem { id } => item::delete(draft, env, id, steps),
+        Command::RestoreItem { id } => item::restore(draft, id, steps),
+        Command::SetFieldValue { item, field, value } => {
+            field::set_value(draft, env, item, field, value, steps)
         }
-        Command::RenameWorkflow { id, name } => workflow::rename(draft, env, id, name, steps)?,
+        Command::RenameWorkspace { name } => {
+            let (renamed, _) = rename(draft.doc, &name, env.at, env.by)?;
+            renamed.validate().map_err(ValidationError::from)?;
+            steps.push(Step::RenameWorkspace { name });
+            Ok(Inverse::Unavailable)
+        }
+        Command::CreatePerson {
+            kind,
+            display_name,
+            email,
+        } => unavailable(person::create(draft, env, kind, display_name, email, steps)),
+        Command::UpdatePerson {
+            id,
+            display_name,
+            email,
+        } => unavailable(person::update(draft, env, id, display_name, email, steps)),
+        Command::DeletePerson { id } => unavailable(person::delete(draft, env, id, steps)),
+        Command::RestorePerson { id } => unavailable(person::restore(draft, id, steps)),
+        Command::CreateProject {
+            name,
+            key_prefix,
+            workflow,
+        } => unavailable(project::create(
+            draft,
+            env,
+            name,
+            &key_prefix,
+            workflow,
+            steps,
+        )),
+        Command::RenameProject { id, name } => {
+            unavailable(project::rename(draft, env, id, name, steps))
+        }
+        Command::DeleteProject { id } => unavailable(project::delete(draft, env, id, steps)),
+        Command::RestoreProject { id } => unavailable(project::restore(draft, id, steps)),
+        Command::CreateWorkflow { name, statuses } => {
+            unavailable(workflow::create(draft, env, name, statuses, steps))
+        }
+        Command::RenameWorkflow { id, name } => {
+            unavailable(workflow::rename(draft, env, id, name, steps))
+        }
         Command::AddStatus {
             workflow,
             name,
             category,
             color,
             after,
-        } => workflow::add_status(
+        } => unavailable(workflow::add_status(
             draft,
             env,
             workflow,
@@ -1094,68 +1197,87 @@ fn plan_one(
             },
             after,
             steps,
-        )?,
+        )),
         Command::RenameStatus { status, name } => {
-            workflow::rename_status(draft, env, status, name, steps)?;
+            unavailable(workflow::rename_status(draft, env, status, name, steps))
         }
         Command::ReorderStatus { status, between } => {
-            workflow::reorder_status(draft, env, status, between, steps)?;
+            unavailable(workflow::reorder_status(draft, env, status, between, steps))
         }
         Command::SetStatusCategory { status, category } => {
-            workflow::set_category(draft, env, status, category, steps)?;
+            unavailable(workflow::set_category(draft, env, status, category, steps))
         }
         Command::SetTransitions {
             workflow,
             transitions,
-        } => workflow::set_transitions(draft, env, workflow, transitions, steps)?,
+        } => unavailable(workflow::set_transitions(
+            draft,
+            env,
+            workflow,
+            transitions,
+            steps,
+        )),
         Command::DeleteStatus {
             status,
             move_items_to,
-        } => workflow::delete_status(draft, env, status, move_items_to, steps)?,
+        } => unavailable(workflow::delete_status(
+            draft,
+            env,
+            status,
+            move_items_to,
+            steps,
+        )),
         Command::SetProjectWorkflow {
             project,
             workflow,
             mapping,
-        } => workflow::set_project_workflow(draft, env, project, workflow, &mapping, steps)?,
+        } => unavailable(workflow::set_project_workflow(
+            draft, env, project, workflow, &mapping, steps,
+        )),
         Command::CreateField {
             name,
             field_type,
             options,
-        } => field::create(draft, env, &name, field_type, &options, steps)?,
-        Command::RenameField { field, name } => field::rename(draft, env, field, &name, steps)?,
+        } => unavailable(field::create(
+            draft, env, &name, field_type, &options, steps,
+        )),
+        Command::RenameField { field, name } => {
+            unavailable(field::rename(draft, env, field, &name, steps))
+        }
         Command::SetFieldRequired { field, required } => {
-            field::set_required(draft, env, field, required, steps)?;
+            unavailable(field::set_required(draft, env, field, required, steps))
         }
         Command::AddFieldOption { field, name, after } => {
-            field::add_option(draft, env, field, &name, after, steps)?;
+            unavailable(field::add_option(draft, env, field, &name, after, steps))
         }
         Command::RenameFieldOption {
             field,
             option,
             name,
-        } => field::rename_option(draft, env, field, option, &name, steps)?,
+        } => unavailable(field::rename_option(
+            draft, env, field, option, &name, steps,
+        )),
         Command::ReorderFieldOption {
             field,
             option,
             between,
-        } => field::reorder_option(draft, env, field, option, between, steps)?,
+        } => unavailable(field::reorder_option(
+            draft, env, field, option, between, steps,
+        )),
         Command::DeleteFieldOption { field, option } => {
-            field::delete_option(draft, env, field, option, steps)?;
+            unavailable(field::delete_option(draft, env, field, option, steps))
         }
         Command::ChangeFieldType { field, new_type } => {
-            field::change_type(draft, env, field, new_type, steps)?;
+            unavailable(field::change_type(draft, env, field, new_type, steps))
         }
-        Command::DeleteField { field } => field::delete(draft, env, field, steps)?,
-        Command::RestoreField { field } => field::restore(draft, field, steps)?,
+        Command::DeleteField { field } => unavailable(field::delete(draft, env, field, steps)),
+        Command::RestoreField { field } => unavailable(field::restore(draft, field, steps)),
         Command::EnableFieldForProject { field, project } => {
-            field::enable_for_project(draft, env, field, project, steps)?;
+            unavailable(field::enable_for_project(draft, env, field, project, steps))
         }
-        Command::DisableFieldForProject { field, project } => {
-            field::disable_for_project(draft, env, field, project, steps)?;
-        }
-        Command::SetFieldValue { item, field, value } => {
-            field::set_value(draft, env, item, field, value, steps)?;
-        }
+        Command::DisableFieldForProject { field, project } => unavailable(
+            field::disable_for_project(draft, env, field, project, steps),
+        ),
         Command::CreateView {
             name,
             kind,
@@ -1164,7 +1286,7 @@ fn plan_one(
             sort,
             group_by,
             columns,
-        } => view::create(
+        } => unavailable(view::create(
             draft,
             env,
             view::NewView {
@@ -1177,15 +1299,15 @@ fn plan_one(
                 columns,
             },
             steps,
-        )?,
-        Command::RenameView { id, name } => view::rename(draft, env, id, name, steps)?,
+        )),
+        Command::RenameView { id, name } => unavailable(view::rename(draft, env, id, name, steps)),
         Command::UpdateView {
             id,
             filter,
             sort,
             group_by,
             columns,
-        } => view::update(
+        } => unavailable(view::update(
             draft,
             env,
             id,
@@ -1196,13 +1318,19 @@ fn plan_one(
                 columns,
             },
             steps,
-        )?,
-        Command::ReorderView { id, between } => view::reorder(draft, env, id, between, steps)?,
-        Command::DeleteView { id } => view::delete(draft, env, id, steps)?,
-        Command::RestoreView { id } => view::restore(draft, id, steps)?,
-        Command::Batch { .. } => return Err(ValidationError::NestedBatch.into()),
+        )),
+        Command::ReorderView { id, between } => {
+            unavailable(view::reorder(draft, env, id, between, steps))
+        }
+        Command::DeleteView { id } => unavailable(view::delete(draft, env, id, steps)),
+        Command::RestoreView { id } => unavailable(view::restore(draft, id, steps)),
+        Command::Batch { .. } => Err(ValidationError::NestedBatch.into()),
     }
-    Ok(())
+}
+
+/// The inverse of a command of a family that has none yet.
+fn unavailable(planned: Result<(), KeelError>) -> Result<Inverse, KeelError> {
+    planned.map(|()| Inverse::Unavailable)
 }
 
 /// The workspace row after naming it `name`, and whether that differs from the document.

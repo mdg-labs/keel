@@ -681,8 +681,17 @@ fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_d
     keys.sort();
     assert_eq!(
         keys,
-        ["change", "changed", "command_id", "created", "version"]
+        [
+            "change",
+            "changed",
+            "command_id",
+            "created",
+            "inverse",
+            "version"
+        ]
     );
+    // A project command has no inverse yet.
+    assert_eq!(json["inverse"], Value::Null);
     assert_eq!(json["command_id"], executed.command_id.to_string());
     // A peer is a `u64`: it travels as decimal text, a counter as a number.
     let change = json["change"].as_object().unwrap();
@@ -732,7 +741,65 @@ fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_d
     assert_eq!(unchanged["change"], Value::Null);
     assert_eq!(unchanged["created"], json!([]));
     assert_eq!(unchanged["changed"], json!([]));
+    assert_eq!(unchanged["inverse"], Value::Null);
     assert_eq!(unchanged["version"], json["version"]);
+
+    // The inverse of an item command is a command, in the form a client sends commands in.
+    let created = core
+        .execute(
+            &author(1),
+            Command::CreateItem {
+                kind: NodeKind::Task,
+                parent: project,
+                title: "Task".to_owned(),
+                after: None,
+                status: None,
+                assignees: BTreeSet::new(),
+                start_date: None,
+                due_date: None,
+                priority: None,
+                fields: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    let ChangedEntity::Item(item) = created.created[0] else {
+        panic!("an item was created");
+    };
+    let created = serde_json::to_value(&created).unwrap();
+    assert_eq!(
+        created["inverse"],
+        json!({"type": "delete_item", "id": item.to_string()})
+    );
+    // And it reads back as the command it is.
+    let inverse: Command = serde_json::from_value(created["inverse"].clone()).unwrap();
+    assert_eq!(inverse, Command::DeleteItem { id: item });
+    // A batch is undone by a batch.
+    let batched = core
+        .execute(
+            &author(1),
+            Command::Batch {
+                commands: vec![Command::UpdateItem {
+                    id: item,
+                    title: Some("Renamed".to_owned()),
+                    start_date: Patch::Keep,
+                    due_date: Patch::Keep,
+                    priority: Patch::Keep,
+                }],
+            },
+        )
+        .unwrap();
+    let batched = serde_json::to_value(&batched).unwrap();
+    assert_eq!(
+        batched["inverse"],
+        json!({"type": "batch", "commands": [{
+            "type": "update_item",
+            "id": item.to_string(),
+            "title": "Task",
+            "start_date": {"type": "keep"},
+            "due_date": {"type": "keep"},
+            "priority": {"type": "keep"},
+        }]})
+    );
 }
 
 #[test]
