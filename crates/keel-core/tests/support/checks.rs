@@ -160,6 +160,8 @@ fn search(text: &str, filter: Filter, include_deleted: bool) -> Query {
 /// * `ListProjects`, `ListPeople`, `ListWorkflows`, `ListFields` (also per project), each with
 ///   and without deleted ones, `GetProject` of each project, and `ListChildren` of the first 44
 ///   nodes and `GetItem` of the first 40 items, with and without deleted ones;
+/// * `ListViews` of the workspace and of each project, with and without deleted ones, and `GetView`
+///   and the history of the first five views; no replica may have a view it cannot read;
 /// * the history of the first 44 nodes, the first three people, the first workflow and field,
 ///   the entries no entity holds, the workspace, and the activity feed;
 /// * the workspace row and the peers.
@@ -458,7 +460,24 @@ pub fn probes(core: &Core) -> Vec<Probe> {
                 include_deleted,
             },
         ));
+        found.push(probe(
+            format!("views of the workspace (deleted ones too: {include_deleted})"),
+            Query::ListViews {
+                scope: None,
+                include_deleted,
+            },
+        ));
         for project in &world.projects {
+            found.push(probe(
+                format!(
+                    "views of {} (deleted ones too: {include_deleted})",
+                    project.key
+                ),
+                Query::ListViews {
+                    scope: Some(project.id),
+                    include_deleted,
+                },
+            ));
             found.push(probe(
                 format!(
                     "fields of {} (deleted ones too: {include_deleted})",
@@ -506,6 +525,19 @@ pub fn probes(core: &Core) -> Vec<Probe> {
                 entity: HistoryEntity::Field(field.id),
                 page: WIDE,
             },
+        ));
+    }
+    for view in world.views.iter().take(5) {
+        found.push(probe(
+            format!("history of view {}", view.name),
+            Query::History {
+                entity: HistoryEntity::View(view.id),
+                page: WIDE,
+            },
+        ));
+        found.push(probe(
+            format!("view {}", view.name),
+            Query::GetView { id: view.id },
         ));
     }
     found.push(probe(
@@ -565,6 +597,22 @@ fn same(left: &Result<QueryResult, KeelError>, right: &Result<QueryResult, KeelE
     }
 }
 
+/// A list of views names no view that cannot be read: commands write whole views, so a merge of
+/// their writes leaves none half written.
+fn unreadable_views(
+    label: &str,
+    replica: usize,
+    answer: &Result<QueryResult, KeelError>,
+) -> Result<(), String> {
+    match answer {
+        Ok(QueryResult::Views(list)) if !list.unreadable.is_empty() => Err(format!(
+            "[queries] \"{label}\" on replica {replica} lists views that cannot be read: {:?}",
+            list.unreadable
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Every replica gives the same answer to every query of [`probes`], through the index.
 pub fn queries(cores: &[&Core]) -> Result<(), String> {
     let list = probes(cores[0]);
@@ -576,8 +624,10 @@ pub fn queries(cores: &[&Core]) -> Result<(), String> {
     }
     for probe in &list {
         let first = cores[0].query(&probe.query);
+        unreadable_views(&probe.label, 0, &first)?;
         for (at, other) in cores.iter().enumerate().skip(1) {
             let theirs = other.query(&probe.query);
+            unreadable_views(&probe.label, at, &theirs)?;
             if !same(&first, &theirs) {
                 return Err(format!(
                     "[queries] \"{}\" is answered differently by replica 0 and replica {at}:\n  \

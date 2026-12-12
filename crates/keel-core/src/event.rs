@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::mpsc::Receiver;
 
 use keel_domain::{
-    CommandId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId, WorkflowId,
-    WorkspaceId,
+    CommandId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId, ViewId,
+    WorkflowId, WorkspaceId,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -119,6 +119,8 @@ pub enum ChangedEntity {
     /// An option of a select field, reported next to the field that holds it so a client can
     /// read the ID of an option it just added.
     FieldOption(OptionId),
+    /// A saved view.
+    View(ViewId),
     /// A value a type change cleared from an item. It is not an entity of its own: it is
     /// reported next to the `Item` it was cleared from, which the same command rewrote.
     DroppedValue(DroppedValue),

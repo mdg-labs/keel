@@ -67,6 +67,16 @@ mod convergence {
 
     const DEFAULT_CASES: u32 = 128;
 
+    /// The view commands, by the name a result tallies them under.
+    const VIEW_COMMANDS: [&str; 6] = [
+        "create_view",
+        "rename_view",
+        "update_view",
+        "reorder_view",
+        "delete_view",
+        "restore_view",
+    ];
+
     fn cases() -> u32 {
         match env::var("KEEL_PROPTEST_CASES") {
             Err(env::VarError::NotPresent) => DEFAULT_CASES,
@@ -135,8 +145,8 @@ mod convergence {
     }
 
     /// What a whole run must have reached for its result to mean anything, so that a generator
-    /// that stops colliding fails the suite instead of passing it: commands accepted, entities
-    /// written by two replicas in one round, updates delivered twice and delivered before the
+    /// that stops colliding fails the suite instead of passing it: commands accepted, view
+    /// commands accepted, entities written by two replicas in one round, views among them, updates delivered twice and delivered before the
     /// ones they build on, simultaneous deliveries, deliveries in which two replicas repaired
     /// the same merged document on their own, cases that made a repair during delivery and that
     /// ended with a tolerated violation, batches that created an item and then deleted or restored
@@ -164,6 +174,29 @@ mod convergence {
             "entities were written by two replicas in one round",
             stats.concurrent_entities,
             cases / 4,
+        );
+        need(
+            "view commands were accepted",
+            VIEW_COMMANDS
+                .iter()
+                .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
+                .sum(),
+            cases / 8,
+        );
+        need(
+            "restore_view commands were accepted",
+            stats.accepted.get("restore_view").copied().unwrap_or(0),
+            cases / 32,
+        );
+        need(
+            "views were restored while another replica wrote to them in the round",
+            stats.racing_restores,
+            cases / 32,
+        );
+        need(
+            "views were written by two replicas in one round",
+            stats.concurrent_views,
+            cases / 32,
         );
         need(
             "updates were delivered twice",
@@ -286,7 +319,7 @@ mod convergence {
         let mut core = create(dir);
         seed(&mut core);
         let mut counter = 0;
-        let steps: [[u8; 4]; 18] = [
+        let steps: [[u8; 4]; 23] = [
             [0, 0, 0, 0],
             [0, 1, 1, 0],
             [2, 1, 0, 0],
@@ -305,6 +338,11 @@ mod convergence {
             [26, 0, 0, 0],
             [38, 0, 0, 1],
             [38, 1, 0, 1],
+            [41, 0, 1, 1],
+            [41, 1, 1, 2],
+            [41, 2, 0, 0],
+            [41, 3, 0, 0],
+            [45, 1, 0, 0],
         ];
         for step in steps {
             if let Some(next) = command(&world(&core), &mut counter, step) {
@@ -358,9 +396,10 @@ mod convergence {
     /// generated and accepted; this test is what guarantees that each can be.
     #[test]
     fn every_command_variant_is_accepted_by_the_core() {
-        let order: [u8; 41] = [
+        let order: [u8; 47] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
-            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35,
+            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 41, 42, 43, 44, 45,
+            46,
         ];
         let tmp = TempDir::new();
         let mut core = rich_core(&tmp.path("rich"));

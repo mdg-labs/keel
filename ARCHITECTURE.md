@@ -19,8 +19,9 @@ bindings: `core_execute` takes any core `Command` and `core_query` any `Query`, 
 acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
 window shows one workspace screen on them (the projects, and the items of the selected project,
 which can be created and retitled); the app has no routes yet. The Board, List, Gantt and Calendar
-views, the CLI and the MCP server are not implemented. The document also holds saved views, read
-through `ListViews` and `GetView`; no command writes one yet.
+views, the CLI and the MCP server are not implemented. The document also holds saved views,
+written by the commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and
+`RestoreView` and read through `ListViews` and `GetView`; no screen shows them yet.
 
 ## 1. Goals and constraints
 

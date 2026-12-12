@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
-    ChangedEntity, Command, Core, FieldDef, FieldType, LocalDate, Node, NodeId, NodeKind, Patch,
-    Person, PersonKind, Priority, Query, QueryResult, StatusCategory, Workflow,
+    ChangedEntity, ColumnKey, Command, Core, FieldDef, FieldType, Filter, GroupKey, LocalDate,
+    Node, NodeId, NodeKind, Patch, Person, PersonKind, Predicate, Priority, Query, QueryResult,
+    SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope, Workflow,
 };
 use serde_json::{Value, json};
 
@@ -28,6 +29,9 @@ pub struct World {
     pub nodes: Vec<(Node, NodeId)>,
     pub workflows: Vec<Workflow>,
     pub fields: Vec<FieldDef>,
+    /// Every saved view, deleted ones included: the workspace's first, then those of each
+    /// project in turn.
+    pub views: Vec<SavedView>,
 }
 
 pub fn world(core: &Core) -> World {
@@ -59,12 +63,26 @@ pub fn world(core: &Core) -> World {
         QueryResult::Fields(found) => found,
         other => panic!("not fields: {other:?}"),
     };
+    let mut views = Vec::new();
+    for scope in std::iter::once(None).chain(projects.iter().map(|project| Some(project.id))) {
+        match core
+            .query(&Query::ListViews {
+                scope,
+                include_deleted: true,
+            })
+            .unwrap()
+        {
+            QueryResult::Views(found) => views.extend(found.views),
+            other => panic!("not views: {other:?}"),
+        }
+    }
     World {
         people: people(core, true),
         projects,
         nodes,
         workflows,
         fields,
+        views,
     }
 }
 
@@ -137,6 +155,59 @@ impl World {
 
     pub fn live_fields(&self) -> Vec<&FieldDef> {
         self.fields.iter().filter(|field| field.is_live()).collect()
+    }
+
+    pub fn live_views(&self) -> Vec<&SavedView> {
+        self.views.iter().filter(|view| view.is_live()).collect()
+    }
+}
+
+pub const VIEW_KINDS: [ViewKind; 4] = [
+    ViewKind::List,
+    ViewKind::Board,
+    ViewKind::Gantt,
+    ViewKind::Calendar,
+];
+
+fn view_filter(b: u8) -> Filter {
+    match b % 3 {
+        0 => Filter::default(),
+        1 => Filter::Predicate(Predicate::Priority {
+            priorities: vec![Priority::High],
+        }),
+        _ => Filter::Not(Box::new(Filter::Predicate(Predicate::Deleted {
+            deleted: true,
+        }))),
+    }
+}
+
+fn view_sort(b: u8) -> Vec<SortSpec> {
+    match b % 3 {
+        0 => Vec::new(),
+        1 => vec![SortSpec {
+            key: SortKey::Title,
+            direction: keel_core::Direction::Ascending,
+        }],
+        _ => vec![SortSpec {
+            key: SortKey::DueDate,
+            direction: keel_core::Direction::Descending,
+        }],
+    }
+}
+
+fn view_columns(b: u8) -> Vec<ColumnKey> {
+    match b % 3 {
+        0 => Vec::new(),
+        1 => vec![ColumnKey::Title, ColumnKey::Status],
+        _ => vec![ColumnKey::Key, ColumnKey::DueDate, ColumnKey::Assignees],
+    }
+}
+
+fn view_grouping(b: u8) -> Option<GroupKey> {
+    match b % 3 {
+        0 => None,
+        1 => Some(GroupKey::Status),
+        _ => Some(GroupKey::Priority),
     }
 }
 
@@ -212,7 +283,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
     let everything = world.everything();
     let items: Vec<&Node> = world.nodes.iter().map(|(node, _)| node).collect();
     let live_workflows = world.live_workflows();
-    Some(match kind % 41 {
+    Some(match kind % 47 {
         0 => Command::CreatePerson {
             kind: if b % 2 == 0 {
                 PersonKind::Human
@@ -621,7 +692,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             }
             for sub in [[b, c, d, kind], [d, kind, b, c]] {
                 let sub = [
-                    if sub[0] % 41 == 39 { 40 } else { sub[0] },
+                    if sub[0] % 47 == 39 { 40 } else { sub[0] },
                     sub[1],
                     sub[2],
                     sub[3],
@@ -632,6 +703,82 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
                 return None;
             }
             Command::Batch { commands: inner }
+        }
+        41 => Command::CreateView {
+            name: format!("View {n}"),
+            kind: VIEW_KINDS[usize::from(b) % 4],
+            scope: match pick(&world.projects, d) {
+                Some(project) if c % 3 == 0 => ViewScope::Project {
+                    project: project.id,
+                },
+                _ => ViewScope::Workspace,
+            },
+            filter: view_filter(c),
+            sort: view_sort(d),
+            group_by: view_grouping(b),
+            columns: view_columns(c),
+        },
+        42 => Command::RenameView {
+            id: pick(&world.views, b)?.id,
+            name: format!("View renamed {n}"),
+        },
+        43 => Command::UpdateView {
+            id: pick(&world.views, b)?.id,
+            filter: match c % 3 {
+                0 => Patch::Set(view_filter(d)),
+                1 => Patch::Clear,
+                _ => Patch::Keep,
+            },
+            sort: match d % 3 {
+                0 => Patch::Set(view_sort(c)),
+                1 => Patch::Clear,
+                _ => Patch::Keep,
+            },
+            group_by: match c.wrapping_add(d) % 3 {
+                0 => Patch::Set(view_grouping(d.wrapping_add(1)).unwrap_or(GroupKey::Kind)),
+                1 => Patch::Clear,
+                _ => Patch::Keep,
+            },
+            columns: match b.wrapping_add(d) % 3 {
+                0 => Patch::Set(view_columns(c.wrapping_add(1))),
+                1 => Patch::Clear,
+                _ => Patch::Keep,
+            },
+        },
+        44 => {
+            let view = pick(&world.live_views(), b).copied()?;
+            // The other live views of the view's scope, in list order.
+            let mates: Vec<&SavedView> = world
+                .live_views()
+                .into_iter()
+                .filter(|other| other.id != view.id && other.scope == view.scope)
+                .collect();
+            Command::ReorderView {
+                id: view.id,
+                between: match c % 3 {
+                    0 => (None, pick(&mates, d).map(|other| other.id)),
+                    1 => (pick(&mates, d).map(|other| other.id), None),
+                    _ => (
+                        pick(&mates, c).map(|other| other.id),
+                        pick(&mates, d).map(|other| other.id),
+                    ),
+                },
+            }
+        }
+        45 => Command::DeleteView {
+            id: pick(&world.views, b)?.id,
+        },
+        46 => {
+            // The view `b` picks among all of them when that one is deleted (the one a
+            // `DeleteView` with the same selector just deleted), else one of the deleted ones.
+            let deleted: Vec<&SavedView> =
+                world.views.iter().filter(|view| !view.is_live()).collect();
+            Command::RestoreView {
+                id: pick(&world.views, b)
+                    .filter(|view| !view.is_live())
+                    .or_else(|| pick(&deleted, b).copied())?
+                    .id,
+            }
         }
         _ => Command::RenameWorkspace {
             name: format!("Workspace {n}"),

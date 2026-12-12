@@ -41,21 +41,26 @@
 //! field's type and set or clear the value an item holds. A type change converts or drops, in the
 //! same plan, the value of every item that holds one written as the old type, so the one commit
 //! leaves no item holding a value written as the old type.
+//!
+//! The view commands (`view`) create, rename, update, reorder, delete and restore saved views.
+//! A view is one row, so each command plans one write of it; a view a batch has planned is read
+//! from the batch's draft, not the document.
 
 mod field;
 mod item;
 mod person;
 mod project;
+mod view;
 mod workflow;
 mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_domain::{
-    Audit, FieldDef, FieldId, FieldLookup, FieldType, LocalDate, Node, NodeId, NodeKind,
-    NodeLookup, OptionId, Person, PersonId, PersonKind, PlaceView, Priority, Rank, Status,
-    StatusCategory, StatusId, Timestamp, TreeView, Workflow, WorkflowId, Workspace, WorkspaceId,
-    WorkspaceRead,
+    Audit, ColumnKey, FieldDef, FieldId, FieldLookup, FieldType, Filter, GroupKey, LocalDate, Node,
+    NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId, PersonKind, PlaceView, Priority,
+    Rank, SavedView, SortSpec, Status, StatusCategory, StatusId, Timestamp, TreeView, ViewId,
+    ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -95,7 +100,7 @@ impl<T> Patch<T> {
 }
 
 /// A write. Every command family adds the variants it needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -357,6 +362,58 @@ pub enum Command {
         #[cfg_attr(feature = "specta", specta(type = Option<keel_domain::wire::JsonValue>))]
         value: Option<serde_json::Value>,
     },
+    /// Adds a saved view of `scope`, the workspace or a live project, at the end of the views of
+    /// that scope (deleted ones included). The name must not be blank and is stored as given;
+    /// the filter and the sort are checked against the limits of an item query. The filter, the
+    /// sort and the columns are stored as given and their references (fields, statuses, people,
+    /// projects) are not looked up, now or when the view is read. Two live views with the same
+    /// name in one scope are allowed, and nothing marks them.
+    CreateView {
+        name: String,
+        kind: ViewKind,
+        scope: ViewScope,
+        #[serde(default)]
+        filter: Filter,
+        #[serde(default)]
+        sort: Vec<SortSpec>,
+        #[serde(default)]
+        group_by: Option<GroupKey>,
+        #[serde(default)]
+        columns: Vec<ColumnKey>,
+    },
+    /// Renames a live view. A blank name is refused; setting the name the view has changes
+    /// nothing. The name may be one another view of the scope has.
+    RenameView { id: ViewId, name: String },
+    /// Changes the parts of a live view that are `Set` or `Clear`; a part that is `Keep` is not
+    /// written, so replicas that change different parts both keep their change. `Clear` gives a
+    /// part its empty value: the filter that matches every node, no sort keys, no columns, no
+    /// grouping. The view as it would be left is checked like a new one. When no part changes
+    /// the stored value, nothing is written and no commit is made. The name, kind and scope of
+    /// a view do not change here.
+    UpdateView {
+        id: ViewId,
+        #[serde(default)]
+        filter: Patch<Filter>,
+        #[serde(default)]
+        sort: Patch<Vec<SortSpec>>,
+        #[serde(default)]
+        group_by: Patch<GroupKey>,
+        #[serde(default)]
+        columns: Patch<Vec<ColumnKey>>,
+    },
+    /// Gives a live view a rank between the ranks of two other live views of its scope (`None`
+    /// is the start or the end of the list). A view whose rank is already between them is left
+    /// as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
+    /// neighbours with one rank leave no room between them, and the reorder is refused.
+    ReorderView {
+        id: ViewId,
+        between: (Option<ViewId>, Option<ViewId>),
+    },
+    /// Deletes a live view (a tombstone); the row stays as it is, so restoring it brings back
+    /// exactly what was there. Deleting a deleted view is refused.
+    DeleteView { id: ViewId },
+    /// Brings a deleted view back as it was; restoring a view that is not deleted is refused.
+    RestoreView { id: ViewId },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -407,6 +464,12 @@ impl Command {
             Self::EnableFieldForProject { .. } => "enable_field_for_project",
             Self::DisableFieldForProject { .. } => "disable_field_for_project",
             Self::SetFieldValue { .. } => "set_field_value",
+            Self::CreateView { .. } => "create_view",
+            Self::RenameView { .. } => "rename_view",
+            Self::UpdateView { .. } => "update_view",
+            Self::ReorderView { .. } => "reorder_view",
+            Self::DeleteView { .. } => "delete_view",
+            Self::RestoreView { .. } => "restore_view",
             Self::Batch { .. } => "batch",
         }
     }
@@ -436,6 +499,7 @@ enum Step {
     PutWorkflow(Workflow),
     PutField(FieldDef),
     PutProject(Node),
+    PutView(SavedView),
     /// A new item, placed under `parent` right after `after` (last when `None`).
     CreateItem {
         node: Node,
@@ -526,6 +590,7 @@ pub(crate) struct Draft<'a> {
     people: BTreeMap<PersonId, Person>,
     workflows: BTreeMap<WorkflowId, Workflow>,
     fields: BTreeMap<FieldId, FieldDef>,
+    views: BTreeMap<ViewId, SavedView>,
     projects: BTreeMap<NodeId, Node>,
     /// The items the commands so far created or changed, and the parents of those they created
     /// or moved.
@@ -551,6 +616,7 @@ impl<'a> Draft<'a> {
             people: BTreeMap::new(),
             workflows: BTreeMap::new(),
             fields: BTreeMap::new(),
+            views: BTreeMap::new(),
             projects: BTreeMap::new(),
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -740,6 +806,32 @@ impl<'a> Draft<'a> {
         Ok(found.into_values().collect())
     }
 
+    /// The view with this ID, live or deleted: the draft's, else the document's.
+    ///
+    /// # Errors
+    ///
+    /// A row the document holds that cannot be read as a view is an error, not `None`.
+    fn view(&self, id: ViewId) -> Result<Option<SavedView>, KeelError> {
+        match self.views.get(&id) {
+            Some(view) => Ok(Some(view.clone())),
+            None => Ok(self.doc.get_view(id)?),
+        }
+    }
+
+    /// Every readable view, live and deleted. A row the document cannot read as a view is left
+    /// out.
+    fn views(&self) -> Result<Vec<SavedView>, KeelError> {
+        let mut found: BTreeMap<ViewId, SavedView> = self
+            .doc
+            .views()?
+            .views
+            .into_iter()
+            .map(|view| (view.id, view))
+            .collect();
+        found.extend(self.views.clone());
+        Ok(found.into_values().collect())
+    }
+
     /// The project with this ID, live or deleted.
     fn project(&self, id: NodeId) -> Result<Option<Node>, KeelError> {
         match self.projects.get(&id) {
@@ -775,6 +867,10 @@ impl<'a> Draft<'a> {
 
     fn set_field(&mut self, field: FieldDef) {
         self.fields.insert(field.id, field);
+    }
+
+    fn set_view(&mut self, view: SavedView) {
+        self.views.insert(view.id, view);
     }
 }
 
@@ -1060,6 +1156,50 @@ fn plan_one(
         Command::SetFieldValue { item, field, value } => {
             field::set_value(draft, env, item, field, value, steps)?;
         }
+        Command::CreateView {
+            name,
+            kind,
+            scope,
+            filter,
+            sort,
+            group_by,
+            columns,
+        } => view::create(
+            draft,
+            env,
+            view::NewView {
+                name,
+                kind,
+                scope,
+                filter,
+                sort,
+                group_by,
+                columns,
+            },
+            steps,
+        )?,
+        Command::RenameView { id, name } => view::rename(draft, env, id, name, steps)?,
+        Command::UpdateView {
+            id,
+            filter,
+            sort,
+            group_by,
+            columns,
+        } => view::update(
+            draft,
+            env,
+            id,
+            view::Edit {
+                filter,
+                sort,
+                group_by,
+                columns,
+            },
+            steps,
+        )?,
+        Command::ReorderView { id, between } => view::reorder(draft, env, id, between, steps)?,
+        Command::DeleteView { id } => view::delete(draft, env, id, steps)?,
+        Command::RestoreView { id } => view::restore(draft, id, steps)?,
         Command::Batch { .. } => return Err(ValidationError::NestedBatch.into()),
     }
     Ok(())
@@ -1185,6 +1325,18 @@ pub(crate) fn apply(
                             Some(held) if held != option => applied.record(entity),
                             Some(_) => {}
                         }
+                    }
+                }
+            }
+            Step::PutView(view) => {
+                let current = doc.get_view(view.id)?;
+                if current.as_ref() != Some(view) {
+                    doc.put_view(view)?;
+                    let entity = ChangedEntity::View(view.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
                     }
                 }
             }

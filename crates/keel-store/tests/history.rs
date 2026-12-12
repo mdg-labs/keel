@@ -722,6 +722,75 @@ mod history {
         doc.import(&blob).unwrap();
     }
 
+    fn saved_view() -> keel_domain::SavedView {
+        keel_domain::SavedView {
+            id: id(0x20),
+            name: "Open work".to_owned(),
+            kind: keel_domain::ViewKind::List,
+            scope: keel_domain::ViewScope::Workspace,
+            filter: keel_domain::Filter::default(),
+            sort: Vec::new(),
+            group_by: None,
+            columns: Vec::new(),
+            rank: keel_domain::Rank::first(),
+            audit: audit(),
+            tombstone: None,
+        }
+    }
+
+    #[test]
+    fn a_saved_view_has_history_of_its_own_and_none_of_it_is_unplaced() {
+        let mut doc = new_doc(1);
+        let view = saved_view();
+        doc.put_view(&view).unwrap();
+        commit(&mut doc, 1);
+        let renamed = keel_domain::SavedView {
+            name: "Triage".to_owned(),
+            ..view.clone()
+        };
+        doc.put_view(&renamed).unwrap();
+        commit(&mut doc, 2);
+        let deleted = keel_domain::SavedView {
+            tombstone: Some(Tombstone::new(Timestamp::from_millis(9), id(0x10))),
+            ..renamed
+        };
+        doc.put_view(&deleted).unwrap();
+        commit(&mut doc, 3);
+
+        let all = records(&doc);
+        assert_eq!(unplaced(&all), []);
+        let entity = HistoryEntity::View(view.id);
+        let created = &of_command(&all, "command_1")[0];
+        assert_eq!(created.entity, entity);
+        assert_eq!(field(created, "name").old, Value::Null);
+        assert_eq!(field(created, "name").new, json!("Open work"));
+        assert_eq!(
+            field(created, "scope").new,
+            json!(r#"{"type":"workspace"}"#)
+        );
+        let rename = &of_command(&all, "command_2")[0];
+        assert_eq!(rename.entity, entity);
+        assert_eq!(field(rename, "name").old, json!("Open work"));
+        assert_eq!(field(rename, "name").new, json!("Triage"));
+        assert_eq!(rename.changes.len(), 1, "{:?}", rename.changes);
+        let delete = &of_command(&all, "command_3")[0];
+        assert_eq!(delete.entity, entity);
+        assert_eq!(field(delete, "deleted").old, json!(false));
+        assert_eq!(field(delete, "deleted").new, json!(true));
+    }
+
+    #[test]
+    fn a_row_of_views_another_client_left_half_written_is_listed_under_its_view() {
+        let mut doc = new_doc(1);
+        let message = meta(900).to_message();
+        foreign(&mut doc, ForeignEdit::HalfView(id(0x21)), Some(&message));
+        let all = records(&doc);
+        assert_eq!(unplaced(&all), []);
+        let record = &of_command(&all, "command_900")[0];
+        assert_eq!(record.entity, HistoryEntity::View(id(0x21)));
+        assert_eq!(field(record, "name").new, json!("Half"));
+    }
+
     fn unplaced(all: &[HistoryRecord]) -> Vec<HistoryRecord> {
         all.iter()
             .filter(|record| record.entity == HistoryEntity::Unplaced)
@@ -735,7 +804,7 @@ mod history {
         for (edit, container, why) in [
             (
                 ForeignEdit::UnknownRootMap,
-                "views",
+                "mystery",
                 "a root container history does not know",
             ),
             (

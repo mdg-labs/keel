@@ -446,6 +446,162 @@ mod history {
     }
 
     #[test]
+    fn view_changes_have_authors() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(
+            &mut core,
+            create_person(PersonKind::Agent, "Claude via MCP"),
+        );
+        let agent_person = person_id(&core, "Claude via MCP");
+        let new_view = |name: &str| Command::CreateView {
+            name: name.to_owned(),
+            kind: keel_core::ViewKind::List,
+            scope: keel_core::ViewScope::Workspace,
+            filter: keel_core::Filter::default(),
+            sort: Vec::new(),
+            group_by: None,
+            columns: Vec::new(),
+        };
+        let view_of = |done: &keel_core::Executed| match done.created.as_slice() {
+            [ChangedEntity::View(id)] => *id,
+            other => panic!("not one created view: {other:?}"),
+        };
+        let open = view_of(&run(&mut core, new_view("Open work")));
+        let other = view_of(&run(&mut core, new_view("Other")));
+        run(
+            &mut core,
+            Command::RenameView {
+                id: open,
+                name: "Open work now".to_owned(),
+            },
+        );
+        drop(core);
+        let replica_dir = tmp.path("agent");
+        copy_dir(&dir, &replica_dir);
+
+        // An agent edits the view on another replica; the human replica takes the changes in.
+        let agent = AuthorContext::new(agent_person, Client::Mcp);
+        let mut local = Core::open(&dir, config(1, 400)).unwrap();
+        let mut remote = Core::open(&replica_dir, later(config_for(agent, 401))).unwrap();
+        let since = local.version().unwrap();
+        let by_agent = |remote: &mut Core, command: Command| {
+            remote.execute(&agent, command).unwrap();
+        };
+        by_agent(
+            &mut remote,
+            Command::UpdateView {
+                id: open,
+                filter: keel_core::Patch::Set(keel_core::Filter::Predicate(
+                    keel_core::Predicate::NoPriority,
+                )),
+                sort: keel_core::Patch::Keep,
+                group_by: keel_core::Patch::Set(keel_core::GroupKey::Status),
+                columns: keel_core::Patch::Keep,
+            },
+        );
+        by_agent(
+            &mut remote,
+            Command::ReorderView {
+                id: open,
+                between: (Some(other), None),
+            },
+        );
+        by_agent(&mut remote, Command::DeleteView { id: open });
+        by_agent(&mut remote, Command::RestoreView { id: open });
+        let blob = remote.export_updates_since(&since).unwrap();
+        assert!(local.import_updates(&blob).unwrap().changed);
+
+        let page = history(&local, HistoryEntity::View(open));
+        assert_eq!(
+            commands(&page),
+            [
+                "restore_view",
+                "delete_view",
+                "reorder_view",
+                "update_view",
+                "rename_view",
+                "create_view"
+            ]
+        );
+        assert_eq!(page.total, 6);
+        for entry in &page.entries {
+            assert_eq!(entry.entity, HistoryEntity::View(open));
+            assert_eq!(entry.attribution, Attribution::Commit);
+        }
+        for entry in &page.entries[..4] {
+            assert_eq!(entry.author, agent_person);
+            assert_eq!(entry.author_kind, AuthorKind::Agent);
+            assert_eq!(entry.client, Client::Mcp);
+        }
+        for entry in &page.entries[4..] {
+            assert_eq!(entry.author, person(1));
+            assert_eq!(entry.author_kind, AuthorKind::Human);
+            assert_eq!(entry.client, Client::Cli);
+        }
+
+        // Each entry lists the keys its command wrote.
+        let created = &page.entries[5];
+        assert_eq!(field(created, "name").old, Value::Null);
+        assert_eq!(field(created, "name").new, json!("Open work"));
+        assert_eq!(field(created, "rank").old, Value::Null);
+        let renamed = &page.entries[4];
+        assert_eq!(field(renamed, "name").old, json!("Open work"));
+        assert_eq!(field(renamed, "name").new, json!("Open work now"));
+        let updated = &page.entries[3];
+        assert_eq!(field(updated, "group_by").old, Value::Null);
+        assert_eq!(
+            field(updated, "group_by").new,
+            json!(r#"{"type":"status"}"#)
+        );
+        assert_ne!(field(updated, "filter").old, field(updated, "filter").new);
+        assert!(updated.changes.iter().all(|change| change.field != "name"));
+        let moved = &page.entries[2];
+        assert_eq!(
+            moved
+                .changes
+                .iter()
+                .map(|c| c.field.as_str())
+                .collect::<Vec<_>>(),
+            ["rank"]
+        );
+        let deleted = &page.entries[1];
+        assert_eq!(field(deleted, "deleted").old, json!(false));
+        assert_eq!(field(deleted, "deleted").new, json!(true));
+        let restored = &page.entries[0];
+        assert_eq!(field(restored, "deleted").old, json!(true));
+        assert_eq!(field(restored, "deleted").new, json!(false));
+
+        // The other view has the history of its own, the agent's commands are not in it, and no
+        // view command was recorded as a change history cannot place.
+        let page = history(&local, HistoryEntity::View(other));
+        assert_eq!(commands(&page), ["create_view"]);
+        assert_eq!(history(&local, HistoryEntity::Unplaced).total, 0);
+        assert_eq!(
+            activity(&local, None)
+                .entries
+                .iter()
+                .filter(|entry| entry.entity == HistoryEntity::Unplaced)
+                .count(),
+            0
+        );
+
+        // What the replica derived itself is what the human replica holds, and what a rebuild
+        // gives.
+        assert_eq!(
+            history(&remote, HistoryEntity::View(open)).entries[..4],
+            history(&local, HistoryEntity::View(open)).entries[..4]
+        );
+        assert_history_equals_rebuild(&local, "after the import");
+        let held = history(&local, HistoryEntity::View(open));
+        drop(local);
+        let reopened = Core::open(&dir, config(1, 402)).unwrap();
+        assert_eq!(history(&reopened, HistoryEntity::View(open)), held);
+        assert_history_equals_rebuild(&reopened, "after a reopen");
+    }
+
+    #[test]
     fn system_author() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");

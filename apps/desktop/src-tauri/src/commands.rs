@@ -745,7 +745,46 @@ mod tests {
         };
         assert_eq!(of_the_page, []);
 
-        // saved views: no command writes one yet, so the lists are empty and an ID has none
+        // saved views: one command of each kind through core_execute, read back by the queries
+        let new_view = |name: &str| Command::CreateView {
+            name: name.to_owned(),
+            kind: keel_core::ViewKind::Board,
+            scope: keel_core::ViewScope::Project { project },
+            filter: keel_core::Filter::default(),
+            sort: Vec::new(),
+            group_by: Some(keel_core::GroupKey::Status),
+            columns: Vec::new(),
+        };
+        commands.push(new_view("Open work"));
+        let ChangedEntity::View(view) = create(&fixture, new_view("Open work")) else {
+            panic!("a view was created");
+        };
+        let ChangedEntity::View(other) = create(&fixture, new_view("Other")) else {
+            panic!("a view was created");
+        };
+        for command in [
+            Command::RenameView {
+                id: view,
+                name: "Triage".to_owned(),
+            },
+            Command::UpdateView {
+                id: view,
+                filter: Patch::Set(keel_core::Filter::Predicate(Predicate::NoPriority)),
+                sort: Patch::Keep,
+                group_by: Patch::Clear,
+                columns: Patch::Set(vec![keel_core::ColumnKey::Title]),
+            },
+            Command::ReorderView {
+                id: view,
+                between: (Some(other), None),
+            },
+            Command::DeleteView { id: other },
+            Command::RestoreView { id: other },
+        ] {
+            commands.push(command.clone());
+            let done = execute(&fixture, command).unwrap();
+            assert!(matches!(done.changed[..], [ChangedEntity::View(_)]));
+        }
         for scope in [None, Some(project)] {
             queries.push(Query::ListViews {
                 scope,
@@ -761,8 +800,24 @@ mod tests {
             .unwrap() else {
                 panic!("views");
             };
-            assert!(views.views.is_empty() && views.unreadable.is_empty());
+            assert_eq!(views.unreadable.len(), 0);
+            let found: Vec<(&str, bool)> = views
+                .views
+                .iter()
+                .map(|view| (view.name.as_str(), view.is_live()))
+                .collect();
+            if scope.is_none() {
+                assert_eq!(found, []);
+            } else {
+                assert_eq!(found, [("Other", true), ("Triage", true)]);
+            }
         }
+        let QueryResult::View(Some(found)) = query(&fixture, Query::GetView { id: view }).unwrap()
+        else {
+            panic!("the view exists");
+        };
+        assert_eq!(found.name, "Triage");
+        assert_eq!(found.group_by, None);
         let stranger = keel_core::ViewId::generate(&keel_core::SystemIdSource::new());
         queries.push(Query::GetView { id: stranger });
         let QueryResult::View(absent) = query(&fixture, Query::GetView { id: stranger }).unwrap()
@@ -777,7 +832,8 @@ mod tests {
             variant_tags(QUERY_SOURCE, "pub enum Query {"),
             "a query of every variant ran through core_query"
         );
-        // One command of each family (workspace, person, project, workflow, field, item, batch).
+        // One command of each family (workspace, person, project, workflow, field, item, view,
+        // batch).
         let families: BTreeSet<_> = commands.iter().map(tag_of).collect();
         for family in [
             "rename_workspace",
@@ -786,6 +842,12 @@ mod tests {
             "rename_workflow",
             "set_field_required",
             "set_field_value",
+            "create_view",
+            "rename_view",
+            "update_view",
+            "reorder_view",
+            "delete_view",
+            "restore_view",
             "batch",
         ] {
             assert!(families.contains(family), "{family}");

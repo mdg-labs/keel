@@ -31,8 +31,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, KeelError, SeededIdSource,
-    SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version,
+    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError,
+    SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version, ViewKind,
+    ViewScope,
 };
 
 use crate::common::{TempDir, author, config_for, copy_dir, person};
@@ -99,6 +100,12 @@ pub struct Stats {
     /// Entities written by two or more replicas in the same round, summed over rounds: the
     /// same item, project, workflow or field edited concurrently.
     pub concurrent_entities: u64,
+    /// The saved views among them: views written by two or more replicas in the same round,
+    /// summed over rounds.
+    pub concurrent_views: u64,
+    /// The restores of a view among them that another replica wrote to the same view in the
+    /// same round, whatever the other command: summed over rounds.
+    pub racing_restores: u64,
     pub imports: u64,
     pub duplicate_imports: u64,
     /// Imports of an update that builds on changes the replica lacked: the core refuses it and
@@ -148,6 +155,8 @@ impl Stats {
             refused: 0,
             no_change: 0,
             concurrent_entities: 0,
+            concurrent_views: 0,
+            racing_restores: 0,
             imports: 0,
             duplicate_imports: 0,
             refused_imports: 0,
@@ -180,6 +189,8 @@ impl Stats {
         self.refused += other.refused;
         self.no_change += other.no_change;
         self.concurrent_entities += other.concurrent_entities;
+        self.concurrent_views += other.concurrent_views;
+        self.racing_restores += other.racing_restores;
         self.imports += other.imports;
         self.duplicate_imports += other.duplicate_imports;
         self.refused_imports += other.refused_imports;
@@ -275,7 +286,8 @@ fn setup_run(core: &mut Core, command: Command) {
     let _ = core.execute(&author(1), command);
 }
 
-/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for.
+/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for and
+/// two saved views.
 fn build_base(core: &mut Core, setup: &Setup) {
     seed(core);
     let mut counter = 0;
@@ -294,6 +306,20 @@ fn build_base(core: &mut Core, setup: &Setup) {
         // An odd `c` leaves the project on the default workflow.
         run_op(core, [4, at, 1, 1], &mut counter);
     }
+    // Two views of the workspace, for the view commands to aim at from the first round (a
+    // reorder needs two). They are written by the first wave of items, in the same commit, or
+    // together when there are none, so that the setup makes at most one commit more: the
+    // history of every commit is derived at every index rebuild.
+    let new_view = |name: &str| Command::CreateView {
+        name: name.to_owned(),
+        kind: ViewKind::List,
+        scope: ViewScope::Workspace,
+        filter: Filter::default(),
+        sort: Vec::new(),
+        group_by: None,
+        columns: Vec::new(),
+    };
+    let mut base_views = Some(vec![new_view("First view"), new_view("Second view")]);
     for at in 0..setup.fields {
         let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
         run_op(core, [26, (at + 3) % kind, at, at], &mut counter);
@@ -309,13 +335,14 @@ fn build_base(core: &mut Core, setup: &Setup) {
     }
     for wave in setup.item_selectors().chunks(12) {
         let world = world(core);
-        let creates: Vec<Command> = wave
+        let mut creates: Vec<Command> = wave
             .iter()
             .filter_map(|[b, c, d]| command(&world, &mut counter, [8, *b, *c, *d]))
             .collect();
         if creates.is_empty() {
             continue;
         }
+        creates.extend(base_views.take().into_iter().flatten());
         if core
             .execute(
                 &author(1),
@@ -329,6 +356,9 @@ fn build_base(core: &mut Core, setup: &Setup) {
                 setup_run(core, create);
             }
         }
+    }
+    if let Some(commands) = base_views {
+        setup_run(core, Command::Batch { commands });
     }
 }
 
@@ -381,9 +411,11 @@ impl Cluster {
     /// delivery between them. A command the replica's document refuses is counted, not failed.
     pub fn commands(&mut self, round: &[Vec<Op>]) -> Result<Vec<bool>, String> {
         let mut written: Vec<HashSet<ChangedEntity>> = Vec::new();
+        let mut restored: Vec<HashSet<ChangedEntity>> = Vec::new();
         let mut ran = Vec::new();
         for (at, replica) in self.replicas.iter_mut().enumerate() {
             let mut mine = HashSet::new();
+            let mut mine_restored = HashSet::new();
             for op in &round[at] {
                 let world = world(&replica.core);
                 let Some(next) = command_for(&world, &mut replica.counter, *op) else {
@@ -397,6 +429,9 @@ impl Cluster {
                     Ok(done) if done.change.is_some() => {
                         *self.stats.accepted.entry(name).or_default() += 1;
                         self.stats.batches_creating_then_deleting += u64::from(shaped);
+                        if name == "restore_view" {
+                            mine_restored.extend(done.changed.iter().copied());
+                        }
                         mine.extend(done.changed);
                     }
                     Ok(_) => self.stats.no_change += 1,
@@ -408,7 +443,21 @@ impl Cluster {
             }
             ran.push(!mine.is_empty());
             written.push(mine);
+            restored.push(mine_restored);
         }
+        let mut raced = HashSet::new();
+        for (at, views) in restored.iter().enumerate() {
+            for view in views {
+                if written
+                    .iter()
+                    .enumerate()
+                    .any(|(other, entities)| other != at && entities.contains(view))
+                {
+                    raced.insert(*view);
+                }
+            }
+        }
+        self.stats.racing_restores += u64::try_from(raced.len()).unwrap();
         let mut seen = HashSet::new();
         let mut again = HashSet::new();
         for entity in written.iter().flatten() {
@@ -418,6 +467,13 @@ impl Cluster {
         }
         // `written` holds one set per replica, so an entity seen twice was written by two.
         self.stats.concurrent_entities += u64::try_from(again.len()).unwrap();
+        self.stats.concurrent_views += u64::try_from(
+            again
+                .iter()
+                .filter(|entity| matches!(entity, ChangedEntity::View(_)))
+                .count(),
+        )
+        .unwrap();
         Ok(ran)
     }
 

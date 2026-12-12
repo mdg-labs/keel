@@ -2,8 +2,8 @@
 
 use keel_domain::{
     AuthorContext, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError, NodeId,
-    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, WorkflowError,
-    WorkflowId, WorkspaceError,
+    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, ViewError, ViewId,
+    WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
@@ -26,6 +26,8 @@ pub enum ValidationError {
     Field(#[from] FieldError),
     #[error(transparent)]
     Rank(#[from] RankError),
+    #[error(transparent)]
+    View(#[from] ViewError),
     /// An item query beyond the limits of the filter.
     #[error(transparent)]
     Filter(#[from] FilterError),
@@ -81,6 +83,9 @@ pub enum ValidationError {
     /// A status that is deleted cannot take over the items of the status being deleted.
     #[error("the items of status {0} cannot move to the status being deleted")]
     MoveToDeletedStatus(StatusId),
+    /// A view reorder is relative to other live views of the view's own scope.
+    #[error("{0} is not another live view of the same scope")]
+    ViewNotANeighbour(ViewId),
     /// A status reorder is relative to other live statuses of the status's own workflow.
     #[error("{0} is not another live status of the same workflow")]
     StatusNotANeighbour(StatusId),

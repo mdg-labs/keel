@@ -18,7 +18,7 @@ use crate::support::generator::{World, command, key};
 /// How often each generator kind (the first selector byte, as `generator::command` reads it)
 /// is drawn, with the command it makes. Every kind has a weight above 0, so every command
 /// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
-pub const KINDS: [(&str, u32); 41] = [
+pub const KINDS: [(&str, u32); 47] = [
     ("create_person", 2),
     ("update_person", 2),
     ("delete_person", 2),
@@ -60,6 +60,12 @@ pub const KINDS: [(&str, u32); 41] = [
     ("set_field_value", 6),
     ("batch", 10),
     ("rename_workspace", 2),
+    ("create_view", 1),
+    ("rename_view", 1),
+    ("update_view", 2),
+    ("reorder_view", 1),
+    ("delete_view", 1),
+    ("restore_view", 1),
 ];
 
 /// One command's selectors: `[kind, b, c, d]`.
@@ -189,6 +195,40 @@ fn setup() -> impl Strategy<Value = Setup> {
         )
 }
 
+/// A rename, update, reorder, delete or restore of one of the first views, which every replica
+/// runs in a round that draws it (`case`).
+fn shared_view_op() -> impl Strategy<Value = Op> {
+    (
+        prop_oneof![
+            3 => Just(42u8),
+            3 => Just(43u8),
+            2 => Just(44u8),
+            1 => Just(45u8),
+            1 => Just(46u8),
+        ],
+        0u8..3,
+        0u8..3,
+        1u8..6,
+    )
+        .prop_map(|(kind, b, c, d)| [kind, b, c, d])
+}
+
+/// What the replicas run in a round besides their own commands: the first replica deletes a
+/// view and restores it, and each of the others renames the same view, so that a restore races
+/// with another replica's write to the view it restores. The first replica's delete is refused
+/// when the view is deleted already, and its restore then brings that view back.
+fn view_restore_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..3, 1u8..6).prop_map(|(b, d)| {
+        let racing = vec![[42, b, 0, d]];
+        [
+            vec![[45, b, 0, d], [46, b, 0, d]],
+            racing.clone(),
+            racing.clone(),
+            racing,
+        ]
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -209,6 +249,23 @@ pub fn case() -> impl Strategy<Value = Case> {
         1 => proptest::array::uniform4(commands_of_a_replica()),
         1 => commands_of_a_replica().prop_map(|ops| [ops.clone(), ops.clone(), ops.clone(), ops]),
     ];
+    // Now and then every replica also edits the same view in the round, or one replica
+    // restores a view while the others rename it: views are few and a chance meeting of two
+    // replicas on one of them is rare, while each view command costs a commit that every later
+    // index rebuild derives the history of.
+    let extra = prop_oneof![
+        11 => Just([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
+        1 => shared_view_op().prop_map(|op| [vec![op], vec![op], vec![op], vec![op]]),
+        1 => view_restore_race(),
+    ];
+    let round = (round, extra).prop_map(
+        |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
+            for (ops, more) in round.iter_mut().zip(extra) {
+                ops.extend(more);
+            }
+            round
+        },
+    );
     (
         setup(),
         replicas,

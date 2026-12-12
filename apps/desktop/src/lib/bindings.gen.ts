@@ -194,6 +194,8 @@ export type ChangedEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
  *  read the ID of an option it just added.
  */
 { type: "field_option"; id: OptionId } | 
+/**  A saved view. */
+{ type: "view"; id: ViewId } | 
 /**
  *  A value a type change cleared from an item. It is not an entity of its own: it is
  *  reported next to the `Item` it was cleared from, which the same command rewrote.
@@ -466,6 +468,43 @@ export type Command_Deserialize =
  */
 { type: "set_field_value"; item: NodeId; field: FieldId; value?: JsonValue | null } | 
 /**
+ *  Adds a saved view of `scope`, the workspace or a live project, at the end of the views of
+ *  that scope (deleted ones included). The name must not be blank and is stored as given;
+ *  the filter and the sort are checked against the limits of an item query. The filter, the
+ *  sort and the columns are stored as given and their references (fields, statuses, people,
+ *  projects) are not looked up, now or when the view is read. Two live views with the same
+ *  name in one scope are allowed, and nothing marks them.
+ */
+{ type: "create_view"; name: string; kind: ViewKind; scope: ViewScope; filter?: Filter_Deserialize; sort?: SortSpec_Deserialize[]; group_by?: GroupKey | null; columns?: ColumnKey[] } | 
+/**
+ *  Renames a live view. A blank name is refused; setting the name the view has changes
+ *  nothing. The name may be one another view of the scope has.
+ */
+{ type: "rename_view"; id: ViewId; name: string } | 
+/**
+ *  Changes the parts of a live view that are `Set` or `Clear`; a part that is `Keep` is not
+ *  written, so replicas that change different parts both keep their change. `Clear` gives a
+ *  part its empty value: the filter that matches every node, no sort keys, no columns, no
+ *  grouping. The view as it would be left is checked like a new one. When no part changes
+ *  the stored value, nothing is written and no commit is made. The name, kind and scope of
+ *  a view do not change here.
+ */
+{ type: "update_view"; id: ViewId; filter?: Patch<Filter_Deserialize>; sort?: Patch<SortSpec_Deserialize[]>; group_by?: Patch<GroupKey>; columns?: Patch<ColumnKey[]> } | 
+/**
+ *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
+ *  is the start or the end of the list). A view whose rank is already between them is left
+ *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
+ *  neighbours with one rank leave no room between them, and the reorder is refused.
+ */
+{ type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
+/**
+ *  Deletes a live view (a tombstone); the row stays as it is, so restoring it brings back
+ *  exactly what was there. Deleting a deleted view is refused.
+ */
+{ type: "delete_view"; id: ViewId } | 
+/**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
+{ type: "restore_view"; id: ViewId } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -695,6 +734,43 @@ export type Command_Serialize =
  *  clearing what it does not hold, changes nothing.
  */
 { type: "set_field_value"; item: NodeId; field: FieldId; value: JsonValue | null } | 
+/**
+ *  Adds a saved view of `scope`, the workspace or a live project, at the end of the views of
+ *  that scope (deleted ones included). The name must not be blank and is stored as given;
+ *  the filter and the sort are checked against the limits of an item query. The filter, the
+ *  sort and the columns are stored as given and their references (fields, statuses, people,
+ *  projects) are not looked up, now or when the view is read. Two live views with the same
+ *  name in one scope are allowed, and nothing marks them.
+ */
+{ type: "create_view"; name: string; kind: ViewKind; scope: ViewScope; filter: Filter_Serialize; sort: SortSpec_Serialize[]; group_by: GroupKey | null; columns: ColumnKey[] } | 
+/**
+ *  Renames a live view. A blank name is refused; setting the name the view has changes
+ *  nothing. The name may be one another view of the scope has.
+ */
+{ type: "rename_view"; id: ViewId; name: string } | 
+/**
+ *  Changes the parts of a live view that are `Set` or `Clear`; a part that is `Keep` is not
+ *  written, so replicas that change different parts both keep their change. `Clear` gives a
+ *  part its empty value: the filter that matches every node, no sort keys, no columns, no
+ *  grouping. The view as it would be left is checked like a new one. When no part changes
+ *  the stored value, nothing is written and no commit is made. The name, kind and scope of
+ *  a view do not change here.
+ */
+{ type: "update_view"; id: ViewId; filter: Patch<Filter_Serialize>; sort: Patch<SortSpec_Serialize[]>; group_by: Patch<GroupKey>; columns: Patch<ColumnKey[]> } | 
+/**
+ *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
+ *  is the start or the end of the list). A view whose rank is already between them is left
+ *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
+ *  neighbours with one rank leave no room between them, and the reorder is refused.
+ */
+{ type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
+/**
+ *  Deletes a live view (a tombstone); the row stays as it is, so restoring it brings back
+ *  exactly what was there. Deleting a deleted view is refused.
+ */
+{ type: "delete_view"; id: ViewId } | 
+/**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
+{ type: "restore_view"; id: ViewId } | 
 /**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
@@ -960,6 +1036,11 @@ export type HistoryEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
 { type: "workflow"; id: WorkflowId } | 
 /**  A custom field; the changes of its options are listed under it as `options.<id>.<field>`. */
 { type: "field"; id: FieldId } | 
+/**
+ *  A saved view; every property of its row is listed under it by its key (`name`, `filter`,
+ *  `rank`, ...).
+ */
+{ type: "view"; id: ViewId } | 
 /**  A project, epic, task or subtask. */
 { type: "node"; id: NodeId } | 
 /**
@@ -1012,7 +1093,10 @@ export type HistoryPage_Deserialize = {
 	 *  order is total and the same on every replica.
 	 */
 	entries: HistoryEntry_Deserialize[],
-	/**  How many entries the whole query matches, the other pages included. */
+	/**
+	 *  How many entries the whole query matches, the other pages included. Exact in a JavaScript
+	 *  number up to 2^53 - 1 (ADR-0008).
+	 */
 	total: number,
 };
 
@@ -1024,7 +1108,10 @@ export type HistoryPage_Serialize = {
 	 *  order is total and the same on every replica.
 	 */
 	entries: HistoryEntry_Serialize[],
-	/**  How many entries the whole query matches, the other pages included. */
+	/**
+	 *  How many entries the whole query matches, the other pages included. Exact in a JavaScript
+	 *  number up to 2^53 - 1 (ADR-0008).
+	 */
 	total: number,
 };
 

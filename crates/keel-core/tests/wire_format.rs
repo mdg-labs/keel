@@ -6,7 +6,8 @@
 //! `Items`, `Search` and `ListChildren` (`items`) and of `GetItem` (`item_detail`) are the forms
 //! of the pages with their shown fields and the match count, written when those answers got them.
 //! The same holds for `ListViews`, `GetView` and their answers (`views`, `view`), recorded when
-//! saved views were added.
+//! saved views were added, and for the view commands (`view_*`) and the view forms of
+//! `ChangedEntity` and `HistoryEntity`, recorded when those commands were added.
 
 #![allow(clippy::too_many_lines)]
 
@@ -133,6 +134,49 @@ fn commands() -> Vec<(&'static str, Command)> {
                 value: Some(json!(3.5)),
             },
         ),
+        (
+            "view_create",
+            Command::CreateView {
+                name: "Open work".to_owned(),
+                kind: keel_core::ViewKind::Board,
+                scope: keel_core::ViewScope::Project { project },
+                filter: Filter::Predicate(Predicate::Status {
+                    statuses: vec![id(3)],
+                }),
+                sort: vec![SortSpec {
+                    key: SortKey::Custom { field: id(5) },
+                    direction: Direction::Descending,
+                }],
+                group_by: Some(keel_core::GroupKey::Custom { field: id(5) }),
+                columns: vec![keel_core::ColumnKey::DueDate],
+            },
+        ),
+        (
+            "view_rename",
+            Command::RenameView {
+                id: id(9),
+                name: "Triage".to_owned(),
+            },
+        ),
+        (
+            "view_update",
+            Command::UpdateView {
+                id: id(9),
+                filter: Patch::Set(Filter::Predicate(Predicate::NoPriority)),
+                sort: Patch::Keep,
+                group_by: Patch::Clear,
+                columns: Patch::Set(vec![keel_core::ColumnKey::Title]),
+            },
+        ),
+        (
+            "view_reorder",
+            Command::ReorderView {
+                id: id(9),
+                between: (Some(id(10)), None),
+            },
+        ),
+        ("view_delete", Command::DeleteView { id: id(9) }),
+        ("view_restore", Command::RestoreView { id: id(9) }),
         (
             "batch",
             Command::Batch {
@@ -420,6 +464,30 @@ const COMMAND_FIXTURES: &[(&str, &str)] = &[
         r#"{"type":"set_field_value","item":"018f0000-0000-7000-8000-000000000006","field":"018f0000-0000-7000-8000-000000000005","value":3.5}"#,
     ),
     (
+        "view_create",
+        r#"{"type":"create_view","name":"Open work","kind":"board","scope":{"type":"project","project":"018f0000-0000-7000-8000-000000000001"},"filter":{"type":"predicate","value":{"type":"status","statuses":["018f0000-0000-7000-8000-000000000003"]}},"sort":[{"key":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"direction":"descending"}],"group_by":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"columns":[{"type":"due_date"}]}"#,
+    ),
+    (
+        "view_rename",
+        r#"{"type":"rename_view","id":"018f0000-0000-7000-8000-000000000009","name":"Triage"}"#,
+    ),
+    (
+        "view_update",
+        r#"{"type":"update_view","id":"018f0000-0000-7000-8000-000000000009","filter":{"type":"set","value":{"type":"predicate","value":{"type":"no_priority"}}},"sort":{"type":"keep"},"group_by":{"type":"clear"},"columns":{"type":"set","value":[{"type":"title"}]}}"#,
+    ),
+    (
+        "view_reorder",
+        r#"{"type":"reorder_view","id":"018f0000-0000-7000-8000-000000000009","between":["018f0000-0000-7000-8000-00000000000a",null]}"#,
+    ),
+    (
+        "view_delete",
+        r#"{"type":"delete_view","id":"018f0000-0000-7000-8000-000000000009"}"#,
+    ),
+    (
+        "view_restore",
+        r#"{"type":"restore_view","id":"018f0000-0000-7000-8000-000000000009"}"#,
+    ),
+    (
         "batch",
         r#"{"type":"batch","commands":[{"type":"delete_item","id":"018f0000-0000-7000-8000-000000000006"},{"type":"restore_item","id":"018f0000-0000-7000-8000-000000000006"}]}"#,
     ),
@@ -564,6 +632,32 @@ fn queries_keep_their_json_form() {
 #[test]
 fn query_results_keep_their_json_form() {
     check(RESULT_FIXTURES, results());
+}
+
+#[test]
+fn a_view_entity_is_tagged_in_changes_and_in_history() {
+    let view: keel_core::ViewId = id(9);
+    assert_eq!(
+        serde_json::to_value(ChangedEntity::View(view)).unwrap(),
+        json!({ "type": "view", "id": "018f0000-0000-7000-8000-000000000009" })
+    );
+    assert_eq!(
+        serde_json::to_value(HistoryEntity::View(view)).unwrap(),
+        json!({ "type": "view", "id": "018f0000-0000-7000-8000-000000000009" })
+    );
+    let read: HistoryEntity = serde_json::from_value(
+        json!({ "type": "view", "id": "018f0000-0000-7000-8000-000000000009" }),
+    )
+    .unwrap();
+    assert_eq!(read, HistoryEntity::View(view));
+    assert_eq!(
+        serde_json::to_value(Query::History {
+            entity: HistoryEntity::View(view),
+            page: Page::default(),
+        })
+        .unwrap()["entity"],
+        json!({ "type": "view", "id": "018f0000-0000-7000-8000-000000000009" })
+    );
 }
 
 fn is_lower_hex(value: &Value) -> bool {

@@ -78,7 +78,7 @@
 //!
 //! # Placing a container
 //!
-//! A container is placed by its path from the document root: `people/<id>`,
+//! A container is placed by its path from the document root: `people/<id>`, `views/<id>`,
 //! `workflows/<id>/statuses/<id>`, `tree/<node>/fields`, and so on. The entity is the first row
 //! on the path, the rest of the path prefixes the field name. The `peers` map is bookkeeping the
 //! first commit of a peer writes next to the command's own changes; it is the one place left out
@@ -120,7 +120,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use keel_domain::{
     Attribution, Client, CommandId, CommitMeta, FieldChange, HistoryChange, HistoryEntity,
     HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE,
-    NodeId, PeerId, SYSTEM_PERSON, SizeDelta, Timestamp, WorkspaceId, cap_changes, derived_id,
+    NodeId, PeerId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId, WorkspaceId, cap_changes,
+    derived_id,
 };
 use loro::event::{Diff, DiffBatch, ListDiffItem, MapDelta};
 use loro::{
@@ -402,10 +403,12 @@ impl WorkspaceDoc {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub enum ForeignEdit {
-    /// A map at the root the document does not define (`views`) with a value in it.
+    /// A map at the root the document does not define (`mystery`) with a value in it.
     UnknownRootMap,
     /// A list holding a map, under the `meta` map.
     MapInListUnderMeta,
+    /// A row in `views` that holds only a name, so that it is not a whole view.
+    HalfView(ViewId),
     /// A key no entity defines on the node, holding a plain value.
     UnknownKey(NodeId),
     /// A key on the node holding a number that is not finite.
@@ -459,9 +462,16 @@ pub fn foreign_update(
     };
     match edit {
         ForeignEdit::UnknownRootMap => {
-            doc.get_map("views")
+            doc.get_map("mystery")
                 .insert("v", 1)
                 .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::HalfView(view) => {
+            let row = doc
+                .get_map("views")
+                .insert_container(&view.to_string(), loro::LoroMap::new())
+                .map_err(StoreError::crdt)?;
+            row.insert("name", "Half").map_err(StoreError::crdt)?;
         }
         ForeignEdit::MapInListUnderMeta => {
             let list = doc
@@ -994,7 +1004,7 @@ impl<'a> HistoryWalk<'a> {
                 },
                 _ => return Err("a tree path step that is not a node".to_owned()),
             },
-            "people" | "workflows" | "fields" if path.len() == 1 => Place::Rows,
+            "people" | "workflows" | "fields" | "views" if path.len() == 1 => Place::Rows,
             "people" => row(HistoryEntity::Person(
                 row_id("a person row without an ID")?
                     .parse()
@@ -1009,6 +1019,11 @@ impl<'a> HistoryWalk<'a> {
                 row_id("a field row without an ID")?
                     .parse()
                     .map_err(|_| "the row key is not a field ID")?,
+            ))?,
+            "views" => row(HistoryEntity::View(
+                row_id("a view row without an ID")?
+                    .parse()
+                    .map_err(|_| "the row key is not a view ID")?,
             ))?,
             _ => return Err("a root container history does not know".to_owned()),
         })

@@ -65,6 +65,11 @@ The data model follows these rules from M1, even in single-user, single-device u
   its nearest live ancestor (ARCHITECTURE.md section 4.1). The document schema version is 2; the
   step from 1 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a
   version-1 document, so it keeps its meaning (`keel-store` `migrate`).
+- **2026-12-11:** the document schema version is now 3. The step from 2 (`add-views`, `keel-store`
+  `migrate`) adds the `views` root map for saved views and writes nothing but the version. A saved
+  view follows rules 2, 3 and 4 like the other entities: its commands record the author, its place
+  in a list of views is a fractional rank (ties read by ID), and deleting it is a tombstone
+  (`keel-core` `commands::view`).
 
 ## Alternatives considered
 
