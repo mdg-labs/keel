@@ -65,6 +65,32 @@ jobs:
           test -n "${binary}"
           dirname "${binary}" >> "$GITHUB_PATH"
 
+      # The component tests run in Chromium (ADR-0013). The browser build is cached by Playwright
+      # version; its system libraries come from apt and are installed on every run.
+      - name: Install frontend dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Read the Playwright version
+        id: playwright
+        run: |
+          version="$(pnpm --dir apps/desktop exec playwright --version | grep -Eo '[0-9]+(\.[0-9]+)+')"
+          test -n "${version}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Chromium for Playwright
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir apps/desktop exec playwright install chromium
+
+      - name: Install Chromium system libraries
+        run: pnpm --dir apps/desktop exec playwright install-deps chromium
+
       - name: Run the gate
         run: bash scripts/gate.sh
 

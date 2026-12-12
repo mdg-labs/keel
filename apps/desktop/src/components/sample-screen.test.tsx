@@ -1,13 +1,14 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-react";
 import { SampleScreen } from "@/components/sample-screen";
 import { ThemeProvider } from "@/components/theme-provider";
 import { AnchoredToastProvider, ToastProvider } from "@/components/ui/toast";
 import { installMatchMedia } from "@/test/match-media";
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   clearMocks();
   vi.unstubAllGlobals();
 });
@@ -19,7 +20,7 @@ describe("SampleScreen", () => {
       if (command === "app_info") return { name: "Keel", version: "0.0.0" };
       throw new Error(`unexpected command ${command}`);
     });
-    render(
+    await render(
       <ThemeProvider>
         <ToastProvider>
           <AnchoredToastProvider>
@@ -28,10 +29,12 @@ describe("SampleScreen", () => {
         </ToastProvider>
       </ThemeProvider>,
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
-    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    await userEvent.keyboard("{Control>}k{/Control}");
 
-    expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+    await expect
+      .element(page.getByRole("dialog", { name: "Command palette" }))
+      .toBeInTheDocument();
   });
 });

@@ -1,12 +1,13 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
 import { installMockCore, node, refuse } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { useCoreCommand, useCoreQuery } from "./use-core";
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   clearMocks();
 });
 
@@ -44,32 +45,32 @@ function settle() {
 describe("useCoreQuery and useCoreCommand", () => {
   it("refetches a mounted query when a command is followed by core-changed", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
     expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "create" }));
+    await page.getByRole("button", { name: "create", exact: true }).click();
 
-    expect(await screen.findByText("Website")).toBeTruthy();
+    await expect.element(page.getByText("Website")).toBeInTheDocument();
     expect(core.callsOf("core_execute:create_project")).toHaveLength(1);
     expect(core.callsOf("core_query:list_projects")).toHaveLength(2);
   });
 
   it("refetches a mounted query on an event for a change from elsewhere", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
 
     core.state.projects.push(node("p9", "project", "ELSE", "From elsewhere"));
     await core.emitChange([{ type: "project", id: "p9" }]);
-    expect(await screen.findByText("From elsewhere")).toBeTruthy();
+    await expect.element(page.getByText("From elsewhere")).toBeInTheDocument();
     expect(core.callsOf("core_query:list_projects")).toHaveLength(2);
   });
 
   it("does not refetch a mounted query for an event of an entity kind it does not read", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
 
     await core.emitChange([{ type: "view", id: "v1" }]);
     await settle();
@@ -77,23 +78,23 @@ describe("useCoreQuery and useCoreCommand", () => {
 
     // The same query does refetch for a kind it reads, so the wait above was long enough to see.
     await core.emitChange([{ type: "project", id: "p1" }]);
-    await waitFor(() => expect(core.callsOf("core_query:list_projects")).toHaveLength(2));
+    await expect.poll(() => core.callsOf("core_query:list_projects")).toHaveLength(2);
   });
 
   it("refetches every mounted query for an event that names no entity", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
 
     await core.emitChange();
-    await waitFor(() => expect(core.callsOf("core_query:list_projects")).toHaveLength(2));
+    await expect.poll(() => core.callsOf("core_query:list_projects")).toHaveLength(2);
   });
 
   it("stops listening when the tree unmounts", async () => {
     const core = installMockCore();
-    const view = renderWithCore(<Projects />);
-    await screen.findByRole("list");
-    view.unmount();
+    const view = await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
+    await view.unmount();
 
     await core.emitChange([{ type: "project", id: "p1" }]);
     await settle();
@@ -106,38 +107,42 @@ describe("useCoreQuery and useCoreCommand", () => {
       "core_query:list_projects",
       refuse({ kind: "storage", message: "storage: disk" }),
     );
-    renderWithCore(<Projects />);
-    expect((await screen.findByRole("alert")).textContent).toBe("storage: disk");
-    expect(screen.queryByRole("list")).toBeNull();
+    await renderWithCore(<Projects />);
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toBeInTheDocument();
+    expect(alert.element().textContent).toBe("storage: disk");
+    await expect.element(page.getByRole("list")).not.toBeInTheDocument();
   });
 
   it("gives a refused command as a keel error and writes nothing", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
     core.state.failNext.set(
       "core_execute:create_project",
       refuse({ kind: "validation", message: "invalid: the key prefix is used" }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "create" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "keel: invalid: the key prefix is used",
-    );
+    await page.getByRole("button", { name: "create", exact: true }).click();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toBeInTheDocument();
+    expect(alert.element().textContent).toBe("keel: invalid: the key prefix is used");
     await settle();
     expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
   });
 
   it("gives a failure of the framework as a framework error", async () => {
     const core = installMockCore();
-    renderWithCore(<Projects />);
-    await screen.findByRole("list");
+    await renderWithCore(<Projects />);
+    await expect.element(page.getByRole("list")).toBeInTheDocument();
     core.state.failNext.set("core_execute:create_project", () => {
       throw "command core_execute not found";
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "create" }));
-    expect((await screen.findByRole("alert")).textContent).toBe(
+    await page.getByRole("button", { name: "create", exact: true }).click();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toBeInTheDocument();
+    expect(alert.element().textContent).toBe(
       "framework: The app could not run the command: command core_execute not found",
     );
   });

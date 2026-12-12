@@ -1,5 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-react";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { ToastProvider } from "@/components/ui/toast";
@@ -18,8 +20,12 @@ function renderSwitch() {
   );
 }
 
-function choose(label: string) {
-  fireEvent.click(screen.getByRole("button", { name: label }));
+function themeButton(label: string) {
+  return page.getByRole("button", { name: label, exact: true });
+}
+
+async function choose(label: string) {
+  await themeButton(label).click();
 }
 
 beforeEach(() => {
@@ -27,90 +33,86 @@ beforeEach(() => {
   root.className = "";
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("ThemeSwitch", () => {
-  it("sets and removes the dark class on <html> and persists the choice", () => {
+  it("sets and removes the dark class on <html> and persists the choice", async () => {
     installMatchMedia(false);
-    renderSwitch();
+    await renderSwitch();
     expect(root.classList.contains("dark")).toBe(false);
 
-    choose("Dark theme");
+    await choose("Dark theme");
     expect(root.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
-    choose("Light theme");
+    await choose("Light theme");
     expect(root.classList.contains("dark")).toBe(false);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
   });
 
-  it("follows the OS setting in system mode", () => {
+  it("follows the OS setting in system mode", async () => {
     const media = installMatchMedia(true);
     window.localStorage.setItem(THEME_STORAGE_KEY, "light");
-    renderSwitch();
+    await renderSwitch();
     expect(root.classList.contains("dark")).toBe(false);
 
-    choose("System theme");
+    await choose("System theme");
     expect(root.classList.contains("dark")).toBe(true);
 
-    act(() => media.setPrefersDark(false));
+    await act(async () => media.setPrefersDark(false));
     expect(root.classList.contains("dark")).toBe(false);
 
-    act(() => media.setPrefersDark(true));
+    await act(async () => media.setPrefersDark(true));
     expect(root.classList.contains("dark")).toBe(true);
   });
 
-  it("ignores OS changes while an explicit theme is chosen", () => {
+  it("ignores OS changes while an explicit theme is chosen", async () => {
     const media = installMatchMedia(false);
     window.localStorage.setItem(THEME_STORAGE_KEY, "light");
-    renderSwitch();
+    await renderSwitch();
 
-    act(() => media.setPrefersDark(true));
+    await act(async () => media.setPrefersDark(true));
     expect(root.classList.contains("dark")).toBe(false);
   });
 
-  it("restores the stored theme on start", () => {
+  it("restores the stored theme on start", async () => {
     installMatchMedia(false);
     window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
-    renderSwitch();
+    await renderSwitch();
 
     expect(root.classList.contains("dark")).toBe(true);
-    expect(screen.getByRole("button", { name: "Dark theme" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
+    await expect.element(themeButton("Dark theme")).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("falls back to the system theme for an unknown stored value", () => {
+  it("falls back to the system theme for an unknown stored value", async () => {
     installMatchMedia(true);
     window.localStorage.setItem(THEME_STORAGE_KEY, "sepia");
-    renderSwitch();
+    await renderSwitch();
 
     expect(root.classList.contains("dark")).toBe(true);
-    expect(
-      screen.getByRole("button", { name: "System theme" }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    await expect.element(themeButton("System theme")).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("renders with the system theme when storage cannot be read", () => {
+  it("renders with the system theme when storage cannot be read", async () => {
     installMatchMedia(true);
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
       throw new DOMException("Access denied", "SecurityError");
     });
-    renderSwitch();
+    await renderSwitch();
 
     expect(root.classList.contains("dark")).toBe(true);
   });
 
-  it("renders light when the OS preference is unavailable", () => {
+  it("renders light when the OS preference is unavailable", async () => {
     vi.stubGlobal("matchMedia", undefined);
-    renderSwitch();
+    await renderSwitch();
 
     expect(root.classList.contains("dark")).toBe(false);
-    choose("Dark theme");
+    await choose("Dark theme");
     expect(root.classList.contains("dark")).toBe(true);
   });
 
@@ -119,10 +121,10 @@ describe("ThemeSwitch", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Quota exceeded", "QuotaExceededError");
     });
-    renderSwitch();
+    await renderSwitch();
 
-    choose("Dark theme");
+    await choose("Dark theme");
     expect(root.classList.contains("dark")).toBe(true);
-    expect(await screen.findByText("Theme not saved")).toBeTruthy();
+    await expect.element(page.getByText("Theme not saved")).toBeInTheDocument();
   });
 });

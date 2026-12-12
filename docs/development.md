@@ -76,6 +76,23 @@ cargo --version; rustc --version; node --version; pnpm --version
 jq --version; actionlint -version; shellcheck --version | head -2; cargo deny --version
 ```
 
+### Chromium for the component tests
+
+The frontend component tests (`*.test.tsx`) run in headless Chromium through Vitest browser mode and
+Playwright ([ADR-0013](adr/0013-testing-and-ci.md)); the pure unit tests (`*.test.ts`) run in
+node. Install the Chromium build once after the frontend dependencies, and again after a change of
+the `playwright` version in `apps/desktop/package.json`:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+pnpm --dir apps/desktop exec playwright install chromium
+```
+
+The download goes to `%LOCALAPPDATA%\ms-playwright` (Playwright's default; set
+`PLAYWRIGHT_BROWSERS_PATH` to use another folder, for every run). Without it,
+`pnpm --dir apps/desktop run check` and `run test` fail at once with a message that names this
+command. An agent never installs the browser on its own; it reports the missing build.
+
 ### WebView2
 
 Windows 11 ships the WebView2 runtime. To check it, read its version from the registry (in Git
@@ -162,13 +179,15 @@ pnpm --dir apps/desktop install --frozen-lockfile
 | Rust tests | `cargo test --workspace` |
 | Rust format check | `cargo fmt --all --check` |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Frontend typecheck, lint, tests | `pnpm --dir apps/desktop run check` |
+| Frontend typecheck, lint, tests | `pnpm --dir apps/desktop run check` (needs [Chromium](#chromium-for-the-component-tests)) |
+| Frontend tests only | `pnpm --dir apps/desktop run test` |
 
 The gate runs, in order and stopping at the first failure: the frontend dependency install
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
 `scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
 `keel-store` or `keel-index`), `cargo fmt`,
-`cargo clippy`, `cargo test`, the frontend check, `cargo deny check licenses` and
+`cargo clippy`, `cargo test`, the frontend check (typecheck, ESLint and both Vitest projects: the
+component tests in Chromium and the unit tests in node), `cargo deny check licenses` and
 `scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
 `PATH`. The first run compiles the whole dependency tree, which takes several minutes.
 

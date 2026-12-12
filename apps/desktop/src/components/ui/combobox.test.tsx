@@ -1,5 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-react";
 import {
   Combobox,
   ComboboxChip,
@@ -24,16 +25,16 @@ function renderChip() {
 }
 
 describe("ComboboxChip", () => {
-  it("keeps its default classes next to a caller's className", () => {
-    renderChip();
-    const chip = screen.getByText("Alpha").closest("[data-slot=combobox-chip]");
+  it("keeps its default classes next to a caller's className", async () => {
+    await renderChip();
+    const chip = page.getByText("Alpha").element().closest("[data-slot=combobox-chip]");
     expect(chip?.classList.contains("max-w-40")).toBe(true);
     expect(chip?.classList.contains("bg-accent")).toBe(true);
     expect(chip?.classList.contains("flex")).toBe(true);
   });
 
-  it("keeps the remove button's default classes next to a caller's className", () => {
-    renderChip();
+  it("keeps the remove button's default classes next to a caller's className", async () => {
+    await renderChip();
     const remove = document.querySelector("[data-slot=combobox-chip-remove]");
     expect(remove?.classList.contains("text-red-500")).toBe(true);
     expect(remove?.classList.contains("shrink-0")).toBe(true);

@@ -1,6 +1,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
 import { ThemeProvider } from "@/components/theme-provider";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse } from "@/test/mock-core";
@@ -15,16 +16,33 @@ function renderScreen() {
   );
 }
 
-function type(label: string, value: string) {
-  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+async function type(label: string, value: string) {
+  await page.getByLabelText(label, { exact: true }).fill(value);
+}
+
+/** The list entry of an item, which holds its key and title next to its buttons. */
+function row(text: string) {
+  return page.getByRole("listitem").filter({ hasText: text });
+}
+
+/** Holds the answers of a call, keyed as in `state.gates`, until the returned function runs. */
+function hold(shell: ReturnType<typeof installMockCore>, key: string) {
+  let release = () => {};
+  shell.state.gates.set(
+    key,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
 }
 
 beforeEach(() => {
   installMatchMedia(false);
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   clearMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -32,12 +50,20 @@ afterEach(() => {
 
 describe("the workspace screen", () => {
   it("shows a loading state until the workspace answers, then the workspace and the person", async () => {
-    installMockCore();
-    renderScreen();
-    expect(screen.getByRole("status", { name: "Opening your workspace" })).toBeTruthy();
-    expect(await screen.findByRole("heading", { level: 1, name: "My workspace" })).toBeTruthy();
-    expect(screen.getByText("Working as Me")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Opening your workspace" })).toBeNull();
+    const shell = installMockCore();
+    const release = hold(shell, "workspace_info");
+    await renderScreen();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    release();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "My workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("Working as Me", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("shows the typed error of the workspace and retries starting, which succeeds once the cause is gone", async () => {
@@ -46,23 +72,33 @@ describe("the workspace screen", () => {
       kind: "startup",
       message: "the workspace is held by another process",
     };
-    renderScreen();
-    const alert = await screen.findByRole("alert");
-    expect(within(alert).getByText("The workspace could not be opened")).toBeTruthy();
-    expect(within(alert).getByText("the workspace is held by another process")).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    await renderScreen();
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toBeInTheDocument();
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("heading", { level: 1 })).not.toBeInTheDocument();
 
     // The cause is still there: the retry asks the shell to start again and fails again.
-    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
-    await within(await screen.findByRole("alert")).findByText(
-      "the workspace is held by another process",
-    );
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .poll(() => shell.calls.filter((call) => call.command === "workspace_info").length)
+      .toBe(2);
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("heading", { level: 1 })).not.toBeInTheDocument();
 
     shell.state.startupFixed = true;
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "My workspace" })).toBeTruthy();
-    expect(screen.queryByRole("alert")).toBeNull();
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "My workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 
     // The first load only asks; every later one asks for a new start.
     const asked = shell.calls
@@ -77,12 +113,14 @@ describe("the workspace screen", () => {
       // Tauri rejects an unknown command or a refused argument with a string.
       throw "command workspace_info not found";
     });
-    renderScreen();
-    expect(
-      await screen.findByText(
-        "The app could not run the command: command workspace_info not found",
-      ),
-    ).toBeTruthy();
+    await renderScreen();
+    await expect
+      .element(
+        page.getByText("The app could not run the command: command workspace_info not found", {
+          exact: true,
+        }),
+      )
+      .toBeInTheDocument();
   });
 
   it("shows a rejected call, one that is an Error, as an error", async () => {
@@ -90,52 +128,59 @@ describe("the workspace screen", () => {
     shell.state.failNext.set("workspace_info", () => {
       throw new Error("the webview lost the shell");
     });
-    renderScreen();
-    expect(
-      await screen.findByText("The command did not finish: Error: the webview lost the shell"),
-    ).toBeTruthy();
+    await renderScreen();
+    await expect
+      .element(
+        page.getByText("The command did not finish: Error: the webview lost the shell", {
+          exact: true,
+        }),
+      )
+      .toBeInTheDocument();
   });
 
   it("says a workspace is read-only and offers no way to change it", async () => {
     installMockCore({ readOnly: true });
-    renderScreen();
-    expect(await screen.findByText("This workspace is read-only")).toBeTruthy();
-    expect(await screen.findByText("No projects yet")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Create project" })).toBeNull();
+    await renderScreen();
+    await expect
+      .element(page.getByText("This workspace is read-only", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Create project", exact: true }))
+      .not.toBeInTheDocument();
   });
 });
 
 describe("the projects", () => {
   it("shows a loading state, then the empty state", async () => {
     const shell = installMockCore();
-    let release = () => {};
-    shell.state.gates.set(
-      "core_query:list_projects",
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
-    renderScreen();
-    expect(await screen.findByRole("status", { name: "Loading projects" })).toBeTruthy();
-    expect(screen.queryByText("No projects yet")).toBeNull();
+    const release = hold(shell, "core_query:list_projects");
+    await renderScreen();
+    await expect
+      .element(page.getByRole("status", { name: "Loading projects", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
     release();
-    expect(await screen.findByText("No projects yet")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Loading projects" })).toBeNull();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Loading projects", exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("creates a project and shows it in the list", async () => {
     const shell = installMockCore();
-    renderScreen();
-    await screen.findByText("No projects yet");
+    await renderScreen();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
 
-    type("Project name", "Website");
-    type("Project key", "WEB");
-    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await type("Project name", "Website");
+    await type("Project key", "WEB");
+    await page.getByRole("button", { name: "Create project", exact: true }).click();
 
-    const project = await screen.findByRole("button", { name: "WEB Website" });
-    expect(project).toBeTruthy();
-    expect(screen.queryByText("No projects yet")).toBeNull();
-    expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("");
+    await expect
+      .element(page.getByRole("button", { name: "WEB Website", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByLabelText("Project name", { exact: true })).toHaveValue("");
     expect(shell.calls.find((call) => call.command === "core_execute")?.payload).toEqual({
       command: { type: "create_project", name: "Website", key_prefix: "WEB" },
     });
@@ -143,21 +188,25 @@ describe("the projects", () => {
 
   it("shows the error of a refused project and keeps what was typed", async () => {
     const shell = installMockCore();
-    renderScreen();
-    await screen.findByText("No projects yet");
+    await renderScreen();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
     shell.state.failNext.set(
       "core_execute:create_project",
       refuse({ kind: "validation", message: "invalid: the key prefix WEB is already used" }),
     );
 
-    type("Project name", "Website");
-    type("Project key", "WEB");
-    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await type("Project name", "Website");
+    await type("Project key", "WEB");
+    await page.getByRole("button", { name: "Create project", exact: true }).click();
 
-    expect(await screen.findByText("The project was not created")).toBeTruthy();
-    expect(screen.getByText("invalid: the key prefix WEB is already used")).toBeTruthy();
-    expect((screen.getByLabelText("Project name") as HTMLInputElement).value).toBe("Website");
-    expect(screen.getByText("No projects yet")).toBeTruthy();
+    await expect
+      .element(page.getByText("The project was not created", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("invalid: the key prefix WEB is already used", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByLabelText("Project name", { exact: true })).toHaveValue("Website");
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
   });
 
   it("shows an error, never an empty list, when the projects cannot be loaded", async () => {
@@ -167,49 +216,63 @@ describe("the projects", () => {
       "core_query:list_projects",
       refuse({ kind: "storage", message: "storage: disk" }),
     );
-    renderScreen();
+    await renderScreen();
 
-    expect(await screen.findByText("The projects could not be loaded")).toBeTruthy();
-    expect(screen.getByText("storage: disk")).toBeTruthy();
-    expect(screen.queryByText("No projects yet")).toBeNull();
+    await expect
+      .element(page.getByText("The projects could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("storage: disk", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("button", { name: "WEB Website" })).toBeTruthy();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "WEB Website", exact: true }))
+      .toBeInTheDocument();
   });
 
   it("shows an error, never an empty list, when the core answers with another kind of result", async () => {
     const shell = installMockCore();
     shell.state.wrongAnswer = { type: "items", value: { rows: [], total: 0 } };
-    renderScreen();
+    await renderScreen();
 
-    expect(await screen.findByText("The projects could not be loaded")).toBeTruthy();
-    expect(screen.getByText("The core answered list_projects with items, not projects")).toBeTruthy();
-    expect(screen.queryByText("No projects yet")).toBeNull();
+    await expect
+      .element(page.getByText("The projects could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText("The core answered list_projects with items, not projects", { exact: true }),
+      )
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).not.toBeInTheDocument();
   });
 
   it("loads the projects again when the core reports a change", async () => {
     const shell = installMockCore();
-    renderScreen();
-    await screen.findByText("No projects yet");
+    await renderScreen();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
 
     shell.state.projects.push(node("p9", "project", "ELSE", "From elsewhere"));
     await shell.emitChange([{ type: "project", id: "p9" }]);
-    expect(await screen.findByRole("button", { name: "ELSE From elsewhere" })).toBeTruthy();
+    await expect
+      .element(page.getByRole("button", { name: "ELSE From elsewhere", exact: true }))
+      .toBeInTheDocument();
   });
 });
 
 describe("the items of a project", () => {
   async function openProject(shell: ReturnType<typeof installMockCore>) {
     shell.state.projects.push(node("p1", "project", "WEB", "Website"));
-    renderScreen();
-    fireEvent.click(await screen.findByRole("button", { name: "WEB Website" }));
-    return screen.findByRole("heading", { level: 2, name: "Items of Website" });
+    await renderScreen();
+    await page.getByRole("button", { name: "WEB Website", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 2, name: "Items of Website", exact: true }))
+      .toBeInTheDocument();
   }
 
   it("asks for the items of the selected project only, with a loading and an empty state", async () => {
     const shell = installMockCore();
     await openProject(shell);
-    expect(await screen.findByText("No items yet")).toBeTruthy();
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
     const query = shell.calls.find(
       (call) => call.command === "core_query" && JSON.stringify(call.payload).includes('"items"'),
     )?.payload as { query: unknown };
@@ -232,45 +295,47 @@ describe("the items of a project", () => {
     shell.state.items.push(node("i1", "task", "WEB-1", "First"), node("i2", "task", "WEB-2", "Second"));
     shell.state.itemsTotal = 1500;
     await openProject(shell);
-    expect(await screen.findByText("Showing the first 2 of 1500 items.")).toBeTruthy();
-    expect(screen.getByText("WEB-2 Second")).toBeTruthy();
+    await expect
+      .element(page.getByText("Showing the first 2 of 1500 items.", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(row("WEB-2 Second")).toBeInTheDocument();
   });
 
   it("says nothing of a page cut short when the page holds every item", async () => {
     const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "First"));
     await openProject(shell);
-    await screen.findByText("WEB-1 First");
-    expect(screen.queryByText(/Showing the first/)).toBeNull();
+    await expect.element(row("WEB-1 First")).toBeInTheDocument();
+    await expect.element(page.getByText(/Showing the first/)).not.toBeInTheDocument();
   });
 
   it("shows the loading state while the items load", async () => {
     const shell = installMockCore();
-    let release = () => {};
-    shell.state.gates.set(
-      "core_query:items",
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
+    const release = hold(shell, "core_query:items");
     await openProject(shell);
-    expect(screen.getByRole("status", { name: "Loading items" })).toBeTruthy();
-    expect(screen.queryByText("No items yet")).toBeNull();
+    await expect
+      .element(page.getByRole("status", { name: "Loading items", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No items yet", { exact: true })).not.toBeInTheDocument();
     release();
-    expect(await screen.findByText("No items yet")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "Loading items" })).toBeNull();
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Loading items", exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("creates a task and shows it", async () => {
     const shell = installMockCore();
     await openProject(shell);
-    await screen.findByText("No items yet");
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
 
-    type("Task title", "Write the docs");
-    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await type("Task title", "Write the docs");
+    await page.getByRole("button", { name: "Create task", exact: true }).click();
 
-    expect(await screen.findByText("p1-1 Write the docs")).toBeTruthy();
-    expect(screen.queryByText("No items yet")).toBeNull();
+    await expect
+      .element(row("p1-1 Write the docs"))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No items yet", { exact: true })).not.toBeInTheDocument();
     expect(shell.calls.find((call) => call.command === "core_execute")?.payload).toEqual({
       command: { type: "create_item", kind: "task", parent: "p1", title: "Write the docs" },
     });
@@ -279,28 +344,32 @@ describe("the items of a project", () => {
   it("shows the error of a refused task", async () => {
     const shell = installMockCore();
     await openProject(shell);
-    await screen.findByText("No items yet");
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
     shell.state.failNext.set(
       "core_execute:create_item",
       refuse({ kind: "read_only", doc_version: 9, supported: 2, message: "the document is newer" }),
     );
-    type("Task title", "Nope");
-    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
-    expect(await screen.findByText("The task was not created")).toBeTruthy();
-    expect(screen.getByText("the document is newer")).toBeTruthy();
+    await type("Task title", "Nope");
+    await page.getByRole("button", { name: "Create task", exact: true }).click();
+    await expect
+      .element(page.getByText("The task was not created", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("the document is newer", { exact: true }))
+      .toBeInTheDocument();
   });
 
   it("renames an item", async () => {
     const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "Old title"));
     await openProject(shell);
-    await screen.findByText("WEB-1 Old title");
+    await expect.element(row("WEB-1 Old title")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Rename WEB-1" }));
-    type("New title of WEB-1", "New title");
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await page.getByRole("button", { name: "Rename WEB-1", exact: true }).click();
+    await type("New title of WEB-1", "New title");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
 
-    expect(await screen.findByText("WEB-1 New title")).toBeTruthy();
+    await expect.element(row("WEB-1 New title")).toBeInTheDocument();
     expect(shell.calls.find((call) => call.payload && JSON.stringify(call.payload).includes("update_item"))?.payload).toEqual({
       command: { type: "update_item", id: "i1", title: "New title" },
     });
@@ -310,20 +379,24 @@ describe("the items of a project", () => {
     const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "Old title"));
     await openProject(shell);
-    await screen.findByText("WEB-1 Old title");
+    await expect.element(row("WEB-1 Old title")).toBeInTheDocument();
     shell.state.failNext.set(
       "core_execute:update_item",
       refuse({ kind: "validation", message: "invalid: the title is empty" }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Rename WEB-1" }));
-    type("New title of WEB-1", " ");
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("invalid: the title is empty")).toBeTruthy();
+    await page.getByRole("button", { name: "Rename WEB-1", exact: true }).click();
+    await type("New title of WEB-1", " ");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByText("invalid: the title is empty", { exact: true }))
+      .toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByText("WEB-1 Old title")).toBeTruthy();
-    expect(screen.queryByText("invalid: the title is empty")).toBeNull();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(row("WEB-1 Old title")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("invalid: the title is empty", { exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("shows an error, never an empty list, when the items cannot be loaded", async () => {
@@ -335,12 +408,16 @@ describe("the items of a project", () => {
     );
     await openProject(shell);
 
-    expect(await screen.findByText("The items could not be loaded")).toBeTruthy();
-    expect(screen.getByText("invalid: the page limit is out of range")).toBeTruthy();
-    expect(screen.queryByText("No items yet")).toBeNull();
+    await expect
+      .element(page.getByText("The items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("invalid: the page limit is out of range", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No items yet", { exact: true })).not.toBeInTheDocument();
 
-    const alert = screen.getByText("The items could not be loaded").closest("[role=alert]");
-    fireEvent.click(within(alert as HTMLElement).getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("WEB-1 A task")).toBeTruthy();
+    const alert = page.getByRole("alert").filter({ hasText: "The items could not be loaded" });
+    await alert.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(row("WEB-1 A task")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-react";
 import {
   Sidebar,
   SidebarContent,
@@ -13,8 +14,8 @@ beforeEach(() => {
   installMatchMedia(false);
 });
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  await cleanup();
   vi.unstubAllGlobals();
 });
 
@@ -39,16 +40,16 @@ function sidebarState(): string | null {
 }
 
 describe("SidebarProvider", () => {
-  it("toggles from the trigger and from Ctrl+B without cookieStore", () => {
-    expect("cookieStore" in window).toBe(false);
-    renderSidebar();
+  it("toggles from the trigger and from Ctrl+B and writes no cookie", async () => {
+    await renderSidebar();
     expect(sidebarState()).toBe("expanded");
 
-    fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
+    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
     expect(sidebarState()).toBe("collapsed");
 
-    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await userEvent.keyboard("{Control>}b{/Control}");
     expect(sidebarState()).toBe("expanded");
+    expect(document.cookie).toBe("");
   });
 });
 
@@ -57,30 +58,30 @@ describe("Sidebar container", () => {
     return document.querySelector("[data-slot=sidebar-container]") as HTMLElement;
   }
 
-  it("is inert when an offcanvas sidebar is collapsed", () => {
-    renderSidebar({ defaultOpen: false, collapsible: "offcanvas" });
+  it("is inert when an offcanvas sidebar is collapsed", async () => {
+    await renderSidebar({ defaultOpen: false, collapsible: "offcanvas" });
     expect(container().hasAttribute("inert")).toBe(true);
   });
 
-  it("is operable when an offcanvas sidebar is expanded", () => {
-    renderSidebar({ defaultOpen: true, collapsible: "offcanvas" });
+  it("is operable when an offcanvas sidebar is expanded", async () => {
+    await renderSidebar({ defaultOpen: true, collapsible: "offcanvas" });
     expect(container().hasAttribute("inert")).toBe(false);
   });
 
-  it("is operable when an icon sidebar is collapsed", () => {
-    renderSidebar({ defaultOpen: false, collapsible: "icon" });
+  it("is operable when an icon sidebar is collapsed", async () => {
+    await renderSidebar({ defaultOpen: false, collapsible: "icon" });
     expect(container().hasAttribute("inert")).toBe(false);
   });
 
-  it("keeps the trigger operable and toggles inert with the state", () => {
-    renderSidebar({ collapsible: "offcanvas" });
-    const trigger = screen.getByRole("button", { name: "Toggle Sidebar" });
+  it("keeps the trigger operable and toggles inert with the state", async () => {
+    await renderSidebar({ collapsible: "offcanvas" });
+    const trigger = page.getByRole("button", { name: "Toggle Sidebar" });
 
-    fireEvent.click(trigger);
+    await trigger.click();
     expect(container().hasAttribute("inert")).toBe(true);
-    expect(trigger.closest("[inert]")).toBeNull();
+    expect(trigger.element().closest("[inert]")).toBeNull();
 
-    fireEvent.click(trigger);
+    await trigger.click();
     expect(container().hasAttribute("inert")).toBe(false);
   });
 });
