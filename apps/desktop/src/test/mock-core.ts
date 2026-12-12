@@ -3,12 +3,21 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   ChangedEntity,
   CommandError,
+  Command_Serialize,
+  CustomOp,
+  DateFilter,
   Executed_Serialize,
+  Filter_Serialize,
   KeelError,
   NodeKind,
   Node_Serialize,
+  Patch,
   Person_Serialize,
+  Place,
+  Predicate_Serialize,
   QueryResult_Serialize,
+  Query_Serialize,
+  SortKey,
   Status_Serialize,
   WorkspaceInfo_Serialize,
   Workflow_Serialize,
@@ -87,27 +96,204 @@ export function workspaceInfo(readOnly = false): WorkspaceInfo_Serialize {
 
 export type Call = { command: string; payload: unknown };
 
-/** A command or query as the shell reads it: a tag, and the fields its variant requires. */
+/** A command or query as the shell reads it: a tag, and the fields its variant has. */
 type Tagged = { type: string } & Record<string, unknown>;
 
 /**
- * Tauri rejects a call whose argument does not deserialize with a plain string. The core's
- * variants require these fields (the others are optional and default); a variant that is not
- * here is one the mock does not answer.
+ * What the mock knows of one field of a variant. The tables below are checked at compile time
+ * against the generated serialized types (`Command_Serialize`, `Query_Serialize`): every field
+ * of the type must be named and no other may be, so a field the core adds, renames or drops
+ * fails to compile until the table follows. `true` is a field whose inside is not looked into (a
+ * scalar, a free-form map), `each` an array, `fields` an object and `tagged` an enum read by its
+ * `type`; a function gives the shape later, for a type that contains itself.
  */
-const REQUIRED: Record<string, string[]> = {
-  create_project: ["name", "key_prefix"],
-  create_item: ["kind", "parent", "title"],
-  update_item: ["id"],
-  list_projects: [],
-  list_people: [],
-  list_workflows: [],
-  items: [],
+type Shape<V> = Eager<NonNullable<V>> | (() => Shape<V>);
+type Eager<N> = [N] extends [readonly (infer E)[]]
+  ? { each: Shape<E> }
+  : [N] extends [{ type: string }]
+    ? { tagged: { [T in N["type"]]: Known<Extract<N, { type: T }>> } }
+    : [N] extends [object]
+      ? string extends keyof N
+        ? true
+        : { fields: Known<N> }
+      : true;
+/** The fields of `V`, leaving out the `never` ones that tell the variants of `Query` apart. */
+type Known<V> = { [K in keyof V as [NonNullable<V[K]>] extends [never] ? never : K]-?: Shape<V[K]> };
+type Spec = true | (() => Spec) | { each: Spec } | { fields: Fields } | { tagged: Record<string, Fields> };
+type Fields = Record<string, Spec>;
+
+type Variant<U extends { type: string }, T extends U["type"]> = Known<Extract<U, { type: T }>>;
+
+const SORT_KEY: Shape<SortKey> = {
+  tagged: {
+    title: { type: true },
+    status: { type: true },
+    priority: { type: true },
+    start_date: { type: true },
+    due_date: { type: true },
+    created_at: { type: true },
+    updated_at: { type: true },
+    rank: { type: true },
+    custom: { type: true, field: true },
+  },
+};
+const DATE_FILTER: Shape<DateFilter> = {
+  tagged: {
+    before: { type: true, date: true },
+    after: { type: true, date: true },
+    between: { type: true, from: true, to: true },
+    empty: { type: true },
+  },
+};
+const CUSTOM_OP: Shape<CustomOp> = {
+  tagged: {
+    is_empty: { type: true },
+    text: { type: true, op: true, value: true },
+    number: { type: true, op: true, value: true },
+    date: { type: true, date: DATE_FILTER },
+    options: { type: true, options: { each: true } },
+    people: { type: true, people: { each: true } },
+    checkbox: { type: true, value: true },
+  },
+};
+const PREDICATE: Shape<Predicate_Serialize> = {
+  tagged: {
+    title: { type: true, op: true, value: true },
+    kind: { type: true, kinds: { each: true } },
+    project: { type: true, projects: { each: true } },
+    parent: { type: true, parent: true },
+    status: { type: true, statuses: { each: true } },
+    status_category: { type: true, categories: { each: true } },
+    assignee: { type: true, people: { each: true } },
+    unassigned: { type: true },
+    priority: { type: true, priorities: { each: true } },
+    no_priority: { type: true },
+    start_date: { type: true, date: DATE_FILTER },
+    due_date: { type: true, date: DATE_FILTER },
+    deleted: { type: true, deleted: true },
+    custom: { type: true, field: true, op: CUSTOM_OP },
+  },
+};
+const FILTER: Shape<Filter_Serialize> = {
+  tagged: {
+    and: { type: true, value: { each: () => FILTER } },
+    or: { type: true, value: { each: () => FILTER } },
+    not: { type: true, value: () => FILTER },
+    predicate: { type: true, value: PREDICATE },
+  },
+};
+const PLACE: Shape<Place> = {
+  tagged: { first: { type: true }, last: { type: true }, after: { type: true, value: true } },
+};
+const PATCH: Shape<Patch<string>> = {
+  tagged: { keep: { type: true }, set: { type: true, value: true }, clear: { type: true } },
 };
 
+/** The commands the mock reads; a variant that is not here is one it does not answer. */
+const COMMAND_FIELDS: {
+  [T in "create_project" | "create_item" | "update_item" | "move_item"]: Variant<Command_Serialize, T>;
+} = {
+  create_project: { type: true, name: true, key_prefix: true, workflow: true },
+  create_item: {
+    type: true,
+    kind: true,
+    parent: true,
+    title: true,
+    place: PLACE,
+    status: true,
+    assignees: { each: true },
+    start_date: true,
+    due_date: true,
+    priority: true,
+    fields: true,
+  },
+  update_item: {
+    type: true,
+    id: true,
+    title: true,
+    start_date: PATCH,
+    due_date: PATCH,
+    priority: PATCH,
+  },
+  move_item: { type: true, id: true, new_parent: true, place: PLACE },
+};
+
+/** The queries the mock reads; a variant that is not here is one it does not answer. */
+const QUERY_FIELDS: {
+  [T in "list_projects" | "list_people" | "list_workflows" | "items"]: Variant<Query_Serialize, T>;
+} = {
+  list_projects: { type: true, include_deleted: true },
+  list_people: { type: true, include_deleted: true },
+  list_workflows: { type: true, include_deleted: true },
+  items: {
+    type: true,
+    filter: FILTER,
+    sort: { each: { fields: { key: SORT_KEY, direction: true } } },
+    page: { fields: { limit: true, offset: true } },
+    include_deleted: true,
+  },
+};
+
+/** The fields the core requires of a variant (the others are optional and default). */
+const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
+  command: {
+    create_project: ["name", "key_prefix"],
+    create_item: ["kind", "parent", "title"],
+    update_item: ["id"],
+    move_item: ["id", "new_parent"],
+  },
+  query: { list_projects: [], list_people: [], list_workflows: [], items: [] },
+};
+
+const has = (object: object, key: string) => Object.hasOwn(object, key);
+
+/**
+ * The first key `given` has that `spec` does not, as the core words it: like the core, it looks
+ * at every depth and in every array element, and an explicit `null` for a known field is fine. A
+ * key whose value is `undefined` is not there, as JSON drops it.
+ */
+function unknownField(given: unknown, spec: Spec, path: string): string | null {
+  if (typeof spec === "function") return unknownField(given, spec(), path);
+  if (spec === true) return null;
+  if ("each" in spec) {
+    if (!Array.isArray(given)) return null;
+    for (const [at, element] of given.entries()) {
+      const found = unknownField(element, spec.each, `${path}[${at}]`);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return null;
+  const object = given as Record<string, unknown>;
+  let fields: Fields;
+  if ("fields" in spec) {
+    fields = spec.fields;
+  } else {
+    if (typeof object.type !== "string") return "missing field `type`";
+    if (!has(spec.tagged, object.type)) return `unknown variant \`${object.type}\``;
+    fields = spec.tagged[object.type];
+  }
+  for (const [key, inner] of Object.entries(object)) {
+    if (inner === undefined) continue;
+    if (!has(fields, key)) return `unknown field \`${key}\`${path ? ` in \`${path}\`` : ""}`;
+    const found = unknownField(inner, fields[key], path ? `${path}.${key}` : key);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Reads the command or query of a call as the shell does. Tauri rejects a call whose argument
+ * does not deserialize with a plain string, and the core refuses a field its variant does not
+ * have, at any depth.
+ */
 function read(argument: unknown, name: "command" | "query"): Tagged {
   const value = (argument as Record<string, unknown>)[name] as Tagged | undefined;
-  const required = value && typeof value.type === "string" ? REQUIRED[value.type] : undefined;
+  const known: Record<string, Fields> = name === "command" ? COMMAND_FIELDS : QUERY_FIELDS;
+  const required =
+    value && typeof value.type === "string" && has(REQUIRED[name], value.type)
+      ? REQUIRED[name][value.type]
+      : undefined;
   if (!value || !required) {
     throw `invalid args \`${name}\` for command: unknown variant \`${String(value?.type)}\``;
   }
@@ -115,6 +301,8 @@ function read(argument: unknown, name: "command" | "query"): Tagged {
   if (missing.length > 0) {
     throw `invalid args \`${name}\` for command: missing field \`${missing[0]}\``;
   }
+  const unknown = unknownField(value, { fields: known[value.type] }, "");
+  if (unknown) throw `invalid args \`${name}\` for command: ${unknown}`;
   return value;
 }
 

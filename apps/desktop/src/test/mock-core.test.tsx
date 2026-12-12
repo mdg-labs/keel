@@ -1,0 +1,142 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Command_Deserialize, Query_Deserialize } from "@/lib/bindings.gen";
+import { CoreError, execute as run, query as ask } from "@/lib/core";
+import { installMockCore, node } from "./mock-core";
+
+let core: ReturnType<typeof installMockCore>;
+
+beforeEach(() => {
+  core = installMockCore();
+  core.state.items.push(node("i1", "task", "KEEL-1", "First"));
+});
+
+afterEach(() => clearMocks());
+
+// The payloads are raw on purpose: the typed ones cannot carry a field the core does not have.
+const execute = (command: unknown) => run(command as Command_Deserialize);
+const query = (question: unknown) => ask(question as Query_Deserialize);
+
+/** What a call is refused with: the plain string Tauri gives for an argument that does not deserialize. */
+async function refusal(call: Promise<unknown>): Promise<unknown> {
+  const error = await call.then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  if (!(error instanceof CoreError)) return "the call was answered";
+  expect(error.kind).toBe("framework");
+  return error.cause;
+}
+
+const ITEMS = {
+  type: "items",
+  filter: {
+    type: "and",
+    value: [
+      { type: "predicate", value: { type: "project", projects: ["p1"] } },
+      { type: "not", value: { type: "predicate", value: { type: "custom", field: "f1", op: { type: "is_empty" } } } },
+    ],
+  },
+  sort: [{ key: { type: "rank" }, direction: "ascending" }],
+  page: { limit: 10, offset: 0 },
+} as const;
+
+describe("the mock core reads a command or query like the core", () => {
+  it("answers what the core accepts: omitted and null optional fields, free-form maps, every nested object", async () => {
+    await execute({ type: "create_project", name: "Keel", key_prefix: "KEEL", workflow: null });
+    await execute({
+      type: "create_item",
+      kind: "task",
+      parent: "p1",
+      title: "Second",
+      place: { type: "after", value: "i1" },
+      status: null,
+      assignees: ["u1"],
+      fields: { anything: { nested: [1, { x: 2 }] } },
+    });
+    await execute({
+      type: "update_item",
+      id: "i1",
+      title: "Renamed",
+      start_date: { type: "set", value: "2026-03-04" },
+      due_date: { type: "clear" },
+      priority: { type: "keep" },
+    });
+    await execute({ type: "update_item", id: "i1", title: undefined });
+    await query({ type: "list_projects" });
+    await query({ type: "list_people", include_deleted: true });
+    await expect(query(ITEMS)).resolves.toMatchObject({ type: "items" });
+    await expect(query({ ...ITEMS, page: undefined })).resolves.toMatchObject({ type: "items" });
+    expect(core.state.items.map((item) => item.title)).toEqual(["Renamed", "Second"]);
+  });
+
+  it("refuses a command with a field its variant does not have", async () => {
+    expect(await refusal(execute({ type: "update_item", id: "i1", title: "x", extra: 1 }))).toBe(
+      "invalid args `command` for command: unknown field `extra`",
+    );
+    expect(await refusal(execute({ type: "create_project", name: "K", key_prefix: "K", id: "p1" }))).toBe(
+      "invalid args `command` for command: unknown field `id`",
+    );
+  });
+
+  it("refuses a query with a field its variant does not have", async () => {
+    expect(await refusal(query({ type: "list_projects", extra: 1 }))).toBe(
+      "invalid args `query` for command: unknown field `extra`",
+    );
+    expect(await refusal(query({ type: "list_people", page: { limit: 1, offset: 0 } }))).toBe(
+      "invalid args `query` for command: unknown field `page`",
+    );
+  });
+
+  it("refuses a stale `after` key of move_item", async () => {
+    expect(await refusal(execute({ type: "move_item", id: "i1", new_parent: "p1", after: "i2" }))).toBe(
+      "invalid args `command` for command: unknown field `after`",
+    );
+  });
+
+  it("refuses an unknown key inside `place` and inside a patch field", async () => {
+    expect(
+      await refusal(
+        execute({ type: "create_item", kind: "task", parent: "p1", title: "T", place: { type: "first", value: "i1" } }),
+      ),
+    ).toBe("invalid args `command` for command: unknown field `value` in `place`");
+    expect(
+      await refusal(execute({ type: "move_item", id: "i1", new_parent: "p1", place: { type: "after", sibling: "i2" } })),
+    ).toBe("invalid args `command` for command: unknown field `sibling` in `place`");
+    expect(
+      await refusal(execute({ type: "update_item", id: "i1", due_date: { type: "set", value: "2026-03-04", on: 1 } })),
+    ).toBe("invalid args `command` for command: unknown field `on` in `due_date`");
+    expect(await refusal(execute({ type: "update_item", id: "i1", priority: { type: "clear", value: "high" } }))).toBe(
+      "invalid args `command` for command: unknown field `value` in `priority`",
+    );
+  });
+
+  it("refuses an unknown key in the page, filter and sort of an items query, at any depth", async () => {
+    expect(await refusal(query({ ...ITEMS, pgae: { limit: 1, offset: 0 } }))).toBe(
+      "invalid args `query` for command: unknown field `pgae`",
+    );
+    expect(await refusal(query({ ...ITEMS, page: { limit: 1, offset: 0, cursor: "x" } }))).toBe(
+      "invalid args `query` for command: unknown field `cursor` in `page`",
+    );
+    expect(await refusal(query({ ...ITEMS, sort: [{ key: { type: "rank", field: "f1" }, direction: "ascending" }] }))).toBe(
+      "invalid args `query` for command: unknown field `field` in `sort[0].key`",
+    );
+    expect(
+      await refusal(
+        query({
+          ...ITEMS,
+          filter: {
+            type: "and",
+            value: [{ type: "predicate", value: { type: "project", projects: ["p1"], include: true } }],
+          },
+        }),
+      ),
+    ).toBe("invalid args `query` for command: unknown field `include` in `filter.value[0].value`");
+  });
+
+  it("refuses a nested variant it does not know", async () => {
+    expect(await refusal(execute({ type: "update_item", id: "i1", priority: { type: "bump" } }))).toBe(
+      "invalid args `command` for command: unknown variant `bump`",
+    );
+  });
+});
