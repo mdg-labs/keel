@@ -99,6 +99,7 @@ use crate::error::{KeelError, ValidationError};
 /// A status to add to a new workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
 pub struct NewStatus {
     pub name: String,
     pub category: StatusCategory,

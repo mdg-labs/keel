@@ -935,3 +935,160 @@ fn a_core_error_serializes_as_its_kind_and_message_with_the_values_a_screen_acts
         assert_eq!(serde_json::to_value(&error).unwrap(), expected, "{error:?}");
     }
 }
+
+fn refused_for(error: &serde_json::Error, field: &str) {
+    let message = error.to_string();
+    assert!(
+        message.contains("unknown field") && message.contains(field),
+        "not refused as an unknown field {field}: {message}"
+    );
+}
+
+#[test]
+fn a_command_with_an_unknown_field_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "rename_workspace",
+        "name": "Home",
+        "nmae": "Home",
+    }))
+    .unwrap_err();
+    refused_for(&error, "nmae");
+}
+
+#[test]
+fn a_move_item_that_still_sends_after_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "move_item",
+        "id": id::<NodeId>(6).to_string(),
+        "new_parent": id::<NodeId>(1).to_string(),
+        "after": id::<NodeId>(7).to_string(),
+    }))
+    .unwrap_err();
+    refused_for(&error, "after");
+}
+
+#[test]
+fn a_create_item_that_still_sends_after_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "create_item",
+        "kind": "task",
+        "parent": id::<NodeId>(1).to_string(),
+        "title": "Task",
+        "after": id::<NodeId>(7).to_string(),
+    }))
+    .unwrap_err();
+    refused_for(&error, "after");
+}
+
+#[test]
+fn a_query_with_an_unknown_field_is_refused() {
+    let error = serde_json::from_value::<Query>(json!({
+        "type": "list_projects",
+        "include_deleted": false,
+        "include_delted": true,
+    }))
+    .unwrap_err();
+    refused_for(&error, "include_delted");
+
+    let error = serde_json::from_value::<Query>(json!({
+        "type": "get_project",
+        "id": id::<NodeId>(1).to_string(),
+        "project": id::<NodeId>(1).to_string(),
+    }))
+    .unwrap_err();
+    refused_for(&error, "project");
+}
+
+#[test]
+fn a_query_without_fields_refuses_an_unknown_one() {
+    let error =
+        serde_json::from_value::<Query>(json!({ "type": "peers", "all": true })).unwrap_err();
+    refused_for(&error, "all");
+}
+
+#[test]
+fn a_status_of_a_new_workflow_with_an_unknown_field_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "create_workflow",
+        "name": "Flow",
+        "statuses": [{ "name": "Todo", "category": "todo", "color": "gray", "colour": "grey" }],
+    }))
+    .unwrap_err();
+    refused_for(&error, "colour");
+}
+
+#[test]
+fn every_command_and_query_refuses_a_field_it_does_not_have() {
+    fn with_extra(sample: &impl Serialize) -> Value {
+        let mut value = serde_json::to_value(sample).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".to_owned(), json!(1));
+        value
+    }
+
+    for (name, command) in commands() {
+        let error = serde_json::from_value::<Command>(with_extra(&command)).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field"),
+            "command {name}: {error}"
+        );
+    }
+    for (name, query) in queries() {
+        let error = serde_json::from_value::<Query>(with_extra(&query)).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field"),
+            "query {name}: {error}"
+        );
+    }
+}
+
+// An adjacently tagged enum (`Place`, `Patch`) refuses a key beside `type` and `value` as an
+// invalid key, not as an unknown field.
+fn refused_as_key(error: &serde_json::Error, key: &str) {
+    let message = error.to_string();
+    assert!(
+        message.contains(key) && message.contains("expected \"type\" or \"value\""),
+        "not refused as a key {key}: {message}"
+    );
+}
+
+#[test]
+fn a_place_with_an_unknown_key_is_refused() {
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "move_item",
+        "id": id::<NodeId>(6).to_string(),
+        "new_parent": id::<NodeId>(1).to_string(),
+        "place": { "type": "last", "after": id::<NodeId>(7).to_string() },
+    }))
+    .unwrap_err();
+    refused_as_key(&error, "after");
+
+    let error = serde_json::from_value::<Command>(json!({
+        "type": "create_item",
+        "kind": "task",
+        "parent": id::<NodeId>(1).to_string(),
+        "title": "Task",
+        "place": { "type": "after", "value": id::<NodeId>(7).to_string(), "extra": 1 },
+    }))
+    .unwrap_err();
+    refused_as_key(&error, "extra");
+}
+
+#[test]
+fn a_patch_with_an_unknown_key_is_refused() {
+    for patch in [
+        json!({ "type": "set", "value": "high", "extra": 1 }),
+        json!({ "type": "keep", "extra": 1 }),
+        json!({ "type": "clear", "extra": 1 }),
+    ] {
+        let error = serde_json::from_value::<Command>(json!({
+            "type": "update_item",
+            "id": id::<NodeId>(6).to_string(),
+            "priority": patch,
+        }))
+        .unwrap_err();
+        refused_as_key(&error, "extra");
+    }
+}
