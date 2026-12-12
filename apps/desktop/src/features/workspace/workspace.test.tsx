@@ -1,210 +1,14 @@
-import { emit } from "@tauri-apps/api/event";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
-import type {
-  CommandError,
-  Executed_Serialize,
-  KeelError,
-  NodeKind,
-  Node_Serialize,
-  QueryResult_Serialize,
-  WorkspaceInfo_Serialize,
-} from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, refuse } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
 import { WorkspaceScreen } from "./workspace-screen";
 
-const PERSON = "018f0000-0000-7000-8000-000000000001";
-const audit = { created_at: 0, created_by: PERSON, updated_at: 0, updated_by: PERSON };
-
-function node(id: string, kind: NodeKind, key: string, title: string): Node_Serialize {
-  return {
-    id,
-    kind,
-    title,
-    key,
-    key_aliases: [],
-    status: null,
-    workflow: null,
-    enabled_fields: [],
-    next_item_number: null,
-    assignees: [],
-    start_date: null,
-    due_date: null,
-    priority: null,
-    rank: "80",
-    field_values: {},
-    attachments: [],
-    audit,
-    tombstone: null,
-  };
-}
-
-function info(readOnly = false): WorkspaceInfo_Serialize {
-  return {
-    workspace: { id: "w1", name: "My workspace", schema_version: 2, audit },
-    person: {
-      id: PERSON,
-      kind: "human",
-      display_name: "Me",
-      email: null,
-      audit,
-      tombstone: null,
-    },
-    read_only: readOnly,
-  };
-}
-
-type Call = { command: string; payload: unknown };
-
-/** A command or query as the shell reads it: a tag, and the fields its variant requires. */
-type Tagged = { type: string } & Record<string, unknown>;
-
-/**
- * Tauri rejects a call whose argument does not deserialize with a plain string. The core's
- * variants require these fields (the others are optional and default).
- */
-const REQUIRED: Record<string, string[]> = {
-  create_project: ["name", "key_prefix"],
-  create_item: ["kind", "parent", "title"],
-  update_item: ["id"],
-  list_projects: [],
-  items: [],
-};
-
-function read(argument: unknown, name: "command" | "query"): Tagged {
-  const value = (argument as Record<string, unknown>)[name] as Tagged | undefined;
-  const required = value && typeof value.type === "string" ? REQUIRED[value.type] : undefined;
-  if (!value || !required) {
-    throw `invalid args \`${name}\` for command: unknown variant \`${String(value?.type)}\``;
-  }
-  const missing = required.filter((field) => !(field in value));
-  if (missing.length > 0) {
-    throw `invalid args \`${name}\` for command: missing field \`${missing[0]}\``;
-  }
-  return value;
-}
-
-function executed(...changed: Executed_Serialize["changed"]): Executed_Serialize {
-  return {
-    command_id: "c1",
-    change: changed.length > 0 ? { peer: "1", counter: 1 } : null,
-    version: "01",
-    created: changed,
-    changed,
-    inverse: null,
-  };
-}
-
-/** An in-memory stand-in for the shell's commands that records what the screen sent. */
-function fakeShell(options: { readOnly?: boolean } = {}) {
-  const calls: Call[] = [];
-  const state = {
-    projects: [] as Node_Serialize[],
-    items: [] as Node_Serialize[],
-    /** The match count the `items` answers report instead of the number of rows. */
-    itemsTotal: null as number | null,
-    /**
-     * What the next call answers instead, once, by command name; `core_query` and `core_execute`
-     * are told apart by the type of the query or command (`core_query:items`).
-     */
-    failNext: new Map<string, () => never>(),
-    /** A command waits for its gate before it answers; keyed like `failNext`. */
-    gates: new Map<string, Promise<void>>(),
-    /** The answer of `core_query:items` and `core_query:list_projects` of another kind, once. */
-    wrongAnswer: null as QueryResult_Serialize | null,
-    /**
-     * Starting failed with this error. As in the shell, it answers every `workspace_info` until
-     * one asks to retry after the cause is gone (`startupFixed`).
-     */
-    startupError: null as CommandError | null,
-    startupFixed: false,
-  };
-  mockIPC(
-    async (command, payload) => {
-      calls.push({ command, payload });
-      const tagged =
-        command === "core_execute"
-          ? read(payload, "command")
-          : command === "core_query"
-            ? read(payload, "query")
-            : null;
-      const key = tagged ? `${command}:${tagged.type}` : command;
-      await state.gates.get(key);
-      const failure = state.failNext.get(key);
-      if (failure) {
-        state.failNext.delete(key);
-        failure();
-      }
-      switch (key) {
-        case "app_info":
-          return { name: "Keel", version: "0.0.0" };
-        case "workspace_info": {
-          const { retry } = payload as { retry: boolean };
-          if (state.startupError) {
-            if (retry && state.startupFixed) state.startupError = null;
-            else throw state.startupError;
-          }
-          return info(options.readOnly);
-        }
-        case "core_query:list_projects": {
-          if (state.wrongAnswer) {
-            const answer = state.wrongAnswer;
-            state.wrongAnswer = null;
-            return answer;
-          }
-          return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
-        }
-        case "core_execute:create_project": {
-          const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
-          const id = `p${state.projects.length + 1}`;
-          state.projects.push(node(id, "project", key_prefix, name));
-          return executed({ type: "project", id });
-        }
-        case "core_query:items":
-          return {
-            type: "items",
-            value: {
-              rows: state.items.map((item) => ({
-                node: item,
-                shown_status: item.status,
-                shown_parent: "p1",
-                project: "p1",
-              })),
-              total: state.itemsTotal ?? state.items.length,
-            },
-          } satisfies QueryResult_Serialize;
-        case "core_execute:create_item": {
-          const { title, parent } = tagged as unknown as { title: string; parent: string };
-          const id = `i${state.items.length + 1}`;
-          state.items.push(node(id, "task", `${parent}-${state.items.length + 1}`, title));
-          return executed({ type: "item", id });
-        }
-        case "core_execute:update_item": {
-          const { id, title } = tagged as unknown as { id: string; title?: string };
-          const item = state.items.find((candidate) => candidate.id === id);
-          if (item && title) item.title = title;
-          return executed({ type: "item", id });
-        }
-        default:
-          throw new Error(`unexpected command ${key}`);
-      }
-    },
-    { shouldMockEvents: true },
-  );
-  return { calls, state };
-}
-
-function refuse(error: CommandError | KeelError) {
-  return () => {
-    // The shell rejects with the serialized error, an object.
-    throw error;
-  };
-}
-
 function renderScreen() {
-  return render(
+  return renderWithCore(
     <ThemeProvider>
       <WorkspaceScreen />
     </ThemeProvider>,
@@ -228,7 +32,7 @@ afterEach(() => {
 
 describe("the workspace screen", () => {
   it("shows a loading state until the workspace answers, then the workspace and the person", async () => {
-    fakeShell();
+    installMockCore();
     renderScreen();
     expect(screen.getByRole("status", { name: "Opening your workspace" })).toBeTruthy();
     expect(await screen.findByRole("heading", { level: 1, name: "My workspace" })).toBeTruthy();
@@ -237,7 +41,7 @@ describe("the workspace screen", () => {
   });
 
   it("shows the typed error of the workspace and retries starting, which succeeds once the cause is gone", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.startupError = {
       kind: "startup",
       message: "the workspace is held by another process",
@@ -268,7 +72,7 @@ describe("the workspace screen", () => {
   });
 
   it("shows a failure that is not a typed error, a plain string from Tauri, as an error", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.failNext.set("workspace_info", () => {
       // Tauri rejects an unknown command or a refused argument with a string.
       throw "command workspace_info not found";
@@ -282,7 +86,7 @@ describe("the workspace screen", () => {
   });
 
   it("shows a rejected call, one that is an Error, as an error", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.failNext.set("workspace_info", () => {
       throw new Error("the webview lost the shell");
     });
@@ -293,7 +97,7 @@ describe("the workspace screen", () => {
   });
 
   it("says a workspace is read-only and offers no way to change it", async () => {
-    fakeShell({ readOnly: true });
+    installMockCore({ readOnly: true });
     renderScreen();
     expect(await screen.findByText("This workspace is read-only")).toBeTruthy();
     expect(await screen.findByText("No projects yet")).toBeTruthy();
@@ -303,7 +107,7 @@ describe("the workspace screen", () => {
 
 describe("the projects", () => {
   it("shows a loading state, then the empty state", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     let release = () => {};
     shell.state.gates.set(
       "core_query:list_projects",
@@ -320,7 +124,7 @@ describe("the projects", () => {
   });
 
   it("creates a project and shows it in the list", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     renderScreen();
     await screen.findByText("No projects yet");
 
@@ -338,7 +142,7 @@ describe("the projects", () => {
   });
 
   it("shows the error of a refused project and keeps what was typed", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     renderScreen();
     await screen.findByText("No projects yet");
     shell.state.failNext.set(
@@ -357,7 +161,7 @@ describe("the projects", () => {
   });
 
   it("shows an error, never an empty list, when the projects cannot be loaded", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.projects.push(node("p1", "project", "WEB", "Website"));
     shell.state.failNext.set(
       "core_query:list_projects",
@@ -374,7 +178,7 @@ describe("the projects", () => {
   });
 
   it("shows an error, never an empty list, when the core answers with another kind of result", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.wrongAnswer = { type: "items", value: { rows: [], total: 0 } };
     renderScreen();
 
@@ -384,24 +188,18 @@ describe("the projects", () => {
   });
 
   it("loads the projects again when the core reports a change", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     renderScreen();
     await screen.findByText("No projects yet");
 
     shell.state.projects.push(node("p9", "project", "ELSE", "From elsewhere"));
-    await act(async () => {
-      await emit("core-changed", {
-        command_id: "c9",
-        entities: [{ type: "project", id: "p9" }],
-        version: "0a",
-      });
-    });
+    await shell.emitChange([{ type: "project", id: "p9" }]);
     expect(await screen.findByRole("button", { name: "ELSE From elsewhere" })).toBeTruthy();
   });
 });
 
 describe("the items of a project", () => {
-  async function openProject(shell: ReturnType<typeof fakeShell>) {
+  async function openProject(shell: ReturnType<typeof installMockCore>) {
     shell.state.projects.push(node("p1", "project", "WEB", "Website"));
     renderScreen();
     fireEvent.click(await screen.findByRole("button", { name: "WEB Website" }));
@@ -409,7 +207,7 @@ describe("the items of a project", () => {
   }
 
   it("asks for the items of the selected project only, with a loading and an empty state", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     await openProject(shell);
     expect(await screen.findByText("No items yet")).toBeTruthy();
     const query = shell.calls.find(
@@ -430,7 +228,7 @@ describe("the items of a project", () => {
   });
 
   it("says how many items there are when the page holds only some of them", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "First"), node("i2", "task", "WEB-2", "Second"));
     shell.state.itemsTotal = 1500;
     await openProject(shell);
@@ -439,7 +237,7 @@ describe("the items of a project", () => {
   });
 
   it("says nothing of a page cut short when the page holds every item", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "First"));
     await openProject(shell);
     await screen.findByText("WEB-1 First");
@@ -447,7 +245,7 @@ describe("the items of a project", () => {
   });
 
   it("shows the loading state while the items load", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     let release = () => {};
     shell.state.gates.set(
       "core_query:items",
@@ -464,7 +262,7 @@ describe("the items of a project", () => {
   });
 
   it("creates a task and shows it", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     await openProject(shell);
     await screen.findByText("No items yet");
 
@@ -479,7 +277,7 @@ describe("the items of a project", () => {
   });
 
   it("shows the error of a refused task", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     await openProject(shell);
     await screen.findByText("No items yet");
     shell.state.failNext.set(
@@ -493,7 +291,7 @@ describe("the items of a project", () => {
   });
 
   it("renames an item", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "Old title"));
     await openProject(shell);
     await screen.findByText("WEB-1 Old title");
@@ -509,7 +307,7 @@ describe("the items of a project", () => {
   });
 
   it("shows the error of a refused rename and lets the edit be cancelled", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "Old title"));
     await openProject(shell);
     await screen.findByText("WEB-1 Old title");
@@ -529,7 +327,7 @@ describe("the items of a project", () => {
   });
 
   it("shows an error, never an empty list, when the items cannot be loaded", async () => {
-    const shell = fakeShell();
+    const shell = installMockCore();
     shell.state.items.push(node("i1", "task", "WEB-1", "A task"));
     shell.state.failNext.set(
       "core_query:items",

@@ -1,0 +1,124 @@
+import {
+  type CommandError,
+  commands,
+  type Command_Deserialize,
+  type Executed_Serialize,
+  type KeelError,
+  type Query_Deserialize,
+  type QueryResult_Serialize,
+  type WorkspaceInfo_Serialize,
+} from "./bindings.gen";
+
+/**
+ * Why a request to the core gave no result. Two kinds, told apart by `kind` (ADR-0008):
+ *
+ * - `keel`: the core ran the request and refused it or failed; `error` is its `KeelError` (or the
+ *   `CommandError` of the shell's own commands), an object with a `kind` and the `message` to show.
+ * - `framework`: anything else. Tauri rejects an unknown command, an argument that does not
+ *   deserialize or a lost webview with a plain string or an `Error`, and the core answering with
+ *   another kind of result than the query is documented to give is one too. `error` is `null`.
+ */
+export class CoreError extends Error {
+  readonly kind: "keel" | "framework";
+  readonly error: KeelError | CommandError | null;
+
+  private constructor(
+    kind: "keel" | "framework",
+    message: string,
+    error: KeelError | CommandError | null,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "CoreError";
+    this.kind = kind;
+    this.error = error;
+  }
+
+  static keel(error: KeelError | CommandError): CoreError {
+    return new CoreError("keel", error.message, error);
+  }
+
+  static framework(message: string, cause?: unknown): CoreError {
+    return new CoreError("framework", message, null, { cause });
+  }
+
+  /** The workspace was written by a newer Keel: it can be read and not changed. */
+  get readOnly(): boolean {
+    return this.error?.kind === "read_only";
+  }
+}
+
+function isTypedError(error: unknown): error is KeelError | CommandError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    typeof error.kind === "string" &&
+    "message" in error &&
+    typeof error.message === "string"
+  );
+}
+
+type Settled<T, E> = { status: "ok"; data: T } | { status: "error"; error: E };
+
+/**
+ * Settles the call of a generated binding into its value or a `CoreError`. The bindings give
+ * `{ status: "error", error }` for a rejection that is not an `Error`; an `error` that is an object
+ * with a `kind` is the typed error of the command, anything else a framework failure. A rejection
+ * with an `Error` (the bindings rethrow it) is a framework failure as well.
+ */
+export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> {
+  let result: Settled<T, E>;
+  try {
+    result = await request;
+  } catch (error) {
+    throw CoreError.framework(`The command did not finish: ${String(error)}`, error);
+  }
+  if (result.status === "ok") return result.data;
+  if (isTypedError(result.error)) throw CoreError.keel(result.error);
+  throw CoreError.framework(
+    `The app could not run the command: ${String(result.error)}`,
+    result.error,
+  );
+}
+
+/** Runs a core command as the app's author and gives what the core answers. */
+export function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
+  return settle(commands.coreExecute(command));
+}
+
+/** Asks the core a query. */
+export function query(question: Query_Deserialize): Promise<QueryResult_Serialize> {
+  return settle(commands.coreQuery(question));
+}
+
+/** The kinds of answer the core gives (`QueryResult`). */
+export type AnswerKind = QueryResult_Serialize["type"];
+
+/** The value of the answer of kind `K`. */
+export type Answer<K extends AnswerKind> = Extract<QueryResult_Serialize, { type: K }>["value"];
+
+/**
+ * Asks the core a query and gives the answer of the kind the query is documented to give. An
+ * answer of another kind is a framework failure, never an empty value.
+ */
+export async function ask<K extends AnswerKind>(
+  question: Query_Deserialize,
+  kind: K,
+): Promise<Answer<K>> {
+  const result = await query(question);
+  if (result.type !== kind) {
+    throw CoreError.framework(
+      `The core answered ${question.type} with ${result.type}, not ${kind}`,
+    );
+  }
+  return result.value as Answer<K>;
+}
+
+/**
+ * The open workspace and the person the app acts as (`workspace_info`). With `retry` set, opening
+ * runs once more when it has failed.
+ */
+export function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Serialize> {
+  return settle(commands.workspaceInfo(retry));
+}

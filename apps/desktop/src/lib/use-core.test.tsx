@@ -1,0 +1,144 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { installMockCore, node, refuse } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { useCoreCommand, useCoreQuery } from "./use-core";
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+/** Lists the projects and creates one: the smallest screen that reads and writes through the hooks. */
+function Projects() {
+  const projects = useCoreQuery({ type: "list_projects" }, "projects");
+  const create = useCoreCommand();
+  return (
+    <section>
+      {projects.isPending ? <p>loading</p> : null}
+      {projects.isError ? <p role="alert">{projects.error.message}</p> : null}
+      {projects.isSuccess ? (
+        <ul>
+          {projects.data.map((project) => (
+            <li key={project.id}>{project.title}</li>
+          ))}
+        </ul>
+      ) : null}
+      <button
+        onClick={() => create.mutate({ type: "create_project", name: "Website", key_prefix: "WEB" })}
+        type="button"
+      >
+        create
+      </button>
+      {create.isError ? <p role="alert">{`${create.error.kind}: ${create.error.message}`}</p> : null}
+    </section>
+  );
+}
+
+/** Lets pending events and the refetches they start settle. */
+function settle() {
+  return new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+describe("useCoreQuery and useCoreCommand", () => {
+  it("refetches a mounted query when a command is followed by core-changed", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+
+    expect(await screen.findByText("Website")).toBeTruthy();
+    expect(core.callsOf("core_execute:create_project")).toHaveLength(1);
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(2);
+  });
+
+  it("refetches a mounted query on an event for a change from elsewhere", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+
+    core.state.projects.push(node("p9", "project", "ELSE", "From elsewhere"));
+    await core.emitChange([{ type: "project", id: "p9" }]);
+    expect(await screen.findByText("From elsewhere")).toBeTruthy();
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(2);
+  });
+
+  it("does not refetch a mounted query for an event of an entity kind it does not read", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+
+    await core.emitChange([{ type: "view", id: "v1" }]);
+    await settle();
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
+
+    // The same query does refetch for a kind it reads, so the wait above was long enough to see.
+    await core.emitChange([{ type: "project", id: "p1" }]);
+    await waitFor(() => expect(core.callsOf("core_query:list_projects")).toHaveLength(2));
+  });
+
+  it("refetches every mounted query for an event that names no entity", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+
+    await core.emitChange();
+    await waitFor(() => expect(core.callsOf("core_query:list_projects")).toHaveLength(2));
+  });
+
+  it("stops listening when the tree unmounts", async () => {
+    const core = installMockCore();
+    const view = renderWithCore(<Projects />);
+    await screen.findByRole("list");
+    view.unmount();
+
+    await core.emitChange([{ type: "project", id: "p1" }]);
+    await settle();
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
+  });
+
+  it("gives a failed read as an error, never as an empty answer", async () => {
+    const core = installMockCore();
+    core.state.failNext.set(
+      "core_query:list_projects",
+      refuse({ kind: "storage", message: "storage: disk" }),
+    );
+    renderWithCore(<Projects />);
+    expect((await screen.findByRole("alert")).textContent).toBe("storage: disk");
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("gives a refused command as a keel error and writes nothing", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+    core.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: "invalid: the key prefix is used" }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "keel: invalid: the key prefix is used",
+    );
+    await settle();
+    expect(core.callsOf("core_query:list_projects")).toHaveLength(1);
+  });
+
+  it("gives a failure of the framework as a framework error", async () => {
+    const core = installMockCore();
+    renderWithCore(<Projects />);
+    await screen.findByRole("list");
+    core.state.failNext.set("core_execute:create_project", () => {
+      throw "command core_execute not found";
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "create" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "framework: The app could not run the command: command core_execute not found",
+    );
+  });
+});
