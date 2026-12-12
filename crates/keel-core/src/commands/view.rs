@@ -31,6 +31,29 @@
 //! References in a filter, a sort, a grouping or the columns are not checked against the
 //! workspace, here or when a view is read.
 //!
+//! # Inverses
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `CreateView` | `DeleteView` of the new view (its redo is `RestoreView`) |
+//! | `RenameView` | `RenameView` with the old name |
+//! | `UpdateView` | `UpdateView` that sets each part that changed to what it held (a grouping that was none is cleared) |
+//! | `ReorderView` | `ReorderView` between the live views of the scope that were right below and above it |
+//! | `DeleteView` | `RestoreView` |
+//! | `RestoreView` | `DeleteView` |
+//!
+//! A command that changes nothing has none. The inverse of an update leaves a part the update did
+//! not change alone, so it does not overwrite a later edit of it. `ReorderView` of a view that has
+//! no place a rank between two live neighbours gives back whatever rank values they have when
+//! the inverse runs has none (a batch undoes its commands in the opposite order, which gives
+//! views other rank values in the same order): another view of the scope, live or deleted, has a
+//! rank from that of the live view right below it to that of the one right above it (the ends
+//! of the list are no bound), those two excepted, which is a deleted view in the gap or beyond
+//! the end the view sat at, or a view that shares a rank with it or with a neighbour. A reorder
+//! made while the document holds a row that cannot be read as a view (which may belong to the
+//! scope) has none either. Names are not unique, so no inverse is refused for the name it
+//! restores.
+//!
 //! # Merging
 //!
 //! Every property of a view is a key of its own, so two replicas that change different
@@ -51,7 +74,7 @@ use keel_domain::{
     ViewError, ViewId, ViewKind, ViewScope,
 };
 
-use super::{Draft, Env, Patch, Step};
+use super::{Command, Draft, Env, Inverse, Patch, Ranked, Step, reorder_inverse};
 use crate::error::{KeelError, ValidationError};
 
 /// What `CreateView` makes a view of.
@@ -127,7 +150,7 @@ pub(super) fn create(
     env: &Env,
     new: NewView,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     // After every view of the scope, deleted ones included: a restored view never shares a rank.
     let rank = draft
         .views()?
@@ -151,8 +174,9 @@ pub(super) fn create(
     };
     view.validate().map_err(invalid)?;
     check_scope(draft, new.scope)?;
+    let id = view.id;
     put(draft, view, steps);
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteView { id }))
 }
 
 pub(super) fn rename(
@@ -161,15 +185,16 @@ pub(super) fn rename(
     id: ViewId,
     name: String,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     if name.trim().is_empty() {
         return Err(invalid(ViewError::EmptyName));
     }
     if current.name == name {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let audit = current.audit.touched(env.at, env.by);
+    let old = current.name.clone();
     put(
         draft,
         SavedView {
@@ -179,7 +204,7 @@ pub(super) fn rename(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::RenameView { id, name: old }))
 }
 
 pub(super) fn update(
@@ -188,7 +213,7 @@ pub(super) fn update(
     id: ViewId,
     edit: Edit,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     // `Clear` is the empty value of a part: the filter that matches every node, no sort keys,
     // no columns, no grouping.
@@ -209,12 +234,33 @@ pub(super) fn update(
         ..current.clone()
     };
     if updated == current {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     updated.validate().map_err(invalid)?;
+    // Each part that changes is set back to what it held; a part that does not is left out.
+    let undo = Command::UpdateView {
+        id,
+        filter: undo_part(&current.filter, &updated.filter),
+        sort: undo_part(&current.sort, &updated.sort),
+        group_by: match (current.group_by, updated.group_by) {
+            (old, new) if old == new => Patch::Keep,
+            (Some(old), _) => Patch::Set(old),
+            (None, _) => Patch::Clear,
+        },
+        columns: undo_part(&current.columns, &updated.columns),
+    };
     let audit = current.audit.touched(env.at, env.by);
     put(draft, SavedView { audit, ..updated }, steps);
-    Ok(())
+    Ok(Inverse::Command(undo))
+}
+
+/// The patch that gives a part that held `old` and was set to `new` its value back.
+fn undo_part<T: Clone + PartialEq>(old: &T, new: &T) -> Patch<T> {
+    if old == new {
+        Patch::Keep
+    } else {
+        Patch::Set(old.clone())
+    }
 }
 
 pub(super) fn reorder(
@@ -223,16 +269,31 @@ pub(super) fn reorder(
     id: ViewId,
     between: (Option<ViewId>, Option<ViewId>),
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable(draft, id)?;
     let lower = neighbour(draft, &current, between.0)?;
     let upper = neighbour(draft, &current, between.1)?;
     if lower.as_ref().is_none_or(|lower| *lower < current.rank)
         && upper.as_ref().is_none_or(|upper| current.rank < *upper)
     {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let rank = Rank::place(lower.as_ref(), upper.as_ref()).map_err(invalid)?;
+    let (views, unreadable) = draft.views_and_unreadable()?;
+    let inverse = if unreadable {
+        None
+    } else {
+        let others: Vec<Ranked<ViewId>> = views
+            .iter()
+            .filter(|other| other.id != id && other.scope == current.scope)
+            .map(|other| Ranked {
+                id: other.id,
+                rank: other.rank.clone(),
+                live: other.is_live(),
+            })
+            .collect();
+        reorder_inverse(&current.rank, &others)
+    };
     let audit = current.audit.touched(env.at, env.by);
     put(
         draft,
@@ -243,7 +304,9 @@ pub(super) fn reorder(
         },
         steps,
     );
-    Ok(())
+    Ok(inverse.map_or(Inverse::Unavailable, |between| {
+        Inverse::Command(Command::ReorderView { id, between })
+    }))
 }
 
 /// The rank of the live view a reorder is relative to: another view of the same scope.
@@ -267,7 +330,7 @@ pub(super) fn delete(
     env: &Env,
     id: ViewId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(invalid(ValidationError::AlreadyDeleted {
@@ -283,14 +346,14 @@ pub(super) fn delete(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::RestoreView { id }))
 }
 
 pub(super) fn restore(
     draft: &mut Draft,
     id: ViewId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if current.is_live() {
         return Err(invalid(ValidationError::NotDeleted {
@@ -306,5 +369,5 @@ pub(super) fn restore(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteView { id }))
 }

@@ -43,17 +43,42 @@
 //! the workflow's allow-list forbids the move back) is refused with a typed error and writes
 //! nothing; it is no exception to a rule the original command was held to.
 //!
-//! The item commands have inverses (`CreateItem` is undone by `DeleteItem`, `DeleteItem` by
-//! `RestoreItem`, the edits by an edit that sets what the item held, `Batch` by a `Batch` of the
-//! inverses of its commands in the opposite order). A command that changed nothing has none, nor
-//! has one whose change no command puts back exactly: a `MoveItem` of the first of several
-//! siblings or of an item under a deleted parent, a `ReorderItem` of an item whose rank another
-//! item holds, a `SetFieldValue` over a value written as another type, a `SetStatus` of an item
-//! that stores no status, a `DeleteItem` while another node holds a mark naming the item, a
-//! `RestoreItem` that clears a mark an inverse deletion would not write again (the item's own,
-//! one on a node outside its subtree or that keeps its own tombstone, or one that names a node
-//! live below the item), and a `Batch` with a command of that kind or of another family. The
-//! item commands module docs give the reasons. The other command families return no inverse yet.
+//! Every command family has inverses, and the module docs of each family have its table. A
+//! creation is undone by the deletion of what it created (`CreateItem` by `DeleteItem`,
+//! `CreatePerson`, `CreateProject`, `CreateField` and `CreateView` by the deletion of the same
+//! kind), which stays in the document as a deleted entity under its ID, so the redo is the
+//! restoration of that entity, not a second creation. A deletion is undone by the restoration,
+//! an edit by an edit that sets what the entity held, `AddFieldOption` by `DeleteFieldOption`,
+//! and a `Batch` by a `Batch` of the inverses of its commands in the opposite order. The kinds
+//! [`Command::without_inverse`](crate::Command::without_inverse) names have none whatever they
+//! change (`CreateWorkflow`, `AddStatus`, `DeleteStatus`, `SetProjectWorkflow`,
+//! `DeleteFieldOption` and `ChangeFieldType`).
+//!
+//! A command that changed nothing has none, nor has one whose change no command puts back
+//! exactly:
+//!
+//! * a `MoveItem` of the first of several siblings or of an item under a deleted parent;
+//! * a `ReorderItem` of an item whose rank another item holds;
+//! * a `ReorderStatus`, `ReorderFieldOption` or `ReorderView` of an entry when another entry of
+//!   its list, live or deleted, has a rank from that of the live entry right below it to that of
+//!   the one right above it (the ends of the list are no bound), those two excepted: a deleted
+//!   entry in the gap or beyond the end the entry sat at, or an entry sharing a rank with it or
+//!   with a neighbour. The reorder names those neighbours and takes a rank between theirs as they
+//!   are when it runs, which a batch's inverses change; a `ReorderView` also has none while a row
+//!   of the document cannot be read as a view;
+//! * a `SetFieldValue` over a value written as another type, a `SetStatus` of an item that stores
+//!   no status;
+//! * a `DeleteItem` while another node holds a mark naming the item, and a `RestoreItem` that
+//!   clears a mark an inverse deletion would not write again (the item's own, one on a node
+//!   outside its subtree or that keeps its own tombstone, or one that names a node live below
+//!   the item);
+//! * a `SetTransitions` over an allow-list that names a deleted status or is not stored sorted
+//!   and without repeats;
+//! * a `DisableFieldForProject` of a field that is not the last one of the project's list;
+//! * a `RenameWorkspace` of a workspace that has no name yet;
+//! * a `Batch` with a command of any of these kinds.
+//!
+//! The module docs of the families give the reasons.
 //!
 //! # A write that fails half-way
 //!
@@ -151,8 +176,8 @@ pub struct Executed {
     pub changed: Vec<ChangedEntity>,
     /// The command that undoes this one: executed on the state this command left, it brings back
     /// what this command changed, and it returns its own inverse (redo). `None` when `change` is
-    /// `None`, and when no single command puts the change back: the commands of a family that
-    /// has no inverses yet, and the item changes the item commands' docs name.
+    /// `None`, and when no single command puts the change back: the kinds of command that
+    /// `Command::without_inverse` names, and the changes the docs of the command families name.
     pub inverse: Option<Command>,
 }
 

@@ -18,6 +18,40 @@
 //! name, category or allow-list, or a rank that is already between the neighbours. An edit that
 //! changes something touches the workflow's audit fields.
 //!
+//! # Inverses
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `RenameWorkflow` | `RenameWorkflow` with the old name |
+//! | `RenameStatus` | `RenameStatus` with the old name |
+//! | `ReorderStatus` | `ReorderStatus` between the live statuses that were right below and above it |
+//! | `SetStatusCategory` | `SetStatusCategory` with the old category |
+//! | `SetTransitions` | `SetTransitions` with the old allow-list (`None` allows every move) |
+//!
+//! An edit that changes nothing has none. These commands have none whatever they change, since no
+//! command brings back what they remove or rewrites the items back: `CreateWorkflow` (no command
+//! deletes a workflow), `AddStatus` (the command that takes a status away, `DeleteStatus`, needs a
+//! status to move the items to, and none brings a deleted status back), `DeleteStatus` and
+//! `SetProjectWorkflow` (they move the items of a status, or of a project, to other statuses).
+//!
+//! Some changes of the commands that have inverses have none either, rather than one that puts
+//! back something else:
+//!
+//! * `ReorderStatus` of a status that has no place a rank between two live neighbours gives back
+//!   whatever rank values they have when the inverse runs (a batch undoes its commands in the
+//!   opposite order, which gives statuses other rank values in the same order): another status,
+//!   live or deleted, has a rank from that of the live status right below it to that of the one
+//!   right above it (the ends of the list are no bound), those two excepted, which is a deleted
+//!   status in the gap or beyond the end the status sat at, or a status that shares a rank with
+//!   it or with a neighbour;
+//! * `SetTransitions` over an allow-list that names a deleted status (the next `SetTransitions`
+//!   drops such pairs, and one that names a deleted status is refused), or that lists a pair twice
+//!   or out of order (the command stores the pairs sorted and without repeats).
+//!
+//! An inverse is an ordinary command and is refused when the workflow or status has been deleted
+//! since, when a name it restores is held by another live status of the workflow, or when a
+//! category it restores would leave the workflow without a live `todo` or `done` status.
+//!
 //! # Deleting a status
 //!
 //! `DeleteStatus` writes the tombstone and moves the items in the same plan, so one commit holds
@@ -59,7 +93,7 @@ use keel_domain::{
 use serde::{Deserialize, Serialize};
 
 use super::item::{live_status, workflow_of};
-use super::{Draft, Env, Step};
+use super::{Command, Draft, Env, Inverse, Ranked, Step, reorder_inverse};
 use crate::error::{KeelError, ValidationError};
 
 /// A status to add to a new workflow.
@@ -128,16 +162,16 @@ fn workflow_of_live_status(draft: &Draft, status: StatusId) -> Result<Workflow, 
 }
 
 /// Plans the write of `updated`, an edit of `current`: nothing when it changes nothing, and
-/// otherwise the workflow stamped and checked against the domain rules.
+/// otherwise the workflow stamped and checked against the domain rules. Says whether it wrote.
 fn edited(
     draft: &mut Draft,
     env: &Env,
     current: &Workflow,
     updated: Workflow,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<bool, KeelError> {
     if updated == *current {
-        return Ok(());
+        return Ok(false);
     }
     let updated = Workflow {
         audit: current.audit.touched(env.at, env.by),
@@ -145,7 +179,16 @@ fn edited(
     };
     updated.validate().map_err(invalid)?;
     put(draft, updated, steps);
-    Ok(())
+    Ok(true)
+}
+
+/// The inverse of an edit: `undo` when it wrote something, nothing to undo when it did not.
+fn undoing(changed: bool, undo: impl FnOnce() -> Command) -> Inverse {
+    if changed {
+        Inverse::Command(undo())
+    } else {
+        Inverse::Nothing
+    }
 }
 
 /// `current` with `change` applied to the status `id`.
@@ -198,13 +241,17 @@ pub(super) fn rename(
     id: WorkflowId,
     name: String,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_workflow(draft, id)?;
     let updated = Workflow {
         name,
         ..current.clone()
     };
-    edited(draft, env, &current, updated, steps)
+    let changed = edited(draft, env, &current, updated, steps)?;
+    Ok(undoing(changed, || Command::RenameWorkflow {
+        id,
+        name: current.name.clone(),
+    }))
 }
 
 pub(super) fn add_status(
@@ -241,7 +288,8 @@ pub(super) fn add_status(
         rank,
         tombstone: None,
     });
-    edited(draft, env, &current, updated, steps)
+    edited(draft, env, &current, updated, steps)?;
+    Ok(())
 }
 
 pub(super) fn rename_status(
@@ -250,10 +298,21 @@ pub(super) fn rename_status(
     status: StatusId,
     name: String,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = workflow_of_live_status(draft, status)?;
+    let old = status_in(&current, status)?.name.clone();
     let updated = with_status(&current, status, |found| found.name = name);
-    edited(draft, env, &current, updated, steps)
+    let changed = edited(draft, env, &current, updated, steps)?;
+    Ok(undoing(changed, || Command::RenameStatus {
+        status,
+        name: old,
+    }))
+}
+
+fn status_in(workflow: &Workflow, status: StatusId) -> Result<&Status, KeelError> {
+    workflow
+        .status(status)
+        .ok_or_else(|| invalid(WorkflowError::UnknownStatus(status)))
 }
 
 pub(super) fn set_category(
@@ -262,10 +321,15 @@ pub(super) fn set_category(
     status: StatusId,
     category: StatusCategory,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = workflow_of_live_status(draft, status)?;
+    let old = status_in(&current, status)?.category;
     let updated = with_status(&current, status, |found| found.category = category);
-    edited(draft, env, &current, updated, steps)
+    let changed = edited(draft, env, &current, updated, steps)?;
+    Ok(undoing(changed, || Command::SetStatusCategory {
+        status,
+        category: old,
+    }))
 }
 
 pub(super) fn reorder_status(
@@ -274,22 +338,33 @@ pub(super) fn reorder_status(
     status: StatusId,
     between: (Option<StatusId>, Option<StatusId>),
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = workflow_of_live_status(draft, status)?;
-    let held = current
-        .status(status)
-        .map(|found| found.rank.clone())
-        .ok_or_else(|| invalid(WorkflowError::UnknownStatus(status)))?;
+    let held = status_in(&current, status)?.rank.clone();
     let lower = neighbour(&current, status, between.0)?;
     let upper = neighbour(&current, status, between.1)?;
     if lower.as_ref().is_none_or(|lower| *lower < held)
         && upper.as_ref().is_none_or(|upper| held < *upper)
     {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let rank = Rank::place(lower.as_ref(), upper.as_ref()).map_err(invalid)?;
+    let others: Vec<Ranked<StatusId>> = current
+        .statuses
+        .iter()
+        .filter(|other| other.id != status)
+        .map(|other| Ranked {
+            id: other.id,
+            rank: other.rank.clone(),
+            live: other.is_live(),
+        })
+        .collect();
+    let inverse = reorder_inverse(&held, &others);
     let updated = with_status(&current, status, |found| found.rank = rank);
-    edited(draft, env, &current, updated, steps)
+    edited(draft, env, &current, updated, steps)?;
+    Ok(inverse.map_or(Inverse::Unavailable, |between| {
+        Inverse::Command(Command::ReorderStatus { status, between })
+    }))
 }
 
 /// The rank of the live status a reorder is relative to: another status of the same workflow.
@@ -314,7 +389,7 @@ pub(super) fn set_transitions(
     workflow: WorkflowId,
     transitions: Option<Vec<(StatusId, StatusId)>>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_workflow(draft, workflow)?;
     let wanted: Option<BTreeSet<(StatusId, StatusId)>> =
         transitions.map(|pairs| pairs.into_iter().collect());
@@ -327,13 +402,37 @@ pub(super) fn set_transitions(
         .as_ref()
         .map(|pairs| pairs.iter().copied().collect());
     if held == wanted {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
+    let inverse = transitions_inverse(&current);
     let updated = Workflow {
         transitions: wanted.map(|pairs| pairs.into_iter().collect()),
         ..current.clone()
     };
-    edited(draft, env, &current, updated, steps)
+    edited(draft, env, &current, updated, steps)?;
+    Ok(inverse)
+}
+
+/// What sets the allow-list `current` holds back, exactly as it is stored. `SetTransitions` stores
+/// the pairs sorted and without repeats and accepts only live ends, so a list that is stored
+/// otherwise, or names a deleted status, cannot be set again: no inverse.
+fn transitions_inverse(current: &Workflow) -> Inverse {
+    let Some(pairs) = &current.transitions else {
+        return Inverse::Command(Command::SetTransitions {
+            workflow: current.id,
+            transitions: None,
+        });
+    };
+    let canonical = pairs.windows(2).all(|two| two[0] < two[1]);
+    let live = |status: StatusId| current.status(status).is_some_and(Status::is_live);
+    if canonical && pairs.iter().all(|&(from, to)| live(from) && live(to)) {
+        Inverse::Command(Command::SetTransitions {
+            workflow: current.id,
+            transitions: Some(pairs.clone()),
+        })
+    } else {
+        Inverse::Unavailable
+    }
 }
 
 pub(super) fn delete_status(

@@ -17,6 +17,48 @@
 //! [`ValidationError::NotDeleted`]. Field names are stored trimmed and unique among live fields,
 //! ignoring case; restoring a field is refused while another live field has its name.
 //!
+//! # Inverses
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `CreateField` | `DeleteField` of the new field (its redo is `RestoreField`) |
+//! | `RenameField` | `RenameField` with the old name |
+//! | `SetFieldRequired` | `SetFieldRequired` with the old flag |
+//! | `AddFieldOption` | `DeleteFieldOption` of the new option |
+//! | `RenameFieldOption` | `RenameFieldOption` with the old name |
+//! | `ReorderFieldOption` | `ReorderFieldOption` between the live options that were right below and above it |
+//! | `DeleteField` | `RestoreField` |
+//! | `RestoreField` | `DeleteField` |
+//! | `EnableFieldForProject` | `DisableFieldForProject` |
+//! | `DisableFieldForProject` | `EnableFieldForProject` |
+//! | `SetFieldValue` | `SetFieldValue` with the old value, or a clear when the item held none |
+//!
+//! A command that changes nothing has none. `ChangeFieldType` (it converts or clears the value of
+//! every item that holds one, and a cleared value is stored nowhere) and `DeleteFieldOption` (no
+//! command brings a deleted option back) have none whatever they change. The inverse of
+//! `AddFieldOption` is `DeleteFieldOption`, which is a deletion like any other: an item that
+//! chose the new option before the undo keeps it, and it reads as a deleted option. The undo of
+//! an added option cannot be redone, since `DeleteFieldOption` returns no inverse.
+//!
+//! Some changes of the commands that have inverses have none either, rather than one that puts
+//! back something else:
+//!
+//! * `ReorderFieldOption` of an option that has no place a rank between two live neighbours gives
+//!   back whatever rank values they have when the inverse runs (a batch undoes its commands in
+//!   the opposite order, which gives options other rank values in the same order): another
+//!   option, live or deleted, has a rank from that of the live option right below it to that of
+//!   the one right above it (the ends of the list are no bound), those two excepted, which is a
+//!   deleted option in the gap or beyond the end the option sat at, or an option that shares a
+//!   rank with it or with a neighbour;
+//! * `DisableFieldForProject` of a field that is not the last one the project lists, or that it
+//!   lists more than once: `EnableFieldForProject` adds a field at the end of the list;
+//! * `SetFieldValue` over a value written as another type, which no command writes.
+//!
+//! An inverse is an ordinary command and no exception to any rule: the undo of a field's deletion
+//! is refused while another live field has its name (as is the undo of a rename whose old name
+//! another live field took in between), and one that names a field, option or project deleted
+//! since is refused.
+//!
 //! # Deleting a field
 //!
 //! `DeleteField` writes the tombstone and nothing else. The projects keep the field in their
@@ -66,7 +108,7 @@ use keel_domain::{
 
 use super::item::{changed, editable, project_of};
 use super::workflow::items_by_project;
-use super::{Command, Draft, Env, Inverse, Step};
+use super::{Command, Draft, Env, Inverse, Ranked, Step, reorder_inverse};
 use crate::error::{KeelError, ValidationError};
 use crate::event::DroppedValue;
 
@@ -127,17 +169,17 @@ fn live_option(field: &FieldDef, id: OptionId) -> Result<&FieldOption, KeelError
 }
 
 /// Plans the write of `updated`, an edit of `current`: nothing when it changes nothing, and
-/// otherwise the field stamped.
+/// otherwise the field stamped. Says whether it wrote.
 fn edited(
     draft: &mut Draft,
     env: &Env,
     current: &FieldDef,
     updated: FieldDef,
     steps: &mut Vec<Step>,
-) {
+) -> bool {
     let updated = sorted(updated);
     if updated == sorted(current.clone()) {
-        return;
+        return false;
     }
     put(
         draft,
@@ -147,6 +189,16 @@ fn edited(
         },
         steps,
     );
+    true
+}
+
+/// The inverse of an edit: `undo` when it wrote something, nothing to undo when it did not.
+fn undoing(changed: bool, undo: impl FnOnce() -> Command) -> Inverse {
+    if changed {
+        Inverse::Command(undo())
+    } else {
+        Inverse::Nothing
+    }
 }
 
 fn option_name(name: &str) -> Result<String, KeelError> {
@@ -164,7 +216,7 @@ pub(super) fn create(
     field_type: FieldType,
     options: &[String],
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     check_name(&draft.fields()?, name, None).map_err(invalid)?;
     if !field_type.has_options() && !options.is_empty() {
         return Err(invalid(ValidationError::FieldHasNoOptions(field_type)));
@@ -195,7 +247,7 @@ pub(super) fn create(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteField { field: id }))
 }
 
 pub(super) fn rename(
@@ -204,15 +256,18 @@ pub(super) fn rename(
     id: FieldId,
     name: &str,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_field(draft, id)?;
     check_name(&draft.fields()?, name, Some(id)).map_err(invalid)?;
     let updated = FieldDef {
         name: name.trim().to_owned(),
         ..current.clone()
     };
-    edited(draft, env, &current, updated, steps);
-    Ok(())
+    let changed = edited(draft, env, &current, updated, steps);
+    Ok(undoing(changed, || Command::RenameField {
+        field: id,
+        name: current.name.clone(),
+    }))
 }
 
 pub(super) fn set_required(
@@ -221,14 +276,17 @@ pub(super) fn set_required(
     id: FieldId,
     required: bool,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_field(draft, id)?;
     let updated = FieldDef {
         required,
         ..current.clone()
     };
-    edited(draft, env, &current, updated, steps);
-    Ok(())
+    let changed = edited(draft, env, &current, updated, steps);
+    Ok(undoing(changed, || Command::SetFieldRequired {
+        field: id,
+        required: current.required,
+    }))
 }
 
 /// The live select field with this ID, whose options a command edits.
@@ -250,7 +308,7 @@ pub(super) fn add_option(
     name: &str,
     after: Option<OptionId>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = select_field(draft, id)?;
     let name = option_name(name)?;
     let rank = match after {
@@ -269,15 +327,19 @@ pub(super) fn add_option(
             Rank::place(Some(&anchor.rank), upper).map_err(invalid)?
         }
     };
+    let option: OptionId = env.ids.next_id();
     let mut updated = current.clone();
     updated.options.push(FieldOption {
-        id: env.ids.next_id(),
+        id: option,
         name,
         rank,
         tombstone: None,
     });
     edited(draft, env, &current, updated, steps);
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteFieldOption {
+        field: id,
+        option,
+    }))
 }
 
 /// `current` with `change` applied to the option `id`.
@@ -300,13 +362,17 @@ pub(super) fn rename_option(
     option: OptionId,
     name: &str,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_field(draft, id)?;
-    live_option(&current, option)?;
+    let old = live_option(&current, option)?.name.clone();
     let name = option_name(name)?;
     let updated = with_option(&current, option, |found| found.name = name);
-    edited(draft, env, &current, updated, steps);
-    Ok(())
+    let changed = edited(draft, env, &current, updated, steps);
+    Ok(undoing(changed, || Command::RenameFieldOption {
+        field: id,
+        option,
+        name: old,
+    }))
 }
 
 pub(super) fn reorder_option(
@@ -316,7 +382,7 @@ pub(super) fn reorder_option(
     option: OptionId,
     between: (Option<OptionId>, Option<OptionId>),
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_field(draft, id)?;
     let held = live_option(&current, option)?.rank.clone();
     let lower = neighbour(&current, option, between.0)?;
@@ -324,12 +390,29 @@ pub(super) fn reorder_option(
     if lower.as_ref().is_none_or(|lower| *lower < held)
         && upper.as_ref().is_none_or(|upper| held < *upper)
     {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let rank = Rank::place(lower.as_ref(), upper.as_ref()).map_err(invalid)?;
+    let others: Vec<Ranked<OptionId>> = current
+        .options
+        .iter()
+        .filter(|other| other.id != option)
+        .map(|other| Ranked {
+            id: other.id,
+            rank: other.rank.clone(),
+            live: other.is_live(),
+        })
+        .collect();
+    let inverse = reorder_inverse(&held, &others);
     let updated = with_option(&current, option, |found| found.rank = rank);
     edited(draft, env, &current, updated, steps);
-    Ok(())
+    Ok(inverse.map_or(Inverse::Unavailable, |between| {
+        Inverse::Command(Command::ReorderFieldOption {
+            field: id,
+            option,
+            between,
+        })
+    }))
 }
 
 /// The rank of the live option a reorder is relative to: another option of the same field.
@@ -375,7 +458,7 @@ pub(super) fn delete(
     env: &Env,
     id: FieldId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(invalid(ValidationError::AlreadyDeleted {
@@ -391,14 +474,14 @@ pub(super) fn delete(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::RestoreField { field: id }))
 }
 
 pub(super) fn restore(
     draft: &mut Draft,
     id: FieldId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if current.is_live() {
         return Err(invalid(ValidationError::NotDeleted {
@@ -415,7 +498,7 @@ pub(super) fn restore(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteField { field: id }))
 }
 
 /// The live project with this ID.
@@ -439,15 +522,19 @@ pub(super) fn enable_for_project(
     field: FieldId,
     project: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     editable_field(draft, field)?;
     let current = editable_project(draft, project)?;
     if current.enabled_fields.contains(&field) {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let mut enabled_fields = current.enabled_fields.clone();
     enabled_fields.push(field);
-    put_project(draft, env, current, enabled_fields, steps)
+    put_project(draft, env, current, enabled_fields, steps)?;
+    Ok(Inverse::Command(Command::DisableFieldForProject {
+        field,
+        project,
+    }))
 }
 
 pub(super) fn disable_for_project(
@@ -456,19 +543,32 @@ pub(super) fn disable_for_project(
     field: FieldId,
     project: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     editable_field(draft, field)?;
     let current = editable_project(draft, project)?;
     if !current.enabled_fields.contains(&field) {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
+    // Enabling adds a field at the end of the list, so a field that is listed anywhere else, or
+    // twice, does not come back where it was.
+    let listed = current
+        .enabled_fields
+        .iter()
+        .filter(|held| **held == field)
+        .count();
+    let last = current.enabled_fields.last() == Some(&field);
     let enabled_fields = current
         .enabled_fields
         .iter()
         .copied()
         .filter(|held| *held != field)
         .collect();
-    put_project(draft, env, current, enabled_fields, steps)
+    put_project(draft, env, current, enabled_fields, steps)?;
+    Ok(if listed == 1 && last {
+        Inverse::Command(Command::EnableFieldForProject { field, project })
+    } else {
+        Inverse::Unavailable
+    })
 }
 
 /// Plans `project` holding `enabled_fields`, with its audit fields touched.
@@ -496,10 +596,10 @@ pub(super) fn change_type(
     id: FieldId,
     new_type: FieldType,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = editable_field(draft, id)?;
     if current.field_type == new_type {
-        return Ok(());
+        return Ok(Inverse::Nothing);
     }
     let mut rewritten = Vec::new();
     for item in items_by_project(draft)?.into_values().flatten() {
@@ -520,7 +620,7 @@ pub(super) fn change_type(
         draft.set_item(item.clone());
         steps.push(Step::PutItemDropping { item, dropped });
     }
-    Ok(())
+    Ok(Inverse::Unavailable)
 }
 
 /// The type a stored value says it was written as.

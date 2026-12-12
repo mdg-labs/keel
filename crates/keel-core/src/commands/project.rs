@@ -7,6 +7,22 @@
 //! default workflow, which a project without an explicit one gets, is the oldest live workflow
 //! by `(created_at, id)`, the same on every replica. No command deletes a workflow, so that
 //! workflow does not change once a newer one is added.
+//!
+//! # Inverses
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `CreateProject` | `DeleteProject` of the new project (its redo is `RestoreProject`) |
+//! | `RenameProject` | `RenameProject` with the old name |
+//! | `DeleteProject` | `RestoreProject` |
+//! | `RestoreProject` | `DeleteProject` |
+//!
+//! A rename that changes nothing has none. A project is one row: creating it writes nothing else,
+//! and deleting and restoring it write its tombstone and nothing else (the items, views and
+//! fields that belong to it are not touched), so deleting and restoring undo each other exactly.
+//! A project that was created and undone stays as a deleted project and keeps its key prefix, so
+//! no other project can take the prefix in between and the restore that redoes the creation is
+//! never refused for it.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +32,7 @@ use keel_domain::{
 };
 use keel_store::WorkspaceDoc;
 
-use super::{Draft, Env, Step};
+use super::{Command, Draft, Env, Inverse, Step};
 use crate::error::{KeelError, ValidationError};
 
 /// Every project of the document, live and deleted, in list order: by rank, then ID.
@@ -38,7 +54,7 @@ pub(super) fn create(
     key_prefix: &str,
     workflow: Option<WorkflowId>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let key: ProjectKey = key_prefix
         .to_ascii_uppercase()
         .parse()
@@ -75,8 +91,9 @@ pub(super) fn create(
         tombstone: None,
     };
     project.validate(&*draft).map_err(ValidationError::from)?;
+    let id = project.id;
     put(draft, project, steps);
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteProject { id }))
 }
 
 pub(super) fn rename(
@@ -85,7 +102,7 @@ pub(super) fn rename(
     id: NodeId,
     name: String,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(ValidationError::EntityDeleted {
@@ -94,10 +111,19 @@ pub(super) fn rename(
         }
         .into());
     }
-    let audit = if current.title == name {
-        current.audit
-    } else {
+    let changes = current.title != name;
+    let audit = if changes {
         current.audit.touched(env.at, env.by)
+    } else {
+        current.audit
+    };
+    let inverse = if changes {
+        Inverse::Command(Command::RenameProject {
+            id,
+            name: current.title.clone(),
+        })
+    } else {
+        Inverse::Nothing
     };
     let renamed = Node {
         title: name,
@@ -106,7 +132,7 @@ pub(super) fn rename(
     };
     renamed.validate(&*draft).map_err(ValidationError::from)?;
     put(draft, renamed, steps);
-    Ok(())
+    Ok(inverse)
 }
 
 pub(super) fn delete(
@@ -114,7 +140,7 @@ pub(super) fn delete(
     env: &Env,
     id: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(ValidationError::AlreadyDeleted {
@@ -131,14 +157,14 @@ pub(super) fn delete(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::RestoreProject { id }))
 }
 
 pub(super) fn restore(
     draft: &mut Draft,
     id: NodeId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if current.is_live() {
         return Err(ValidationError::NotDeleted {
@@ -155,7 +181,7 @@ pub(super) fn restore(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::DeleteProject { id }))
 }
 
 /// The workflow a new project gets: the one asked for, which must be live, or the default.

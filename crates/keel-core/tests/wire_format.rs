@@ -690,8 +690,6 @@ fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_d
             "version"
         ]
     );
-    // A project command has no inverse yet.
-    assert_eq!(json["inverse"], Value::Null);
     assert_eq!(json["command_id"], executed.command_id.to_string());
     // A peer is a `u64`: it travels as decimal text, a counter as a number.
     let change = json["change"].as_object().unwrap();
@@ -711,6 +709,11 @@ fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_d
     assert_eq!(entity["type"], "project");
     assert_eq!(json["created"], json!([entity.clone()]));
     assert_eq!(json["changed"], json!([entity]));
+    // A project creation is undone by the deletion of the project.
+    assert_eq!(
+        json["inverse"],
+        json!({"type": "delete_project", "id": project.to_string()})
+    );
     // The version is the hex of its bytes: equal versions are equal text, a change moves it.
     assert!(is_lower_hex(&json["version"]));
     assert_ne!(json["version"], before);

@@ -4,11 +4,26 @@
 //! `SYSTEM_PERSON` owns the changes migrations and merge normalization make; it has no row, and
 //! no command edits, deletes or restores it. Deleting a person sets a tombstone and nothing
 //! else: the items it is assigned to keep the assignment, and a client that resolves the ID
-//! reads a deleted person (`ListPeople` with `include_deleted`).
+//! reads a deleted person (`ListPeople` with `include_deleted`). Restoring clears the tombstone and
+//! nothing else, so deleting and restoring undo each other exactly.
+//!
+//! # Inverses
+//!
+//! | Command | Inverse |
+//! |---|---|
+//! | `CreatePerson` | `DeletePerson` of the new person (its redo is `RestorePerson`) |
+//! | `UpdatePerson` | `UpdatePerson` with the old display name and email |
+//! | `DeletePerson` | `RestorePerson` |
+//! | `RestorePerson` | `DeletePerson` |
+//!
+//! An update that changes nothing has none. The core has no rule that keeps a person live (only
+//! `SYSTEM_PERSON`, which has no row, is refused), so no inverse is refused for deleting the last
+//! one. The deletion that undoes a restore is a new one, so its tombstone names the time and
+//! person of the undo.
 
 use keel_domain::{Audit, IdSourceExt, Person, PersonId, PersonKind, SYSTEM_PERSON, Tombstone};
 
-use super::{Draft, Env, Step};
+use super::{Command, Draft, Env, Inverse, Step};
 use crate::error::{KeelError, ValidationError};
 
 pub(super) fn create(
@@ -18,7 +33,7 @@ pub(super) fn create(
     display_name: String,
     email: Option<String>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let person = Person {
         id: env.ids.next_id(),
         kind,
@@ -28,8 +43,9 @@ pub(super) fn create(
         tombstone: None,
     };
     valid(&person)?;
+    let id = person.id;
     put(draft, person, steps);
-    Ok(())
+    Ok(Inverse::Command(Command::DeletePerson { id }))
 }
 
 pub(super) fn update(
@@ -39,7 +55,7 @@ pub(super) fn update(
     display_name: String,
     email: Option<String>,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(ValidationError::EntityDeleted {
@@ -54,6 +70,15 @@ pub(super) fn update(
     } else {
         current.audit
     };
+    let inverse = if changes {
+        Inverse::Command(Command::UpdatePerson {
+            id,
+            display_name: current.display_name.clone(),
+            email: current.email.clone(),
+        })
+    } else {
+        Inverse::Nothing
+    };
     let updated = Person {
         display_name,
         email,
@@ -62,7 +87,7 @@ pub(super) fn update(
     };
     valid(&updated)?;
     put(draft, updated, steps);
-    Ok(())
+    Ok(inverse)
 }
 
 pub(super) fn delete(
@@ -70,7 +95,7 @@ pub(super) fn delete(
     env: &Env,
     id: PersonId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if !current.is_live() {
         return Err(ValidationError::AlreadyDeleted {
@@ -87,14 +112,14 @@ pub(super) fn delete(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::RestorePerson { id }))
 }
 
 pub(super) fn restore(
     draft: &mut Draft,
     id: PersonId,
     steps: &mut Vec<Step>,
-) -> Result<(), KeelError> {
+) -> Result<Inverse, KeelError> {
     let current = existing(draft, id)?;
     if current.is_live() {
         return Err(ValidationError::NotDeleted {
@@ -111,7 +136,7 @@ pub(super) fn restore(
         },
         steps,
     );
-    Ok(())
+    Ok(Inverse::Command(Command::DeletePerson { id }))
 }
 
 /// The person the command is about: not the system person, and in the document or the draft.

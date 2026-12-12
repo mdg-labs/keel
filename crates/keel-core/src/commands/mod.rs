@@ -33,11 +33,20 @@
 //! shown nowhere ([`ValidationError::AncestorDeleted`]).
 //!
 //! Planning a command also yields the command that undoes it ([`Inverse`]), read from the draft
-//! the command saw, so that a command in a batch is inverted against the commands before it. The
-//! item commands compute theirs; the commands of every other family yield
-//! [`Inverse::Unavailable`] until they get theirs. A batch is undone by a batch of its inverses in
-//! the opposite order, and has none when the inverse of one of its commands is not known (an item
-//! command that changes nothing needs none).
+//! the command saw, so that a command in a batch is inverted against the commands before it.
+//! Every family computes its own, and its module docs say which command undoes which and which
+//! states have none. The kinds [`Command::without_inverse`] names (a workflow creation, adding or
+//! deleting a status, switching a project's workflow, changing a field's type, deleting a field
+//! option) have none whatever they change. A batch is undone by a batch of its inverses in the
+//! opposite order, and has none when the inverse of one of its commands is not known (a command
+//! that changes nothing needs none).
+//!
+//! Where a list is ordered by rank (statuses, field options, views), moving an entry back needs
+//! its old place named exactly: [`reorder_inverse`] names the live neighbours it had, and only
+//! when no other entry of the list, deleted ones included, has a rank from theirs to theirs, so
+//! that a rank between them puts the entry in the same place whatever rank values the entries
+//! hold when the inverse runs (the inverses of a batch run in the opposite order, and give
+//! entries other values in the same order).
 //!
 //! The workflow commands (`workflow`) edit a workflow's statuses and switch a project to another
 //! workflow. A status command names the status and finds the workflow that holds it; deleting a
@@ -106,7 +115,9 @@ impl<T> Patch<T> {
     }
 }
 
-/// A write. Every command family adds the variants it needs.
+/// A write. Every command family adds the variants it needs. Executing one returns the command
+/// that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+/// reason.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -237,7 +248,7 @@ pub enum Command {
     RestoreItem { id: NodeId },
     /// Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
     /// needs at least one `todo` and one `done` status, and no two names that are the same
-    /// ignoring case and surrounding spaces.
+    /// ignoring case and surrounding spaces. Returns no inverse: no command deletes a workflow.
     CreateWorkflow {
         name: String,
         statuses: Vec<NewStatus>,
@@ -245,6 +256,8 @@ pub enum Command {
     /// Renames a live workflow.
     RenameWorkflow { id: WorkflowId, name: String },
     /// Adds a status to a live workflow, right after the live status `after` (last when `None`).
+    /// Returns no inverse: the command that takes a status away, `DeleteStatus`, needs a status to
+    /// move its items to, and no command brings a deleted status back.
     AddStatus {
         workflow: WorkflowId,
         name: String,
@@ -256,7 +269,10 @@ pub enum Command {
     RenameStatus { status: StatusId, name: String },
     /// Gives a live status a rank between the ranks of two other live statuses of its workflow
     /// (`None` is the start or the end of the list). A status whose rank is already between them
-    /// is left as it is.
+    /// is left as it is. Returns no inverse when another status, live or deleted, has a rank
+    /// from that of the live status right below it to that of the one right above it (those two
+    /// excepted; an end of the list is no bound): a deleted status in the gap or beyond the end
+    /// the status sat at, or a status sharing a rank with it or with one of them.
     ReorderStatus {
         status: StatusId,
         between: (Option<StatusId>, Option<StatusId>),
@@ -279,7 +295,8 @@ pub enum Command {
     /// workflow, to `move_items_to`: a live status of the same workflow other than the one
     /// deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
     /// one never brings back an item on a deleted status. The allow-list does not apply to this
-    /// move.
+    /// move. Returns no inverse: it moves every item that holds the status to another one, which
+    /// no single command moves back, and no command brings a deleted status back.
     DeleteStatus {
         status: StatusId,
         move_items_to: StatusId,
@@ -290,7 +307,8 @@ pub enum Command {
     /// status that was deleted from the old workflow, or belongs to a workflow the project
     /// followed before, resolves as `fallback_status_among` says). The project already
     /// following the workflow is refused. The new workflow's allow-list does not apply to this
-    /// move.
+    /// move. Returns no inverse: it moves every item of the project to the status its mapping
+    /// names, and the old statuses are not a mapping from the new ones.
     SetProjectWorkflow {
         project: NodeId,
         workflow: WorkflowId,
@@ -311,7 +329,9 @@ pub enum Command {
     /// a field that became required reads as incomplete.
     SetFieldRequired { field: FieldId, required: bool },
     /// Adds an option to a live select field, right after the live option `after` (last when
-    /// `None`).
+    /// `None`). Its inverse is `DeleteFieldOption` of the new option, a deletion like any other:
+    /// an item that chose the option before the undo keeps it, and it reads as a deleted option.
+    /// That undo returns no inverse, so it cannot be redone.
     AddFieldOption {
         field: FieldId,
         name: String,
@@ -325,14 +345,18 @@ pub enum Command {
     },
     /// Gives a live option a rank between the ranks of two other live options of its field
     /// (`None` is the start or the end of the list). An option whose rank is already between
-    /// them is left as it is.
+    /// them is left as it is. Returns no inverse when another option, live or deleted, has a
+    /// rank from that of the live option right below it to that of the one right above it (those
+    /// two excepted; an end of the list is no bound): a deleted option in the gap or beyond the
+    /// end the option sat at, or an option sharing a rank with it or with one of them.
     ReorderFieldOption {
         field: FieldId,
         option: OptionId,
         between: (Option<OptionId>, Option<OptionId>),
     },
     /// Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
-    /// option, and no new value can choose it.
+    /// option, and no new value can choose it. Returns no inverse: no command brings a deleted
+    /// option back.
     DeleteFieldOption { field: FieldId, option: OptionId },
     /// Gives a live field another type and converts the value of every item that holds one
     /// written as the old type (deleted and hidden items included) with the domain's conversion
@@ -340,7 +364,8 @@ pub enum Command {
     /// as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
     /// concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
     /// again if the field later takes the type it was written as. Asking for the type the field
-    /// has changes nothing.
+    /// has changes nothing. Returns no inverse: it converts or clears the value of every item that
+    /// holds one, and a cleared value is stored nowhere.
     ChangeFieldType { field: FieldId, new_type: FieldType },
     /// Deletes a live field (a tombstone). The stored rows are not touched: projects keep it in
     /// their enabled fields (`GetProject` still lists it) and items keep their values (`GetItem`
@@ -356,7 +381,8 @@ pub enum Command {
     EnableFieldForProject { field: FieldId, project: NodeId },
     /// Takes a live field out of the enabled fields of a live project. The items keep their
     /// values, which show again when the field is enabled again. Disabling a field the project
-    /// does not have changes nothing.
+    /// does not have changes nothing. Returns no inverse for a field that is not the last one of
+    /// the project's list, since enabling adds a field at the end.
     DisableFieldForProject { field: FieldId, project: NodeId },
     /// Sets the value a live item holds for a field enabled for its project, or clears it with
     /// `None` (or JSON `null`). `value` is the plain JSON value of `CreateItem.fields`, read as
@@ -411,7 +437,12 @@ pub enum Command {
     /// Gives a live view a rank between the ranks of two other live views of its scope (`None`
     /// is the start or the end of the list). A view whose rank is already between them is left
     /// as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
-    /// neighbours with one rank leave no room between them, and the reorder is refused.
+    /// neighbours with one rank leave no room between them, and the reorder is refused. Returns
+    /// no inverse when another view of the scope, live or deleted, has a rank from that of the
+    /// live view right below it to that of the one right above it (those two excepted; an end of
+    /// the list is no bound): a deleted view in the gap or beyond the end the view sat at, or a
+    /// view sharing a rank with it or with one of them; nor while the document holds a row that
+    /// cannot be read as a view.
     ReorderView {
         id: ViewId,
         between: (Option<ViewId>, Option<ViewId>),
@@ -426,60 +457,101 @@ pub enum Command {
     Batch { commands: Vec<Command> },
 }
 
-impl Command {
-    /// The command's name, as its commit records it.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::RenameWorkspace { .. } => "rename_workspace",
-            Self::CreatePerson { .. } => "create_person",
-            Self::UpdatePerson { .. } => "update_person",
-            Self::DeletePerson { .. } => "delete_person",
-            Self::RestorePerson { .. } => "restore_person",
-            Self::CreateProject { .. } => "create_project",
-            Self::RenameProject { .. } => "rename_project",
-            Self::DeleteProject { .. } => "delete_project",
-            Self::RestoreProject { .. } => "restore_project",
-            Self::CreateItem { .. } => "create_item",
-            Self::UpdateItem { .. } => "update_item",
-            Self::SetDescription { .. } => "set_description",
-            Self::SetStatus { .. } => "set_status",
-            Self::SetAssignees { .. } => "set_assignees",
-            Self::MoveItem { .. } => "move_item",
-            Self::ReorderItem { .. } => "reorder_item",
-            Self::DeleteItem { .. } => "delete_item",
-            Self::RestoreItem { .. } => "restore_item",
-            Self::CreateWorkflow { .. } => "create_workflow",
-            Self::RenameWorkflow { .. } => "rename_workflow",
-            Self::AddStatus { .. } => "add_status",
-            Self::RenameStatus { .. } => "rename_status",
-            Self::ReorderStatus { .. } => "reorder_status",
-            Self::SetStatusCategory { .. } => "set_status_category",
-            Self::SetTransitions { .. } => "set_transitions",
-            Self::DeleteStatus { .. } => "delete_status",
-            Self::SetProjectWorkflow { .. } => "set_project_workflow",
-            Self::CreateField { .. } => "create_field",
-            Self::RenameField { .. } => "rename_field",
-            Self::SetFieldRequired { .. } => "set_field_required",
-            Self::AddFieldOption { .. } => "add_field_option",
-            Self::RenameFieldOption { .. } => "rename_field_option",
-            Self::ReorderFieldOption { .. } => "reorder_field_option",
-            Self::DeleteFieldOption { .. } => "delete_field_option",
-            Self::ChangeFieldType { .. } => "change_field_type",
-            Self::DeleteField { .. } => "delete_field",
-            Self::RestoreField { .. } => "restore_field",
-            Self::EnableFieldForProject { .. } => "enable_field_for_project",
-            Self::DisableFieldForProject { .. } => "disable_field_for_project",
-            Self::SetFieldValue { .. } => "set_field_value",
-            Self::CreateView { .. } => "create_view",
-            Self::RenameView { .. } => "rename_view",
-            Self::UpdateView { .. } => "update_view",
-            Self::ReorderView { .. } => "reorder_view",
-            Self::DeleteView { .. } => "delete_view",
-            Self::RestoreView { .. } => "restore_view",
-            Self::Batch { .. } => "batch",
+/// Lists every command once: its name, as its commit records it, and, for a command that
+/// returns no inverse, the reason. Both [`Command::name`] and [`Command::without_inverse`] are
+/// matches over this table that name every variant and have no other arm, so a command added to
+/// [`Command`] without a row here does not compile, and [`Command::NAMES`] cannot leave one out.
+macro_rules! command_table {
+    ($($variant:ident => $name:literal, $reason:expr;)*) => {
+        impl Command {
+            /// The name of every command, in the order of [`Command`].
+            pub const NAMES: &'static [&'static str] = &[$($name),*];
+
+            /// The command's name, as its commit records it.
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $name,)*
+                }
+            }
+
+            /// Why this kind of command never returns an inverse, or `None` for a kind that does.
+            /// A kind that does can still return none for a change that no single command puts
+            /// back (the docs of each command say which); the kinds named here return none
+            /// whatever they change, and one that changes nothing needs none.
+            ///
+            /// This is the one list of the commands that cannot be undone: the planner takes its
+            /// answer for a kind from here.
+            #[must_use]
+            pub const fn without_inverse(&self) -> Option<&'static str> {
+                match self {
+                    $(Self::$variant { .. } => $reason,)*
+                }
+            }
         }
-    }
+    };
+}
+
+command_table! {
+    RenameWorkspace => "rename_workspace", None;
+    CreatePerson => "create_person", None;
+    UpdatePerson => "update_person", None;
+    DeletePerson => "delete_person", None;
+    RestorePerson => "restore_person", None;
+    CreateProject => "create_project", None;
+    RenameProject => "rename_project", None;
+    DeleteProject => "delete_project", None;
+    RestoreProject => "restore_project", None;
+    CreateItem => "create_item", None;
+    UpdateItem => "update_item", None;
+    SetDescription => "set_description", None;
+    SetStatus => "set_status", None;
+    SetAssignees => "set_assignees", None;
+    MoveItem => "move_item", None;
+    ReorderItem => "reorder_item", None;
+    DeleteItem => "delete_item", None;
+    RestoreItem => "restore_item", None;
+    CreateWorkflow => "create_workflow", Some("no command deletes a workflow");
+    RenameWorkflow => "rename_workflow", None;
+    AddStatus => "add_status", Some(
+        "the command that takes a status away, DeleteStatus, needs a status to move its items to \
+         and no command brings a deleted status back"
+    );
+    RenameStatus => "rename_status", None;
+    ReorderStatus => "reorder_status", None;
+    SetStatusCategory => "set_status_category", None;
+    SetTransitions => "set_transitions", None;
+    DeleteStatus => "delete_status", Some(
+        "it moves every item that holds the status to another one, which no single command \
+         moves back, and no command brings a deleted status back"
+    );
+    SetProjectWorkflow => "set_project_workflow", Some(
+        "it moves every item of the project to the status its mapping names, and the old statuses \
+         are not a mapping from the new ones"
+    );
+    CreateField => "create_field", None;
+    RenameField => "rename_field", None;
+    SetFieldRequired => "set_field_required", None;
+    AddFieldOption => "add_field_option", None;
+    RenameFieldOption => "rename_field_option", None;
+    ReorderFieldOption => "reorder_field_option", None;
+    DeleteFieldOption => "delete_field_option", Some("no command brings a deleted option back");
+    ChangeFieldType => "change_field_type", Some(
+        "it converts or clears the value of every item that holds one, and a cleared value is \
+         stored nowhere"
+    );
+    DeleteField => "delete_field", None;
+    RestoreField => "restore_field", None;
+    EnableFieldForProject => "enable_field_for_project", None;
+    DisableFieldForProject => "disable_field_for_project", None;
+    SetFieldValue => "set_field_value", None;
+    CreateView => "create_view", None;
+    RenameView => "rename_view", None;
+    UpdateView => "update_view", None;
+    ReorderView => "reorder_view", None;
+    DeleteView => "delete_view", None;
+    RestoreView => "restore_view", None;
+    Batch => "batch", None;
 }
 
 /// What a command is planned with: the time and author it will be committed with, and where
@@ -505,8 +577,8 @@ pub(crate) struct Plan {
 /// What undoes one planned command, computed from the state the command saw (for a command in a
 /// batch, the draft the commands before it left).
 ///
-/// Every command family returns one from its planning function. The item commands compute theirs
-/// (`item`); a family whose inverses are not computed yet returns [`Inverse::Unavailable`].
+/// Every command family returns one from its planning function, from the same checks that plan
+/// the writes.
 #[derive(Debug)]
 pub(crate) enum Inverse {
     /// The command changes nothing, so there is nothing to undo.
@@ -514,7 +586,9 @@ pub(crate) enum Inverse {
     /// Executing this command on the state the command leaves brings back what it changed. It
     /// is a [`Command::Batch`] when one command cannot do it.
     Command(Command),
-    /// The command changes something no command puts back, or this family has no inverse yet.
+    /// The command changes something no command puts back exactly: a kind that
+    /// [`Command::without_inverse`] names, or a change of another kind whose family docs name
+    /// the state it is made in.
     Unavailable,
 }
 
@@ -620,6 +694,8 @@ pub(crate) struct Draft<'a> {
     fields: BTreeMap<FieldId, FieldDef>,
     views: BTreeMap<ViewId, SavedView>,
     projects: BTreeMap<NodeId, Node>,
+    /// The name the last planned rename gave the workspace.
+    renamed: Option<String>,
     /// The items the commands so far created or changed, and the parents of those they created
     /// or moved.
     items: BTreeMap<NodeId, Node>,
@@ -650,6 +726,7 @@ impl<'a> Draft<'a> {
             fields: BTreeMap::new(),
             views: BTreeMap::new(),
             projects: BTreeMap::new(),
+            renamed: None,
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
             placements: Vec::new(),
@@ -893,6 +970,30 @@ impl<'a> Draft<'a> {
         Ok(found.into_values().collect())
     }
 
+    /// Every readable view as [`views`](Self::views) has it, and whether the document holds a
+    /// row that cannot be read as a view, which may be a view of any scope.
+    fn views_and_unreadable(&self) -> Result<(Vec<SavedView>, bool), KeelError> {
+        let stored = self.doc.views()?;
+        let unreadable = !stored.unreadable.is_empty();
+        let mut found: BTreeMap<ViewId, SavedView> = stored
+            .views
+            .into_iter()
+            .map(|view| (view.id, view))
+            .collect();
+        found.extend(self.views.clone());
+        Ok((found.into_values().collect(), unreadable))
+    }
+
+    /// The name of the workspace as the commands planned so far leave it; `None` while the
+    /// document holds no workspace row.
+    fn workspace_name(&self) -> Result<Option<String>, KeelError> {
+        if let Some(name) = &self.renamed {
+            return Ok(Some(name.clone()));
+        }
+        let row = self.doc.workspace().map_err(|err| unreadable(&err))?;
+        Ok(row.map(|workspace| workspace.name))
+    }
+
     /// The project with this ID, live or deleted.
     fn project(&self, id: NodeId) -> Result<Option<Node>, KeelError> {
         match self.projects.get(&id) {
@@ -1067,10 +1168,24 @@ pub(crate) fn plan(
     ))
 }
 
-/// Plans one command into `draft` and `steps`, and says what undoes it. The commands of a family
-/// that has no inverses yet answer [`Inverse::Unavailable`].
-#[allow(clippy::too_many_lines)] // one arm per command
+/// Plans one command into `draft` and `steps`, and says what undoes it. A kind that
+/// [`Command::without_inverse`] names answers [`Inverse::Unavailable`] when it changes something,
+/// whatever its planning says.
 fn plan_one(
+    command: Command,
+    draft: &mut Draft,
+    env: &Env,
+    steps: &mut Vec<Step>,
+) -> Result<Inverse, KeelError> {
+    let listed = command.without_inverse().is_some();
+    Ok(match plan_command(command, draft, env, steps)? {
+        Inverse::Command(_) if listed => Inverse::Unavailable,
+        other => other,
+    })
+}
+
+#[allow(clippy::too_many_lines)] // one arm per command
+fn plan_command(
     command: Command,
     draft: &mut Draft,
     env: &Env,
@@ -1139,54 +1254,38 @@ fn plan_one(
         Command::SetFieldValue { item, field, value } => {
             field::set_value(draft, env, item, field, value, steps)
         }
-        Command::RenameWorkspace { name } => {
-            let (renamed, _) = rename(draft.doc, &name, env.at, env.by)?;
-            renamed.validate().map_err(ValidationError::from)?;
-            steps.push(Step::RenameWorkspace { name });
-            Ok(Inverse::Unavailable)
-        }
+        Command::RenameWorkspace { name } => rename_workspace(draft, env, name, steps),
         Command::CreatePerson {
             kind,
             display_name,
             email,
-        } => unavailable(person::create(draft, env, kind, display_name, email, steps)),
+        } => person::create(draft, env, kind, display_name, email, steps),
         Command::UpdatePerson {
             id,
             display_name,
             email,
-        } => unavailable(person::update(draft, env, id, display_name, email, steps)),
-        Command::DeletePerson { id } => unavailable(person::delete(draft, env, id, steps)),
-        Command::RestorePerson { id } => unavailable(person::restore(draft, id, steps)),
+        } => person::update(draft, env, id, display_name, email, steps),
+        Command::DeletePerson { id } => person::delete(draft, env, id, steps),
+        Command::RestorePerson { id } => person::restore(draft, id, steps),
         Command::CreateProject {
             name,
             key_prefix,
             workflow,
-        } => unavailable(project::create(
-            draft,
-            env,
-            name,
-            &key_prefix,
-            workflow,
-            steps,
-        )),
-        Command::RenameProject { id, name } => {
-            unavailable(project::rename(draft, env, id, name, steps))
-        }
-        Command::DeleteProject { id } => unavailable(project::delete(draft, env, id, steps)),
-        Command::RestoreProject { id } => unavailable(project::restore(draft, id, steps)),
+        } => project::create(draft, env, name, &key_prefix, workflow, steps),
+        Command::RenameProject { id, name } => project::rename(draft, env, id, name, steps),
+        Command::DeleteProject { id } => project::delete(draft, env, id, steps),
+        Command::RestoreProject { id } => project::restore(draft, id, steps),
         Command::CreateWorkflow { name, statuses } => {
-            unavailable(workflow::create(draft, env, name, statuses, steps))
+            no_inverse(workflow::create(draft, env, name, statuses, steps))
         }
-        Command::RenameWorkflow { id, name } => {
-            unavailable(workflow::rename(draft, env, id, name, steps))
-        }
+        Command::RenameWorkflow { id, name } => workflow::rename(draft, env, id, name, steps),
         Command::AddStatus {
             workflow,
             name,
             category,
             color,
             after,
-        } => unavailable(workflow::add_status(
+        } => no_inverse(workflow::add_status(
             draft,
             env,
             workflow,
@@ -1199,28 +1298,22 @@ fn plan_one(
             steps,
         )),
         Command::RenameStatus { status, name } => {
-            unavailable(workflow::rename_status(draft, env, status, name, steps))
+            workflow::rename_status(draft, env, status, name, steps)
         }
         Command::ReorderStatus { status, between } => {
-            unavailable(workflow::reorder_status(draft, env, status, between, steps))
+            workflow::reorder_status(draft, env, status, between, steps)
         }
         Command::SetStatusCategory { status, category } => {
-            unavailable(workflow::set_category(draft, env, status, category, steps))
+            workflow::set_category(draft, env, status, category, steps)
         }
         Command::SetTransitions {
             workflow,
             transitions,
-        } => unavailable(workflow::set_transitions(
-            draft,
-            env,
-            workflow,
-            transitions,
-            steps,
-        )),
+        } => workflow::set_transitions(draft, env, workflow, transitions, steps),
         Command::DeleteStatus {
             status,
             move_items_to,
-        } => unavailable(workflow::delete_status(
+        } => no_inverse(workflow::delete_status(
             draft,
             env,
             status,
@@ -1231,53 +1324,45 @@ fn plan_one(
             project,
             workflow,
             mapping,
-        } => unavailable(workflow::set_project_workflow(
+        } => no_inverse(workflow::set_project_workflow(
             draft, env, project, workflow, &mapping, steps,
         )),
         Command::CreateField {
             name,
             field_type,
             options,
-        } => unavailable(field::create(
-            draft, env, &name, field_type, &options, steps,
-        )),
-        Command::RenameField { field, name } => {
-            unavailable(field::rename(draft, env, field, &name, steps))
-        }
+        } => field::create(draft, env, &name, field_type, &options, steps),
+        Command::RenameField { field, name } => field::rename(draft, env, field, &name, steps),
         Command::SetFieldRequired { field, required } => {
-            unavailable(field::set_required(draft, env, field, required, steps))
+            field::set_required(draft, env, field, required, steps)
         }
         Command::AddFieldOption { field, name, after } => {
-            unavailable(field::add_option(draft, env, field, &name, after, steps))
+            field::add_option(draft, env, field, &name, after, steps)
         }
         Command::RenameFieldOption {
             field,
             option,
             name,
-        } => unavailable(field::rename_option(
-            draft, env, field, option, &name, steps,
-        )),
+        } => field::rename_option(draft, env, field, option, &name, steps),
         Command::ReorderFieldOption {
             field,
             option,
             between,
-        } => unavailable(field::reorder_option(
-            draft, env, field, option, between, steps,
-        )),
+        } => field::reorder_option(draft, env, field, option, between, steps),
         Command::DeleteFieldOption { field, option } => {
-            unavailable(field::delete_option(draft, env, field, option, steps))
+            no_inverse(field::delete_option(draft, env, field, option, steps))
         }
         Command::ChangeFieldType { field, new_type } => {
-            unavailable(field::change_type(draft, env, field, new_type, steps))
+            field::change_type(draft, env, field, new_type, steps)
         }
-        Command::DeleteField { field } => unavailable(field::delete(draft, env, field, steps)),
-        Command::RestoreField { field } => unavailable(field::restore(draft, field, steps)),
+        Command::DeleteField { field } => field::delete(draft, env, field, steps),
+        Command::RestoreField { field } => field::restore(draft, field, steps),
         Command::EnableFieldForProject { field, project } => {
-            unavailable(field::enable_for_project(draft, env, field, project, steps))
+            field::enable_for_project(draft, env, field, project, steps)
         }
-        Command::DisableFieldForProject { field, project } => unavailable(
-            field::disable_for_project(draft, env, field, project, steps),
-        ),
+        Command::DisableFieldForProject { field, project } => {
+            field::disable_for_project(draft, env, field, project, steps)
+        }
         Command::CreateView {
             name,
             kind,
@@ -1286,7 +1371,7 @@ fn plan_one(
             sort,
             group_by,
             columns,
-        } => unavailable(view::create(
+        } => view::create(
             draft,
             env,
             view::NewView {
@@ -1299,15 +1384,15 @@ fn plan_one(
                 columns,
             },
             steps,
-        )),
-        Command::RenameView { id, name } => unavailable(view::rename(draft, env, id, name, steps)),
+        ),
+        Command::RenameView { id, name } => view::rename(draft, env, id, name, steps),
         Command::UpdateView {
             id,
             filter,
             sort,
             group_by,
             columns,
-        } => unavailable(view::update(
+        } => view::update(
             draft,
             env,
             id,
@@ -1318,19 +1403,89 @@ fn plan_one(
                 columns,
             },
             steps,
-        )),
-        Command::ReorderView { id, between } => {
-            unavailable(view::reorder(draft, env, id, between, steps))
-        }
-        Command::DeleteView { id } => unavailable(view::delete(draft, env, id, steps)),
-        Command::RestoreView { id } => unavailable(view::restore(draft, id, steps)),
+        ),
+        Command::ReorderView { id, between } => view::reorder(draft, env, id, between, steps),
+        Command::DeleteView { id } => view::delete(draft, env, id, steps),
+        Command::RestoreView { id } => view::restore(draft, id, steps),
         Command::Batch { .. } => Err(ValidationError::NestedBatch.into()),
     }
 }
 
-/// The inverse of a command of a family that has none yet.
-fn unavailable(planned: Result<(), KeelError>) -> Result<Inverse, KeelError> {
+/// The inverse of a command of a kind [`Command::without_inverse`] names: none, whatever it wrote.
+fn no_inverse(planned: Result<(), KeelError>) -> Result<Inverse, KeelError> {
     planned.map(|()| Inverse::Unavailable)
+}
+
+/// Plans the rename of the workspace. The inverse is a rename to the name the workspace had, which
+/// is none while the document holds no workspace row: the first rename writes the row, and no
+/// command removes it.
+fn rename_workspace(
+    draft: &mut Draft,
+    env: &Env,
+    name: String,
+    steps: &mut Vec<Step>,
+) -> Result<Inverse, KeelError> {
+    let (renamed, _) = rename(draft.doc, &name, env.at, env.by)?;
+    renamed.validate().map_err(ValidationError::from)?;
+    let inverse = match draft.workspace_name()? {
+        None => Inverse::Unavailable,
+        Some(held) if held == name => Inverse::Nothing,
+        Some(held) => Inverse::Command(Command::RenameWorkspace { name: held }),
+    };
+    draft.renamed = Some(name.clone());
+    steps.push(Step::RenameWorkspace { name });
+    Ok(inverse)
+}
+
+/// One entry of an ordered list as [`reorder_inverse`] reads it.
+pub(crate) struct Ranked<I> {
+    pub id: I,
+    pub rank: Rank,
+    /// Whether a reorder can name the entry as a neighbour.
+    pub live: bool,
+}
+
+/// The neighbours a reorder names to move an entry back to the place it had, when it held the
+/// rank `old`, among `others`: every other entry of the list, deleted ones included. The
+/// entries are read by `(rank, id)`.
+///
+/// The neighbours are the live entries right below and right above `old` (`None` at an end of
+/// the list). The reorder gives the entry a rank between their ranks as they are when it runs,
+/// and a batch of inverses runs the later commands' inverses first, which give entries other
+/// rank values in the same order. So the place the reorder gives is right only when it does not
+/// depend on rank values: when no other entry, live or deleted, has a rank from that of the
+/// lower neighbour to that of the upper one (an end of the list being no bound), neighbours
+/// excepted. `None` when one has, which is when:
+///
+/// * another entry holds `old` (a rank put between two neighbours does not reproduce a tie);
+/// * a deleted entry sits between the neighbours, or beyond the end of the list the entry was
+///   at (it would sort on either side of the entry, as the rank values fall);
+/// * another entry shares a rank with a neighbour.
+pub(crate) fn reorder_inverse<I: Copy + Ord>(
+    old: &Rank,
+    others: &[Ranked<I>],
+) -> Option<(Option<I>, Option<I>)> {
+    if others.iter().any(|other| other.rank == *old) {
+        return None;
+    }
+    let lower = others
+        .iter()
+        .filter(|other| other.live && other.rank < *old)
+        .max_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let upper = others
+        .iter()
+        .filter(|other| other.live && other.rank > *old)
+        .min_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let neighbour = |other: &Ranked<I>| {
+        lower.is_some_and(|lower| lower.id == other.id)
+            || upper.is_some_and(|upper| upper.id == other.id)
+    };
+    let in_the_gap = others.iter().any(|other| {
+        !neighbour(other)
+            && lower.is_none_or(|lower| other.rank >= lower.rank)
+            && upper.is_none_or(|upper| other.rank <= upper.rank)
+    });
+    (!in_the_gap).then_some((lower.map(|n| n.id), upper.map(|n| n.id)))
 }
 
 /// The workspace row after naming it `name`, and whether that differs from the document.

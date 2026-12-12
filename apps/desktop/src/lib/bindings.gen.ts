@@ -216,7 +216,11 @@ export type Client =
 /**  A column of a list view: a built-in field of a node, or a custom field. */
 export type ColumnKey = { type: "title" } | { type: "key" } | { type: "kind" } | { type: "status" } | { type: "assignees" } | { type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "custom"; field: FieldId };
 
-/**  A write. Every command family adds the variants it needs. */
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
 export type Command = Command_Serialize | Command_Deserialize;
 
 /**
@@ -243,7 +247,11 @@ export type CommandError =
 /**  One command execution; it names the command's commit in the document. */
 export type CommandId = string;
 
-/**  A write. Every command family adds the variants it needs. */
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
 export type Command_Deserialize = 
 /**  Gives the workspace its name; the first one also writes the workspace row. */
 { type: "rename_workspace"; name: string } | 
@@ -351,19 +359,26 @@ export type Command_Deserialize =
 /**
  *  Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
  *  needs at least one `todo` and one `done` status, and no two names that are the same
- *  ignoring case and surrounding spaces.
+ *  ignoring case and surrounding spaces. Returns no inverse: no command deletes a workflow.
  */
 { type: "create_workflow"; name: string; statuses: NewStatus[] } | 
 /**  Renames a live workflow. */
 { type: "rename_workflow"; id: WorkflowId; name: string } | 
-/**  Adds a status to a live workflow, right after the live status `after` (last when `None`). */
+/**
+ *  Adds a status to a live workflow, right after the live status `after` (last when `None`).
+ *  Returns no inverse: the command that takes a status away, `DeleteStatus`, needs a status to
+ *  move its items to, and no command brings a deleted status back.
+ */
 { type: "add_status"; workflow: WorkflowId; name: string; category: StatusCategory; color: string; after?: StatusId | null } | 
 /**  Renames a live status. */
 { type: "rename_status"; status: StatusId; name: string } | 
 /**
  *  Gives a live status a rank between the ranks of two other live statuses of its workflow
  *  (`None` is the start or the end of the list). A status whose rank is already between them
- *  is left as it is.
+ *  is left as it is. Returns no inverse when another status, live or deleted, has a rank
+ *  from that of the live status right below it to that of the one right above it (those two
+ *  excepted; an end of the list is no bound): a deleted status in the gap or beyond the end
+ *  the status sat at, or a status sharing a rank with it or with one of them.
  */
 { type: "reorder_status"; status: StatusId; between: [StatusId | null, StatusId | null] } | 
 /**
@@ -383,7 +398,8 @@ export type Command_Deserialize =
  *  workflow, to `move_items_to`: a live status of the same workflow other than the one
  *  deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
  *  one never brings back an item on a deleted status. The allow-list does not apply to this
- *  move.
+ *  move. Returns no inverse: it moves every item that holds the status to another one, which
+ *  no single command moves back, and no command brings a deleted status back.
  */
 { type: "delete_status"; status: StatusId; move_items_to: StatusId } | 
 /**
@@ -393,7 +409,8 @@ export type Command_Deserialize =
  *  status that was deleted from the old workflow, or belongs to a workflow the project
  *  followed before, resolves as `fallback_status_among` says). The project already
  *  following the workflow is refused. The new workflow's allow-list does not apply to this
- *  move.
+ *  move. Returns no inverse: it moves every item of the project to the status its mapping
+ *  names, and the old statuses are not a mapping from the new ones.
  */
 { type: "set_project_workflow"; project: NodeId; workflow: WorkflowId; mapping: { [key in StatusId]: StatusId } } | 
 /**
@@ -411,7 +428,9 @@ export type Command_Deserialize =
 { type: "set_field_required"; field: FieldId; required: boolean } | 
 /**
  *  Adds an option to a live select field, right after the live option `after` (last when
- *  `None`).
+ *  `None`). Its inverse is `DeleteFieldOption` of the new option, a deletion like any other:
+ *  an item that chose the option before the undo keeps it, and it reads as a deleted option.
+ *  That undo returns no inverse, so it cannot be redone.
  */
 { type: "add_field_option"; field: FieldId; name: string; after?: OptionId | null } | 
 /**  Renames a live option of a live field. */
@@ -419,12 +438,16 @@ export type Command_Deserialize =
 /**
  *  Gives a live option a rank between the ranks of two other live options of its field
  *  (`None` is the start or the end of the list). An option whose rank is already between
- *  them is left as it is.
+ *  them is left as it is. Returns no inverse when another option, live or deleted, has a
+ *  rank from that of the live option right below it to that of the one right above it (those
+ *  two excepted; an end of the list is no bound): a deleted option in the gap or beyond the
+ *  end the option sat at, or an option sharing a rank with it or with one of them.
  */
 { type: "reorder_field_option"; field: FieldId; option: OptionId; between: [OptionId | null, OptionId | null] } | 
 /**
  *  Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
- *  option, and no new value can choose it.
+ *  option, and no new value can choose it. Returns no inverse: no command brings a deleted
+ *  option back.
  */
 { type: "delete_field_option"; field: FieldId; option: OptionId } | 
 /**
@@ -434,7 +457,8 @@ export type Command_Deserialize =
  *  as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
  *  concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
  *  again if the field later takes the type it was written as. Asking for the type the field
- *  has changes nothing.
+ *  has changes nothing. Returns no inverse: it converts or clears the value of every item that
+ *  holds one, and a cleared value is stored nowhere.
  */
 { type: "change_field_type"; field: FieldId; new_type: FieldType } | 
 /**
@@ -456,7 +480,8 @@ export type Command_Deserialize =
 /**
  *  Takes a live field out of the enabled fields of a live project. The items keep their
  *  values, which show again when the field is enabled again. Disabling a field the project
- *  does not have changes nothing.
+ *  does not have changes nothing. Returns no inverse for a field that is not the last one of
+ *  the project's list, since enabling adds a field at the end.
  */
 { type: "disable_field_for_project"; field: FieldId; project: NodeId } | 
 /**
@@ -494,7 +519,12 @@ export type Command_Deserialize =
  *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
  *  is the start or the end of the list). A view whose rank is already between them is left
  *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
- *  neighbours with one rank leave no room between them, and the reorder is refused.
+ *  neighbours with one rank leave no room between them, and the reorder is refused. Returns
+ *  no inverse when another view of the scope, live or deleted, has a rank from that of the
+ *  live view right below it to that of the one right above it (those two excepted; an end of
+ *  the list is no bound): a deleted view in the gap or beyond the end the view sat at, or a
+ *  view sharing a rank with it or with one of them; nor while the document holds a row that
+ *  cannot be read as a view.
  */
 { type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
 /**
@@ -510,7 +540,11 @@ export type Command_Deserialize =
  */
 { type: "batch"; commands: Command_Deserialize[] };
 
-/**  A write. Every command family adds the variants it needs. */
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
 export type Command_Serialize = 
 /**  Gives the workspace its name; the first one also writes the workspace row. */
 { type: "rename_workspace"; name: string } | 
@@ -618,19 +652,26 @@ export type Command_Serialize =
 /**
  *  Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
  *  needs at least one `todo` and one `done` status, and no two names that are the same
- *  ignoring case and surrounding spaces.
+ *  ignoring case and surrounding spaces. Returns no inverse: no command deletes a workflow.
  */
 { type: "create_workflow"; name: string; statuses: NewStatus[] } | 
 /**  Renames a live workflow. */
 { type: "rename_workflow"; id: WorkflowId; name: string } | 
-/**  Adds a status to a live workflow, right after the live status `after` (last when `None`). */
+/**
+ *  Adds a status to a live workflow, right after the live status `after` (last when `None`).
+ *  Returns no inverse: the command that takes a status away, `DeleteStatus`, needs a status to
+ *  move its items to, and no command brings a deleted status back.
+ */
 { type: "add_status"; workflow: WorkflowId; name: string; category: StatusCategory; color: string; after: StatusId | null } | 
 /**  Renames a live status. */
 { type: "rename_status"; status: StatusId; name: string } | 
 /**
  *  Gives a live status a rank between the ranks of two other live statuses of its workflow
  *  (`None` is the start or the end of the list). A status whose rank is already between them
- *  is left as it is.
+ *  is left as it is. Returns no inverse when another status, live or deleted, has a rank
+ *  from that of the live status right below it to that of the one right above it (those two
+ *  excepted; an end of the list is no bound): a deleted status in the gap or beyond the end
+ *  the status sat at, or a status sharing a rank with it or with one of them.
  */
 { type: "reorder_status"; status: StatusId; between: [StatusId | null, StatusId | null] } | 
 /**
@@ -650,7 +691,8 @@ export type Command_Serialize =
  *  workflow, to `move_items_to`: a live status of the same workflow other than the one
  *  deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
  *  one never brings back an item on a deleted status. The allow-list does not apply to this
- *  move.
+ *  move. Returns no inverse: it moves every item that holds the status to another one, which
+ *  no single command moves back, and no command brings a deleted status back.
  */
 { type: "delete_status"; status: StatusId; move_items_to: StatusId } | 
 /**
@@ -660,7 +702,8 @@ export type Command_Serialize =
  *  status that was deleted from the old workflow, or belongs to a workflow the project
  *  followed before, resolves as `fallback_status_among` says). The project already
  *  following the workflow is refused. The new workflow's allow-list does not apply to this
- *  move.
+ *  move. Returns no inverse: it moves every item of the project to the status its mapping
+ *  names, and the old statuses are not a mapping from the new ones.
  */
 { type: "set_project_workflow"; project: NodeId; workflow: WorkflowId; mapping: { [key in StatusId]: StatusId } } | 
 /**
@@ -678,7 +721,9 @@ export type Command_Serialize =
 { type: "set_field_required"; field: FieldId; required: boolean } | 
 /**
  *  Adds an option to a live select field, right after the live option `after` (last when
- *  `None`).
+ *  `None`). Its inverse is `DeleteFieldOption` of the new option, a deletion like any other:
+ *  an item that chose the option before the undo keeps it, and it reads as a deleted option.
+ *  That undo returns no inverse, so it cannot be redone.
  */
 { type: "add_field_option"; field: FieldId; name: string; after: OptionId | null } | 
 /**  Renames a live option of a live field. */
@@ -686,12 +731,16 @@ export type Command_Serialize =
 /**
  *  Gives a live option a rank between the ranks of two other live options of its field
  *  (`None` is the start or the end of the list). An option whose rank is already between
- *  them is left as it is.
+ *  them is left as it is. Returns no inverse when another option, live or deleted, has a
+ *  rank from that of the live option right below it to that of the one right above it (those
+ *  two excepted; an end of the list is no bound): a deleted option in the gap or beyond the
+ *  end the option sat at, or an option sharing a rank with it or with one of them.
  */
 { type: "reorder_field_option"; field: FieldId; option: OptionId; between: [OptionId | null, OptionId | null] } | 
 /**
  *  Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
- *  option, and no new value can choose it.
+ *  option, and no new value can choose it. Returns no inverse: no command brings a deleted
+ *  option back.
  */
 { type: "delete_field_option"; field: FieldId; option: OptionId } | 
 /**
@@ -701,7 +750,8 @@ export type Command_Serialize =
  *  as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
  *  concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
  *  again if the field later takes the type it was written as. Asking for the type the field
- *  has changes nothing.
+ *  has changes nothing. Returns no inverse: it converts or clears the value of every item that
+ *  holds one, and a cleared value is stored nowhere.
  */
 { type: "change_field_type"; field: FieldId; new_type: FieldType } | 
 /**
@@ -723,7 +773,8 @@ export type Command_Serialize =
 /**
  *  Takes a live field out of the enabled fields of a live project. The items keep their
  *  values, which show again when the field is enabled again. Disabling a field the project
- *  does not have changes nothing.
+ *  does not have changes nothing. Returns no inverse for a field that is not the last one of
+ *  the project's list, since enabling adds a field at the end.
  */
 { type: "disable_field_for_project"; field: FieldId; project: NodeId } | 
 /**
@@ -761,7 +812,12 @@ export type Command_Serialize =
  *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
  *  is the start or the end of the list). A view whose rank is already between them is left
  *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
- *  neighbours with one rank leave no room between them, and the reorder is refused.
+ *  neighbours with one rank leave no room between them, and the reorder is refused. Returns
+ *  no inverse when another view of the scope, live or deleted, has a rank from that of the
+ *  live view right below it to that of the one right above it (those two excepted; an end of
+ *  the list is no bound): a deleted view in the gap or beyond the end the view sat at, or a
+ *  view sharing a rank with it or with one of them; nor while the document holds a row that
+ *  cannot be read as a view.
  */
 { type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
 /**
@@ -870,8 +926,8 @@ export type Executed_Deserialize = {
 	/**
 	 *  The command that undoes this one: executed on the state this command left, it brings back
 	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
-	 *  `None`, and when no single command puts the change back: the commands of a family that
-	 *  has no inverses yet, and the item changes the item commands' docs name.
+	 *  `None`, and when no single command puts the change back: the kinds of command that
+	 *  `Command::without_inverse` names, and the changes the docs of the command families name.
 	 */
 	inverse?: Command_Deserialize | null,
 };
@@ -900,8 +956,8 @@ export type Executed_Serialize = {
 	/**
 	 *  The command that undoes this one: executed on the state this command left, it brings back
 	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
-	 *  `None`, and when no single command puts the change back: the commands of a family that
-	 *  has no inverses yet, and the item changes the item commands' docs name.
+	 *  `None`, and when no single command puts the change back: the kinds of command that
+	 *  `Command::without_inverse` names, and the changes the docs of the command families name.
 	 */
 	inverse: Command_Serialize | null,
 };
