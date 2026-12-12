@@ -1,7 +1,7 @@
 //! The item commands. An item is an epic, task or subtask: a node of the tree under a project
 //! (ARCHITECTURE.md section 4). Its display key comes from the counter its project carries, its
 //! status from the project's workflow, and its place from two separate orders: the tree's
-//! sibling order (`MoveItem`, and `after` when creating) and the `rank` that orders flat views
+//! sibling order (`MoveItem`, and `place` when creating) and the `rank` that orders flat views
 //! and board columns (`ReorderItem`). Neither changes the other.
 //!
 //! # Keys
@@ -57,7 +57,7 @@
 //! | `SetStatus` | `SetStatus` with the status the item stored, which the workflow's allow-list checks like any move |
 //! | `SetAssignees` | `SetAssignees` with the old set |
 //! | `SetFieldValue` | `SetFieldValue` with the old value, or a clear when the item held none |
-//! | `MoveItem` | `MoveItem` under the old parent, after the sibling that was before the item |
+//! | `MoveItem` | `MoveItem` under the old parent, right after the sibling that was before the item, or first when there was none |
 //! | `ReorderItem` | `ReorderItem` between the items right below and right above it by rank |
 //! | `DeleteItem` | `RestoreItem` |
 //! | `RestoreItem` | `DeleteItem`, and a `RestoreItem` of each node that was live below the item before |
@@ -66,9 +66,7 @@
 //! A command that changes nothing has none. Some changes no command puts back exactly, and those
 //! commands have none either, rather than one that puts back something else:
 //!
-//! * `MoveItem` of the first of several siblings (it places an item after a sibling or last,
-//!   never first), and of an item whose parent is deleted or shown nowhere (no move goes under
-//!   one);
+//! * `MoveItem` of an item whose parent is deleted or shown nowhere (no move goes under one);
 //! * `ReorderItem` of an item whose rank another item holds;
 //! * `SetFieldValue` over a value written as another type, which no command writes;
 //! * `SetStatus` of an item that stores no status;
@@ -106,7 +104,7 @@ use keel_domain::{
 };
 use keel_store::WorkspaceDoc;
 
-use super::{Command, Draft, Env, Inverse, Patch, Step};
+use super::{Command, Draft, Env, Inverse, Patch, Place, Step};
 use crate::error::{KeelError, ValidationError};
 use crate::query::{ItemDetail, ItemPage, ItemRow};
 
@@ -123,7 +121,7 @@ pub(super) struct NewItem {
     pub kind: NodeKind,
     pub parent: NodeId,
     pub title: String,
-    pub after: Option<NodeId>,
+    pub place: Place,
     pub status: Option<StatusId>,
     pub assignees: BTreeSet<PersonId>,
     pub start_date: Option<LocalDate>,
@@ -285,7 +283,7 @@ pub(super) fn create(
         }));
     }
     visible_parent(draft, new.parent)?;
-    if let Some(anchor) = new.after
+    if let Some(anchor) = new.place.anchor()
         && draft.parent(anchor) != Some(new.parent)
     {
         return Err(invalid(ValidationError::NotASibling {
@@ -347,7 +345,7 @@ pub(super) fn create(
     steps.push(Step::CreateItem {
         node: item.clone(),
         parent: new.parent,
-        after: new.after,
+        place: new.place,
     });
     let counted = Node {
         next_item_number: Some(next),
@@ -355,7 +353,7 @@ pub(super) fn create(
     };
     steps.push(Step::PutProject(counted.clone()));
     draft.set_project(counted);
-    draft.place(item.id, new.parent, new.after);
+    draft.place(item.id, new.parent, new.place);
     draft.note_rank(project_id, &rank);
     let id = item.id;
     draft.set_item(item);
@@ -558,7 +556,7 @@ pub(super) fn move_item(
     draft: &mut Draft,
     id: NodeId,
     new_parent: NodeId,
-    after: Option<NodeId>,
+    place: Place,
     steps: &mut Vec<Step>,
 ) -> Result<Inverse, KeelError> {
     let item = editable(draft, id)?;
@@ -585,7 +583,7 @@ pub(super) fn move_item(
             other: new_parent,
         }));
     }
-    if let Some(anchor) = after
+    if let Some(anchor) = place.anchor()
         && (anchor == id || draft.parent(anchor) != Some(new_parent))
     {
         return Err(invalid(ValidationError::NotASibling {
@@ -593,28 +591,28 @@ pub(super) fn move_item(
             parent: new_parent,
         }));
     }
-    let inverse = move_inverse(draft, id, new_parent, after)?;
-    draft.place(id, new_parent, after);
+    let inverse = move_inverse(draft, id, new_parent, place)?;
+    draft.place(id, new_parent, place);
     steps.push(Step::MoveItem {
         id,
         parent: new_parent,
-        after,
+        place,
     });
     Ok(inverse)
 }
 
-/// What undoes moving `id` under `new_parent` after `after`, read before the move: a move back
-/// under the parent it has now, after the sibling that is before it now.
+/// What undoes moving `id` under `new_parent` to `place`, read before the move: a move back
+/// under the parent it has now, right after the sibling that is before it now, or first when
+/// none is.
 ///
 /// There is nothing to undo when the item already sits there. The inverse is
-/// [`Inverse::Unavailable`] for an item that cannot be put back: one that is the first of several
-/// siblings (`MoveItem` places an item after a sibling or last, never first), and one that is
-/// live below a deleted parent (no move goes under one).
+/// [`Inverse::Unavailable`] for an item that cannot be put back: one that is live below a deleted
+/// parent (no move goes under one).
 fn move_inverse(
     draft: &Draft,
     id: NodeId,
     new_parent: NodeId,
-    after: Option<NodeId>,
+    place: Place,
 ) -> Result<Inverse, KeelError> {
     let old_parent = draft
         .parent(id)
@@ -636,22 +634,18 @@ fn move_inverse(
             .copied()
             .filter(|sibling| *sibling != id)
             .collect();
-        let target = after
-            .and_then(|anchor| others.iter().position(|sibling| *sibling == anchor))
-            .map_or(others.len(), |anchor| anchor + 1);
-        if target == at {
+        if place.index_among(&others) == at {
             return Ok(Inverse::Nothing);
         }
     }
-    let previous = match at.checked_sub(1) {
-        Some(before) => Some(siblings[before]),
-        None if siblings.len() == 1 => None,
-        None => return Ok(Inverse::Unavailable),
+    let back = match at.checked_sub(1) {
+        Some(before) => Place::After(siblings[before]),
+        None => Place::First,
     };
     Ok(Inverse::Command(Command::MoveItem {
         id,
         new_parent: old_parent,
-        after: previous,
+        place: back,
     }))
 }
 

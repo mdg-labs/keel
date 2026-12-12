@@ -302,13 +302,14 @@ export type Command_Deserialize =
  *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
  *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
  *  a task also under an epic, a subtask under a task). The item takes the project's next
- *  display key, goes right after the child `after` of `parent` (last when `None`), and
- *  takes the project's last rank. `status` defaults to the workflow's initial status and
- *  otherwise must be a live status of the project's workflow. `fields` holds the custom
- *  field values as JSON, keyed by field; every field must be enabled for the project, and
- *  every live enabled field that is required needs a value.
+ *  display key, goes to `place` among the children of `parent` (first, last, or right after
+ *  one of them; last by default), and takes the project's last rank. `status` defaults to
+ *  the workflow's initial status and otherwise must be a live status of the project's
+ *  workflow. `fields` holds the custom field values as JSON, keyed by field; every field
+ *  must be enabled for the project, and every live enabled field that is required needs a
+ *  value.
  */
-{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; after?: NodeId | null; status?: StatusId | null; assignees?: PersonId[]; start_date?: LocalDate | null; due_date?: LocalDate | null; priority?: Priority | null; fields?: { [key in FieldId]: JsonValue } } | 
+{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; place?: Place; status?: StatusId | null; assignees?: PersonId[]; start_date?: LocalDate | null; due_date?: LocalDate | null; priority?: Priority | null; fields?: { [key in FieldId]: JsonValue } } | 
 /**
  *  Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
  *  the item already holds changes nothing.
@@ -331,11 +332,11 @@ export type Command_Deserialize =
 { type: "set_assignees"; id: NodeId; persons: PersonId[] } | 
 /**
  *  Moves a live item under `new_parent`, a live node of the same project that the hierarchy
- *  allows and that is not the item or inside its subtree, right after its child `after`
- *  (last when `None`). Putting an item where it already is changes nothing. The item keeps
- *  its key, status and rank.
+ *  allows and that is not the item or inside its subtree, to `place` among the children of
+ *  `new_parent` (first, last, or right after one of them; last by default). Putting an item
+ *  where it already is changes nothing. The item keeps its key, status and rank.
  */
-{ type: "move_item"; id: NodeId; new_parent: NodeId; after?: NodeId | null } | 
+{ type: "move_item"; id: NodeId; new_parent: NodeId; place?: Place } | 
 /**
  *  Gives a live item a rank between the ranks of two other items of its project (`None` is
  *  the start or the end of the list), for flat views and board columns. The tree's order
@@ -606,13 +607,14 @@ export type Command_Serialize =
  *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
  *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
  *  a task also under an epic, a subtask under a task). The item takes the project's next
- *  display key, goes right after the child `after` of `parent` (last when `None`), and
- *  takes the project's last rank. `status` defaults to the workflow's initial status and
- *  otherwise must be a live status of the project's workflow. `fields` holds the custom
- *  field values as JSON, keyed by field; every field must be enabled for the project, and
- *  every live enabled field that is required needs a value.
+ *  display key, goes to `place` among the children of `parent` (first, last, or right after
+ *  one of them; last by default), and takes the project's last rank. `status` defaults to
+ *  the workflow's initial status and otherwise must be a live status of the project's
+ *  workflow. `fields` holds the custom field values as JSON, keyed by field; every field
+ *  must be enabled for the project, and every live enabled field that is required needs a
+ *  value.
  */
-{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; after: NodeId | null; status: StatusId | null; assignees: PersonId[]; start_date: LocalDate | null; due_date: LocalDate | null; priority: Priority | null; fields: { [key in FieldId]: JsonValue } } | 
+{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; place: Place; status: StatusId | null; assignees: PersonId[]; start_date: LocalDate | null; due_date: LocalDate | null; priority: Priority | null; fields: { [key in FieldId]: JsonValue } } | 
 /**
  *  Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
  *  the item already holds changes nothing.
@@ -635,11 +637,11 @@ export type Command_Serialize =
 { type: "set_assignees"; id: NodeId; persons: PersonId[] } | 
 /**
  *  Moves a live item under `new_parent`, a live node of the same project that the hierarchy
- *  allows and that is not the item or inside its subtree, right after its child `after`
- *  (last when `None`). Putting an item where it already is changes nothing. The item keeps
- *  its key, status and rank.
+ *  allows and that is not the item or inside its subtree, to `place` among the children of
+ *  `new_parent` (first, last, or right after one of them; last by default). Putting an item
+ *  where it already is changes nothing. The item keeps its key, status and rank.
  */
-{ type: "move_item"; id: NodeId; new_parent: NodeId; after: NodeId | null } | 
+{ type: "move_item"; id: NodeId; new_parent: NodeId; place: Place } | 
 /**
  *  Gives a live item a rank between the ranks of two other items of its project (`None` is
  *  the start or the end of the list), for flat views and board columns. The tree's order
@@ -1617,6 +1619,19 @@ export type Person_Serialize = {
 	audit: Audit,
 	tombstone: Tombstone_Serialize | null,
 };
+
+/**
+ *  Where an item goes among its new siblings, deleted ones included: first, last, or right after
+ *  one of them. The sibling `After` names must be a child of the parent the item goes under, and
+ *  not the item itself.
+ */
+export type Place = 
+/**  Before every other child. */
+{ type: "first" } | 
+/**  After every other child. */
+{ type: "last" } | 
+/**  Right after this child. */
+{ type: "after"; value: NodeId };
 
 /**
  *  A condition on one built-in or custom field of a node. Every node kind is a candidate,

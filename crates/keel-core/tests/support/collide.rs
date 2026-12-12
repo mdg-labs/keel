@@ -13,7 +13,7 @@
 
 use proptest::prelude::*;
 
-use keel_core::{Command, Node, NodeId, allowed_parent};
+use keel_core::{Command, Node, NodeId, Place, allowed_parent};
 
 use crate::support::generator::{World, command, key};
 
@@ -401,10 +401,13 @@ fn move_item(world: &World, b: u8, c: u8, d: u8) -> Option<Command> {
     Some(Command::MoveItem {
         id: item.id,
         new_parent: target.id,
-        after: if d.is_multiple_of(2) {
-            crate::support::generator::pick(&siblings, d).map(|node| node.id)
+        place: if d.is_multiple_of(2) {
+            crate::support::generator::pick(&siblings, d)
+                .map_or(Place::Last, |node| Place::After(node.id))
+        } else if d % 4 == 1 {
+            Place::First
         } else {
-            None
+            Place::Last
         },
     })
 }

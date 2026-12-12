@@ -13,8 +13,9 @@ mod items {
     use keel_core::{
         Audit, ChangedEntity, Command, Core, FieldDef, FieldError, FieldType, FieldValue,
         KeelError, LocalDate, Node, NodeError, NodeId, NodeKind, Patch, PersonId, PersonKind,
-        Priority, Rank, RankError, SeededIdSource, Status, StatusCategory, StatusId, Tombstone,
-        ValidationError, Workflow, WorkflowError, default_workflow_template, initial_status,
+        Place, Priority, Rank, RankError, SeededIdSource, Status, StatusCategory, StatusId,
+        Tombstone, ValidationError, Workflow, WorkflowError, default_workflow_template,
+        initial_status,
     };
     use keel_domain::{CommandId, CommitMeta, FieldId, IdSourceExt, Timestamp, WorkflowId};
     use keel_store::{PeerPolicy, Store, StoreError, WorkspaceDoc};
@@ -74,10 +75,14 @@ mod items {
     }
 
     fn move_to(id: NodeId, new_parent: NodeId, after: Option<NodeId>) -> Command {
+        move_to_place(id, new_parent, after.map_or(Place::Last, Place::After))
+    }
+
+    fn move_to_place(id: NodeId, new_parent: NodeId, place: Place) -> Command {
         Command::MoveItem {
             id,
             new_parent,
-            after,
+            place,
         }
     }
 
@@ -97,7 +102,7 @@ mod items {
         kind: NodeKind,
         parent: NodeId,
         title: &'static str,
-        after: Option<NodeId>,
+        place: Place,
         status: Option<StatusId>,
         assignees: BTreeSet<PersonId>,
         start_date: Option<LocalDate>,
@@ -112,7 +117,7 @@ mod items {
                 kind,
                 parent,
                 title,
-                after: None,
+                place: Place::Last,
                 status: None,
                 assignees: BTreeSet::new(),
                 start_date: None,
@@ -127,7 +132,7 @@ mod items {
                 kind: self.kind,
                 parent: self.parent,
                 title: self.title.to_owned(),
-                after: self.after,
+                place: self.place,
                 status: self.status,
                 assignees: self.assignees,
                 start_date: self.start_date,
@@ -216,7 +221,7 @@ mod items {
             ),
             (
                 Create {
-                    after: Some(subtask),
+                    place: Place::After(subtask),
                     ..Create::new(NodeKind::Task, keel, "Anchored elsewhere")
                 }
                 .command(),
@@ -284,7 +289,7 @@ mod items {
             .execute(
                 &author(1),
                 Create {
-                    after: Some(first),
+                    place: Place::After(first),
                     ..Create::new(NodeKind::Task, keel, "Between")
                 }
                 .command(),
@@ -334,6 +339,159 @@ mod items {
         assert_eq!(core.version().unwrap(), version);
         let after = make(&mut core, NodeKind::Task, keel, "After");
         assert_eq!(key(&item(&core, after)), "KEEL-6");
+    }
+
+    fn run(core: &mut Core, command: Command) -> keel_core::Executed {
+        core.execute(&author(1), command).unwrap()
+    }
+
+    fn create_at(parent: NodeId, title: &'static str, place: Place) -> Command {
+        Create {
+            place,
+            ..Create::new(NodeKind::Task, parent, title)
+        }
+        .command()
+    }
+
+    #[test]
+    fn create_can_place_the_item_first_among_the_siblings() {
+        let (_tmp, _dir, mut core, keel, _) = world();
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let a = make(&mut core, NodeKind::Task, keel, "A");
+        let b = make(&mut core, NodeKind::Task, keel, "B");
+        // Among several siblings, the deleted ones counted: first is before every child.
+        run(&mut core, Command::DeleteItem { id: epic });
+        let first = created_item(&run(&mut core, create_at(keel, "First", Place::First)));
+        assert_eq!(
+            children(&core, keel, true)
+                .iter()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
+            [first, epic, a, b]
+        );
+        // The tree order is separate from the rank: the new item has the last rank.
+        assert!(item(&core, first).rank > item(&core, b).rank);
+        // Under an empty parent, first and last are the same place.
+        run(&mut core, Command::RestoreItem { id: epic });
+        let only = created_item(&run(&mut core, create_at(epic, "Only", Place::First)));
+        assert_eq!(child_ids(&core, epic), [only]);
+        // Under a parent with one child.
+        let before = created_item(&run(&mut core, create_at(epic, "Before", Place::First)));
+        assert_eq!(child_ids(&core, epic), [before, only]);
+    }
+
+    #[test]
+    fn a_batch_can_place_two_creations_first_in_turn() {
+        let (_tmp, _dir, mut core, keel, _) = world();
+        let a = make(&mut core, NodeKind::Task, keel, "A");
+        let done = run(
+            &mut core,
+            Command::Batch {
+                commands: vec![
+                    create_at(keel, "X", Place::First),
+                    create_at(keel, "Y", Place::First),
+                ],
+            },
+        );
+        let [ChangedEntity::Item(x), ChangedEntity::Item(y)] = done.created.as_slice() else {
+            panic!("not two created items: {:?}", done.created);
+        };
+        assert_eq!(child_ids(&core, keel), [*y, *x, a]);
+    }
+
+    #[test]
+    fn move_can_place_the_item_first_among_the_siblings() {
+        let (_tmp, _dir, mut core, keel, _) = world();
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let a = make(&mut core, NodeKind::Task, keel, "A");
+        let b = make(&mut core, NodeKind::Task, keel, "B");
+        let c = make(&mut core, NodeKind::Task, keel, "C");
+        let before = item(&core, c);
+        // From the last place to the first.
+        run(&mut core, move_to_place(c, keel, Place::First));
+        assert_eq!(child_ids(&core, keel), [c, epic, a, b]);
+        // The move changes the place and nothing the item holds.
+        assert_eq!(item(&core, c), before);
+        // From the middle.
+        run(&mut core, move_to_place(a, keel, Place::First));
+        assert_eq!(child_ids(&core, keel), [a, c, epic, b]);
+        // The first item put first changes nothing.
+        let done = core
+            .execute(&author(1), move_to_place(a, keel, Place::First))
+            .unwrap();
+        assert!(done.change.is_none());
+        assert_eq!(done.inverse, None);
+        assert_eq!(child_ids(&core, keel), [a, c, epic, b]);
+        // Across parents: first under an empty one, and first under one with children.
+        run(&mut core, move_to_place(b, epic, Place::First));
+        assert_eq!(child_ids(&core, epic), [b]);
+        run(&mut core, move_to_place(a, epic, Place::First));
+        assert_eq!(child_ids(&core, epic), [a, b]);
+        // The deleted siblings count: first is before them.
+        run(&mut core, Command::DeleteItem { id: c });
+        run(&mut core, move_to_place(b, keel, Place::First));
+        assert_eq!(
+            children(&core, keel, true)
+                .iter()
+                .map(|node| node.id)
+                .collect::<Vec<_>>(),
+            [b, c, epic]
+        );
+    }
+
+    #[test]
+    fn a_batch_can_place_two_moves_first_in_turn() {
+        let (_tmp, _dir, mut core, keel, _) = world();
+        let a = make(&mut core, NodeKind::Task, keel, "A");
+        let b = make(&mut core, NodeKind::Task, keel, "B");
+        let c = make(&mut core, NodeKind::Task, keel, "C");
+        run(
+            &mut core,
+            Command::Batch {
+                commands: vec![
+                    move_to_place(b, keel, Place::First),
+                    move_to_place(c, keel, Place::First),
+                ],
+            },
+        );
+        assert_eq!(child_ids(&core, keel), [c, b, a]);
+    }
+
+    #[test]
+    fn a_first_place_refuses_what_an_anchored_one_does() {
+        let (_tmp, _dir, mut core, keel, _) = world();
+        let epic = make(&mut core, NodeKind::Epic, keel, "Epic");
+        let task = make(&mut core, NodeKind::Task, epic, "Task");
+        let sub = make(&mut core, NodeKind::Subtask, task, "Sub");
+        let version = core.version().unwrap();
+        // An item still cannot go inside its own subtree, or under a parent of another kind.
+        for (command, expected) in [
+            (
+                move_to_place(epic, task, Place::First),
+                ValidationError::MoveIntoOwnSubtree {
+                    id: epic,
+                    parent: task,
+                },
+            ),
+            (
+                move_to_place(sub, epic, Place::First),
+                ValidationError::ParentKind {
+                    kind: NodeKind::Subtask,
+                    parent: NodeKind::Epic,
+                },
+            ),
+            (
+                create_at(keel, "Misplaced", Place::After(sub)),
+                ValidationError::NotASibling {
+                    anchor: sub,
+                    parent: keel,
+                },
+            ),
+        ] {
+            let error = core.execute(&author(1), command).unwrap_err();
+            assert_eq!(refused(error), expected);
+        }
+        assert_eq!(core.version().unwrap(), version);
     }
 
     #[test]
@@ -1006,7 +1164,7 @@ mod items {
             }
         );
         let create = Create {
-            after: Some(id),
+            place: Place::After(id),
             priority: Some(Priority::Low),
             ..Create::new(NodeKind::Task, id, "Task")
         }

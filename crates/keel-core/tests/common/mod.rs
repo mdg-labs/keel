@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use keel_core::{
     AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Executed, ItemDetail,
-    NewPerson, Node, NodeId, NodeKind, Patch, Person, PersonId, PersonKind, Query, QueryResult,
-    SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, Workflow,
+    NewPerson, Node, NodeId, NodeKind, Patch, Person, PersonId, PersonKind, Place, Query,
+    QueryResult, SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, Workflow,
 };
 use keel_domain::{CommitMeta, WorkspaceRead};
 use keel_store::test_support::{Migration, Registry};
@@ -188,7 +188,7 @@ pub fn create_item(kind: NodeKind, parent: NodeId, title: &str) -> Command {
         kind,
         parent,
         title: title.to_owned(),
-        after: None,
+        place: Place::Last,
         status: None,
         assignees: std::collections::BTreeSet::new(),
         start_date: None,

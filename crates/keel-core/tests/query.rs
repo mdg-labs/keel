@@ -23,7 +23,7 @@ mod query {
         AuthorContext, ChangedEntity, Command, Compare, Core, CustomOp, DateFilter, Direction,
         FieldId, FieldRead, FieldType, Filter, FilterError, IdSourceExt, ItemPage, ItemQuery,
         KeelError, LocalDate, MAX_FILTER_DEPTH, MAX_PAGE_LIMIT, NewStatus, Node, NodeId, NodeKind,
-        Page, Patch, PersonId, Predicate, Priority, Query, QueryResult, SearchQuery,
+        Page, Patch, PersonId, Place, Predicate, Priority, Query, QueryResult, SearchQuery,
         SeededIdSource, SortKey, SortSpec, StatusCategory, StatusId, TextOp, ValidationError,
         read_value,
     };
@@ -706,7 +706,7 @@ mod query {
                                 Command::MoveItem {
                                     id: task.id,
                                     new_parent: epic.id,
-                                    after: None,
+                                    place: Place::Last,
                                 },
                             );
                             let _ = a.execute(&author(1), Command::DeleteItem { id: epic.id });
@@ -3018,7 +3018,7 @@ mod query {
                     Command::MoveItem {
                         id: task,
                         new_parent: epic,
-                        after: None,
+                        place: Place::Last,
                     },
                 )
                 .unwrap();
@@ -3195,7 +3195,7 @@ mod query {
                     Command::MoveItem {
                         id: adopted,
                         new_parent: epic,
-                        after: None,
+                        place: Place::Last,
                     },
                 )
                 .unwrap();

@@ -12,7 +12,7 @@ mod common;
 mod support;
 
 mod rank_cache {
-    use keel_core::{Command, CompactionPolicy, Core, KeelError, NodeId, NodeKind, Rank};
+    use keel_core::{Command, CompactionPolicy, Core, KeelError, NodeId, NodeKind, Place, Rank};
     use proptest::prelude::*;
 
     use crate::common::{
@@ -189,7 +189,7 @@ mod rank_cache {
             Command::MoveItem {
                 id: task,
                 new_parent: epic,
-                after: None,
+                place: Place::Last,
             },
         );
         assert!(!assert_kept_equals_scan(&core, "after the move"));

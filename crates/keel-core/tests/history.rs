@@ -18,8 +18,8 @@ mod history {
     use keel_core::{
         Attribution, AuthorContext, AuthorKind, ChangedEntity, Client, Command, CompactionPolicy,
         Core, FieldChange, FieldType, HistoryEntity, HistoryEntry, HistoryPage, KeelError, NodeId,
-        NodeKind, Page, PersonKind, Query, QueryResult, SYSTEM_PERSON, Timestamp, ValidationError,
-        Workflow,
+        NodeKind, Page, PersonKind, Place, Query, QueryResult, SYSTEM_PERSON, Timestamp,
+        ValidationError, Workflow,
     };
     use keel_domain::{FilterError, MAX_PAGE_LIMIT};
     use keel_store::test_support::Migration;
@@ -711,7 +711,7 @@ mod history {
             Command::MoveItem {
                 id: two,
                 new_parent: one,
-                after: None,
+                place: Place::Last,
             },
         );
         run(

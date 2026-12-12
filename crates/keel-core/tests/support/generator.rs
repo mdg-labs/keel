@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
     ChangedEntity, ColumnKey, Command, Core, FieldDef, FieldType, Filter, GroupKey, LocalDate,
-    Node, NodeId, NodeKind, Patch, Person, PersonKind, Predicate, Priority, Query, QueryResult,
-    SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope, Workflow,
+    Node, NodeId, NodeKind, Patch, Person, PersonKind, Place, Predicate, Priority, Query,
+    QueryResult, SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope, Workflow,
 };
 use serde_json::{Value, json};
 
@@ -349,10 +349,12 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
                 kind,
                 parent: parent.id,
                 title: format!("Item {n}"),
-                after: if d % 3 == 0 {
-                    pick(&siblings, d).map(|node| node.id)
+                place: if d % 3 == 0 {
+                    pick(&siblings, d).map_or(Place::Last, |node| Place::After(node.id))
+                } else if d % 6 == 1 {
+                    Place::First
                 } else {
-                    None
+                    Place::Last
                 },
                 status: if d % 4 == 1 {
                     flow.and_then(|flow| pick(&flow.live_statuses(), c).map(|s| s.id))
@@ -443,10 +445,12 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             Command::MoveItem {
                 id: item.id,
                 new_parent: target.id,
-                after: if d % 2 == 0 {
-                    pick(&siblings, d).map(|node| node.id)
+                place: if d % 2 == 0 {
+                    pick(&siblings, d).map_or(Place::Last, |node| Place::After(node.id))
+                } else if d % 4 == 1 {
+                    Place::First
                 } else {
-                    None
+                    Place::Last
                 },
             }
         }

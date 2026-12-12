@@ -193,8 +193,8 @@ mod tests {
 
     use keel_core::{
         ChangedEntity, Direction, FieldType, Filter, HistoryEntity, ItemQuery, NewStatus, NodeId,
-        NodeKind, Page, Patch, PersonKind, Predicate, Priority, SearchQuery, SortKey, SortSpec,
-        StatusCategory, ValidationError,
+        NodeKind, Page, Patch, PersonKind, Place, Predicate, Priority, SearchQuery, SortKey,
+        SortSpec, StatusCategory, ValidationError,
     };
     use tauri::async_runtime::JoinHandle;
     use tauri::test::{MockRuntime, mock_app};
@@ -317,7 +317,7 @@ mod tests {
                 kind: NodeKind::Task,
                 parent,
                 title: title.to_owned(),
-                after: None,
+                place: Place::Last,
                 status: None,
                 assignees: BTreeSet::new(),
                 start_date: None,
@@ -903,7 +903,7 @@ mod tests {
                 kind: NodeKind::Task,
                 parent: project,
                 title: "  ".to_owned(),
-                after: None,
+                place: Place::Last,
                 status: None,
                 assignees: BTreeSet::new(),
                 start_date: None,

@@ -57,7 +57,7 @@
 //! A command that changed nothing has none, nor has one whose change no command puts back
 //! exactly:
 //!
-//! * a `MoveItem` of the first of several siblings or of an item under a deleted parent;
+//! * a `MoveItem` of an item under a deleted parent;
 //! * a `ReorderItem` of an item whose rank another item holds;
 //! * a `ReorderStatus`, `ReorderFieldOption` or `ReorderView` of an entry when another entry of
 //!   its list, live or deleted, has a rank from that of the live entry right below it to that of

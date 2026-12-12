@@ -22,9 +22,9 @@ mod undo {
         AuthorContext, ChangedEntity, Client, ColumnKey, Command, Core, Direction, Executed,
         FieldDef, FieldError, FieldType, Filter, GroupKey, HistoryEntity, HistoryPage, IdSourceExt,
         KeelError, NewStatus, Node, NodeError, NodeId, NodeKind, OptionId, Page, Patch, Person,
-        PersonId, PersonKind, Predicate, Priority, Query, QueryResult, SavedView, SeededIdSource,
-        SortKey, SortSpec, StatusCategory, ValidationError, ViewId, ViewKind, ViewScope, Workflow,
-        WorkflowError, allowed_parent,
+        PersonId, PersonKind, Place, Predicate, Priority, Query, QueryResult, SavedView,
+        SeededIdSource, SortKey, SortSpec, StatusCategory, ValidationError, ViewId, ViewKind,
+        ViewScope, Workflow, WorkflowError, allowed_parent,
     };
     use keel_domain::{FieldId, StatusId};
     use keel_store::{PeerPolicy, Store};
@@ -175,10 +175,14 @@ mod undo {
     }
 
     fn move_to(id: NodeId, new_parent: NodeId, after: Option<NodeId>) -> Command {
+        move_to_place(id, new_parent, after.map_or(Place::Last, Place::After))
+    }
+
+    fn move_to_place(id: NodeId, new_parent: NodeId, place: Place) -> Command {
         Command::MoveItem {
             id,
             new_parent,
-            after,
+            place,
         }
     }
 
@@ -1444,18 +1448,58 @@ mod undo {
     }
 
     #[test]
-    fn the_first_of_several_siblings_has_no_move_inverse() {
+    fn the_first_of_several_siblings_is_moved_back_to_the_first_place() {
         let mut f = fixture();
-        let [t1, ..] = f.tasks;
-        // `MoveItem` puts an item after a sibling or last, never first, so no command puts `t1`
-        // back before `t2`.
-        let done = run(&mut f.core, move_to(t1, f.alpha, None));
+        let [t1, t2, t3] = f.tasks;
+        // To another parent, and back to the front of the old one.
+        let (done, _) = undo(&mut f.core, move_to(t1, f.alpha, None));
         assert!(done.change.is_some());
-        assert_eq!(done.inverse, None);
+        assert_eq!(inverse(&done), move_to_place(t1, f.epic, Place::First));
+        assert_eq!(child_ids(&f.core, f.epic), [t1, t2, t3]);
+        // Within the parent, to the last place and to the first one of another parent.
+        let (done, _) = undo(&mut f.core, move_to(t1, f.epic, None));
+        assert_eq!(inverse(&done), move_to_place(t1, f.epic, Place::First));
+        let (done, _) = undo(&mut f.core, move_to_place(t1, f.alpha, Place::First));
+        assert_eq!(inverse(&done), move_to_place(t1, f.epic, Place::First));
+        assert_eq!(child_ids(&f.core, f.epic), [t1, t2, t3]);
+        // With a deleted sibling in front of it, it goes back right after that sibling.
+        run(&mut f.core, Command::DeleteItem { id: t1 });
+        let (done, _) = undo(&mut f.core, move_to_place(t2, f.alpha, Place::First));
+        assert_eq!(inverse(&done), move_to(t2, f.epic, Some(t1)));
         // An only child goes back: first and last are the same place.
         let only = f.subtask;
         let done = run(&mut f.core, move_to(only, f.tasks[2], None));
-        assert_eq!(inverse(&done), move_to(only, f.tasks[1], None));
+        assert_eq!(
+            inverse(&done),
+            move_to_place(only, f.tasks[1], Place::First)
+        );
+    }
+
+    #[test]
+    fn a_batch_of_two_first_moves_is_undone_to_the_old_order() {
+        let mut f = fixture();
+        let [t1, t2, t3] = f.tasks;
+        let before = export(&f.core);
+        let done = run(
+            &mut f.core,
+            batch(vec![
+                move_to_place(t2, f.epic, Place::First),
+                move_to_place(t3, f.epic, Place::First),
+            ]),
+        );
+        assert_eq!(child_ids(&f.core, f.epic), [t3, t2, t1]);
+        // The first move saw `t2` after `t1`; the second saw `t3` after `t1` as well, because
+        // the first had put `t2` in front.
+        assert_eq!(
+            inverse(&done),
+            batch(vec![
+                move_to(t3, f.epic, Some(t1)),
+                move_to(t2, f.epic, Some(t1))
+            ])
+        );
+        run(&mut f.core, inverse(&done));
+        assert_eq!(child_ids(&f.core, f.epic), [t1, t2, t3]);
+        assert_same(&before, &export(&f.core), &Tolerated::default(), "batch");
     }
 
     #[test]
@@ -4474,17 +4518,18 @@ mod undo {
                     .filter(|(node, up)| *up == parent.id && node.id != moving.id)
                     .map(|(node, _)| node)
                     .collect();
-                let after = if b % 4 == 1 {
-                    None
+                let place = if b % 4 == 1 {
+                    Place::Last
                 } else {
-                    pick(&siblings, d.wrapping_add(b)).map(|node| node.id)
+                    pick(&siblings, d.wrapping_add(b))
+                        .map_or(Place::Last, |node| Place::After(node.id))
                 };
                 Some((
                     "move_item",
                     Command::MoveItem {
                         id: moving.id,
                         new_parent: parent.id,
-                        after,
+                        place,
                     },
                 ))
             }
@@ -4510,9 +4555,11 @@ mod undo {
             }
         }
         for trial in trials {
-            let Some((label, next)) = trial_command(&world(&core), &mut counter, *trial) else {
+            let seen = world(&core);
+            let Some((label, next)) = trial_command(&seen, &mut counter, *trial) else {
                 continue;
             };
+            let moved = moved_item(&core, &seen, &next);
             let before = export(&core);
             let Ok(done) = core.execute(&author(1), next.clone()) else {
                 if export(&core) != before {
@@ -4544,6 +4591,10 @@ mod undo {
                 if !MAY_LACK.contains(&label) && !label.starts_with("batch") {
                     return Err(format!("{label}: no inverse for {next:?}"));
                 }
+                // A move has none only for an item whose parent is deleted or shown nowhere.
+                if matches!(moved, Some(Moved { shown: true, .. })) {
+                    return Err(format!("{label}: no inverse for {next:?}"));
+                }
                 continue;
             };
             tally(label, |t| t.accepted += 1);
@@ -4565,6 +4616,9 @@ mod undo {
                     same_document(&before, &export(&core), &tolerated)
                         .map_err(|why| format!("{label}: {next:?} then {undo:?}: {why}"))?;
                     tally(label, |t| t.undone += 1);
+                    if matches!(moved, Some(Moved { first: true, .. })) {
+                        tally(FIRST_MOVES, |t| t.undone += 1);
+                    }
                     if let Some(redo) = undone.inverse {
                         let redone = core
                             .execute(&author(1), redo.clone())
@@ -4615,6 +4669,30 @@ mod undo {
         Ok(())
     }
 
+    /// What a move of the trial changes: the item it moves, as the document held it before.
+    struct Moved {
+        /// The item is live and shown, so the parent it is in is too, and the move has an inverse.
+        shown: bool,
+        /// The item is the first of several children of its parent, deleted ones counted.
+        first: bool,
+    }
+
+    fn moved_item(core: &Core, world: &World, command: &Command) -> Option<Moved> {
+        let Command::MoveItem { id, .. } = command else {
+            return None;
+        };
+        let (node, parent) = world.nodes.iter().find(|(node, _)| node.id == *id)?;
+        let siblings = children(core, *parent, true);
+        Some(Moved {
+            shown: node.is_live() && !world.hidden(*id),
+            first: siblings.len() > 1 && siblings.first().is_some_and(|first| first.id == *id),
+        })
+    }
+
+    /// The label the property tallies the moves of the first of several siblings under, which
+    /// are undone to the first place.
+    const FIRST_MOVES: &str = "move_item_first_of_several";
+
     /// How many workspaces `inverse_restores_state` runs: 40, or the whole number in
     /// `PROPTEST_CASES` (a value that is not a whole number above 0 is an error).
     fn cases() -> u32 {
@@ -4632,7 +4710,7 @@ mod undo {
     /// executed, undone and compared in a run of 40 cases; the bound scales with the case count.
     /// Every kind that has an inverse is here on its own; a batch has three labels. Each bound is
     /// a third of the lowest count of three runs of the default 40 cases.
-    const KINDS: [(&str, u64); 44] = [
+    const KINDS: [(&str, u64); 45] = [
         ("rename_workspace", 15),
         ("create_person", 20),
         ("update_person", 19),
@@ -4648,6 +4726,7 @@ mod undo {
         ("set_status", 5),
         ("set_assignees", 7),
         ("move_item", 5),
+        (FIRST_MOVES, 3),
         ("reorder_item", 5),
         ("delete_item", 7),
         ("restore_item", 10),

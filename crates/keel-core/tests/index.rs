@@ -21,7 +21,7 @@ mod index {
 
     use keel_core::{
         ChangedEntity, Command, CompactionPolicy, Core, KeelError, Node, NodeId, NodeKind, Person,
-        PersonId, PersonKind, SYSTEM_PERSON, SteppingClock, Timestamp, Version,
+        PersonId, PersonKind, Place, SYSTEM_PERSON, SteppingClock, Timestamp, Version,
     };
     use keel_index::Index;
     use keel_store::test_support::Migration;
@@ -216,7 +216,7 @@ mod index {
             Command::MoveItem {
                 id: first,
                 new_parent: keel,
-                after: None,
+                place: Place::Last,
             },
         );
         run(&mut core, Command::DeleteItem { id: second });

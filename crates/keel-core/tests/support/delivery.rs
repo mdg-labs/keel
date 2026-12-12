@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError,
+    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError, Place,
     SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version, ViewKind,
     ViewScope,
 };
@@ -147,6 +147,9 @@ pub struct Stats {
     /// Batches the core accepted that created an item and then deleted or restored one, so that
     /// the batch deleted or restored a node below which it had created items.
     pub batches_creating_then_deleting: u64,
+    /// The item creations and moves to the first place among the siblings that the accepted
+    /// commands held, those inside an accepted batch included.
+    pub first_placements: u64,
 }
 
 impl Stats {
@@ -179,6 +182,7 @@ impl Stats {
             cases_with_tolerated: 0,
             cases_with_deleted_nodes: 0,
             batches_creating_then_deleting: 0,
+            first_placements: 0,
         }
     }
 
@@ -214,6 +218,7 @@ impl Stats {
         self.cases_with_tolerated += other.cases_with_tolerated;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
         self.batches_creating_then_deleting += other.batches_creating_then_deleting;
+        self.first_placements += other.first_placements;
     }
 }
 
@@ -285,6 +290,18 @@ fn creates_then_deletes(command: &Command) -> bool {
         }
     }
     false
+}
+
+/// How many item creations and moves `command` holds that put the item first among its
+/// siblings.
+fn first_placements(command: &Command) -> u64 {
+    match command {
+        Command::CreateItem { place, .. } | Command::MoveItem { place, .. } => {
+            u64::from(*place == Place::First)
+        }
+        Command::Batch { commands } => commands.iter().map(first_placements).sum(),
+        _ => 0,
+    }
 }
 
 /// Runs `command` on the setup workspace; a refusal is part of normal operation.
@@ -432,11 +449,13 @@ impl Cluster {
                 };
                 let name = next.name();
                 let shaped = creates_then_deletes(&next);
+                let firsts = first_placements(&next);
                 *self.stats.generated.entry(name).or_default() += 1;
                 match replica.core.execute(&replica.author, next) {
                     Ok(done) if done.change.is_some() => {
                         *self.stats.accepted.entry(name).or_default() += 1;
                         self.stats.batches_creating_then_deleting += u64::from(shaped);
+                        self.stats.first_placements += firsts;
                         if name == "restore_view" {
                             mine_restored.extend(done.changed.iter().copied());
                         }

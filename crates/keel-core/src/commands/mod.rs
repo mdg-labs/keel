@@ -98,6 +98,54 @@ pub use workspace::{
     NewPerson, WorkspaceSummary, default_data_dir, default_data_dir_with, list_workspaces,
 };
 
+/// Where an item goes among its new siblings, deleted ones included: first, last, or right after
+/// one of them. The sibling `After` names must be a child of the parent the item goes under, and
+/// not the item itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Place {
+    /// Before every other child.
+    First,
+    /// After every other child.
+    #[default]
+    Last,
+    /// Right after this child.
+    After(NodeId),
+}
+
+impl Place {
+    /// The place `Position` names in `keel-store`.
+    fn position(self) -> Position {
+        match self {
+            Self::First => Position::First,
+            Self::Last => Position::Last,
+            Self::After(anchor) => Position::After(anchor),
+        }
+    }
+
+    /// The index at which an item goes among `others`, the children of its parent without the
+    /// item itself, in sibling order. An anchor that is not among them places it last.
+    pub(crate) fn index_among(self, others: &[NodeId]) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Last => others.len(),
+            Self::After(anchor) => others
+                .iter()
+                .position(|child| *child == anchor)
+                .map_or(others.len(), |at| at + 1),
+        }
+    }
+
+    /// The sibling this place names, if it names one.
+    pub(crate) fn anchor(self) -> Option<NodeId> {
+        match self {
+            Self::After(anchor) => Some(anchor),
+            Self::First | Self::Last => None,
+        }
+    }
+}
+
 /// What an update does to a field that may be empty: leaves it, sets it or clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -176,16 +224,18 @@ pub enum Command {
     /// Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
     /// below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
     /// a task also under an epic, a subtask under a task). The item takes the project's next
-    /// display key, goes right after the child `after` of `parent` (last when `None`), and
-    /// takes the project's last rank. `status` defaults to the workflow's initial status and
-    /// otherwise must be a live status of the project's workflow. `fields` holds the custom
-    /// field values as JSON, keyed by field; every field must be enabled for the project, and
-    /// every live enabled field that is required needs a value.
+    /// display key, goes to `place` among the children of `parent` (first, last, or right after
+    /// one of them; last by default), and takes the project's last rank. `status` defaults to
+    /// the workflow's initial status and otherwise must be a live status of the project's
+    /// workflow. `fields` holds the custom field values as JSON, keyed by field; every field
+    /// must be enabled for the project, and every live enabled field that is required needs a
+    /// value.
     CreateItem {
         kind: NodeKind,
         parent: NodeId,
         title: String,
-        after: Option<NodeId>,
+        #[serde(default)]
+        place: Place,
         status: Option<StatusId>,
         #[serde(default)]
         assignees: BTreeSet<PersonId>,
@@ -224,13 +274,14 @@ pub enum Command {
         persons: BTreeSet<PersonId>,
     },
     /// Moves a live item under `new_parent`, a live node of the same project that the hierarchy
-    /// allows and that is not the item or inside its subtree, right after its child `after`
-    /// (last when `None`). Putting an item where it already is changes nothing. The item keeps
-    /// its key, status and rank.
+    /// allows and that is not the item or inside its subtree, to `place` among the children of
+    /// `new_parent` (first, last, or right after one of them; last by default). Putting an item
+    /// where it already is changes nothing. The item keeps its key, status and rank.
     MoveItem {
         id: NodeId,
         new_parent: NodeId,
-        after: Option<NodeId>,
+        #[serde(default)]
+        place: Place,
     },
     /// Gives a live item a rank between the ranks of two other items of its project (`None` is
     /// the start or the end of the list), for flat views and board columns. The tree's order
@@ -619,11 +670,11 @@ enum Step {
     PutField(FieldDef),
     PutProject(Node),
     PutView(SavedView),
-    /// A new item, placed under `parent` right after `after` (last when `None`).
+    /// A new item, placed under `parent` at `place`.
     CreateItem {
         node: Node,
         parent: NodeId,
-        after: Option<NodeId>,
+        place: Place,
     },
     /// The fields of an existing item.
     PutItem(Node),
@@ -636,7 +687,7 @@ enum Step {
     MoveItem {
         id: NodeId,
         parent: NodeId,
-        after: Option<NodeId>,
+        place: Place,
     },
     SetDescription {
         id: NodeId,
@@ -718,9 +769,9 @@ pub(crate) struct Draft<'a> {
     items: BTreeMap<NodeId, Node>,
     parents: BTreeMap<NodeId, NodeId>,
     /// Every create and move the commands so far planned, in order: the item, its new parent and
-    /// the sibling it goes after (last when `None`). Replayed over the document's order by
+    /// the place it goes to. Replayed over the document's order by
     /// [`siblings`](Self::siblings).
-    placements: Vec<(NodeId, NodeId, Option<NodeId>)>,
+    placements: Vec<(NodeId, NodeId, Place)>,
     descriptions: BTreeMap<NodeId, String>,
     /// The marks (`deleted_with`) the commands so far set (`Some(root)`) or cleared (`None`),
     /// over those the document holds.
@@ -786,11 +837,10 @@ impl<'a> Draft<'a> {
         Ok(found)
     }
 
-    /// Puts `id` under `parent`, right after its child `after` (last when `None`), in the tree as
-    /// the commands planned so far leave it.
-    fn place(&mut self, id: NodeId, parent: NodeId, after: Option<NodeId>) {
+    /// Puts `id` under `parent` at `place`, in the tree as the commands planned so far leave it.
+    fn place(&mut self, id: NodeId, parent: NodeId, place: Place) {
         self.parents.insert(id, parent);
-        self.placements.push((id, parent, after));
+        self.placements.push((id, parent, place));
     }
 
     /// The children of `parent`, deleted ones included, in sibling order, in the tree as the
@@ -802,13 +852,10 @@ impl<'a> Draft<'a> {
             Err(StoreError::UnknownNode(_)) => Vec::new(),
             Err(err) => return Err(err.into()),
         };
-        for (id, to, after) in &self.placements {
+        for (id, to, place) in &self.placements {
             found.retain(|child| child != id);
             if *to == parent {
-                let at = after
-                    .and_then(|anchor| found.iter().position(|child| *child == anchor))
-                    .map_or(found.len(), |at| at + 1);
-                found.insert(at, *id);
+                found.insert(place.index_among(&found), *id);
             }
         }
         Ok(found)
@@ -1213,7 +1260,7 @@ fn plan_command(
             kind,
             parent,
             title,
-            after,
+            place,
             status,
             assignees,
             start_date,
@@ -1227,7 +1274,7 @@ fn plan_command(
                 kind,
                 parent,
                 title,
-                after,
+                place,
                 status,
                 assignees,
                 start_date,
@@ -1263,8 +1310,8 @@ fn plan_command(
         Command::MoveItem {
             id,
             new_parent,
-            after,
-        } => item::move_item(draft, id, new_parent, after, steps),
+            place,
+        } => item::move_item(draft, id, new_parent, place, steps),
         Command::ReorderItem { id, between } => item::reorder(draft, id, between, steps),
         Command::DeleteItem { id } => item::delete(draft, env, id, steps),
         Command::RestoreItem { id } => item::restore(draft, id, steps),
@@ -1652,10 +1699,9 @@ pub(crate) fn apply(
             Step::CreateItem {
                 node,
                 parent,
-                after,
+                place,
             } => {
-                let position = after.map_or(Position::Last, Position::After);
-                doc.create_node(node, Some(*parent), position)?;
+                doc.create_node(node, Some(*parent), place.position())?;
                 applied.record_created(ChangedEntity::Item(node.id));
             }
             Step::PutItem(item) => {
@@ -1671,8 +1717,8 @@ pub(crate) fn apply(
                     }
                 }
             }
-            Step::MoveItem { id, parent, after } => {
-                let position = after.map_or(Position::Last, Position::After);
+            Step::MoveItem { id, parent, place } => {
+                let position = place.position();
                 if !doc.is_placed(*id, Some(*parent), position)? {
                     doc.move_node(*id, Some(*parent), position)?;
                     applied.record(ChangedEntity::Item(*id));

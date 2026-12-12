@@ -7,7 +7,9 @@
 //! of the pages with their shown fields and the match count, written when those answers got them.
 //! The same holds for `ListViews`, `GetView` and their answers (`views`, `view`), recorded when
 //! saved views were added, and for the view commands (`view_*`) and the view forms of
-//! `ChangedEntity` and `HistoryEntity`, recorded when those commands were added.
+//! `ChangedEntity` and `HistoryEntity`, recorded when those commands were added. The `place` of
+//! `CreateItem` and `MoveItem` (`item_create`, `item_create_first`, `item_move`,
+//! `item_move_first`) was recorded when it replaced their `after`.
 
 #![allow(clippy::too_many_lines)]
 
@@ -17,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
     ChangedEntity, Command, Direction, FieldType, Filter, HistoryEntity, HistoryPage, ItemDetail,
-    ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Predicate,
-    Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
+    ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page, Patch, PersonKind, Place,
+    Predicate, Priority, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -73,13 +75,44 @@ fn commands() -> Vec<(&'static str, Command)> {
                 kind: NodeKind::Task,
                 parent: project,
                 title: "First".to_owned(),
-                after: None,
+                place: Place::Last,
                 status: Some(id(3)),
                 assignees: BTreeSet::from([id(4)]),
                 start_date: Some("2026-12-01".parse().unwrap()),
                 due_date: None,
                 priority: Some(Priority::High),
                 fields: BTreeMap::from([(id(5), json!({"n": [1, 2.5, null, "x"]}))]),
+            },
+        ),
+        (
+            "item_create_first",
+            Command::CreateItem {
+                kind: NodeKind::Epic,
+                parent: project,
+                title: "Top".to_owned(),
+                place: Place::First,
+                status: None,
+                assignees: BTreeSet::new(),
+                start_date: None,
+                due_date: None,
+                priority: None,
+                fields: BTreeMap::new(),
+            },
+        ),
+        (
+            "item_move",
+            Command::MoveItem {
+                id: id(6),
+                new_parent: project,
+                place: Place::After(id(7)),
+            },
+        ),
+        (
+            "item_move_first",
+            Command::MoveItem {
+                id: id(6),
+                new_parent: project,
+                place: Place::First,
             },
         ),
         (
@@ -444,7 +477,19 @@ const COMMAND_FIXTURES: &[(&str, &str)] = &[
     ),
     (
         "item_create",
-        r#"{"type":"create_item","kind":"task","parent":"018f0000-0000-7000-8000-000000000001","title":"First","after":null,"status":"018f0000-0000-7000-8000-000000000003","assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"high","fields":{"018f0000-0000-7000-8000-000000000005":{"n":[1,2.5,null,"x"]}}}"#,
+        r#"{"type":"create_item","kind":"task","parent":"018f0000-0000-7000-8000-000000000001","title":"First","place":{"type":"last"},"status":"018f0000-0000-7000-8000-000000000003","assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"high","fields":{"018f0000-0000-7000-8000-000000000005":{"n":[1,2.5,null,"x"]}}}"#,
+    ),
+    (
+        "item_create_first",
+        r#"{"type":"create_item","kind":"epic","parent":"018f0000-0000-7000-8000-000000000001","title":"Top","place":{"type":"first"},"status":null,"assignees":[],"start_date":null,"due_date":null,"priority":null,"fields":{}}"#,
+    ),
+    (
+        "item_move",
+        r#"{"type":"move_item","id":"018f0000-0000-7000-8000-000000000006","new_parent":"018f0000-0000-7000-8000-000000000001","place":{"type":"after","value":"018f0000-0000-7000-8000-000000000007"}}"#,
+    ),
+    (
+        "item_move_first",
+        r#"{"type":"move_item","id":"018f0000-0000-7000-8000-000000000006","new_parent":"018f0000-0000-7000-8000-000000000001","place":{"type":"first"}}"#,
     ),
     (
         "item_update",
@@ -636,6 +681,39 @@ fn commands_keep_their_json_form() {
 }
 
 #[test]
+fn an_item_command_without_a_place_goes_last() {
+    let moved: Command = serde_json::from_value(json!({
+        "type": "move_item",
+        "id": id::<NodeId>(6).to_string(),
+        "new_parent": id::<NodeId>(1).to_string(),
+    }))
+    .unwrap();
+    assert_eq!(
+        moved,
+        Command::MoveItem {
+            id: id(6),
+            new_parent: id(1),
+            place: Place::Last,
+        }
+    );
+    let created: Command = serde_json::from_value(json!({
+        "type": "create_item",
+        "kind": "task",
+        "parent": id::<NodeId>(1).to_string(),
+        "title": "Task",
+        "status": null,
+        "start_date": null,
+        "due_date": null,
+        "priority": null,
+    }))
+    .unwrap();
+    let Command::CreateItem { place, .. } = created else {
+        panic!("not a CreateItem");
+    };
+    assert_eq!(place, Place::Last);
+}
+
+#[test]
 fn queries_keep_their_json_form() {
     check(QUERY_FIXTURES, queries());
 }
@@ -766,7 +844,7 @@ fn an_executed_command_and_its_change_event_serialize_to_the_form_the_bindings_d
                 kind: NodeKind::Task,
                 parent: project,
                 title: "Task".to_owned(),
-                after: None,
+                place: Place::Last,
                 status: None,
                 assignees: BTreeSet::new(),
                 start_date: None,

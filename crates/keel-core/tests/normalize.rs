@@ -21,8 +21,9 @@ mod normalize {
     use keel_core::{
         AuthorContext, Client, Command, CommandId, Core, CustomOp, FieldId, FieldType, Filter,
         HistoryEntity, Imported, ItemQuery, KeelError, Marker, NamedEntity, NewStatus, Node,
-        NodeId, NodeKind, Page, Predicate, Query, QueryResult, Rank, SYSTEM_PERSON, SeededIdSource,
-        StatusCategory, StatusId, TextOp, Timestamp, ValidationError, Violation, Workflow,
+        NodeId, NodeKind, Page, Place, Predicate, Query, QueryResult, Rank, SYSTEM_PERSON,
+        SeededIdSource, StatusCategory, StatusId, TextOp, Timestamp, ValidationError, Violation,
+        Workflow,
     };
     use keel_domain::{Handling, IdSourceExt};
     use keel_store::test_support::Migration;
@@ -494,7 +495,7 @@ mod normalize {
             Command::MoveItem {
                 id: task,
                 new_parent: epic,
-                after: None,
+                place: Place::Last,
             },
         )
         .unwrap();
@@ -1841,7 +1842,7 @@ mod normalize {
         Command::MoveItem {
             id,
             new_parent,
-            after: None,
+            place: Place::Last,
         }
     }
 
