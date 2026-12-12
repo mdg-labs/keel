@@ -65,7 +65,7 @@
 //! function of the document, so the second pass finds nothing unless the first could not
 //! write everything, and a bound that is hit leaves the rest to the next import or open
 //! ([`Normalized::settled`] is `false`). The cost is one read of the nodes, workflows and
-//! fields per pass, plus the commits.
+//! fields per pass, two for a pass that repairs keys under a stale prefix, plus the commits.
 //!
 //! # Deterministic and idempotent
 //!

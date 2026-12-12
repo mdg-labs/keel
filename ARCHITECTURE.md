@@ -168,7 +168,9 @@ ID.
 `Query::ItemByKey` resolves a typed key to an item: the text is read as an item key after its ASCII
 letters are upper-cased (anything else that is not an item key is "no item", not an error), and the
 item is the one whose current key it is or, failing that, that held it earlier (`key_aliases`, which
-section 4.1 fills when it renumbers the later of two items with the same key, Q6). Items that are
+`SetProjectKeyPrefix` fills when it changes a project's prefix and section 4.1 fills when it
+renumbers the later of two items with the same key or gives an item the prefix its project holds,
+Q6; an item's current key can be among its aliases). Items that are
 deleted or shown nowhere are not candidates unless `include_deleted`, and the choice among the
 candidates comes after: a current key before an alias, then the earlier by creation time and ID. It
 answers `GetItem`'s `ItemDetail`.
@@ -264,7 +266,7 @@ erDiagram
 | `description` | Markdown in a plain CRDT text container (task, epic, project); created on the first edit, absent while the description is empty; see Q9 |
 | `key` | display key, e.g. `KEEL-42` (projects carry the prefix and counter; see Q6) |
 | `next_item_number` | projects only: the number the project's next item gets (Q6) |
-| `key_aliases` | earlier keys of an item that was renumbered after a merge; they still resolve to it (Q6). A map from alias to `true`, merged as a set and read in key order |
+| `key_aliases` | earlier keys of an item, from a prefix change (`SetProjectKeyPrefix`) or a repair of section 4.1 (a duplicate key, a key under a stale prefix); they still resolve to it (Q6). An item's current key can be among them. A map from alias to `true`, merged as a set and read in key order |
 | `status_id` | items only; must exist in the project's workflow (see normalization) |
 | `workflow_id`, `field_ids` | projects only: the workflow and the enabled custom fields, a list of field IDs in display order |
 | `assignee_ids` | set of person IDs: a map from person ID to `true` |
@@ -381,6 +383,7 @@ idempotent when two replicas both apply them).
 | A live node under a deleted node (moved or created there by a replica that had not seen the deletion, or restored on its own while the node above it was still deleted) | The node stays where the tree keeps it; every query and command shows and treats it under its nearest live ancestor, whatever its kind, and restoring the deleted node puts it under that node again; no write. A node with no live ancestor (below a deleted project) is shown nowhere and refuses commands |
 | Hierarchy rule broken (e.g. a subtask moved directly under a project concurrently with its parent being moved), judged against the node the node is shown under: a subtask below a deleted task is shown under the epic and is misplaced there | Shown as-is with a "misplaced" marker; the fix is a move, which nothing does automatically; no write |
 | Two moves forming a cycle | Prevented by the CRDT tree (one move is ineffective) — verified in the spike |
+| Item whose key is under another prefix than its project holds (the prefix was changed while another replica created the item, or two replicas changed it to two prefixes) | Repair (`normalize_keys`, before the duplicate-key repair): the item gets the project's prefix with the number it holds, and the key it had and the key it gets stay in `key_aliases` (Q6) |
 | Duplicate display key | Repair: the earliest item by `(created_at, id)` keeps the key, every other item of the group gets the project's next free number in that order, and its old key stays in `key_aliases` (Q6) |
 | Item counter (`next_item_number`) not past the numbers its project's items hold | Repair: the counter is set to the first number past all of them |
 | Several items of a project with the same `rank` | Repair: the item with the highest ID keeps the rank, the others get ranks between the next smaller rank and it, in ID order, so no item changes place. `ReorderItem` re-spaces tied neighbours it meets by the same rule |

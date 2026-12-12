@@ -93,7 +93,9 @@ pub struct Node {
     pub title: String,
     /// A project's prefix, or an item's numbered key.
     pub key: NodeKey,
-    /// Earlier keys of an item that was renumbered after a merge; they still resolve to it.
+    /// Earlier keys of an item, added by a prefix change or by a repair of a merge (a duplicate
+    /// key, a key under a stale prefix); they still resolve to it. The item's current key can be
+    /// among them.
     pub key_aliases: Vec<ItemKey>,
     /// Items only: the item's status in its project's workflow.
     pub status: Option<StatusId>,

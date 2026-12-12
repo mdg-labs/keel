@@ -1476,7 +1476,11 @@ export type Node_Deserialize = {
 	title: string,
 	/**  A project's prefix, or an item's numbered key. */
 	key: NodeKey,
-	/**  Earlier keys of an item that was renumbered after a merge; they still resolve to it. */
+	/**
+	 *  Earlier keys of an item, added by a prefix change or by a repair of a merge (a duplicate
+	 *  key, a key under a stale prefix); they still resolve to it. The item's current key can be
+	 *  among them.
+	 */
 	key_aliases: ItemKey[],
 	/**  Items only: the item's status in its project's workflow. */
 	status?: StatusId | null,
@@ -1509,7 +1513,11 @@ export type Node_Serialize = {
 	title: string,
 	/**  A project's prefix, or an item's numbered key. */
 	key: NodeKey,
-	/**  Earlier keys of an item that was renumbered after a merge; they still resolve to it. */
+	/**
+	 *  Earlier keys of an item, added by a prefix change or by a repair of a merge (a duplicate
+	 *  key, a key under a stale prefix); they still resolve to it. The item's current key can be
+	 *  among them.
+	 */
 	key_aliases: ItemKey[],
 	/**  Items only: the item's status in its project's workflow. */
 	status: StatusId | null,
