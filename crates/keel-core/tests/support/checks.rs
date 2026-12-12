@@ -647,7 +647,11 @@ pub fn queries(cores: &[&Core]) -> Result<(), String> {
 /// are asked again. Changes the replica, so it runs after every other check.
 pub fn queries_without_index(core: &mut Core, author: &AuthorContext) -> Result<(), String> {
     let list = probes(core);
-    let with: Vec<_> = list.iter().map(|probe| core.query(&probe.query)).collect();
+    // Only the probes that are asked again need the answer through the index.
+    let with: Vec<_> = list
+        .iter()
+        .map(|probe| probe.fallback.then(|| core.query(&probe.query)))
+        .collect();
     core.fail_next_index_update();
     core.execute(
         author,
@@ -660,9 +664,9 @@ pub fn queries_without_index(core: &mut Core, author: &AuthorContext) -> Result<
         return Err("[queries without the index] the index is still current".to_owned());
     }
     for (probe, before) in list.iter().zip(&with) {
-        if !probe.fallback {
+        let Some(before) = before else {
             continue;
-        }
+        };
         let without = core.query(&probe.query);
         if !same(before, &without) {
             return Err(format!(
