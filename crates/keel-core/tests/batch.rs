@@ -415,14 +415,6 @@ mod batch {
         false
     }
 
-    fn variant(error: &KeelError) -> String {
-        let text = format!("{error:?}");
-        text.split(['(', ' ', '{'])
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
     /// A workspace made by the generator's seed and then the `prelude` commands, which leave
     /// deleted, moved and nested nodes for the batch to aim at.
     fn twin(prelude: &[[u8; 4]]) -> (TempDir, Core) {
@@ -499,7 +491,7 @@ mod batch {
                     "the refusal of the batch is not a validation one: {:?}",
                     error
                 );
-                prop_assert_eq!(variant(&error), variant(&first));
+                prop_assert_eq!(error, first);
                 prop_assert_eq!(batched.canonical_export().unwrap(), before);
                 prop_assert_eq!(batched.version().unwrap(), version);
             }
