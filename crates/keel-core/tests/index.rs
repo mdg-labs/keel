@@ -11,12 +11,12 @@ mod common;
 mod support;
 
 mod index {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::fs;
     use std::path::PathBuf;
     use std::process::{Child, Command as Process, Stdio};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use keel_core::{
@@ -30,7 +30,7 @@ mod index {
 
     use crate::common::{
         TempDir, author, child_ids, children, config, copy_dir, create, create_item,
-        create_project, make, people, project_id, projects, retitle,
+        create_project, get_item, make, people, project_id, projects, retitle,
     };
     use crate::support::generator::{World, command, key, seed, world};
 
@@ -180,9 +180,15 @@ mod index {
 
         // At the moment an event is sent, the index already holds what the event is about: it
         // is current, it equals a rebuild, and a query for the entity the event names answers
-        // with the new state.
+        // with the new state. Each operation below queues what its event has to show: whether
+        // the item is live and its title.
         let seen = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&seen);
+        let expected: Arc<Mutex<VecDeque<(bool, &'static str)>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let queue = Arc::clone(&expected);
+        let named: Arc<Mutex<Vec<Vec<ChangedEntity>>>> = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&named);
         core.set_event_probe(move |core, event| {
             counter.fetch_add(1, Ordering::SeqCst);
             assert!(
@@ -195,7 +201,27 @@ mod index {
                 core.rebuilt_index_dump().unwrap(),
                 "the index at the time of the event is not the document's"
             );
-            assert_ne!(event.entities.len(), 0);
+            log.lock().unwrap().push(event.entities.clone());
+            let (live, title) = queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("an expected event");
+            let items: Vec<NodeId> = event
+                .entities
+                .iter()
+                .filter_map(|entity| match entity {
+                    ChangedEntity::Item(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let [id] = items.as_slice() else {
+                panic!("not exactly one changed item: {:?}", event.entities);
+            };
+            let named = get_item(core, *id, true).expect("the item the event names");
+            assert_eq!(named.node.title, title);
+            assert_eq!(named.node.is_live(), live);
+            assert_eq!(get_item(core, *id, false).is_some(), live);
             // What the listing (answered by the index) shows is the document's.
             let listed: Vec<NodeId> = children(core, keel, false)
                 .into_iter()
@@ -209,8 +235,11 @@ mod index {
             assert_eq!(listed, wanted);
         });
 
+        expected.lock().unwrap().push_back((true, "Third"));
         let third = make(&mut core, NodeKind::Task, keel, "Third");
+        expected.lock().unwrap().push_back((true, "Renamed"));
         run(&mut core, retitle(first, "Renamed"));
+        expected.lock().unwrap().push_back((true, "Renamed"));
         run(
             &mut core,
             Command::MoveItem {
@@ -219,11 +248,25 @@ mod index {
                 place: Place::Last,
             },
         );
+        expected.lock().unwrap().push_back((false, "Second"));
         run(&mut core, Command::DeleteItem { id: second });
         assert_eq!(titles(&core, keel), ["Third", "Renamed"]);
+        expected.lock().unwrap().push_back((true, "Second"));
         run(&mut core, Command::RestoreItem { id: second });
-        let _ = third;
         assert_eq!(seen.load(Ordering::SeqCst), 5);
+        assert!(expected.lock().unwrap().is_empty());
+        let item = ChangedEntity::Item;
+        let project = ChangedEntity::Project(keel);
+        assert_eq!(
+            *named.lock().unwrap(),
+            [
+                vec![item(third), project],
+                vec![item(first)],
+                vec![item(first)],
+                vec![item(second)],
+                vec![item(second)],
+            ]
+        );
 
         // The same holds for the event of an import.
         drop(core);
