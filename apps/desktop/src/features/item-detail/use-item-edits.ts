@@ -13,6 +13,9 @@ export type EditField =
   | "parent"
   | "children";
 
+/** What an edit is kept under: a property of the item, or a custom field by its ID. */
+export type EditKey = EditField | `field:${string}`;
+
 /**
  * Runs the commands that edit an item. A refused or failed command keeps the message of the error
  * under the field it was for, until that field is edited again. `pending` holds while a command is
@@ -20,10 +23,10 @@ export type EditField =
  */
 export function useItemEdits() {
   const command = useCoreCommand();
-  const [errors, setErrors] = useState<Partial<Record<EditField, string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<EditKey, string>>>({});
 
   /** Runs `edit` for `field`; false when it was refused or failed. */
-  async function run(field: EditField, edit: Command_Deserialize): Promise<boolean> {
+  async function run(field: EditKey, edit: Command_Deserialize): Promise<boolean> {
     setErrors((previous) => ({ ...previous, [field]: undefined }));
     try {
       await command.mutateAsync(edit);

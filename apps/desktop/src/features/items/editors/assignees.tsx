@@ -4,6 +4,7 @@ import {
   ComboboxChips,
   ComboboxChipsInput,
   ComboboxEmpty,
+  ComboboxInput,
   ComboboxItem,
   ComboboxList,
   ComboboxPopup,
@@ -70,6 +71,58 @@ export function AssigneesEditor({
         <ComboboxList>
           {(id: PersonId) => (
             <ComboboxItem key={id} value={id}>
+              {personName(people.get(id))}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
+  );
+}
+
+/**
+ * One person, for a field that holds a single one. The clear button removes the person (`null`);
+ * a person who was deleted since is shown as one, cannot be chosen again and can be cleared.
+ */
+export function PersonEditor({
+  label,
+  value,
+  people,
+  onChange,
+  invalid = false,
+}: {
+  label: string;
+  value: PersonId | null;
+  people: ReadonlyMap<PersonId, Person_Serialize>;
+  onChange: (person: PersonId | null) => void;
+  invalid?: boolean;
+}) {
+  const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
+  if (value !== null && !options.includes(value)) options.push(value);
+  const isDeleted = (id: PersonId) => {
+    const person = people.get(id);
+    return !person || person.tombstone !== null;
+  };
+  return (
+    <Combobox
+      items={options}
+      itemToStringLabel={(id: PersonId) => personName(people.get(id))}
+      onValueChange={(next: PersonId | null) => onChange(next)}
+      value={value}
+    >
+      <ComboboxInput
+        aria-invalid={invalid}
+        aria-label={label}
+        clearProps={{ "aria-label": `Clear ${label}` }}
+        placeholder="No person"
+        showClear={value !== null}
+        showTrigger={value === null}
+      />
+      <ComboboxPopup>
+        <ComboboxEmpty>No people found.</ComboboxEmpty>
+        <ComboboxList>
+          {(id: PersonId) => (
+            <ComboboxItem disabled={isDeleted(id)} key={id} value={id}>
               {personName(people.get(id))}
             </ComboboxItem>
           )}

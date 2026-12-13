@@ -27,6 +27,8 @@ allowed_licenses=(
   OFL-1.1
   # @tauri-apps/api: an SPDX choice of two licenses that are both on this list.
   "Apache-2.0 OR MIT"
+  # @tauri-apps/plugin-opener: the same choice of two licenses, written in the other order.
+  "MIT OR Apache-2.0"
 )
 
 # Packages exempt from the check, each with the reason it is acceptable, as a JSON array of

@@ -20,7 +20,7 @@ type Call = { command: string; payload: unknown };
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
  * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, and `update_item`,
- * `set_status`, `set_assignees`, `move_item` and `create_item`, which change the fixtures and send
+ * `set_status`, `set_assignees`, `set_field_value`, `move_item` and `create_item`, which change the fixtures and send
  * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
  * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
  * the previous test and before rendering.
@@ -153,6 +153,21 @@ export function installDetailCore() {
         const item = state.items.find((candidate) => candidate.id === command.id);
         if (!item) throw new Error("no such item");
         item.assignees = command.persons;
+        return changed([{ type: "item", id: item.id }]);
+      }
+      case "set_field_value": {
+        const item = state.items.find((candidate) => candidate.id === command.item);
+        const definition = state.fields.find((candidate) => candidate.id === command.field);
+        if (!item || !definition) throw new Error("no such item or field");
+        const cleared = command.value === undefined || command.value === null;
+        if (cleared && definition.required && item.field_values[definition.id] != null) {
+          throw {
+            kind: "validation",
+            message: `invalid: field ${definition.id} is required and needs a value`,
+          } satisfies CommandError;
+        }
+        if (cleared) delete item.field_values[definition.id];
+        else item.field_values[definition.id] = { type: definition.field_type, value: command.value };
         return changed([{ type: "item", id: item.id }]);
       }
       case "move_item": {

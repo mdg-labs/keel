@@ -2,10 +2,11 @@
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { field } from "@/test/mock-core";
 import { seed } from "./hierarchy/test-harness";
 
 beforeEach(() => {
@@ -52,6 +53,34 @@ describe("the hierarchy section in the detail panel of the app", () => {
     await crumb("Keel").click();
     await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/list");
     await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    expect(router.state.location.search).not.toHaveProperty("item", "t1");
+  });
+});
+
+describe("the custom fields section in the detail panel of the app", () => {
+  it("shows the fields enabled for the project and sets a value through SetFieldValue", async () => {
+    const core = seed();
+    core.state.fields.push(field("f1", "Notes", "text"));
+    core.state.projects[0]!.enabled_fields = ["f1"];
+    await renderApp("/projects/p1/list?item=t1");
+    const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+    await expect.element(notes).toHaveValue("");
+    await notes.fill("Check the links");
+    await userEvent.keyboard("{Enter}");
+    await expect
+      .poll(() => core.commandsOf("set_field_value"))
+      .toEqual([{ type: "set_field_value", item: "t1", field: "f1", value: "Check the links" }]);
+    await expect.element(notes).toHaveValue("Check the links");
+  });
+
+  it("opens the project's settings from the empty state", async () => {
+    seed();
+    const { router } = await renderApp("/projects/p1/board?item=t1");
+    await expect
+      .element(page.getByText("No custom fields enabled for this project"))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "Open project settings" }).click();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/settings");
     expect(router.state.location.search).not.toHaveProperty("item", "t1");
   });
 });

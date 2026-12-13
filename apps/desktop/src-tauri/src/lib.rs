@@ -78,6 +78,11 @@ fn forward_changes<R: Runtime>(
 pub fn run() {
     let bindings = bindings::<tauri::Wry>();
     let builder = tauri::Builder::default()
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app)?;

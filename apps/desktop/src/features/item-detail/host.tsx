@@ -1,5 +1,6 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useWorkspaceOpen } from "@/lib/use-core";
+import { customFieldsSlot } from "./fields/fields-section";
 import { hierarchySlot } from "./hierarchy/hierarchy";
 import { ItemDetailPanel } from "./panel";
 
@@ -19,6 +20,10 @@ export function ItemDetailHost() {
       itemId={item}
       onClose={() => void navigate({ to: ".", search: (previous) => ({ ...previous, item: undefined }) })}
       slots={{
+        customFields: customFieldsSlot({
+          onOpenProjectSettings: (projectId) =>
+            void navigate({ to: "/projects/$projectId/settings", params: { projectId }, search: {} }),
+        }),
         hierarchy: hierarchySlot({
           onOpenItem: (id) =>
             void navigate({ to: ".", search: (previous) => ({ ...previous, item: id }) }),

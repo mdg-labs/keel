@@ -21,6 +21,7 @@ keel-core = { path = "../../../crates/keel-core", features = ["specta"] }
 serde = { version = "1.0.230", features = ["derive"] }
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 tauri = { version = "2.13", features = [] }
+tauri-plugin-opener = "2.7.3"
 tauri-plugin-wdio-webdriver = { version = "=2.0.0-next.1", optional = true }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive"] }
 uuid = "1.29.3"
