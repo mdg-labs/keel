@@ -4,3 +4,4 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
+cc c133af06dd8b02c22e385aa80985b90661a6121918369baaf691d1ab8e094eb0 # shrinks to Case { setup: Setup { people: 0, projects: 1, workflows: 1, fields: 0, deleted: 0, items: 3, item_seed: 108870351845696063 }, replicas: 3, rounds: [[[[29, 0, 0, 1]], [[8, 0, 0, 1]], [[39, 0, 0, 3]], []], [[[42, 0, 0, 1]], [[39, 0, 1, 3], [42, 0, 0, 1]], [[42, 0, 0, 1]], [[42, 0, 0, 1]]], [[[15, 0, 0, 1]], [[15, 0, 0, 1]], [[15, 0, 0, 1]], [[15, 0, 0, 1]]]], clocks: [(0, 1), (0, 1), (0, 1), (0, 1)], seed: 5799734266795694798 }

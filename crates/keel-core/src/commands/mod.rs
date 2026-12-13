@@ -822,6 +822,11 @@ enum Step {
         node: NodeId,
         root: Option<NodeId>,
     },
+    /// Writes nothing, and reports a node as changed: one whose tombstone is derived from the
+    /// tombstone of another node the same command writes.
+    Rederived {
+        node: NodeId,
+    },
 }
 
 /// What [`apply`] wrote.
@@ -1866,6 +1871,7 @@ pub(crate) fn apply(
                     applied.record(ChangedEntity::Item(*node));
                 }
             }
+            Step::Rederived { node } => applied.record(ChangedEntity::Item(*node)),
         }
         if fail_after == Some(written + 1) {
             return Err(StoreError::Crdt("a step failed after writing".to_owned()));

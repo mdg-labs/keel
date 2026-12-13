@@ -173,8 +173,10 @@ pub struct Executed {
     /// The entities the command created, in the order it wrote them: what a client reads to
     /// find the ID of the project or item it just made. Empty when `change` is `None`.
     pub created: Vec<ChangedEntity>,
-    /// Every entity the command wrote, the created ones included: what the change event
-    /// carries. Empty when `change` is `None`.
+    /// Every entity the command wrote, the created ones included, and every item that reads
+    /// differently because of what it wrote (a node whose deletion mark names an item the
+    /// command deletes reads that item's tombstone): what the change event carries. Empty when
+    /// `change` is `None`.
     pub changed: Vec<ChangedEntity>,
     /// The command that undoes this one: executed on the state this command left, it brings back
     /// what this command changed, and it returns its own inverse (redo). `None` when `change` is

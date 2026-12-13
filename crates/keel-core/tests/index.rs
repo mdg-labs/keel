@@ -918,6 +918,68 @@ mod index {
         check_listing_and_reopen(core, &dir).unwrap();
     }
 
+    /// A merge can leave a live item whose descendants hold the mark of its deletion: one replica
+    /// deleted it while another deleted and restored it, which clears only the marks that replica
+    /// saw. Those descendants read as deleted with the item's tombstone, so deleting the item
+    /// again changes their rows, and the incremental update equals a rebuild.
+    #[test]
+    fn deleting_an_item_rewrites_the_nodes_its_stale_marks_name() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let task = make(&mut core, NodeKind::Task, keel, "Task");
+        drop(core);
+        let other_dir = tmp.path("other");
+        copy_dir(&dir, &other_dir);
+        let mut a = Core::open(&dir, config(1, 500)).unwrap();
+        let mut b = Core::open(&other_dir, config(2, 501)).unwrap();
+        let since = a.version().unwrap();
+
+        let sub = |title: &str| create_item(NodeKind::Subtask, task, title);
+        let done = b
+            .execute(
+                &author(2),
+                Command::Batch {
+                    commands: vec![
+                        sub("Marked A"),
+                        sub("Marked B"),
+                        Command::DeleteItem { id: task },
+                    ],
+                },
+            )
+            .unwrap();
+        let marked: Vec<ChangedEntity> = done.created.clone();
+        assert_eq!(marked.len(), 2);
+        run(
+            &mut a,
+            Command::Batch {
+                commands: vec![
+                    sub("Kept C"),
+                    sub("Kept D"),
+                    Command::DeleteItem { id: task },
+                    Command::RestoreItem { id: task },
+                ],
+            },
+        );
+        a.import_updates(&b.export_updates_since(&since).unwrap())
+            .unwrap();
+        // The restore is the later write (more operations came before it), so the item is live.
+        assert!(get_item(&a, task, false).is_some(), "the restore wins");
+        assert_equals_rebuild(&a, "after the import");
+
+        let done = run(&mut a, Command::DeleteItem { id: task });
+        for entity in &marked {
+            assert!(
+                done.changed.contains(entity),
+                "{entity:?} is not reported: {:?}",
+                done.changed
+            );
+        }
+        assert_equals_rebuild(&a, "after deleting the item again");
+    }
+
     /// The rows a key prefix change rewrites, the keys of the items and their aliases, are the
     /// rows a rebuild writes, after the change, after a later one that adds to the aliases, after
     /// an item is created under the new prefix and after a reopen.

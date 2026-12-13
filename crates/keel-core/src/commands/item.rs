@@ -840,11 +840,25 @@ pub(super) fn delete(
     // `RestoreItem` clears every mark that names the node, wherever it is in the project. It
     // puts back what this deletion removes only when no node holds such a mark already (a state
     // a merge can leave); otherwise it would bring those back too.
-    let inverse = if marks_name_any(draft, project_of(draft, id)?, &HashSet::from([id]))? {
+    let project = project_of(draft, id)?;
+    let named = marks_name_any(draft, project, &HashSet::from([id]))?;
+    let inverse = if named {
         Inverse::Unavailable
     } else {
         Inverse::Command(Command::RestoreItem { id })
     };
+    // A node that holds such a mark and no tombstone of its own reads as deleted with the
+    // tombstone of the node the mark names (see `keel_store`'s tree module), so what it reads
+    // changes with the tombstone written here, wherever it is in the project, although nothing of
+    // it is written.
+    let mut rederived = Vec::new();
+    if named {
+        for node in project_nodes_below(draft, project)? {
+            if node.id != id && is_marked_by(draft, &node, id)? {
+                rederived.push(node.id);
+            }
+        }
+    }
     // The descendants the node has now, in the draft's tree: those that are live are marked, and
     // those that are deleted already keep the tombstone or the mark they have.
     let mut below = draft.children(id)?;
@@ -872,6 +886,9 @@ pub(super) fn delete(
         },
         steps,
     );
+    for node in rederived {
+        steps.push(Step::Rederived { node });
+    }
     for descendant in marked {
         steps.push(Step::Mark {
             node: descendant.id,

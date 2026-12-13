@@ -949,8 +949,10 @@ export type Executed_Deserialize = {
 	 */
 	created: ChangedEntity[],
 	/**
-	 *  Every entity the command wrote, the created ones included: what the change event
-	 *  carries. Empty when `change` is `None`.
+	 *  Every entity the command wrote, the created ones included, and every item that reads
+	 *  differently because of what it wrote (a node whose deletion mark names an item the
+	 *  command deletes reads that item's tombstone): what the change event carries. Empty when
+	 *  `change` is `None`.
 	 */
 	changed: ChangedEntity[],
 	/**
@@ -979,8 +981,10 @@ export type Executed_Serialize = {
 	 */
 	created: ChangedEntity[],
 	/**
-	 *  Every entity the command wrote, the created ones included: what the change event
-	 *  carries. Empty when `change` is `None`.
+	 *  Every entity the command wrote, the created ones included, and every item that reads
+	 *  differently because of what it wrote (a node whose deletion mark names an item the
+	 *  command deletes reads that item's tombstone): what the change event carries. Empty when
+	 *  `change` is `None`.
 	 */
 	changed: ChangedEntity[],
 	/**
