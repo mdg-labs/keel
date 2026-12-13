@@ -1,17 +1,49 @@
 //! The canonical export: the whole document as JSON that is equal for equal documents.
 //!
 //! Built for tests and diagnostics. Every root container is rendered from the stored data, not
-//! from the typed model, so a difference the typed readers would not notice still shows. Object
-//! keys are sorted; the tree is a nested outline in the order the document resolves siblings to,
-//! each node as `{"meta": <its metadata map, description included>, "children": [...]}`.
+//! from the typed model, so a difference the typed readers would not notice still shows. A stored value JSON cannot hold is rendered as
+//! `{"$unsupported": <why>}` where it sits. Object keys are sorted; the tree is a nested outline
+//! in the order the document resolves siblings to, each node as `{"meta": <its metadata map, description included>, "children": [...]}`.
+
+use std::collections::BTreeMap;
 
 use loro::{LoroMap, LoroValue, TreeID, TreeParentId};
 
 use crate::doc::{FIELDS, META, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
-use crate::tree::loro_to_json;
 
+/// The key of the object that stands for a value JSON cannot hold. Its value names why.
+const UNSUPPORTED: &str = "$unsupported";
+
+fn unsupported(why: &str) -> serde_json::Value {
+    serde_json::json!({ UNSUPPORTED: why })
+}
+
+/// `value` as JSON. A leaf that has no JSON form (a number that is not finite, binary data, a
+/// container reference) becomes `{"$unsupported": <why>}` and the rest of the value is kept, so
+/// one such leaf does not hide its neighbours.
 fn plain(value: &LoroValue) -> serde_json::Value {
-    loro_to_json(value).unwrap_or_else(serde_json::Value::String)
+    match value {
+        LoroValue::Null => serde_json::Value::Null,
+        LoroValue::Bool(flag) => serde_json::Value::Bool(*flag),
+        LoroValue::I64(number) => serde_json::Value::from(*number),
+        LoroValue::Double(number) => serde_json::Number::from_f64(*number).map_or_else(
+            || unsupported("non-finite number"),
+            serde_json::Value::Number,
+        ),
+        LoroValue::String(text) => serde_json::Value::String(text.to_string()),
+        LoroValue::List(items) => serde_json::Value::Array(items.iter().map(plain).collect()),
+        LoroValue::Map(entries) => {
+            let sorted: BTreeMap<&String, &LoroValue> = entries.iter().collect();
+            serde_json::Value::Object(
+                sorted
+                    .into_iter()
+                    .map(|(key, entry)| (key.clone(), plain(entry)))
+                    .collect(),
+            )
+        }
+        LoroValue::Binary(_) => unsupported("binary"),
+        LoroValue::Container(_) => unsupported("container"),
+    }
 }
 
 impl WorkspaceDoc {
@@ -75,5 +107,53 @@ impl WorkspaceDoc {
             }
         }
         serde_json::Value::Array(outline.pop().unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use keel_domain::{FixedClock, IdSourceExt, SeededIdSource, Timestamp};
+    use serde_json::json;
+
+    use super::*;
+
+    fn new_doc() -> WorkspaceDoc {
+        let ids = SeededIdSource::new(5);
+        let clock = FixedClock::new(Timestamp::from_millis(1));
+        WorkspaceDoc::new(ids.next_id(), &ids, &clock).unwrap()
+    }
+
+    #[test]
+    fn a_leaf_with_no_json_form_is_marked_and_its_neighbours_are_kept() {
+        let doc = new_doc();
+        let before = doc.canonical_export();
+        let bag = doc
+            .doc
+            .get_map(META)
+            .insert_container("bag", LoroMap::new())
+            .unwrap();
+        bag.insert("number", 7).unwrap();
+        bag.insert("text", "kept").unwrap();
+        bag.insert("not_finite", f64::NAN).unwrap();
+        bag.insert("binary", vec![1_u8, 2, 3]).unwrap();
+        let nested = bag.insert_container("nested", LoroMap::new()).unwrap();
+        nested.insert("infinite", f64::INFINITY).unwrap();
+        nested.insert("fine", true).unwrap();
+
+        let export = doc.canonical_export();
+        assert_eq!(
+            export[META]["bag"],
+            json!({
+                "binary": {"$unsupported": "binary"},
+                "nested": {"fine": true, "infinite": {"$unsupported": "non-finite number"}},
+                "not_finite": {"$unsupported": "non-finite number"},
+                "number": 7,
+                "text": "kept",
+            })
+        );
+        // The rest of the meta map is what it was.
+        let mut meta = export[META].as_object().unwrap().clone();
+        meta.remove("bag");
+        assert_eq!(serde_json::Value::Object(meta), before[META]);
     }
 }
