@@ -866,6 +866,37 @@ mod convergence {
     }
 
     #[test]
+    fn a_key_prefix_change_races_only_an_item_creation_or_another_prefix_change_in_its_project() {
+        // Replica 0 changes the prefix of the first project; replica 1 runs `other`.
+        let race = |other: [u8; 4]| {
+            let mut cluster = Cluster::start(&small_case(2)).unwrap();
+            cluster
+                .commands(&[vec![[47, 0, 0, 2]], vec![other], vec![], vec![]])
+                .unwrap();
+            cluster.stats
+        };
+        let accepted = |stats: &Stats, name: &str| stats.accepted.get(name).copied().unwrap_or(0);
+
+        // A rename of the project writes it, but is no creation and no prefix change.
+        let stats = race([5, 0, 0, 1]);
+        assert_eq!(accepted(&stats, "set_project_key_prefix"), 1);
+        assert_eq!(accepted(&stats, "rename_project"), 1);
+        assert_eq!(stats.racing_prefix_changes, 0);
+        // An item created in the project does race it, and a prefix change of another project
+        // does not.
+        let stats = race([8, 0, 0, 1]);
+        assert_eq!(accepted(&stats, "create_item"), 1);
+        assert_eq!(stats.racing_prefix_changes, 1);
+        let stats = race([8, 1, 0, 1]);
+        assert_eq!(accepted(&stats, "create_item"), 1);
+        assert_eq!(stats.racing_prefix_changes, 0);
+        // Each of two prefix changes of one project races the other.
+        let stats = race([47, 0, 1, 2]);
+        assert_eq!(accepted(&stats, "set_project_key_prefix"), 2);
+        assert_eq!(stats.racing_prefix_changes, 2);
+    }
+
+    #[test]
     fn a_case_replays_identically_from_its_inputs() {
         let mut runner = TestRunner::deterministic();
         let case = collide::case().new_tree(&mut runner).unwrap().current();

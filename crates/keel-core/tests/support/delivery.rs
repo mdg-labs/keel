@@ -31,9 +31,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError, Place,
-    SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version, ViewKind,
-    ViewScope,
+    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError, NodeId,
+    Place, SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version,
+    ViewKind, ViewScope,
 };
 
 use crate::common::{TempDir, author, config_for, copy_dir, person};
@@ -305,6 +305,31 @@ pub fn creates_then_deletes(world: &World, command: &Command) -> bool {
     false
 }
 
+/// The projects `command` creates items in and the projects whose key prefix it changes, read
+/// against the replica's `world` before the command runs. An item created under another item
+/// that the same batch created has no project in that world and is left out.
+fn project_writes(
+    world: &World,
+    command: &Command,
+    creating: &mut HashSet<NodeId>,
+    prefixing: &mut HashSet<NodeId>,
+) {
+    match command {
+        Command::CreateItem { parent, .. } => {
+            creating.extend(world.project_of(*parent).map(|project| project.id));
+        }
+        Command::SetProjectKeyPrefix { project, .. } => {
+            prefixing.insert(*project);
+        }
+        Command::Batch { commands } => {
+            for inner in commands {
+                project_writes(world, inner, creating, prefixing);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// How many item creations and how many item moves `command` holds that put the item first
 /// among its siblings.
 fn first_placements(command: &Command) -> (u64, u64) {
@@ -458,12 +483,16 @@ impl Cluster {
     pub fn commands(&mut self, round: &[Vec<Op>]) -> Result<Vec<bool>, String> {
         let mut written: Vec<HashSet<ChangedEntity>> = Vec::new();
         let mut restored: Vec<HashSet<ChangedEntity>> = Vec::new();
-        let mut prefixed: Vec<HashSet<ChangedEntity>> = Vec::new();
+        // Per replica, the projects whose key prefix it changed, and those it created an item in
+        // or changed the prefix of.
+        let mut prefixed: Vec<HashSet<NodeId>> = Vec::new();
+        let mut touched: Vec<HashSet<NodeId>> = Vec::new();
         let mut ran = Vec::new();
         for (at, replica) in self.replicas.iter_mut().enumerate() {
             let mut mine = HashSet::new();
             let mut mine_restored = HashSet::new();
             let mut mine_prefixed = HashSet::new();
+            let mut mine_touched = HashSet::new();
             for op in &round[at] {
                 let world = world(&replica.core);
                 let Some(next) = command_for(&world, &mut replica.counter, *op) else {
@@ -473,6 +502,8 @@ impl Cluster {
                 let name = next.name();
                 let shaped = creates_then_deletes(&world, &next);
                 let firsts = first_placements(&next);
+                let (mut creating, mut prefixing) = (HashSet::new(), HashSet::new());
+                project_writes(&world, &next, &mut creating, &mut prefixing);
                 *self.stats.generated.entry(name).or_default() += 1;
                 match replica.core.execute(&replica.author, next) {
                     Ok(done) if done.change.is_some() => {
@@ -483,14 +514,8 @@ impl Cluster {
                         if name == "restore_view" {
                             mine_restored.extend(done.changed.iter().copied());
                         }
-                        if name == "set_project_key_prefix" {
-                            mine_prefixed.extend(
-                                done.changed
-                                    .iter()
-                                    .copied()
-                                    .filter(|entity| matches!(entity, ChangedEntity::Project(_))),
-                            );
-                        }
+                        mine_touched.extend(creating.iter().chain(&prefixing).copied());
+                        mine_prefixed.extend(prefixing);
                         mine.extend(done.changed);
                     }
                     Ok(_) => self.stats.no_change += 1,
@@ -504,6 +529,7 @@ impl Cluster {
             written.push(mine);
             restored.push(mine_restored);
             prefixed.push(mine_prefixed);
+            touched.push(mine_touched);
         }
         let mut raced = HashSet::new();
         for (at, views) in restored.iter().enumerate() {
@@ -522,10 +548,10 @@ impl Cluster {
         for (at, projects) in prefixed.iter().enumerate() {
             for project in projects {
                 raced_prefixes += u64::from(
-                    written
+                    touched
                         .iter()
                         .enumerate()
-                        .any(|(other, entities)| other != at && entities.contains(project)),
+                        .any(|(other, held)| other != at && held.contains(project)),
                 );
             }
         }
