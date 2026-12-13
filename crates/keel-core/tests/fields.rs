@@ -356,7 +356,13 @@ mod fields {
         assert!(item(&core, a).audit.updated_at > touched_before.updated_at);
         for node in all_items(&core) {
             let was = before.iter().find(|held| held.id == node.id).unwrap();
-            if !expected.contains(&node.id) {
+            if expected.contains(&node.id) {
+                assert!(
+                    node.audit.updated_at > was.audit.updated_at,
+                    "{} was rewritten without touching its audit fields",
+                    node.title
+                );
+            } else {
                 assert_eq!(&node, was, "{} was rewritten", node.title);
             }
         }
