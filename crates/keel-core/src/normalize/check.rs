@@ -1,11 +1,13 @@
 //! Reading the document for normalization: the invariant checker and the markers.
 
+use std::cell::RefCell;
+
 use keel_domain::{
-    FieldDef, FilterError, MAX_PAGE_LIMIT, Marker, Node, NodeEntry, NodeId, NodeKind, ReadError,
-    Snapshot, TreeView, Violation, Workflow, WorkspaceRead, allowed_parent, analyze,
-    has_earlier_prefix, incomplete_fields, markers,
+    FieldDef, FilterError, MAX_PAGE_LIMIT, Marker, Node, NodeEntry, NodeId, NodeKind, PlaceView,
+    Placement, ReadError, Snapshot, TreeView, Violation, Workflow, WorkspaceRead, allowed_parent,
+    analyze, has_earlier_prefix, incomplete_fields, markers, placement,
 };
-use keel_store::WorkspaceDoc;
+use keel_store::{StoreError, WorkspaceDoc};
 
 use crate::error::{KeelError, ValidationError};
 
@@ -61,9 +63,9 @@ pub fn check_invariants(doc: &dyn WorkspaceRead) -> Result<Vec<Violation>, KeelE
 /// The markers of the tolerated states, read from the document: every one when `nodes` is
 /// `None`, which reads all nodes, workflows and fields; otherwise those on the nodes named, in
 /// the order of `nodes`. For the nodes named that reads each node, the ancestors it climbs to
-/// the live node it is shown under and to its project, every field definition, and, when a
-/// project is named, the project nodes (the roots of the tree, one read each); it reads no
-/// other node of the workspace and no workflow. A node that does not exist has none. The
+/// the top of the tree (to find where it is shown, see [`keel_domain::placement`], and its
+/// project), every field definition, and, when a project is named, the project nodes (the roots
+/// of the tree, one read each); it reads no other node of the workspace and no workflow. A node that does not exist has none. The
 /// markers on statuses and fields (a name used twice) belong to no node and are only in the
 /// answer for `None`.
 pub(crate) fn read_markers(
@@ -96,7 +98,11 @@ pub(crate) fn read_markers(
             }
             continue;
         }
-        if let Some(shown) = shown_under(doc, node.id)?
+        let place = DocPlace::new(doc);
+        let placed = placement(&place, node.id);
+        place.finish()?;
+        if let Placement::Under(shown) = placed
+            && let Some(shown) = doc.get_node(shown)?
             && !allowed_parent(node.kind, shown.kind)
         {
             found.push(Marker::Misplaced { node: node.id });
@@ -129,22 +135,54 @@ fn root_nodes(doc: &WorkspaceDoc) -> Result<Vec<Node>, KeelError> {
     Ok(roots)
 }
 
-/// The live node `node` is shown under: its parent, or the nearest live ancestor when the
-/// parent is deleted; `None` for a root and for a node with no live ancestor. The climb is
-/// bounded so that a tree that loops ends.
-fn shown_under(doc: &WorkspaceDoc, node: NodeId) -> Result<Option<Node>, KeelError> {
-    let mut at = node;
-    for _ in 0..4_096 {
-        let Some(parent) = doc.parent(at) else {
-            return Ok(None);
-        };
-        match doc.get_node(parent)? {
-            Some(found) if found.is_live() => return Ok(Some(found)),
-            Some(_) => at = parent,
-            None => return Ok(None),
+/// The document as [`placement`] reads it. A read that fails is kept in `failed` and reads as a
+/// node that is not there; the caller returns the error through [`DocPlace::finish`].
+struct DocPlace<'a> {
+    doc: &'a WorkspaceDoc,
+    failed: RefCell<Option<StoreError>>,
+}
+
+impl<'a> DocPlace<'a> {
+    fn new(doc: &'a WorkspaceDoc) -> Self {
+        Self {
+            doc,
+            failed: RefCell::new(None),
         }
     }
-    Ok(None)
+
+    fn node(&self, node: NodeId) -> Option<Node> {
+        match self.doc.get_node(node) {
+            Ok(found) => found,
+            Err(err) => {
+                self.failed.borrow_mut().get_or_insert(err);
+                None
+            }
+        }
+    }
+
+    /// The read that failed, if one did: the answer of [`placement`] is not to be trusted.
+    fn finish(self) -> Result<(), KeelError> {
+        match self.failed.into_inner() {
+            Some(err) => Err(err.into()),
+            None => Ok(()),
+        }
+    }
+}
+
+impl TreeView for DocPlace<'_> {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.doc.parent(node)
+    }
+}
+
+impl PlaceView for DocPlace<'_> {
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        self.node(node).map(|found| found.kind)
+    }
+
+    fn is_live(&self, node: NodeId) -> bool {
+        self.node(node).is_some_and(|found| found.is_live())
+    }
 }
 
 /// The top of the chain of parents of `node`, bounded so that a tree that loops ends.

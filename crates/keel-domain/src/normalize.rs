@@ -46,7 +46,7 @@ use std::ops::Bound;
 use serde::{Deserialize, Serialize};
 
 use crate::fields::{Completeness, FieldDef, FieldRead, completeness, read_value};
-use crate::hierarchy::allowed_parent;
+use crate::hierarchy::{PlaceView, Placement, TreeView, allowed_parent, placement};
 use crate::ids::{FieldId, NodeId, StatusId, WorkflowId};
 use crate::keys::{ItemKey, NodeKey, ProjectKey};
 use crate::node::{Node, NodeKind};
@@ -291,17 +291,13 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The live node `entry` is shown under: its parent, or the nearest live ancestor when the
-    /// parent is deleted; `None` for a root and for a node with no live ancestor.
-    fn nearest_live(&self, entry: &NodeEntry) -> Option<&'a NodeEntry> {
-        let mut current = self.by_id.get(&entry.parent?).copied()?;
-        for _ in 0..=self.by_id.len() {
-            if current.node.is_live() {
-                return Some(current);
-            }
-            current = self.by_id.get(&current.parent?).copied()?;
+    /// The node `entry` is shown under, as [`placement`] resolves it; `None` for a root and for a
+    /// node that is shown nowhere.
+    fn shown_under(&self, entry: &NodeEntry) -> Option<&'a NodeEntry> {
+        match placement(self, entry.node.id) {
+            Placement::Under(shown) => self.by_id.get(&shown).copied(),
+            Placement::Root | Placement::Hidden => None,
         }
-        None
     }
 
     /// Whether `root` is a deleted ancestor of `entry`.
@@ -330,6 +326,24 @@ impl<'a> Tree<'a> {
             }
         }
         None
+    }
+}
+
+impl TreeView for Tree<'_> {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.by_id.get(&node).and_then(|entry| entry.parent)
+    }
+}
+
+impl PlaceView for Tree<'_> {
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        self.by_id.get(&node).map(|entry| entry.node.kind)
+    }
+
+    fn is_live(&self, node: NodeId) -> bool {
+        self.by_id
+            .get(&node)
+            .is_some_and(|entry| entry.node.is_live())
     }
 }
 
@@ -386,9 +400,9 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
                     parent: parent.node.id,
                 });
             }
-            // Where the node is shown: under its parent, or under the nearest live ancestor
-            // when that is deleted. A node with no live ancestor is shown nowhere.
-            if let Some(shown) = tree.nearest_live(entry)
+            // Where the node is shown (see `placement`): a node that is shown nowhere is not
+            // misplaced.
+            if let Some(shown) = tree.shown_under(entry)
                 && !allowed_parent(node.kind, shown.node.kind)
             {
                 analysis.violations.push(Violation::Misplaced {
@@ -1223,6 +1237,46 @@ mod tests {
                 .iter()
                 .all(|v| !matches!(v, Violation::Misplaced { .. }))
         );
+    }
+
+    /// A project, a task below it, and an epic below the task: the epic is under a kind the
+    /// hierarchy does not allow it under. `deleted_project` marks the project deleted.
+    fn epic_under_a_task(deleted_project: bool) -> [NodeEntry; 3] {
+        let first = Rank::first();
+        let mut project = node(1, NodeKind::Project, "KEEL", 0);
+        project.next_item_number = Some(3);
+        if deleted_project {
+            project.tombstone = Some(Tombstone::new(Timestamp::from_millis(50), id(0x10)));
+        }
+        let mut task = node(2, NodeKind::Task, "KEEL-1", 10);
+        task.rank = first.clone();
+        let mut epic = node(3, NodeKind::Epic, "KEEL-2", 11);
+        epic.rank = Rank::after(&first);
+        [
+            entry(project, None),
+            entry(task, Some(1)),
+            entry(epic, Some(2)),
+        ]
+    }
+
+    #[test]
+    fn a_misplaced_node_is_marked_only_where_it_is_shown() {
+        let live = run(&epic_under_a_task(false));
+        assert_eq!(
+            markers(&live.violations),
+            [Marker::Misplaced { node: id(3) }]
+        );
+        // Below a deleted project nothing is shown, so no marker is on the epic.
+        let hidden = run(&epic_under_a_task(true));
+        assert!(
+            hidden
+                .violations
+                .iter()
+                .all(|v| !matches!(v, Violation::Misplaced { .. })),
+            "{:?}",
+            hidden.violations
+        );
+        assert_eq!(markers(&hidden.violations), []);
     }
 
     #[test]
