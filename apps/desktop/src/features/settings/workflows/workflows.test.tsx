@@ -1,0 +1,503 @@
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { renderApp } from "@/features/shell/render-app";
+import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
+// The popups of Base UI have no size rules without the stylesheet.
+import "@/styles/globals.css";
+
+type Shell = ReturnType<typeof installMockCore>;
+
+const TODO = "s-todo";
+const DOING = "s-doing";
+const DONE = "s-done";
+
+/** A shell with the workflow `w1` (three statuses) that the project `p1` follows, and `w2`, followed by none. */
+function seed(): Shell {
+  const shell = installMockCore();
+  const project = node("p1", "project", "KEEL", "Keel");
+  project.workflow = "w1";
+  shell.state.projects.push(project);
+  shell.state.workflows.push(
+    workflow("w1", [
+      { id: TODO, name: "To do", category: "todo", color: "#6b7280" },
+      { id: DOING, name: "In progress", category: "in_progress", color: "#3b82f6" },
+      { id: DONE, name: "Done", category: "done", color: "#22c55e" },
+    ]),
+    workflow("w2", [
+      { id: "b-open", name: "Open", category: "todo", color: "#6b7280" },
+      { id: "b-closed", name: "Closed", category: "done", color: "#22c55e" },
+    ]),
+  );
+  const [, bugs] = shell.state.workflows;
+  if (bugs) bugs.name = "Bugs";
+  return shell;
+}
+
+/** The command of the last `core_execute` of `type`. */
+function lastCommand(shell: Shell, type: string): unknown {
+  const call = shell.callsOf(`core_execute:${type}`).at(-1);
+  return (call?.payload as { command: unknown } | undefined)?.command;
+}
+
+/** The names of the statuses on the workflow page, in the order shown. */
+function statusNames(): string[] {
+  return [...document.querySelectorAll("li [data-slot=status-color] + span")].map(
+    (name) => name.textContent ?? "",
+  );
+}
+
+async function choose(trigger: string, option: string) {
+  await page.getByRole("combobox", { name: trigger, exact: true }).click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+beforeEach(() => {
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("the workflow list", () => {
+  it("shows the projects that follow each workflow, and says when none does", async () => {
+    seed();
+    await renderApp("/settings/workflows");
+    const followed = page.getByRole("row", { name: /Default/ });
+    await expect.element(followed.getByText("KEEL Keel", { exact: true })).toBeInTheDocument();
+    const unfollowed = page.getByRole("row", { name: /Bugs/ });
+    await expect
+      .element(unfollowed.getByText("No project follows this workflow", { exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("shows a skeleton while the workflows load", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_workflows",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/workflows");
+    await expect.element(page.getByRole("status", { name: "Loading workflows" })).toBeInTheDocument();
+    release();
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("status", { name: "Loading workflows" }).elements()).toHaveLength(0);
+  });
+
+  it("says when the workspace has no workflow", async () => {
+    installMockCore();
+    await renderApp("/settings/workflows");
+    await expect.element(page.getByText("No workflows", { exact: true })).toBeInTheDocument();
+  });
+
+  it("shows the error with a retry, never an empty list", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:list_workflows",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await renderApp("/settings/workflows");
+    await expect
+      .element(page.getByText("The workflows could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("the index is unreadable", { exact: true })).toBeInTheDocument();
+    expect(page.getByText("No workflows", { exact: true }).elements()).toHaveLength(0);
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+  });
+
+  it("creates a workflow with its statuses and shows it after the refetch", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    await page.getByRole("textbox", { name: "Status 1 name", exact: true }).fill("Backlog");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    await page.getByRole("textbox", { name: "Status 3 name", exact: true }).fill("Review");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+
+    await expect.element(page.getByRole("link", { name: "Support", exact: true })).toBeInTheDocument();
+    expect(lastCommand(shell, "create_workflow")).toEqual({
+      type: "create_workflow",
+      name: "Support",
+      statuses: [
+        { name: "Backlog", category: "todo", color: "#6b7280" },
+        { name: "Done", category: "done", color: "#22c55e" },
+        { name: "Review", category: "in_progress", color: "#3b82f6" },
+      ],
+    });
+  });
+
+  it("cannot confirm the create dialog without a to do and a done status", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    const create = page.getByRole("button", { name: "Create workflow", exact: true });
+    await expect.element(create).toBeEnabled();
+
+    await choose("Status 2 category", "In progress");
+    await expect.element(create).toBeDisabled();
+    await expect
+      .element(page.getByText("A workflow needs at least one To do and one Done status.", { exact: true }))
+      .toBeInTheDocument();
+    await choose("Status 2 category", "Done");
+    await expect.element(create).toBeEnabled();
+
+    await choose("Status 1 category", "Done");
+    await expect.element(create).toBeDisabled();
+    expect(shell.callsOf("core_execute:create_workflow")).toHaveLength(0);
+  });
+
+  it("cannot confirm the create dialog without a name", async () => {
+    seed();
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Create workflow", exact: true }))
+      .toBeDisabled();
+  });
+
+  it("shows the core's refusal of a workflow in the create dialog", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_workflow",
+      refuse({
+        kind: "validation",
+        message: 'more than one live status is named "done" (names compare case-insensitively)',
+      }),
+    );
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await expect
+      .element(
+        page
+          .getByRole("dialog")
+          .getByText('more than one live status is named "done" (names compare case-insensitively)'),
+      )
+      .toBeInTheDocument();
+  });
+
+  it("renames a workflow and shows the new name after the refetch", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    await expect.element(name).toHaveValue("Bugs");
+    await name.fill("Defects");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await expect.element(page.getByRole("link", { name: "Defects", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("link", { name: "Bugs", exact: true }).elements()).toHaveLength(0);
+    expect(lastCommand(shell, "rename_workflow")).toEqual({
+      type: "rename_workflow",
+      id: "w2",
+      name: "Defects",
+    });
+  });
+});
+
+describe("the workflow page", () => {
+  it("shows the live statuses in order and the projects that follow the workflow", async () => {
+    const shell = seed();
+    const gone = shell.state.workflows[0]?.statuses[1];
+    if (gone) gone.tombstone = { deleted_at: 0, deleted_by: "u" };
+    await renderApp("/settings/workflows/w1");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
+      .toBeInTheDocument();
+    await expect.poll(statusNames).toEqual(["To do", "Done"]);
+    await expect
+      .element(page.getByRole("main").getByText("KEEL Keel", { exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("says when no project follows the workflow", async () => {
+    seed();
+    await renderApp("/settings/workflows/w2");
+    await expect
+      .element(page.getByText("No project follows this workflow", { exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("says when the workflow does not exist", async () => {
+    seed();
+    await renderApp("/settings/workflows/nope");
+    await expect.element(page.getByText("Workflow not found", { exact: true })).toBeInTheDocument();
+  });
+
+  it("shows a skeleton while the workflow loads", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_workflows",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await expect.element(page.getByRole("status", { name: "Loading the workflow" })).toBeInTheDocument();
+    release();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("shows the error with a retry, never a missing workflow", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:list_workflows",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await expect
+      .element(page.getByText("The workflow could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("Workflow not found", { exact: true }).elements()).toHaveLength(0);
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("renames the workflow", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Rename workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Delivery");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Delivery", exact: true }))
+      .toBeInTheDocument();
+    expect(lastCommand(shell, "rename_workflow")).toEqual({
+      type: "rename_workflow",
+      id: "w1",
+      name: "Delivery",
+    });
+  });
+
+  it("adds a status last, with its category and colour", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    await page.getByRole("textbox", { name: "Status name", exact: true }).fill("Review");
+    await choose("Colour", "Purple");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done", "Review"]);
+    expect(lastCommand(shell, "add_status")).toEqual({
+      type: "add_status",
+      workflow: "w1",
+      name: "Review",
+      category: "in_progress",
+      color: "#a855f7",
+      after: null,
+    });
+  });
+
+  it("shows a duplicate name at the name of the add dialog", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:add_status",
+      refuse({
+        kind: "validation",
+        message: 'more than one live status is named "Done" (names compare case-insensitively)',
+      }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    await page.getByRole("textbox", { name: "Status name", exact: true }).fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+
+    const message = page.getByText(
+      'more than one live status is named "Done" (names compare case-insensitively)',
+    );
+    await expect.element(message).toBeInTheDocument();
+    const field = message.element().closest("[data-slot=field]");
+    expect(field?.querySelector("input[aria-label='Status name']")).not.toBeNull();
+    expect(statusNames()).toEqual(["To do", "In progress", "Done"]);
+  });
+
+  it("renames a status", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await expect.element(name).toHaveValue("In progress");
+    await name.fill("Doing");
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+
+    await expect.poll(statusNames).toEqual(["To do", "Doing", "Done"]);
+    expect(lastCommand(shell, "rename_status")).toEqual({
+      type: "rename_status",
+      status: DOING,
+      name: "Doing",
+    });
+  });
+
+  it("shows a duplicate name at the name of the rename dialog", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_status",
+      refuse({
+        kind: "validation",
+        message: 'more than one live status is named "done" (names compare case-insensitively)',
+      }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    await page.getByRole("textbox", { name: "Status name", exact: true }).fill("done");
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+    const message = page.getByText(
+      'more than one live status is named "done" (names compare case-insensitively)',
+    );
+    await expect.element(message).toBeInTheDocument();
+    expect(
+      message.element().closest("[data-slot=field]")?.querySelector("input[aria-label='Status name']"),
+    ).not.toBeNull();
+  });
+
+  it("changes the category of a status", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await choose("Category of In progress", "Done");
+
+    await expect
+      .element(page.getByRole("combobox", { name: "Category of In progress", exact: true }))
+      .toHaveTextContent("Done");
+    expect(lastCommand(shell, "set_status_category")).toEqual({
+      type: "set_status_category",
+      status: DOING,
+      category: "done",
+    });
+  });
+
+  it("shows the refusal of the last to do or done status at the category of its row", async () => {
+    const shell = seed();
+    const message = "the workflow has no live status in the done category";
+    shell.state.failNext.set(
+      "core_execute:set_status_category",
+      refuse({ kind: "validation", message }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await choose("Category of Done", "To do");
+
+    await expect.element(page.getByText(message, { exact: true })).toBeInTheDocument();
+    const row = page.getByText(message, { exact: true }).element().closest("li");
+    expect(row?.querySelector("[aria-label='Category of Done']")).not.toBeNull();
+    await expect
+      .element(page.getByRole("combobox", { name: "Category of Done", exact: true }))
+      .toHaveTextContent("Done");
+  });
+
+  it("moves a status up", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Move In progress up", exact: true }).click();
+
+    await expect.poll(statusNames).toEqual(["In progress", "To do", "Done"]);
+    expect(lastCommand(shell, "reorder_status")).toEqual({
+      type: "reorder_status",
+      status: DOING,
+      between: [null, TODO],
+    });
+  });
+
+  it("moves a status down", async () => {
+    const shell = seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Move To do down", exact: true }).click();
+
+    await expect.poll(statusNames).toEqual(["In progress", "To do", "Done"]);
+    expect(lastCommand(shell, "reorder_status")).toEqual({
+      type: "reorder_status",
+      status: TODO,
+      between: [DOING, DONE],
+    });
+  });
+
+  it("cannot move the first status up or the last down", async () => {
+    seed();
+    await renderApp("/settings/workflows/w1");
+    await expect
+      .element(page.getByRole("button", { name: "Move To do up", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Move Done down", exact: true }))
+      .toBeDisabled();
+  });
+
+  it("deletes a status once the status its items move to is chosen", async () => {
+    const shell = seed();
+    const item = node("i1", "task", "KEEL-1", "A task");
+    item.status = DOING;
+    shell.state.items.push(item);
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Delete In progress", exact: true }).click();
+
+    const confirm = page.getByRole("button", { name: "Delete status", exact: true });
+    await expect.element(confirm).toBeDisabled();
+    expect(shell.callsOf("core_execute:delete_status")).toHaveLength(0);
+
+    await page.getByRole("combobox", { name: "Move items to", exact: true }).click();
+    // The status being deleted is not offered as a target.
+    expect(page.getByRole("option", { name: "In progress", exact: true }).elements()).toHaveLength(0);
+    await page.getByRole("option", { name: "To do", exact: true }).click();
+    await expect.element(confirm).toBeEnabled();
+    await confirm.click();
+
+    await expect.poll(statusNames).toEqual(["To do", "Done"]);
+    expect(lastCommand(shell, "delete_status")).toEqual({
+      type: "delete_status",
+      status: DOING,
+      move_items_to: TODO,
+    });
+    expect(item.status).toBe(TODO);
+  });
+
+  it("shows the refusal of the last to do or done status in the delete dialog", async () => {
+    const shell = seed();
+    const message = `status ${DONE} is the last live Done status`;
+    shell.state.failNext.set("core_execute:delete_status", refuse({ kind: "validation", message }));
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await choose("Move items to", "To do");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+
+    const shown = page.getByRole("alertdialog").getByText(message, { exact: true });
+    await expect.element(shown).toBeInTheDocument();
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+  });
+
+  it("shows the refusal to move items to the status being deleted at the choice of the target", async () => {
+    const shell = seed();
+    const message = `the items of status ${DOING} cannot move to the status being deleted`;
+    shell.state.failNext.set("core_execute:delete_status", refuse({ kind: "validation", message }));
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Delete In progress", exact: true }).click();
+    await choose("Move items to", "Done");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+
+    const shown = page.getByText(message, { exact: true });
+    await expect.element(shown).toBeInTheDocument();
+    expect(
+      shown.element().closest("[data-slot=field]")?.querySelector("[aria-label='Move items to']"),
+    ).not.toBeNull();
+    expect(statusNames()).toEqual(["To do", "In progress", "Done"]);
+  });
+});

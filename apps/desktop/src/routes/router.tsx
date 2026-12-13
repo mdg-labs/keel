@@ -3,11 +3,12 @@ import { homeRoute } from "./home";
 import {
   activityRoute,
   searchRoute,
-  settingsIndexRoute,
   settingsPageRoute,
   settingsRoute,
   trashRoute,
 } from "./placeholders";
+import { settingsIndexRoute } from "./settings";
+import { settingsWorkflowRoute, settingsWorkflowsRoute } from "./settings/workflows";
 import { projectBoardRoute, projectListRoute } from "./project";
 import { RootError, rootRoute } from "./root";
 
@@ -18,7 +19,12 @@ export const routeTree = rootRoute.addChildren([
   searchRoute,
   activityRoute,
   trashRoute,
-  settingsRoute.addChildren([settingsIndexRoute, settingsPageRoute]),
+  settingsRoute.addChildren([
+    settingsIndexRoute,
+    settingsWorkflowsRoute,
+    settingsWorkflowRoute,
+    settingsPageRoute,
+  ]),
 ]);
 
 /** What every router of the app is built with, whatever its route tree. */

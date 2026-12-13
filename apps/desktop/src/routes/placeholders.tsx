@@ -33,12 +33,6 @@ export const settingsRoute = createRoute({
   path: "/settings",
 });
 
-export const settingsIndexRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "/",
-  component: () => <Placeholder title="Settings" />,
-});
-
 export const settingsPageRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "$",

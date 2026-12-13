@@ -18,6 +18,7 @@ import type {
   QueryResult_Serialize,
   Query_Serialize,
   SortKey,
+  StatusCategory,
   Status_Serialize,
   WorkspaceInfo_Serialize,
   Workflow_Serialize,
@@ -191,7 +192,18 @@ const PATCH: Shape<Patch<string>> = {
 
 /** The commands the mock reads; a variant that is not here is one it does not answer. */
 const COMMAND_FIELDS: {
-  [T in "create_project" | "create_item" | "update_item" | "move_item"]: Variant<Command_Serialize, T>;
+  [T in
+    | "create_project"
+    | "create_item"
+    | "update_item"
+    | "move_item"
+    | "create_workflow"
+    | "rename_workflow"
+    | "add_status"
+    | "rename_status"
+    | "reorder_status"
+    | "set_status_category"
+    | "delete_status"]: Variant<Command_Serialize, T>;
 } = {
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
   create_item: {
@@ -216,6 +228,17 @@ const COMMAND_FIELDS: {
     priority: PATCH,
   },
   move_item: { type: true, id: true, new_parent: true, place: PLACE },
+  create_workflow: {
+    type: true,
+    name: true,
+    statuses: { each: { fields: { name: true, category: true, color: true } } },
+  },
+  rename_workflow: { type: true, id: true, name: true },
+  add_status: { type: true, workflow: true, name: true, category: true, color: true, after: true },
+  rename_status: { type: true, status: true, name: true },
+  reorder_status: { type: true, status: true, between: { each: true } },
+  set_status_category: { type: true, status: true, category: true },
+  delete_status: { type: true, status: true, move_items_to: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -246,6 +269,13 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
     move_item: ["id", "new_parent"],
+    create_workflow: ["name", "statuses"],
+    rename_workflow: ["id", "name"],
+    add_status: ["workflow", "name", "category", "color"],
+    rename_status: ["status", "name"],
+    reorder_status: ["status", "between"],
+    set_status_category: ["status", "category"],
+    delete_status: ["status", "move_items_to"],
   },
   query: {
     list_projects: [],
@@ -535,6 +565,93 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const item = state.items.find((candidate) => candidate.id === id);
         if (item && title) item.title = title;
         return await sendChange([{ type: "item", id }]);
+      }
+      case "core_execute:create_workflow": {
+        const { name, statuses } = tagged as unknown as {
+          name: string;
+          statuses: { name: string; category: StatusCategory; color: string }[];
+        };
+        const id = `w${state.workflows.length + 1}`;
+        const created = workflow(
+          id,
+          statuses.map((status, index) => ({ ...status, id: `${id}-s${index + 1}` })),
+        );
+        created.name = name;
+        state.workflows.push(created);
+        return await sendChange([
+          { type: "workflow", id },
+          ...created.statuses.map((status): ChangedEntity => ({ type: "status", id: status.id })),
+        ]);
+      }
+      case "core_execute:rename_workflow": {
+        const { id, name } = tagged as unknown as { id: string; name: string };
+        const found = state.workflows.find((candidate) => candidate.id === id);
+        if (found) found.name = name;
+        return await sendChange([{ type: "workflow", id }]);
+      }
+      case "core_execute:add_status": {
+        const added = tagged as unknown as {
+          workflow: string;
+          name: string;
+          category: StatusCategory;
+          color: string;
+          after?: string | null;
+        };
+        const found = state.workflows.find((candidate) => candidate.id === added.workflow);
+        const id = `${added.workflow}-s${(found?.statuses.length ?? 0) + 1}`;
+        const ranks = (found?.statuses ?? []).map((status) => Number(status.rank));
+        found?.statuses.push({
+          id,
+          name: added.name,
+          category: added.category,
+          color: added.color,
+          rank: String(Math.max(0, ...ranks) + 1),
+          tombstone: null,
+        });
+        return await sendChange([
+          { type: "workflow", id: added.workflow },
+          { type: "status", id },
+        ]);
+      }
+      case "core_execute:rename_status":
+      case "core_execute:set_status_category":
+      case "core_execute:reorder_status":
+      case "core_execute:delete_status": {
+        const edit = tagged as unknown as {
+          type: string;
+          status: string;
+          name?: string;
+          category?: StatusCategory;
+          between?: (string | null)[];
+          move_items_to?: string;
+        };
+        const owner = state.workflows.find((candidate) =>
+          candidate.statuses.some((status) => status.id === edit.status),
+        );
+        const target = owner?.statuses.find((status) => status.id === edit.status);
+        if (owner && target) {
+          if (edit.type === "rename_status" && edit.name) target.name = edit.name;
+          if (edit.type === "set_status_category" && edit.category) target.category = edit.category;
+          if (edit.type === "reorder_status" && edit.between) {
+            // The rank halfway between the neighbours' (an end of the list is one step past the last).
+            const rankOf = (id: string | null | undefined, fallback: number) =>
+              owner.statuses.find((status) => status.id === id)?.rank ?? String(fallback);
+            const ranks = owner.statuses.map((status) => Number(status.rank));
+            const low = Number(rankOf(edit.between[0], Math.min(...ranks) - 1));
+            const high = Number(rankOf(edit.between[1], Math.max(...ranks) + 1));
+            target.rank = String((low + high) / 2);
+          }
+          if (edit.type === "delete_status") {
+            target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+            for (const item of state.items) {
+              if (item.status === edit.status) item.status = edit.move_items_to ?? null;
+            }
+          }
+        }
+        return await sendChange([
+          { type: "workflow", id: owner?.id ?? "" },
+          { type: "status", id: edit.status },
+        ]);
       }
       default:
         throw new Error(`unexpected command ${key}`);

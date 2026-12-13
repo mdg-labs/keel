@@ -12,7 +12,7 @@ import App from "@/App";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node } from "@/test/mock-core";
+import { installMockCore, node, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { routerOptions } from "./router";
 import { rootRouteOptions } from "./root";
@@ -148,6 +148,38 @@ describe("the other routes", () => {
     await renderApp("/no/such/page");
     await expect.element(page.getByText("Page not found", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the settings routes", () => {
+  it("reaches the workflows and a workflow from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    const project = node("p1", "project", "KEEL", "Keel");
+    project.workflow = "w1";
+    shell.state.projects.push(project);
+    shell.state.workflows.push(
+      workflow("w1", [
+        { id: "s1", name: "To do", category: "todo", color: "#6b7280" },
+        { id: "s2", name: "Done", category: "done", color: "#22c55e" },
+      ]),
+    );
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
+      .toBeInTheDocument();
+
+    await page.getByRole("link", { name: "Workflows", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Workflows", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/workflows");
+
+    await page.getByRole("link", { name: "Default", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/workflows/w1");
   });
 });
 

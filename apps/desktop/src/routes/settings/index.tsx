@@ -1,0 +1,25 @@
+import { createRoute, Link } from "@tanstack/react-router";
+import { settingsRoute } from "../placeholders";
+
+/** The settings page: where each group of settings is reached from. */
+function SettingsIndex() {
+  return (
+    <section className="flex flex-col gap-4">
+      <h1 className="font-heading font-semibold text-xl">Settings</h1>
+      <ul className="flex flex-col gap-2 text-sm">
+        <li>
+          <Link className="font-medium underline-offset-4 hover:underline" to="/settings/workflows">
+            Workflows
+          </Link>
+          <p className="text-muted-foreground">Statuses and the workflows projects follow.</p>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+export const settingsIndexRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/",
+  component: SettingsIndex,
+});
