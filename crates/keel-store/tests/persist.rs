@@ -1980,7 +1980,6 @@ mod persist {
         found
     }
 
-    const LATE: Duration = Duration::from_millis(150);
     const LONG: Duration = Duration::from_secs(60);
     const SHORT: Duration = Duration::from_millis(150);
     /// How much longer than its budget a refusal may take; generous, to hold on a loaded runner.
@@ -1988,14 +1987,16 @@ mod persist {
 
     #[test]
     fn a_lock_released_late_is_waited_for() {
-        // The open: a lock held exclusively that is let go late.
+        // The open: a lock held exclusively that is let go from inside the open's first wait,
+        // so the open met the lock held and retried. No child is forked while the lock is
+        // held: on Unix it would keep a copy of it.
+        let _no_child = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = create(&tmp);
-        let late = LateLock::take(&dir, true, Some(LATE));
-        let started = Instant::now();
+        let released = ReleasedOnBusy::take(&dir, true);
         let (store, _) = Store::open_with_lock_waits(&dir, &policy(1), waits(LONG)).unwrap();
-        assert!(started.elapsed() >= LATE / 2, "the lock was held");
-        drop((store, late));
+        assert!(released.released(), "the open did not meet the lock held");
+        drop((store, released));
         // Still held after the wait: the open is refused, and has waited as long as it may.
         let (held, file) = LateLock::take(&dir, true, None);
         let started = Instant::now();
@@ -2009,14 +2010,18 @@ mod persist {
         drop((held, file));
         drop(open(&dir, 1));
 
-        // The compaction: a share another handle holds and lets go late.
+        // The compaction: a share another handle holds and lets go from inside the wait.
         let tmp = TempDir::new();
         let dir = create(&tmp);
         let (mut store, _) = Store::open_with_lock_waits(&dir, &policy(1), waits(LONG)).unwrap();
         add(&mut store, 0);
-        let late = LateLock::take(&dir, false, Some(LATE));
+        let released = ReleasedOnBusy::take(&dir, false);
         store.compact().unwrap();
-        drop(late);
+        assert!(
+            released.released(),
+            "the compaction did not meet the lock held"
+        );
+        drop(released);
         // Still held after the wait: refused, nothing written, and the store still writes.
         let (held, file) = LateLock::take(&dir, false, None);
         drop(store);
@@ -2035,13 +2040,17 @@ mod persist {
         assert!((0..3).all(|n| has(&store, n)));
         drop(store);
 
-        // The creation: a folder whose lock is held and let go late.
+        // The creation: a folder whose lock is held and let go from inside the wait.
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
-        let late = LateLock::take(&dir, false, Some(LATE));
+        let released = ReleasedOnBusy::take(&dir, false);
         Store::create_with_lock_waits(&dir, id(1), &SeededIdSource::new(7), &clock(), waits(LONG))
             .unwrap();
-        drop(late);
+        assert!(
+            released.released(),
+            "the creation did not meet the lock held"
+        );
+        drop(released);
         drop(open(&dir, 1));
         // Still held after the wait: refused, and nothing but the lock file is in the folder.
         let tmp = TempDir::new();
