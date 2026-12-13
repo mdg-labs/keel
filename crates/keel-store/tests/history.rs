@@ -1036,8 +1036,10 @@ mod history {
     fn a_commit_acting_on_deeply_nested_containers_is_unplaced_in_time_linear_in_its_size() {
         // 20,000 and 80,000 deep: the library's diff of such a commit grows with the square of
         // the depth, so a walk that handed it to the diff would take 16 times as long.
-        let (small, t_small) = timed(|| records(&with_deep_update(20_000)));
-        let (large, t_large) = timed(|| records(&with_deep_update(80_000)));
+        let small_doc = with_deep_update(20_000);
+        let large_doc = with_deep_update(80_000);
+        let (small, t_small) = timed(|| records(&small_doc));
+        let (large, t_large) = timed(|| records(&large_doc));
         for found in [&small, &large] {
             let record = unplaced_of(found, "command_900");
             assert_eq!(record.changes.len(), 1);
