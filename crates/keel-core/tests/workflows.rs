@@ -284,6 +284,7 @@ mod workflows {
         // Setting what a workflow holds writes nothing: no commit, no event, no audit change.
         let version = core.version().unwrap();
         let export = core.canonical_export().unwrap();
+        let silent = core.subscribe();
         for same in [
             Command::RenameWorkflow {
                 id: workflow.id,
@@ -313,6 +314,7 @@ mod workflows {
         }
         assert_eq!(core.version().unwrap(), version);
         assert_eq!(core.canonical_export().unwrap(), export);
+        assert!(silent.try_recv().is_none(), "a no-op sent an event");
         let commit_count = commits.len();
         assert!(
             events.try_recv().is_some(),
