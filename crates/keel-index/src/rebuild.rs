@@ -301,6 +301,7 @@ pub(crate) struct NodeWriter<'t> {
     alias: rusqlite::CachedStatement<'t>,
     assignee: rusqlite::CachedStatement<'t>,
     value_row: rusqlite::CachedStatement<'t>,
+    search_row: rusqlite::CachedStatement<'t>,
     search: rusqlite::CachedStatement<'t>,
 }
 
@@ -324,8 +325,10 @@ impl<'t> NodeWriter<'t> {
                  value_number, value_date, value_bool, value_option, value_person) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?,
+            search_row: tx.prepare_cached("INSERT INTO search_rows (node_id) VALUES (?1)")?,
             search: tx.prepare_cached(
-                "INSERT INTO nodes_fts (node_id, title, description) VALUES (?1, ?2, ?3)",
+                "INSERT INTO nodes_fts (rowid, node_id, title, description) \
+                 VALUES ((SELECT rowid FROM search_rows WHERE node_id = ?1), ?1, ?2, ?3)",
             )?,
         })
     }
@@ -374,6 +377,7 @@ impl<'t> NodeWriter<'t> {
         for person in &item.assignees {
             self.assignee.execute(params![id, person.to_string()])?;
         }
+        self.search_row.execute([&id])?;
         self.search.execute(params![id, item.title, description])?;
         for (field_id, raw) in &item.field_values {
             let Some(def) = fields.get(field_id) else {

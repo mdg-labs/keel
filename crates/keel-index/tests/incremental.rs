@@ -13,6 +13,7 @@ mod incremental {
     };
     use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
     use keel_store::{Position, StoreError, WorkspaceDoc};
+    use rusqlite::Connection;
 
     use crate::common::{TempDir, commit, generate, id, ids, latest_commit_history, token};
 
@@ -321,6 +322,57 @@ mod incremental {
             Applied::Incremental
         );
         assert_equals_rebuild(&index, doc);
+    }
+
+    /// The nodes whose search entry is stored under the rowid its `search_rows` row names, and
+    /// the number of search entries.
+    fn search_entries(path: &std::path::Path) -> (i64, i64) {
+        let conn = Connection::open(path).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        (
+            count(
+                "SELECT count(*) FROM nodes_fts f JOIN search_rows s ON s.rowid = f.rowid \
+                 WHERE s.node_id = f.node_id",
+            ),
+            count("SELECT count(*) FROM nodes_fts"),
+        )
+    }
+
+    fn found(path: &std::path::Path, word: &str) -> Vec<String> {
+        let conn = Connection::open(path).unwrap();
+        conn.prepare("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?1")
+            .unwrap()
+            .query_map([word], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn a_rewritten_node_keeps_one_search_entry_that_is_stored_by_rowid() {
+        let mut generated = generate(60);
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let mut index = built(&generated.doc, &dir);
+        let (stored_by_rowid, entries) = search_entries(&path);
+        assert_eq!(entries, 63);
+        assert_eq!(stored_by_rowid, entries, "after a rebuild");
+        let before = token(&generated.doc);
+        let doc = &mut generated.doc;
+
+        let mut changed = doc.get_node(item(1)).unwrap().unwrap();
+        let old_title = std::mem::replace(&mut changed.title, "Zebrafish".to_owned());
+        doc.put_node_fields(&changed).unwrap();
+        commit(doc, 2);
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(changed.id)], &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(search_entries(&path), (entries, entries), "after an update");
+        assert_eq!(found(&path, "zebrafish"), vec![changed.id.to_string()]);
+        let old = found(&path, &format!("title:\"{old_title}\""));
+        assert!(!old.contains(&changed.id.to_string()), "{old:?}");
     }
 
     #[test]

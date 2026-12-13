@@ -6,11 +6,12 @@
 
 /// The version of the schema below. Changing any table, column or index here bumps it; an index
 /// written with another version is discarded and rebuilt, never migrated.
-pub const INDEX_SCHEMA_VERSION: u32 = 2;
+pub const INDEX_SCHEMA_VERSION: u32 = 3;
 
 /// Every table the index owns, in the order a rebuild empties them.
-pub(crate) const TABLES: [&str; 11] = [
+pub(crate) const TABLES: [&str; 12] = [
     "nodes_fts",
+    "search_rows",
     "field_values",
     "key_aliases",
     "assignees",
@@ -102,6 +103,14 @@ CREATE INDEX nodes_by_parent ON nodes (parent_id, position);
 CREATE INDEX nodes_by_project ON nodes (project_id, rank);
 CREATE INDEX nodes_by_status ON nodes (status_id);
 CREATE INDEX nodes_by_key ON nodes (key);
+
+-- The rowid each node's search entry is stored under: the entry is found, replaced and deleted by
+-- rowid, where a lookup by its `node_id` column would scan the whole FTS table. Only the node ID is
+-- stored; the rowid is an implementation detail and no two indexes of one document need to agree
+-- on it.
+CREATE TABLE search_rows (
+    node_id TEXT NOT NULL UNIQUE
+);
 
 CREATE TABLE key_aliases (
     node_id TEXT NOT NULL,

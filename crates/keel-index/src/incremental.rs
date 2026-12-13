@@ -499,7 +499,8 @@ impl<'a> NodePass<'a> {
             "DELETE FROM key_aliases WHERE node_id = ?1",
             "DELETE FROM assignees WHERE node_id = ?1",
             "DELETE FROM field_values WHERE node_id = ?1",
-            "DELETE FROM nodes_fts WHERE node_id = ?1",
+            "DELETE FROM nodes_fts WHERE rowid = (SELECT rowid FROM search_rows WHERE node_id = ?1)",
+            "DELETE FROM search_rows WHERE node_id = ?1",
             "DELETE FROM nodes WHERE id = ?1",
         ] {
             self.tx.prepare_cached(sql)?.execute([&id_text])?;
