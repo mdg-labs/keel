@@ -22,7 +22,7 @@ mod index {
 
     use keel_core::{
         ChangedEntity, Command, CompactionPolicy, Core, KeelError, Node, NodeId, NodeKind, Person,
-        PersonId, PersonKind, Place, SYSTEM_PERSON, SteppingClock, Timestamp, Version,
+        PersonId, PersonKind, Place, SYSTEM_PERSON, SteppingClock, Timestamp, Version, ViewId,
     };
     use keel_index::Index;
     use keel_store::test_support::Migration;
@@ -1018,6 +1018,64 @@ mod index {
         let batch = command(&world(&core), &mut counter, [39, 8, 9, 10]).unwrap();
         assert!(core.execute(&author(1), batch).unwrap().change.is_some());
         succeeded.insert("batch");
+
+        // The view commands run in a fixed sequence in which each one has to be emitted by the
+        // generator, accepted by the core and commit a change, and the index equals a rebuild
+        // after each.
+        let mut view_command = |core: &mut Core, op: [u8; 4], name: &'static str| {
+            let next = command(&world(core), &mut counter, op)
+                .unwrap_or_else(|| panic!("the generator emits no {name} for {op:?}"));
+            assert_eq!(next.name(), name);
+            let done = core
+                .execute(&author(1), next)
+                .unwrap_or_else(|error| panic!("{name} was refused: {error}"));
+            assert!(done.change.is_some(), "{name} committed nothing");
+            assert_equals_rebuild(core, name);
+            succeeded.insert(name);
+            done
+        };
+        let created_view = |done: &keel_core::Executed| match done.created.as_slice() {
+            [ChangedEntity::View(id)] => *id,
+            other => panic!("not exactly one created view: {other:?}"),
+        };
+        // Which selector picks the view among all of them, and among the live ones.
+        let among_all = |core: &Core, id: ViewId| {
+            let at = world(core).views.iter().position(|view| view.id == id);
+            u8::try_from(at.expect("the view is listed")).unwrap()
+        };
+        let among_live = |core: &Core, id: ViewId| {
+            let at = world(core)
+                .live_views()
+                .iter()
+                .position(|view| view.id == id);
+            u8::try_from(at.expect("the view is live")).unwrap()
+        };
+        let first = created_view(&view_command(&mut core, [41, 0, 1, 2], "create_view"));
+        let second = created_view(&view_command(&mut core, [41, 1, 2, 3], "create_view"));
+        let pick = among_all(&core, first);
+        view_command(&mut core, [42, pick, 0, 0], "rename_view");
+        view_command(&mut core, [43, pick, 0, 0], "update_view");
+        // Moves the first view behind the second: `c % 3 == 1` puts it after the mate that `d`
+        // picks among the other live views of its scope.
+        let scope = world(&core)
+            .views
+            .iter()
+            .find(|view| view.id == first)
+            .map(|view| view.scope)
+            .unwrap();
+        let mates: Vec<ViewId> = world(&core)
+            .live_views()
+            .into_iter()
+            .filter(|view| view.id != first && view.scope == scope)
+            .map(|view| view.id)
+            .collect();
+        let behind = u8::try_from(mates.iter().position(|id| *id == second).unwrap()).unwrap();
+        let pick = among_live(&core, first);
+        view_command(&mut core, [44, pick, 1, behind], "reorder_view");
+        let pick = among_all(&core, second);
+        view_command(&mut core, [45, pick, 0, 0], "delete_view");
+        view_command(&mut core, [46, pick, 0, 0], "restore_view");
+
         let expected: BTreeSet<&str> = [
             "create_person",
             "update_person",
@@ -1059,6 +1117,12 @@ mod index {
             "enable_field_for_project",
             "disable_field_for_project",
             "set_field_value",
+            "create_view",
+            "rename_view",
+            "update_view",
+            "reorder_view",
+            "delete_view",
+            "restore_view",
             "batch",
         ]
         .into_iter()
