@@ -1,4 +1,5 @@
-//! What an import that took in nothing does.
+//! What an import that took in nothing does, and what a core announces after it opened the
+//! workspace again.
 //!
 //! Every test works in temporary directories it creates and removes.
 
@@ -104,6 +105,66 @@ mod review_import {
         assert_eq!(replay.normalized.passes, 0);
         assert_eq!(r.a.version().unwrap(), version);
         assert!(r.a.normalization().settled);
+        assert!(events.try_recv().is_none());
+    }
+
+    // ---- the workspace opened again after a failed command --------------------------------------
+
+    #[test]
+    fn a_failed_command_that_reads_back_a_version_nobody_was_told_of_sends_one_event() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+
+        // Another process writes to the folder while this one has it open.
+        let mut other = Core::open(&dir, config(2, 22)).unwrap();
+        other
+            .execute(&author(2), create_project("Other", "OTHER"))
+            .unwrap();
+        drop(other);
+
+        let events = core.subscribe();
+        let known = core.version().unwrap();
+        core.fail_next_command_after(1);
+        let error = core
+            .execute(&author(1), create_project("Never", "NEVER"))
+            .unwrap_err();
+        assert!(
+            matches!(error, keel_core::KeelError::Storage(_)),
+            "{error:?}"
+        );
+
+        // The failed command left nothing, and the records of the other process are in the
+        // document: one event, without a command ID, names the version it is at now.
+        let version = core.version().unwrap();
+        assert_ne!(version, known);
+        let event = events.try_recv().expect("an event");
+        assert_eq!(event.command_id, None);
+        assert_eq!(event.entities, []);
+        assert_eq!(event.version, version);
+        assert!(events.try_recv().is_none(), "more than one event");
+
+        // A second failure that reads back the same version sends nothing.
+        core.fail_next_command_after(1);
+        core.execute(&author(1), create_project("Never", "NEVER"))
+            .unwrap_err();
+        assert_eq!(core.version().unwrap(), version);
+        assert!(events.try_recv().is_none(), "an event for a known version");
+    }
+
+    #[test]
+    fn a_failed_command_that_reads_back_the_known_version_sends_no_event() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        core.execute(&author(1), create_project("Keel", "KEEL"))
+            .unwrap();
+        let events = core.subscribe();
+        let version = core.version().unwrap();
+
+        core.fail_next_command_after(1);
+        core.execute(&author(1), create_project("Never", "NEVER"))
+            .unwrap_err();
+        assert_eq!(core.version().unwrap(), version);
         assert!(events.try_recv().is_none());
     }
 }

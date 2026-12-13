@@ -87,7 +87,9 @@
 //! any failure inside the store the core therefore drops the store and opens the workspace again,
 //! so the document in memory is what is on disk, and the command left nothing behind. If opening
 //! again fails too, the core is closed: every call returns [`KeelError::Storage`] until the
-//! workspace is opened anew.
+//! workspace is opened anew. When the document read again holds a version the subscribers were
+//! not told of (a record the failed write did append, or one another process wrote), one change
+//! event without a command ID is sent; when it is the version they know, none is.
 //!
 //! # Updates from other replicas
 //!
@@ -221,6 +223,9 @@ pub struct Core {
     event_probe: Option<EventProbe>,
     /// What normalization did at the last open or import that took in changes.
     normalized: Normalized,
+    /// The document version of the last change event sent, or the one the workspace was opened
+    /// at, which is what the subscribers have been told of.
+    published: Option<Version>,
     /// A test hook: the repair commit of the next import this names fails.
     fail_repair: Option<(usize, usize)>,
     /// The most passes an import's normalization makes.
@@ -327,6 +332,7 @@ impl Core {
             after_commit: None,
             event_probe: None,
             normalized: Normalized::default(),
+            published: None,
             fail_repair: None,
             max_passes: normalize::MAX_PASSES,
         };
@@ -383,6 +389,7 @@ impl Core {
         if !store.is_read_only() {
             index.start(&store.index_path(), store.doc());
         }
+        let published = store.doc().version().ok().map(Version);
         Ok(Self {
             dir: dir.to_path_buf(),
             store: Some(store),
@@ -395,6 +402,7 @@ impl Core {
             after_commit: None,
             event_probe: None,
             normalized: outcome.report,
+            published,
             fail_repair: None,
             max_passes,
         })
@@ -561,7 +569,11 @@ impl Core {
         });
         let change = match committed {
             Ok(change) => change,
-            Err(err) => return Err(self.failed(err)),
+            Err(err) => {
+                let error = self.failed(err);
+                self.announce_recovered();
+                return Err(error);
+            }
         };
         let version = self.version()?;
         let (created, changed) = match applied {
@@ -629,7 +641,11 @@ impl Core {
         let store = self.store.as_mut().ok_or_else(closed)?;
         let report = match store.import_updates(bytes) {
             Ok(report) => report,
-            Err(err) => return Err(self.failed(err)),
+            Err(err) => {
+                let error = self.failed(err);
+                self.announce_recovered();
+                return Err(error);
+            }
         };
         let imported = self.version()?;
         let mut normalized = Normalized::default();
@@ -695,6 +711,28 @@ impl Core {
         self.sync_index();
     }
 
+    /// Tells the subscribers, with an event that has no command ID, when the document read again
+    /// after a failure holds a version they were not told of: a record the failed write did
+    /// append, or one another process wrote. Nothing is sent when it is the version they know.
+    fn announce_recovered(&mut self) {
+        let Some(version) = self
+            .store
+            .as_ref()
+            .and_then(|store| store.doc().version().ok())
+            .map(Version)
+        else {
+            return;
+        };
+        if self.published.as_ref() == Some(&version) {
+            return;
+        }
+        self.emit(&ChangeEvent {
+            command_id: None,
+            entities: Vec::new(),
+            version,
+        });
+    }
+
     /// Brings the index current with the document when something other than a command may have
     /// changed it. Never fails (see the `pipeline` module docs).
     fn sync_index(&mut self) {
@@ -704,6 +742,7 @@ impl Core {
     }
 
     fn emit(&mut self, event: &ChangeEvent) {
+        self.published = Some(event.version.clone());
         if let Some(mut probe) = self.event_probe.take() {
             probe(self, event);
             self.event_probe = Some(probe);
