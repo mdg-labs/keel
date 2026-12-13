@@ -1545,6 +1545,9 @@ mod persist {
     /// version after this build's then migrates it, which is C2 and depends on C1. Returns C1 (with all history
     /// before it), C2 alone, and the folder of the replica.
     fn schema_raising_chain(tmp: &TempDir, dir: &Path) -> (Vec<u8>, Vec<u8>, PathBuf) {
+        // The remote replica is closed and opened again below, and a child forked meanwhile
+        // would keep the locks it let go of.
+        let _no_spawn = no_spawn_meanwhile();
         let (remote_dir, mut remote) = replica(tmp, dir, "remote", 2);
         add(&mut remote, 5);
         let after_c1 = remote.doc().version().unwrap();
