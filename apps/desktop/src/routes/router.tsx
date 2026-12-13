@@ -1,6 +1,6 @@
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
 import { homeRoute } from "./home";
-import { activityRoute, searchRoute, settingsPageRoute, settingsRoute } from "./placeholders";
+import { activityRoute, settingsPageRoute, settingsRoute } from "./placeholders";
 import { settingsIndexRoute } from "./settings";
 import { settingsFieldRoute, settingsFieldsRoute } from "./settings/fields";
 import { settingsPeopleRoute } from "./settings/people";
@@ -8,6 +8,7 @@ import { projectSettingsRoute } from "./settings/project";
 import { settingsWorkflowRoute, settingsWorkflowsRoute } from "./settings/workflows";
 import { projectBoardRoute, projectListRoute } from "./project";
 import { RootError, rootRoute } from "./root";
+import { searchRoute } from "./search";
 import { trashRoute } from "./trash";
 
 export const routeTree = rootRoute.addChildren([

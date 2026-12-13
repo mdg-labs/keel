@@ -10,12 +10,6 @@ function Placeholder({ title }: { title: string }) {
   );
 }
 
-export const searchRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/search",
-  component: () => <Placeholder title="Search" />,
-});
-
 export const activityRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/activity",

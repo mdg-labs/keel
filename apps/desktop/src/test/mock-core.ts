@@ -321,7 +321,16 @@ const COMMAND_FIELDS: {
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
 const QUERY_FIELDS: {
-  [T in "list_projects" | "get_project" | "get_item" | "list_people" | "list_workflows" | "list_fields" | "items"]: Variant<
+  [T in
+    | "list_projects"
+    | "get_project"
+    | "get_item"
+    | "list_people"
+    | "list_workflows"
+    | "list_fields"
+    | "items"
+    | "search"
+    | "list_children"]: Variant<
     Query_Serialize,
     T
   >;
@@ -339,6 +348,14 @@ const QUERY_FIELDS: {
     page: { fields: { limit: true, offset: true } },
     include_deleted: true,
   },
+  search: {
+    type: true,
+    text: true,
+    filter: FILTER,
+    page: { fields: { limit: true, offset: true } },
+    include_deleted: true,
+  },
+  list_children: { type: true, parent: true, include_deleted: true },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
@@ -388,6 +405,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     list_workflows: [],
     list_fields: [],
     items: [],
+    search: ["text"],
+    list_children: ["parent"],
   },
 };
 
@@ -466,6 +485,29 @@ function statusesOf(filter: Filter_Serialize | undefined): string[] | null {
   return null;
 }
 
+/** The projects a filter asks for through a `project` predicate, or `null` when it has none. */
+function projectsOf(filter: Filter_Serialize | undefined): string[] | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "project" ? filter.value.projects : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = projectsOf(inner);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The limits of a search text, as the core words their refusals (`crates/keel-domain/src/filter.rs`). */
+const MAX_SEARCH_TEXT_CHARS = 256;
+const MAX_SEARCH_TERMS = 16;
+
+/** The terms of a search text: the pieces between whitespace that hold a letter or a digit. */
+function searchTerms(text: string): string[] {
+  return text.split(/[\s\p{Cc}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
+}
+
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
 export function refuse(error: CommandError) {
   return () => {
@@ -522,6 +564,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     shownStatus: new Map<string, string | null>(),
     /** The match count the `items` answers report instead of the number of rows. */
     itemsTotal: null as number | null,
+    /** The match count the `search` answers report instead of the number of rows. */
+    searchTotal: null as number | null,
     /**
      * What the next call answers instead, once, by command name; `core_query` and `core_execute`
      * are told apart by the type of the query or command (`core_query:items`).
@@ -715,6 +759,50 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           },
         } satisfies QueryResult_Serialize;
       }
+      case "core_query:search": {
+        const { text, page, filter } = tagged as unknown as {
+          text: string;
+          page?: { limit?: number; offset?: number };
+          filter?: Filter_Serialize;
+        };
+        if (Array.from(text).length > MAX_SEARCH_TEXT_CHARS) {
+          throw refusal(`invalid: the search text is longer than ${MAX_SEARCH_TEXT_CHARS} characters`);
+        }
+        const terms = searchTerms(text).map((term) => term.toLowerCase());
+        if (terms.length > MAX_SEARCH_TERMS) {
+          throw refusal(`invalid: the search text has more than ${MAX_SEARCH_TERMS} terms`);
+        }
+        // Every term has to begin a word of the title; the order is the order of `items`.
+        const projects = projectsOf(filter);
+        const projectOf = (id: string) => state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+        const matching = state.items.filter((item) => {
+          const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+          return (
+            terms.length > 0 &&
+            terms.every((term) => words.some((word) => word.startsWith(term))) &&
+            (projects === null || projects.includes(projectOf(item.id)))
+          );
+        });
+        const offset = page?.offset ?? 0;
+        const limit = page?.limit ?? matching.length;
+        return {
+          type: "items",
+          value: {
+            rows: matching.slice(offset, offset + limit).map((item) => ({
+              node: item,
+              shown_status: state.shownStatus.has(item.id)
+                ? (state.shownStatus.get(item.id) ?? null)
+                : item.status,
+              shown_parent: projectOf(item.id),
+              project: projectOf(item.id),
+            })),
+            total: state.searchTotal ?? matching.length,
+          },
+        } satisfies QueryResult_Serialize;
+      }
+      // The mock keeps no tree: no item has children.
+      case "core_query:list_children":
+        return { type: "items", value: { rows: [], total: 0 } } satisfies QueryResult_Serialize;
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
         const id = `p${state.projects.length + 1}`;
