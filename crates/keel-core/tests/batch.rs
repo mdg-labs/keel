@@ -326,6 +326,7 @@ mod batch {
     fn a_batch_that_fails_after_creating_under_a_parent_writes_nothing() {
         let mut f = fixture();
         let before = f.core.canonical_export().unwrap();
+        let version = f.core.version().unwrap();
         let mut commands = subtasks(f.task, &["New 1", "New 2"]);
         commands.push(Command::DeleteItem { id: f.task });
         commands.push(Command::DeleteItem { id: f.task });
@@ -335,6 +336,7 @@ mod batch {
             .unwrap_err();
         assert!(matches!(error, KeelError::Validation(_)), "{error:?}");
         assert_eq!(f.core.canonical_export().unwrap(), before);
+        assert_eq!(f.core.version().unwrap(), version);
         assert_index_current(&f.core, "after the refused batch");
         assert_eq!(child_ids(&f.core, f.task), [f.subtask]);
     }
@@ -453,6 +455,7 @@ mod batch {
             return Ok(());
         }
         let before = batched.canonical_export().unwrap();
+        let version = batched.version().unwrap();
 
         let mut first_refusal = None;
         for next in commands.iter().cloned() {
@@ -498,6 +501,7 @@ mod batch {
                 );
                 prop_assert_eq!(variant(&error), variant(&first));
                 prop_assert_eq!(batched.canonical_export().unwrap(), before);
+                prop_assert_eq!(batched.version().unwrap(), version);
             }
             (Ok(_), Some(first)) => {
                 return Err(TestCaseError::fail(format!(
