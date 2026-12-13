@@ -10,11 +10,12 @@ mod common;
 
 mod review_inverse {
     use keel_core::{
-        Command, Core, Executed, FieldId, FieldType, NodeId, NodeKind, OptionId, Query, QueryResult,
+        ChangedEntity, Command, Core, Executed, FieldId, FieldType, NodeId, NodeKind, OptionId,
+        Query, QueryResult,
     };
     use serde_json::{Value, json};
 
-    use crate::common::{TempDir, author, create, create_project, make, project_id};
+    use crate::common::{TempDir, author, create, create_project, item, make, project_id};
 
     fn run(core: &mut Core, command: Command) -> Executed {
         core.execute(&author(1), command).unwrap()
@@ -112,5 +113,76 @@ mod review_inverse {
         let undo = second.inverse.expect("an inverse");
         assert_eq!(undo, set(task, pick, Some(json!(w.a.to_string()))));
         run(&mut w.core, undo);
+    }
+
+    // ---- ReorderItem ------------------------------------------------------------------------------
+
+    fn reorder(id: NodeId, between: (Option<NodeId>, Option<NodeId>)) -> Command {
+        Command::ReorderItem { id, between }
+    }
+
+    /// A project with the tasks `Low` and `High` and `n` tasks that all took the gap between
+    /// them one after the other, which gave them one rank. The tied tasks are in ID order.
+    fn tied(n: usize) -> (TempDir, Core, NodeId, NodeId, Vec<NodeId>) {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let low = make(&mut core, NodeKind::Task, keel, "Low");
+        let high = make(&mut core, NodeKind::Task, keel, "High");
+        let mut group: Vec<NodeId> = (0..n)
+            .map(|i| make(&mut core, NodeKind::Task, keel, &format!("Tied {i}")))
+            .collect();
+        for id in &group {
+            run(&mut core, reorder(*id, (Some(low), Some(high))));
+        }
+        group.sort();
+        let ranks: Vec<_> = group.iter().map(|id| item(&core, *id).rank).collect();
+        assert!(ranks.windows(2).all(|pair| pair[0] == pair[1]), "{ranks:?}");
+        (tmp, core, keel, low, group)
+    }
+
+    #[test]
+    fn a_reorder_of_an_item_already_between_tied_neighbours_writes_nothing() {
+        let (_tmp, mut core, _keel, _low, group) = tied(3);
+        let before = core.canonical_export().unwrap();
+        let version = core.version().unwrap();
+
+        // The middle one of the group is between the other two by ID, whichever way they are
+        // named.
+        for between in [
+            (Some(group[0]), Some(group[2])),
+            (Some(group[2]), Some(group[0])),
+        ] {
+            let done = run(&mut core, reorder(group[1], between));
+            assert_eq!(done.change, None);
+            assert_eq!(done.inverse, None);
+            assert_eq!(done.changed, []);
+        }
+        assert_eq!(core.canonical_export().unwrap(), before);
+        assert_eq!(core.version().unwrap(), version);
+    }
+
+    #[test]
+    fn a_reorder_that_gives_tied_neighbours_new_ranks_has_no_inverse() {
+        let (_tmp, mut core, keel, _low, group) = tied(2);
+        let mover = make(&mut core, NodeKind::Task, keel, "Mover");
+
+        let done = run(&mut core, reorder(mover, (Some(group[0]), Some(group[1]))));
+        assert!(done.change.is_some());
+        assert!(done.changed.contains(&ChangedEntity::Item(group[0])));
+        assert_eq!(done.inverse, None);
+    }
+
+    #[test]
+    fn a_reorder_that_ties_nothing_keeps_its_inverse() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let [a, b, c] = ["A", "B", "C"].map(|title| make(&mut core, NodeKind::Task, keel, title));
+
+        let done = run(&mut core, reorder(c, (Some(a), Some(b))));
+        assert_eq!(done.inverse, Some(reorder(c, (Some(b), None))));
     }
 }

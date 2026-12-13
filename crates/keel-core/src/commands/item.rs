@@ -67,7 +67,8 @@
 //! commands have none either, rather than one that puts back something else:
 //!
 //! * `MoveItem` of an item whose parent is deleted or shown nowhere (no move goes under one);
-//! * `ReorderItem` of an item whose rank another item holds;
+//! * `ReorderItem` of an item whose rank another item holds, and one that gives two neighbours
+//!   that held one rank new ones (no command ties them again);
 //! * `SetFieldValue` over a value written as another type, which no command writes, and over a
 //!   value the write rules refuse in the state the write leaves;
 //! * `SetStatus` of an item that stores no status;
@@ -663,9 +664,21 @@ pub(super) fn reorder(
     let old_neighbours = rank_neighbours(draft, project, &current)?;
     let mut lower_rank = lower.as_ref().map(|node| node.rank.clone());
     let mut upper_rank = upper.as_ref().map(|node| node.rank.clone());
+    let mut respaced = false;
     if let (Some(lower), Some(upper)) = (&lower, &upper)
         && lower.rank == upper.rank
     {
+        // The tied neighbours are shown by ID, so the item is between them already when its
+        // place in that order is: nothing is respaced or written then.
+        let (below, above) = if lower.id < upper.id {
+            (lower, upper)
+        } else {
+            (upper, lower)
+        };
+        let place = |node: &Node| (node.rank.clone(), node.id);
+        if place(below) < place(&current) && place(&current) < place(above) {
+            return Ok(Inverse::Nothing);
+        }
         // Two neighbours with one rank (a merge made them) leave no room between them. The group
         // they are in is given ranks by the rule normalization uses, in this commit, and the item
         // goes between them as they are now.
@@ -699,6 +712,7 @@ pub(super) fn reorder(
                 },
                 steps,
             );
+            respaced = true;
         }
         current = editable(draft, id)?;
         // The group is in ID order, which is the order it was shown in; a caller that named
@@ -713,11 +727,19 @@ pub(super) fn reorder(
     if lower.is_none_or(|lower| *lower < current.rank)
         && upper.is_none_or(|upper| current.rank < *upper)
     {
-        return Ok(Inverse::Nothing);
+        return Ok(if respaced {
+            Inverse::Unavailable
+        } else {
+            Inverse::Nothing
+        });
     }
     let rank = Rank::place(lower, upper).map_err(invalid)?;
     draft.note_rank(project, &rank);
     put(draft, Node { rank, ..current }, steps);
+    // No command puts back the tie the neighbours had.
+    if respaced {
+        return Ok(Inverse::Unavailable);
+    }
     Ok(old_neighbours.map_or(Inverse::Unavailable, |between| {
         Inverse::Command(Command::ReorderItem { id, between })
     }))
