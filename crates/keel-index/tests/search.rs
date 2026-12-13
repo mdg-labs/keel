@@ -621,7 +621,12 @@ mod query {
         let (mut reader, _) = Index::open(&path, &first).unwrap();
         reader.rebuild_from(&doc, &first).unwrap();
         let query = search("foo");
-        let before = found(&reader, &first, &query);
+        let rows_of = |list: ItemList| match list {
+            ItemList::Items(rows) => rows,
+            ItemList::OtherVersion => panic!("the file records another version"),
+        };
+        let before_rows = rows_of(reader.search_items(&query, &first).unwrap());
+        let before = before_rows.ids();
 
         let (writer, _) = Index::open(&path, &first).unwrap();
         doc.set_tombstone(
@@ -634,22 +639,22 @@ mod query {
         let writer = RefCell::new(writer);
 
         // Another process rebuilds the file between the version check and the row reads.
-        let seen = match reader
-            .search_items_with(&query, &first, &|| {
-                writer.borrow_mut().rebuild_from(&doc, &second).unwrap();
-            })
-            .unwrap()
-        {
-            ItemList::Items(rows) => rows.ids(),
-            ItemList::OtherVersion => panic!("the version was checked before the write"),
-        };
-        assert_eq!(seen, before);
+        let during = rows_of(
+            reader
+                .search_items_with(&query, &first, &|| {
+                    writer.borrow_mut().rebuild_from(&doc, &second).unwrap();
+                })
+                .unwrap(),
+        );
+        assert_eq!(during, before_rows, "the rows and their total");
         assert_eq!(
             reader.search_items(&query, &first).unwrap(),
             ItemList::OtherVersion
         );
-        let after = found(&reader, &second, &query);
+        let after_rows = rows_of(reader.search_items(&query, &second).unwrap());
+        let after = after_rows.ids();
         assert!(!after.contains(&before[0]));
         assert_eq!(after.len(), before.len() - 1);
+        assert_eq!(after_rows.total, before_rows.total - 1);
     }
 }
