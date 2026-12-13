@@ -72,8 +72,9 @@ pub const MAX_FIELD_CHANGES_PER_RECORD: usize = 1_000;
 /// this is not data Keel wrote.
 pub const MAX_HISTORY_VALUE_DEPTH: usize = 16;
 
-/// The largest value history reads, counted as its nodes plus the UTF-8 bytes of its strings (a
-/// text of [`MAX_TEXT_CHARS`](crate::MAX_TEXT_CHARS) characters is at most four times that).
+/// The largest value history reads, counted as its nodes plus the UTF-8 bytes of its strings and
+/// map keys (a text of [`MAX_TEXT_CHARS`](crate::MAX_TEXT_CHARS) characters is at most four times
+/// that).
 pub const MAX_HISTORY_VALUE_SIZE: usize = 65_536;
 
 /// An entity that has history.
