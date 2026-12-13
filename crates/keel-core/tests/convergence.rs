@@ -53,7 +53,7 @@ mod convergence {
     use std::env;
     use std::time::Instant;
 
-    use keel_core::{Command, Core, KeelError, ValidationError};
+    use keel_core::{Command, Core, KeelError, Query, QueryResult, ValidationError};
     use keel_domain::Handling;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -579,6 +579,26 @@ mod convergence {
                 "{reason}"
             );
         }
+    }
+
+    /// Two replicas that both fail a query agree on nothing: the error is not an answer.
+    #[test]
+    fn an_error_from_both_replicas_is_not_an_answer() {
+        let (_tmp, a, _b) = two_cores();
+        let answer = a.query(&Query::Workspace);
+        assert!(checks::same(&answer, &answer));
+        let refusal: Result<QueryResult, KeelError> = Err(KeelError::Validation(
+            ValidationError::InvalidUpdates("both replicas refuse".to_owned()),
+        ));
+        assert!(!checks::same(&refusal, &refusal.clone()));
+        assert!(!checks::same(&answer, &refusal));
+        assert_eq!(
+            checks::answered("queries", "workspace", "replica 0", &answer),
+            Ok(())
+        );
+        let reason = checks::answered("queries", "workspace", "replica 1", &refusal).unwrap_err();
+        assert!(reason.starts_with("[queries]"), "{reason}");
+        assert!(reason.contains("replica 1 fails"), "{reason}");
     }
 
     #[test]

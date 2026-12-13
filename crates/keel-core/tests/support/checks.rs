@@ -589,11 +589,25 @@ fn show(answer: &Result<QueryResult, KeelError>) -> String {
     }
 }
 
-fn same(left: &Result<QueryResult, KeelError>, right: &Result<QueryResult, KeelError>) -> bool {
-    match (left, right) {
-        (Ok(left), Ok(right)) => left == right,
-        (Err(left), Err(right)) => format!("{left:?}") == format!("{right:?}"),
-        _ => false,
+/// Whether both replicas answered and gave the same answer. A probe of the fixed list is a valid
+/// query, so an error from both replicas is no agreement: [`answered`] names it.
+pub fn same(left: &Result<QueryResult, KeelError>, right: &Result<QueryResult, KeelError>) -> bool {
+    matches!((left, right), (Ok(left), Ok(right)) if left == right)
+}
+
+/// A probe of the fixed list is answered, not refused: an error says what the replica could not
+/// read, whatever the others answer.
+pub fn answered(
+    check: &str,
+    label: &str,
+    replica: &str,
+    answer: &Result<QueryResult, KeelError>,
+) -> Result<(), String> {
+    match answer {
+        Err(error) => Err(format!(
+            "[{check}] \"{label}\" on {replica} fails instead of answering: {error:?}"
+        )),
+        Ok(_) => Ok(()),
     }
 }
 
@@ -624,9 +638,11 @@ pub fn queries(cores: &[&Core]) -> Result<(), String> {
     }
     for probe in &list {
         let first = cores[0].query(&probe.query);
+        answered("queries", &probe.label, "replica 0", &first)?;
         unreadable_views(&probe.label, 0, &first)?;
         for (at, other) in cores.iter().enumerate().skip(1) {
             let theirs = other.query(&probe.query);
+            answered("queries", &probe.label, &format!("replica {at}"), &theirs)?;
             unreadable_views(&probe.label, at, &theirs)?;
             if !same(&first, &theirs) {
                 return Err(format!(
@@ -668,6 +684,18 @@ pub fn queries_without_index(core: &mut Core, author: &AuthorContext) -> Result<
             continue;
         };
         let without = core.query(&probe.query);
+        answered(
+            "queries without the index",
+            &probe.label,
+            "the index",
+            before,
+        )?;
+        answered(
+            "queries without the index",
+            &probe.label,
+            "the document",
+            &without,
+        )?;
         if !same(before, &without) {
             return Err(format!(
                 "[queries without the index] \"{}\" is answered differently from the document \
