@@ -8,7 +8,6 @@ import type {
   DateFilter,
   Executed_Serialize,
   Filter_Serialize,
-  KeelError,
   NodeKind,
   Node_Serialize,
   Patch,
@@ -307,7 +306,7 @@ function read(argument: unknown, name: "command" | "query"): Tagged {
 }
 
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
-export function refuse(error: CommandError | KeelError) {
+export function refuse(error: CommandError) {
   return () => {
     throw error;
   };
@@ -362,6 +361,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      */
     startupError: null as CommandError | null,
     startupFixed: false,
+    /**
+     * The open workspace was closed by a failure. As in the shell, every `core_query` and
+     * `core_execute` answers `workspace_closed` and `workspace_info` answers a storage error,
+     * until one asks to retry: that opens the workspace again, or fails with `reopenError`.
+     */
+    closed: false,
+    reopenError: null as CommandError | null,
   };
 
   mockIPC(
@@ -387,6 +393,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       state.failNext.delete(key);
       failure();
     }
+    if (state.closed && tagged) {
+      throw {
+        kind: "workspace_closed",
+        message: "the workspace was closed after a failed write and could not be opened again",
+      } satisfies CommandError;
+    }
     switch (key) {
       case "app_info":
         return { name: "Keel", version: "0.0.0" };
@@ -395,6 +407,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (state.startupError) {
           if (retry && state.startupFixed) state.startupError = null;
           else throw state.startupError;
+        }
+        if (state.closed) {
+          if (!retry) throw { kind: "storage", message: "the workspace is closed" } satisfies CommandError;
+          if (state.reopenError) throw state.reopenError;
+          state.closed = false;
         }
         return workspaceInfo(options.readOnly);
       }

@@ -48,7 +48,9 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
 export function Shell() {
   const workspace = useWorkspaceInfo();
 
-  if (workspace.isPending) {
+  // A workspace that failed after it had opened keeps its last answer while a retry runs, and
+  // still shows the loading state until the retry ends.
+  if (workspace.isPending || (workspace.isError && workspace.isFetching)) {
     return (
       <main className="p-6">
         <Loading label="Opening your workspace" />

@@ -2,17 +2,28 @@ import {
   useMutation,
   type UseMutationResult,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import type {
   Command_Deserialize,
   Executed_Serialize,
   Query_Deserialize,
   WorkspaceInfo_Serialize,
 } from "./bindings.gen";
-import { type Answer, type AnswerKind, ask, type CoreError, execute, workspaceInfo } from "./core";
-import { coreQueryKey } from "./query-client";
+import {
+  type Answer,
+  type AnswerKind,
+  ask,
+  type CoreError,
+  execute,
+  onWorkspaceClosed,
+  workspaceInfo,
+} from "./core";
+import { CORE_QUERY_KEY, coreQueryKey } from "./query-client";
+
+const WORKSPACE_INFO_KEY = ["workspace-info"] as const;
 
 /**
  * Reads from the core: the answer of `question`, of the kind the query is documented to give.
@@ -46,14 +57,42 @@ export function useCoreCommand(): UseMutationResult<
 /**
  * The open workspace and the person the app acts as. A start that failed stays failed until it is
  * asked to run again, so every load after a failed one asks for a new start (`refetch`).
+ *
+ * A request that is answered as a closed workspace fails this query too, so that the window shows
+ * the workspace's error, whatever the cache holds, and its retry asks for a new start. Every core
+ * query is asked again once a new start has opened the workspace, since what they hold is the
+ * answer of the closed one.
  */
 export function useWorkspaceInfo(): UseQueryResult<WorkspaceInfo_Serialize, CoreError> {
+  const client = useQueryClient();
   const failed = useRef(false);
+  const closed = useRef<CoreError | null>(null);
+
+  useEffect(
+    () =>
+      onWorkspaceClosed((error) => {
+        closed.current = error;
+        void client.invalidateQueries({ queryKey: WORKSPACE_INFO_KEY });
+      }),
+    [client],
+  );
+
   return useQuery<WorkspaceInfo_Serialize, CoreError>({
-    queryKey: ["workspace-info"],
+    queryKey: WORKSPACE_INFO_KEY,
     queryFn: async () => {
+      const reported = closed.current;
+      if (reported) {
+        // The failure is reported once: the next load, the window's retry, asks for a new start.
+        closed.current = null;
+        failed.current = true;
+        throw reported;
+      }
+      const restarting = failed.current;
       try {
-        return await workspaceInfo(failed.current);
+        const info = await workspaceInfo(restarting);
+        failed.current = false;
+        if (restarting) void client.invalidateQueries({ queryKey: [CORE_QUERY_KEY] });
+        return info;
       } catch (error) {
         failed.current = true;
         throw error;

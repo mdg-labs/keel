@@ -2,6 +2,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { execute } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse } from "@/test/mock-core";
 import { SIDEBAR_OPEN_KEY } from "./device-state";
@@ -137,6 +138,128 @@ describe("the workspace", () => {
       .element(page.getByText("This workspace is read-only", { exact: true }))
       .toBeInTheDocument();
     await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("a workspace that closes while the app runs", () => {
+  const closedAnswer = "the workspace was closed after a failed write and could not be opened again";
+
+  /** A shell whose list of project `p1` shows `Task 1`, with the window open on it. */
+  async function openList() {
+    const shell = installMockCore();
+    withProjects(shell);
+    shell.state.items.push(node("i1", "task", "KEEL-1", "Task 1"));
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    return shell;
+  }
+
+  /** Closes the workspace and has every view ask again, as a change from elsewhere does. */
+  async function close(shell: ReturnType<typeof installMockCore>) {
+    shell.state.closed = true;
+    await shell.emitChange();
+  }
+
+  const retryButton = () => page.getByRole("button", { name: "Try again", exact: true });
+
+  it("shows the shell's error with a retry when a request is answered as a closed workspace", async () => {
+    const shell = await openList();
+    await close(shell);
+
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(alert.getByText(closedAnswer, { exact: true })).toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+    await expect
+      .element(page.getByText("The items could not be loaded", { exact: true }))
+      .not.toBeInTheDocument();
+
+    // Only the retry of the shell's error asks for a new start.
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([{ retry: false }]);
+    await retryButton().click();
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: true },
+    ]);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("asks every core query again after a retry, so no view shows an answer of the closed workspace", async () => {
+    const shell = await openList();
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
+    const before = {
+      items: shell.callsOf("core_query:items").length,
+      projects: shell.callsOf("core_query:list_projects").length,
+    };
+
+    // A command is the one request answered as closed, so every view still holds a good answer
+    // of the workspace that has closed.
+    shell.state.closed = true;
+    await expect(
+      execute({ type: "create_project", name: "Docs", key_prefix: "DOCS", workflow: null }),
+    ).rejects.toMatchObject({ workspaceClosed: true });
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+    // The reopened workspace answers differently from the closed one.
+    shell.state.items[0].title = "Task 1, renamed";
+    shell.state.projects[0].title = "Keel, renamed";
+    await retryButton().click();
+
+    await expect
+      .element(page.getByRole("button", { name: "Task 1, renamed", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel, renamed", exact: true }))
+      .toBeInTheDocument();
+    expect(shell.callsOf("core_query:items").length).toBeGreaterThan(before.items);
+    expect(shell.callsOf("core_query:list_projects").length).toBeGreaterThan(before.projects);
+  });
+
+  it("shows the loading state while the retry runs and keeps the error when it fails again", async () => {
+    const shell = await openList();
+    await close(shell);
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+
+    shell.state.reopenError = { kind: "startup", message: "the workspace is held by another process" };
+    const release = hold(shell, "workspace_info");
+    await retryButton().click();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    release();
+
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+
+    shell.state.reopenError = null;
+    await retryButton().click();
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: true },
+      { retry: true },
+    ]);
+  });
+
+  it("shows the shell's error when a command is answered as a closed workspace", async () => {
+    const shell = await openList();
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
+    shell.state.closed = true;
+    await expect(
+      execute({ type: "create_project", name: "Docs", key_prefix: "DOCS", workflow: null }),
+    ).rejects.toMatchObject({ workspaceClosed: true });
+    await expect
+      .element(page.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
   });
 });
 

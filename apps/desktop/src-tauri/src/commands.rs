@@ -2,8 +2,8 @@
 //!
 //! The UI reaches the core through two generic commands: [`core_execute`] runs a `keel-core`
 //! command and [`core_query`] answers a query, both as the app's author (the workspace's human
-//! person, client `app`), and both return the core's answer or its [`KeelError`]; no rule of the
-//! product lives here (ADR-0004, rule 3). [`workspace_info`] is the one command of the shell's
+//! person, client `app`), and both return the core's answer or its error as a [`CommandError`];
+//! no rule of the product lives here (ADR-0004, rule 3). [`workspace_info`] is the one command of the shell's
 //! own: it answers once the workspace is open, who the app acts as, and starts opening again after
 //! a failure, which the core does not know about. The commands are `async` so that Tauri runs them
 //! off the main thread, and the work itself, which blocks on the open workspace, runs on the
@@ -17,9 +17,10 @@ use tauri_specta::Event;
 
 use crate::state::{AppState, Session};
 
-/// Why [`workspace_info`] failed, tagged by `kind`. `message` is the text to show. The kinds the
-/// core knows have the form of the matching [`KeelError`]; `startup` and `other` are the shell's:
-/// the app could not open a workspace, or a failure none of the others describes.
+/// Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+/// the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
+/// `other` are the shell's: the open workspace was closed by a failure, the app could not open a
+/// workspace, or a failure none of the others describes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandError {
@@ -41,6 +42,9 @@ pub enum CommandError {
     Conflict { message: String },
     /// Reading or writing the workspace failed.
     Storage { message: String },
+    /// The open workspace was closed by a failure it could not recover from: every call fails
+    /// until `workspace_info` is asked to retry, which opens it again.
+    WorkspaceClosed { message: String },
     /// The app could not open a workspace at start.
     Startup { message: String },
     /// A failure of another kind, or one the app does not know how to classify.
@@ -103,36 +107,19 @@ async fn blocking<T: Send + 'static, E: Send + 'static>(
         .map_err(|err| unfinished(format!("the command did not finish: {err}")))?
 }
 
-/// What the pair of commands answers when the workspace is not open: the error that stopped it
-/// from opening, as the core's error of the same kind where there is one.
-fn not_open(error: CommandError) -> KeelError {
-    match error {
-        CommandError::ReadOnly {
-            doc_version,
-            supported,
-            ..
-        } => KeelError::ReadOnly {
-            doc_version,
-            supported,
-        },
-        CommandError::Validation { message }
-        | CommandError::Conflict { message }
-        | CommandError::Storage { message }
-        | CommandError::Startup { message }
-        | CommandError::Other { message }
-        | CommandError::NotFound { message, .. } => KeelError::Storage(message),
-    }
-}
-
-/// Runs `work` on the blocking pool once the workspace is open.
+/// Runs `work` on the blocking pool once the workspace is open. A failure of a workspace that a
+/// failure closed is `workspace_closed`, whatever the core said.
 async fn run<T: Send + 'static>(
     state: State<'_, AppState>,
     work: impl FnOnce(&Session) -> Result<T, KeelError> + Send + 'static,
-) -> Result<T, KeelError> {
+) -> Result<T, CommandError> {
     let state = state.inner().clone();
     blocking(
-        move || work(&*state.session().map_err(not_open)?),
-        KeelError::Storage,
+        move || {
+            let session = state.session()?;
+            work(&session).map_err(|error| session.classify(error))
+        },
+        |message| CommandError::Other { message },
     )
     .await
 }
@@ -171,7 +158,7 @@ pub async fn workspace_info(
 pub async fn core_execute(
     state: State<'_, AppState>,
     command: Command,
-) -> Result<Executed, KeelError> {
+) -> Result<Executed, CommandError> {
     run(state, move |session| session.execute(command)).await
 }
 
@@ -181,7 +168,7 @@ pub async fn core_execute(
 pub async fn core_query(
     state: State<'_, AppState>,
     query: Query,
-) -> Result<QueryResult, KeelError> {
+) -> Result<QueryResult, CommandError> {
     run(state, move |session| session.query(&query)).await
 }
 
@@ -279,11 +266,11 @@ mod tests {
         tauri::async_runtime::block_on(future)
     }
 
-    fn execute(fixture: &Fixture, command: Command) -> Result<Executed, KeelError> {
+    fn execute(fixture: &Fixture, command: Command) -> Result<Executed, CommandError> {
         block_on(core_execute(fixture.state(), command))
     }
 
-    fn query(fixture: &Fixture, query: Query) -> Result<QueryResult, KeelError> {
+    fn query(fixture: &Fixture, query: Query) -> Result<QueryResult, CommandError> {
         block_on(core_query(fixture.state(), query))
     }
 
@@ -869,14 +856,17 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&error, KeelError::Validation(_)),
+                matches!(&error, CommandError::Validation { .. }),
                 "{name:?} {key:?}: {error:?}"
             );
         }
         assert_eq!(projects(&fixture).len(), 1);
 
         let error = execute(&fixture, Command::Batch { commands: vec![] }).unwrap_err();
-        assert_eq!(error, KeelError::from(ValidationError::EmptyBatch));
+        assert_eq!(
+            error,
+            CommandError::from(KeelError::from(ValidationError::EmptyBatch))
+        );
         // The error reaches the UI in the form of the bindings: its kind, and the text to show.
         assert_eq!(
             serde_json::to_value(&error).unwrap(),
@@ -896,7 +886,10 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(matches!(missing, KeelError::NotFound { .. }), "{missing:?}");
+        assert!(
+            matches!(missing, CommandError::NotFound { .. }),
+            "{missing:?}"
+        );
         let blank = execute(
             &fixture,
             Command::CreateItem {
@@ -913,7 +906,10 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(matches!(blank, KeelError::Validation(_)), "{blank:?}");
+        assert!(
+            matches!(blank, CommandError::Validation { .. }),
+            "{blank:?}"
+        );
 
         let over_the_limit = query(
             &fixture,
@@ -927,7 +923,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(over_the_limit, KeelError::Validation(_)),
+            matches!(over_the_limit, CommandError::Validation { .. }),
             "{over_the_limit:?}"
         );
     }
@@ -967,9 +963,10 @@ mod tests {
             },
         )
         .unwrap_err();
-        let KeelError::ReadOnly {
+        let CommandError::ReadOnly {
             doc_version,
             supported,
+            ..
         } = refused
         else {
             panic!("a read-only workspace refuses with ReadOnly: {refused:?}");
@@ -978,7 +975,10 @@ mod tests {
         assert_eq!(serde_json::to_value(&refused).unwrap()["kind"], "read_only");
         // Even a command the core would refuse for another reason is refused for this one.
         let invalid = execute(&fixture, Command::Batch { commands: vec![] }).unwrap_err();
-        assert!(matches!(invalid, KeelError::ReadOnly { .. }), "{invalid:?}");
+        assert!(
+            matches!(invalid, CommandError::ReadOnly { .. }),
+            "{invalid:?}"
+        );
         assert_eq!(projects(&fixture)[0].title, "Alpha");
     }
 
@@ -1000,7 +1000,12 @@ mod tests {
             failed
         );
         let unavailable = query(&fixture, Query::Workspace).unwrap_err();
-        assert_eq!(unavailable, KeelError::Storage(message.clone()));
+        assert_eq!(
+            unavailable,
+            CommandError::Startup {
+                message: message.clone()
+            }
+        );
         assert!(
             execute(
                 &fixture,
@@ -1113,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn core_errors_keep_their_kind_when_the_workspace_is_not_open() {
+    fn core_errors_keep_their_kind() {
         use keel_core::ValidationError;
         let read_only = CommandError::from(KeelError::ReadOnly {
             doc_version: 9,
@@ -1127,13 +1132,6 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(
-            not_open(read_only),
-            KeelError::ReadOnly {
-                doc_version: 9,
-                supported: 2
-            }
-        );
         assert!(matches!(
             CommandError::from(KeelError::from(ValidationError::EmptyBatch)),
             CommandError::Validation { .. }
@@ -1146,12 +1144,64 @@ mod tests {
             CommandError::from(KeelError::Storage("x".to_owned())),
             CommandError::Storage { .. }
         ));
-        assert_eq!(
-            not_open(CommandError::Startup {
-                message: "nope".to_owned()
-            }),
-            KeelError::Storage("nope".to_owned())
+    }
+
+    #[test]
+    fn a_closed_workspace_answers_every_call_as_closed_until_a_retry_opens_it_again() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let workspace_file = std::fs::read_dir(fixture.data.path().join("workspaces"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("workspace.json");
+        let intact = std::fs::read(&workspace_file).unwrap();
+
+        // A write fails, and opening the workspace again to recover from it fails too: the core
+        // is closed. The failing call is answered as a closed workspace already, so that the UI
+        // does not wait for the next one.
+        std::fs::write(&workspace_file, b"not a workspace").unwrap();
+        fixture
+            .state()
+            .session()
+            .unwrap()
+            .with_core(|core| core.fail_next_command_after(1));
+        let rename = Command::RenameProject {
+            id: project,
+            name: "Lost".to_owned(),
+        };
+        let first = execute(&fixture, rename.clone()).unwrap_err();
+        assert!(
+            matches!(first, CommandError::WorkspaceClosed { .. }),
+            "{first:?}"
         );
+        // Later calls get the same answer, a query as much as a command, and so does one the core
+        // would have refused for another reason.
+        for answer in [
+            query(&fixture, Query::Workspace).unwrap_err(),
+            execute(&fixture, rename.clone()).unwrap_err(),
+            execute(&fixture, Command::Batch { commands: vec![] }).unwrap_err(),
+        ] {
+            assert!(
+                matches!(answer, CommandError::WorkspaceClosed { .. }),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(&first).unwrap()["kind"],
+            "workspace_closed"
+        );
+
+        // A retry opens the workspace again, and the calls are answered from the new core: the
+        // project is there and the rename that failed is not.
+        std::fs::write(&workspace_file, intact).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert_eq!(info.workspace.name, "My workspace");
+        assert_eq!(projects(&fixture)[0].title, "Alpha");
+        execute(&fixture, rename).unwrap();
+        assert_eq!(projects(&fixture)[0].title, "Lost");
     }
 
     /// The TypeScript the shell's builder exports, as the bindings file holds it.

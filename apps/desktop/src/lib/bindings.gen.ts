@@ -24,9 +24,9 @@ export const commands = {
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
 	 * The core checks the command; nothing is checked here.
 	 */
-	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, KeelError>(__TAURI_INVOKE("core_execute", { command }, options)),
+	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { command }, options)),
 	/** Answers a core query. */
-	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, KeelError>(__TAURI_INVOKE("core_query", { query }, options)),
+	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { query }, options)),
 };
 
 /** Events */
@@ -230,9 +230,10 @@ export type ColumnKey = { type: "title" } | { type: "key" } | { type: "kind" } |
 export type Command = Command_Serialize | Command_Deserialize;
 
 /**
- *  Why [`workspace_info`] failed, tagged by `kind`. `message` is the text to show. The kinds the
- *  core knows have the form of the matching [`KeelError`]; `startup` and `other` are the shell's:
- *  the app could not open a workspace, or a failure none of the others describes.
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
+ *  `other` are the shell's: the open workspace was closed by a failure, the app could not open a
+ *  workspace, or a failure none of the others describes.
  */
 export type CommandError = 
 /**  The command or input breaks a rule; nothing was written. */
@@ -245,6 +246,11 @@ export type CommandError =
 { kind: "conflict"; message: string } | 
 /**  Reading or writing the workspace failed. */
 { kind: "storage"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again.
+ */
+{ kind: "workspace_closed"; message: string } | 
 /**  The app could not open a workspace at start. */
 { kind: "startup"; message: string } | 
 /**  A failure of another kind, or one the app does not know how to classify. */
@@ -1412,22 +1418,6 @@ export type ItemRow_Serialize = {
  *  64-bit integers; this type has the same shape with the numbers as `number`.
  */
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
-
-/**
- *  A core error as a client receives it (the `KeelError` type of the bindings): its kind, the
- *  message to show and the values a screen can act on.
- */
-export type KeelError = 
-/**  The command or input breaks a rule. Nothing was written. */
-{ kind: "validation"; message: string } | 
-/**  The command names something that does not exist. */
-{ kind: "not_found"; entity: string; id: string; message: string } | 
-/**  The workspace was written by a newer Keel: it can be read and not changed. */
-{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
-/**  The command no longer fits the document. */
-{ kind: "conflict"; message: string } | 
-/**  Reading or writing the workspace failed. */
-{ kind: "storage"; message: string };
 
 /**  A calendar date without a time or a zone, written `YYYY-MM-DD`. */
 export type LocalDate = string;

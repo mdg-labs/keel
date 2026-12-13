@@ -77,6 +77,25 @@ impl Session {
         self.core().is_ok_and(|core| core.peer_id().is_ok())
     }
 
+    /// The error `error` of a call as the UI is told it: `workspace_closed` when the core can no
+    /// longer answer, so that the UI offers to open the workspace again, the error's own kind
+    /// otherwise.
+    pub fn classify(&self, error: KeelError) -> CommandError {
+        if self.is_usable() {
+            error.into()
+        } else {
+            CommandError::WorkspaceClosed {
+                message: error.to_string(),
+            }
+        }
+    }
+
+    /// Runs `work` on the core, for tests that break it.
+    #[cfg(test)]
+    pub fn with_core<R>(&self, work: impl FnOnce(&mut Core) -> R) -> R {
+        work(&mut self.core().unwrap())
+    }
+
     /// The person and client every command of this app runs as.
     #[cfg(test)]
     pub fn author(&self) -> AuthorContext {

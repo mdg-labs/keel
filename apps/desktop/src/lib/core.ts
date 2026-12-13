@@ -3,7 +3,6 @@ import {
   commands,
   type Command_Deserialize,
   type Executed_Serialize,
-  type KeelError,
   type Query_Deserialize,
   type QueryResult_Serialize,
   type WorkspaceInfo_Serialize,
@@ -12,20 +11,20 @@ import {
 /**
  * Why a request to the core gave no result. Two kinds, told apart by `kind` (ADR-0008):
  *
- * - `keel`: the core ran the request and refused it or failed; `error` is its `KeelError` (or the
- *   `CommandError` of the shell's own commands), an object with a `kind` and the `message` to show.
+ * - `keel`: the core ran the request and refused it or failed; `error` is the shell's
+ *   `CommandError`, an object with a `kind` and the `message` to show.
  * - `framework`: anything else. Tauri rejects an unknown command, an argument that does not
  *   deserialize or a lost webview with a plain string or an `Error`, and the core answering with
  *   another kind of result than the query is documented to give is one too. `error` is `null`.
  */
 export class CoreError extends Error {
   readonly kind: "keel" | "framework";
-  readonly error: KeelError | CommandError | null;
+  readonly error: CommandError | null;
 
   private constructor(
     kind: "keel" | "framework",
     message: string,
-    error: KeelError | CommandError | null,
+    error: CommandError | null,
     options?: ErrorOptions,
   ) {
     super(message, options);
@@ -34,7 +33,7 @@ export class CoreError extends Error {
     this.error = error;
   }
 
-  static keel(error: KeelError | CommandError): CoreError {
+  static keel(error: CommandError): CoreError {
     return new CoreError("keel", error.message, error);
   }
 
@@ -46,9 +45,28 @@ export class CoreError extends Error {
   get readOnly(): boolean {
     return this.error?.kind === "read_only";
   }
+
+  /** The open workspace was closed by a failure; only opening it again helps. */
+  get workspaceClosed(): boolean {
+    return this.error?.kind === "workspace_closed";
+  }
 }
 
-function isTypedError(error: unknown): error is KeelError | CommandError {
+type ClosedListener = (error: CoreError) => void;
+const closedListeners = new Set<ClosedListener>();
+
+/**
+ * Calls `listener` with every request that is answered as a closed workspace, until the returned
+ * function is called.
+ */
+export function onWorkspaceClosed(listener: ClosedListener): () => void {
+  closedListeners.add(listener);
+  return () => {
+    closedListeners.delete(listener);
+  };
+}
+
+function isTypedError(error: unknown): error is CommandError {
   return (
     typeof error === "object" &&
     error !== null &&
@@ -75,7 +93,13 @@ export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> 
     throw CoreError.framework(`The command did not finish: ${String(error)}`, error);
   }
   if (result.status === "ok") return result.data;
-  if (isTypedError(result.error)) throw CoreError.keel(result.error);
+  if (isTypedError(result.error)) {
+    const failure = CoreError.keel(result.error);
+    if (failure.workspaceClosed) {
+      for (const listener of closedListeners) listener(failure);
+    }
+    throw failure;
+  }
   throw CoreError.framework(
     `The app could not run the command: ${String(result.error)}`,
     result.error,
