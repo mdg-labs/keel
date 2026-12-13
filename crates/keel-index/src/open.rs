@@ -6,7 +6,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::error::IndexError;
 use crate::fts;
-use crate::schema::{self, INDEX_SCHEMA_VERSION};
+use crate::schema::{self, INDEX_SCHEMA_VERSION, TABLES};
 
 /// Why an index has to be rebuilt before it answers queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,12 +60,12 @@ impl Index {
     /// whatever encoding it uses when it passes the version to [`Index::rebuild_from`]. The index
     /// compares it byte for byte with the version it recorded.
     ///
-    /// A file that is missing, empty, not a database, damaged, not this index, or of another
-    /// schema version is replaced by a new empty index and reported as
-    /// [`IndexState::NeedsRebuild`]; the index never answers from such a file. Only a damaged
-    /// file is kept: it is moved to `<name>.corrupt` (its `-wal` and `-shm` sidecars to
-    /// `<name>-wal.corrupt` and `<name>-shm.corrupt`), replacing an earlier one, and nothing else
-    /// in the directory is touched.
+    /// A file that is missing, empty, not a database, damaged, not this index, without a table
+    /// of the current schema, or of another schema version is replaced by a new empty index and
+    /// reported as [`IndexState::NeedsRebuild`]; the index never answers from such a file. Only
+    /// a damaged file is kept: it is moved to `<name>.corrupt` (its `-wal` and `-shm` sidecars
+    /// to `<name>-wal.corrupt` and `<name>-shm.corrupt`), replacing an earlier one, and nothing
+    /// else in the directory is touched.
     ///
     /// # Errors
     ///
@@ -235,8 +235,21 @@ fn probe(path: &Path) -> Result<Inspection, rusqlite::Error> {
     Ok(match meta {
         None => Inspection::Corrupt,
         Some((version, _)) if version != i64::from(INDEX_SCHEMA_VERSION) => Inspection::OtherSchema,
+        Some(_) if !has_every_table(&conn)? => Inspection::Corrupt,
         Some((_, recorded)) => Inspection::Current(conn, recorded),
     })
+}
+
+/// Whether the file holds every table the current schema creates.
+fn has_every_table(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    let mut held =
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+    for table in TABLES {
+        if !held.exists([table])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The path of a sidecar of the database file: `<file>-wal` or `<file>-shm`.

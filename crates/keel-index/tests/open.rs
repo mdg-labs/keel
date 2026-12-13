@@ -95,6 +95,28 @@ mod open {
     }
 
     #[test]
+    fn a_current_index_that_lacks_a_table_is_corrupt() {
+        let generated = generate(30);
+        let doc = &generated.doc;
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let (mut index, _) = Index::open(&path, &token(doc)).unwrap();
+        index.rebuild_from(doc, &token(doc)).unwrap();
+        drop(index);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE field_values").unwrap();
+        drop(conn);
+
+        // The file passes the integrity check and records the current schema version, but a
+        // query against it would fail.
+        let (index, state) = Index::open(&path, &token(doc)).unwrap();
+        assert_eq!(state, IndexState::NeedsRebuild(RebuildReason::Corrupt));
+        assert_eq!(index.doc_version().unwrap(), None);
+        drop(index);
+        assert!(dir.path("index.sqlite.corrupt").exists());
+    }
+
+    #[test]
     fn a_database_that_is_not_the_index_is_moved_aside() {
         let dir = TempDir::new();
         let path = dir.path("index.sqlite");
