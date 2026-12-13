@@ -75,7 +75,7 @@ mod view;
 mod workflow;
 mod workspace;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
     Audit, ColumnKey, FieldDef, FieldId, FieldLookup, FieldType, Filter, GroupKey, LocalDate, Node,
@@ -831,18 +831,22 @@ pub(crate) struct Applied {
     pub entities: Vec<ChangedEntity>,
     /// The entities among them that did not exist before.
     pub created: Vec<ChangedEntity>,
+    /// The members of `entities` and `created`, so that recording one is not a scan of a list
+    /// that holds one entry per item of a batch or of a conversion.
+    seen: HashSet<ChangedEntity>,
+    seen_created: HashSet<ChangedEntity>,
 }
 
 impl Applied {
     fn record(&mut self, entity: ChangedEntity) {
-        if !self.entities.contains(&entity) {
+        if self.seen.insert(entity) {
             self.entities.push(entity);
         }
     }
 
     fn record_created(&mut self, entity: ChangedEntity) {
         self.record(entity);
-        if !self.created.contains(&entity) {
+        if self.seen_created.insert(entity) {
             self.created.push(entity);
         }
     }
@@ -1911,4 +1915,45 @@ fn write_node(doc: &mut WorkspaceDoc, wanted: &Node) -> Result<bool, StoreError>
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use keel_domain::{NodeId, ViewId};
+
+    use super::*;
+
+    fn item(n: u8) -> ChangedEntity {
+        let id: NodeId = format!("01900000-0000-7000-8000-0000000000{n:02x}")
+            .parse()
+            .unwrap();
+        ChangedEntity::Item(id)
+    }
+
+    #[test]
+    fn a_repeated_entity_is_recorded_once_in_the_order_it_first_changed() {
+        let view: ViewId = "01900000-0000-7000-8000-0000000000a0".parse().unwrap();
+        let mut applied = Applied::default();
+        applied.record(item(2));
+        applied.record(item(1));
+        applied.record(item(2));
+        applied.record_created(item(3));
+        applied.record_created(item(3));
+        applied.record(item(3));
+        applied.record(ChangedEntity::View(view));
+        applied.record_created(item(1));
+        applied.record_created(item(4));
+
+        assert_eq!(
+            applied.entities,
+            [
+                item(2),
+                item(1),
+                item(3),
+                ChangedEntity::View(view),
+                item(4)
+            ]
+        );
+        assert_eq!(applied.created, [item(3), item(1), item(4)]);
+    }
 }
