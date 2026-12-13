@@ -21,10 +21,10 @@ mod undo {
     use keel_core::{
         AuthorContext, ChangedEntity, Client, ColumnKey, Command, Core, Direction, Executed,
         FieldDef, FieldError, FieldType, Filter, GroupKey, HistoryEntity, HistoryPage, IdSourceExt,
-        KeelError, NewStatus, Node, NodeError, NodeId, NodeKind, OptionId, Page, Patch, Person,
-        PersonId, PersonKind, Place, Predicate, Priority, Query, QueryResult, SavedView,
-        SeededIdSource, SortKey, SortSpec, StatusCategory, ValidationError, ViewId, ViewKind,
-        ViewScope, Workflow, WorkflowError, allowed_parent,
+        KeelError, NewStatus, Node, NodeId, NodeKind, OptionId, Page, Patch, Person, PersonId,
+        PersonKind, Place, Predicate, Priority, Query, QueryResult, SavedView, SeededIdSource,
+        SortKey, SortSpec, StatusCategory, ValidationError, ViewId, ViewKind, ViewScope, Workflow,
+        WorkflowError, allowed_parent,
     };
     use keel_domain::{FieldId, StatusId};
     use keel_store::{PeerPolicy, Store};
@@ -4212,7 +4212,7 @@ mod undo {
     /// The kinds that have an inverse in some states and none in others, which the property
     /// accepts a command of without one. Every other kind that has an inverse always returns one
     /// for a command that changed something.
-    const MAY_LACK: [&str; 11] = [
+    const MAY_LACK: [&str; 12] = [
         "move_item",
         "reorder_item",
         "set_field_value",
@@ -4224,6 +4224,7 @@ mod undo {
         "disable_field_for_project",
         "reorder_view",
         "set_status",
+        "set_assignees",
     ];
 
     /// `world` with the entities a kind of command cannot be aimed at left out, so that the
@@ -4631,7 +4632,7 @@ mod undo {
                         tally(label, |t| t.redone += 1);
                     }
                 }
-                Err(KeelError::Validation(why))
+                Err(KeelError::Validation(_))
                     if matches!(
                         label,
                         "set_status"
@@ -4640,8 +4641,7 @@ mod undo {
                             | "batch_creating"
                             | "batch_mixed"
                             | "batch_reorders"
-                    ) || (label == "set_assignees"
-                        && matches!(why, ValidationError::Node(NodeError::UnknownAssignee(_)))) =>
+                    ) =>
                 {
                     // The workflow's allow-list, a required field or a status or person deleted
                     // since: the rules the command was held to refuse the move back, and nothing

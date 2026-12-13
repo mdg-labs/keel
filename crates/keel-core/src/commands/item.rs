@@ -69,6 +69,8 @@
 //! * `MoveItem` of an item whose parent is deleted or shown nowhere (no move goes under one);
 //! * `ReorderItem` of an item whose rank another item holds, and one that gives two neighbours
 //!   that held one rank new ones (no command ties them again);
+//! * `SetAssignees` that takes away a person who is not live (the inverse would add them back, and
+//!   a person who is not live is not accepted as a new assignee);
 //! * `SetFieldValue` over a value written as another type, which no command writes, and over a
 //!   value the write rules refuse in the state the write leaves;
 //! * `SetStatus` of an item that stores no status;
@@ -543,11 +545,20 @@ pub(super) fn set_assignees(
     if current.assignees == persons {
         return Ok(Inverse::Nothing);
     }
+    // The inverse adds back those it removed, and a person who is not live is not accepted as a
+    // new assignee.
+    let restorable = current
+        .assignees
+        .difference(&persons)
+        .all(|person| NodeLookup::is_live_person(&*draft, *person));
     let updated = Node {
         assignees: persons,
         ..current.clone()
     };
     changed(draft, env, &current, updated, steps)?;
+    if !restorable {
+        return Ok(Inverse::Unavailable);
+    }
     Ok(Inverse::Command(Command::SetAssignees {
         id,
         persons: current.assignees,

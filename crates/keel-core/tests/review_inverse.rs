@@ -9,13 +9,17 @@
 mod common;
 
 mod review_inverse {
+    use std::collections::BTreeSet;
+
     use keel_core::{
         ChangedEntity, Command, Core, Executed, FieldId, FieldType, NodeId, NodeKind, OptionId,
-        Query, QueryResult,
+        PersonId, PersonKind, Query, QueryResult,
     };
     use serde_json::{Value, json};
 
-    use crate::common::{TempDir, author, create, create_project, item, make, project_id};
+    use crate::common::{
+        TempDir, author, create, create_person, create_project, item, make, person_id, project_id,
+    };
 
     fn run(core: &mut Core, command: Command) -> Executed {
         core.execute(&author(1), command).unwrap()
@@ -113,6 +117,85 @@ mod review_inverse {
         let undo = second.inverse.expect("an inverse");
         assert_eq!(undo, set(task, pick, Some(json!(w.a.to_string()))));
         run(&mut w.core, undo);
+    }
+
+    // ---- SetAssignees ---------------------------------------------------------------------------
+
+    /// A workspace with the project `KEEL`, one task, and the person `Bob`, who is the task's
+    /// only assignee.
+    fn assigned() -> (TempDir, Core, NodeId, PersonId) {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let task = make(&mut core, NodeKind::Task, keel, "Task");
+        run(&mut core, create_person(PersonKind::Human, "Bob"));
+        let bob = person_id(&core, "Bob");
+        run(
+            &mut core,
+            Command::SetAssignees {
+                id: task,
+                persons: BTreeSet::from([bob]),
+            },
+        );
+        (tmp, core, task, bob)
+    }
+
+    #[test]
+    fn removing_an_assignee_who_was_deleted_since_has_no_inverse() {
+        let (_tmp, mut core, task, bob) = assigned();
+        run(&mut core, Command::DeletePerson { id: bob });
+
+        let done = run(
+            &mut core,
+            Command::SetAssignees {
+                id: task,
+                persons: BTreeSet::new(),
+            },
+        );
+        assert!(done.change.is_some());
+        assert_eq!(done.inverse, None);
+    }
+
+    #[test]
+    fn removing_a_live_assignee_keeps_its_inverse() {
+        let (_tmp, mut core, task, bob) = assigned();
+
+        let done = run(
+            &mut core,
+            Command::SetAssignees {
+                id: task,
+                persons: BTreeSet::new(),
+            },
+        );
+        let undo = done.inverse.expect("an inverse");
+        assert_eq!(
+            undo,
+            Command::SetAssignees {
+                id: task,
+                persons: BTreeSet::from([bob]),
+            }
+        );
+        run(&mut core, undo);
+    }
+
+    #[test]
+    fn keeping_a_deleted_assignee_while_adding_another_keeps_its_inverse() {
+        let (_tmp, mut core, task, bob) = assigned();
+        run(&mut core, create_person(PersonKind::Human, "Cy"));
+        let cy = person_id(&core, "Cy");
+        run(&mut core, Command::DeletePerson { id: bob });
+
+        // Bob stays assigned, so the inverse does not add him back.
+        let done = run(
+            &mut core,
+            Command::SetAssignees {
+                id: task,
+                persons: BTreeSet::from([bob, cy]),
+            },
+        );
+        let undo = done.inverse.expect("an inverse");
+        run(&mut core, undo);
     }
 
     // ---- ReorderItem ------------------------------------------------------------------------------
