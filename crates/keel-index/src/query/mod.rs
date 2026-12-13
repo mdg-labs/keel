@@ -58,7 +58,7 @@ use rusqlite::{Transaction, params_from_iter};
 
 use crate::error::IndexError;
 use crate::open::Index;
-use crate::read::IndexPlace;
+use crate::read::{IndexPlace, check_kinds};
 
 pub use fts::search_items_in_document;
 
@@ -126,8 +126,9 @@ impl Index {
     ///
     /// [`IndexError::Query`] when the query is beyond the limits of the filter,
     /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
-    /// holds an ID that is not one, or a node on the page that is in no project or shown
-    /// nowhere.
+    /// holds an ID that is not one, when the `kind` of any row of `nodes`, not only of those the
+    /// query selects, is not a tag (a filter on kind would leave such a row out unseen), or
+    /// when a node on the page is in no project or shown nowhere.
     pub fn query_items(&self, query: &ItemQuery, version: &[u8]) -> Result<ItemList, IndexError> {
         self.query_items_with(query, version, &|| {})
     }
@@ -157,6 +158,7 @@ impl Index {
             return Ok(ItemList::OtherVersion);
         }
         between();
+        check_kinds(&snapshot)?;
         let compiled = compile::compile(&snapshot, query)?;
         read_page(&snapshot, &compiled, query.include_deleted).map(ItemList::Items)
     }

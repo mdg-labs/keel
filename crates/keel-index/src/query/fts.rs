@@ -34,6 +34,7 @@ use keel_domain::{SearchQuery, WorkspaceRead, search_terms};
 use super::{ItemList, ItemRows, compile, read_page};
 use crate::error::IndexError;
 use crate::open::Index;
+use crate::read::check_kinds;
 
 /// The FTS5 expression for `terms`, or `None` when there is none (nothing can match).
 fn match_expression<'a>(terms: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -53,7 +54,8 @@ impl Index {
     /// [`IndexError::Query`] when the query is beyond the limits of the text, the filter or the
     /// page, [`IndexError::Sqlite`] when the database cannot be read or refuses the statement
     /// (an error is never an empty page), [`IndexError::Read`] when it holds an ID that is not
-    /// one.
+    /// one, or when the `kind` of any row of `nodes` is not a tag (a filter on kind would leave
+    /// such a row out unseen).
     pub fn search_items(
         &self,
         query: &SearchQuery,
@@ -93,6 +95,7 @@ impl Index {
             return Ok(ItemList::OtherVersion);
         }
         between();
+        check_kinds(&snapshot)?;
         let compiled = compile::compile_search(&snapshot, query, &expression)?;
         read_page(&snapshot, &compiled, query.include_deleted).map(ItemList::Items)
     }

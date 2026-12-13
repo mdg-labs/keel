@@ -21,8 +21,9 @@ mod index {
     use std::time::{Duration, Instant};
 
     use keel_core::{
-        ChangedEntity, Command, CompactionPolicy, Core, KeelError, Node, NodeId, NodeKind, Person,
-        PersonId, PersonKind, Place, SYSTEM_PERSON, SteppingClock, Timestamp, Version, ViewId,
+        ChangedEntity, Command, CompactionPolicy, Core, Filter, ItemQuery, KeelError, Node, NodeId,
+        NodeKind, Person, PersonId, PersonKind, Place, Predicate, Query, QueryResult,
+        SYSTEM_PERSON, SteppingClock, Timestamp, Version, ViewId,
     };
     use keel_index::Index;
     use keel_store::test_support::Migration;
@@ -518,6 +519,97 @@ mod index {
         assert_eq!(titles(&core, keel), ["One", "Two"]);
         assert_equals_rebuild(&core, "foreign index");
         assert_eq!(projects(&core, false).len(), 1);
+    }
+
+    /// Rewrites the kind tag of the `nodes` row of `node` in the index file to `bad`, a tag of
+    /// the same length, and nothing else: the row, which holds the ID and then the tag, and its
+    /// entry in the kind index, which holds the tag and then the ID, each once. The recorded
+    /// document version stays.
+    fn damage_kind(index_file: &Path, node: NodeId, tag: &str, bad: &str) {
+        assert_eq!(tag.len(), bad.len());
+        let id = node.to_string();
+        let mut bytes = fs::read(index_file).unwrap();
+        for (held, damaged) in [
+            (format!("{id}{tag}"), format!("{id}{bad}")),
+            (format!("{tag}{id}"), format!("{bad}{id}")),
+        ] {
+            let (held, damaged) = (held.as_bytes(), damaged.as_bytes());
+            let found: Vec<usize> = (0..=bytes.len().saturating_sub(held.len()))
+                .filter(|at| &bytes[*at..*at + held.len()] == held)
+                .collect();
+            assert_eq!(found.len(), 1, "one place holds {held:?}");
+            bytes[found[0]..found[0] + held.len()].copy_from_slice(damaged);
+        }
+        fs::write(index_file, bytes).unwrap();
+    }
+
+    /// The rows of `Query::Items` with `filter`, as the List view asks for a project's items.
+    fn listed(core: &Core, filter: Filter) -> BTreeSet<NodeId> {
+        let query = ItemQuery {
+            filter,
+            ..ItemQuery::default()
+        };
+        match core.query(&Query::Items(query)).unwrap() {
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node.id).collect(),
+            other => panic!("not items: {other:?}"),
+        }
+    }
+
+    /// A `kind` the index holds that is not a kind tag fails the index read, so that the
+    /// document answers: the children of the node and the items listing, with the filter of the
+    /// List view as well as without, show what the document holds, and nothing is left out for an
+    /// index that cannot say.
+    #[test]
+    fn a_node_kind_the_index_cannot_read_is_answered_from_the_document() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let epic = make(&mut core, NodeKind::Epic, keel, "Grouping");
+        let task = make(&mut core, NodeKind::Task, epic, "Work");
+        drop(core);
+
+        damage_kind(&dir.join("index.sqlite"), epic, "epic", "epix");
+
+        let core = Core::open(&dir, config(1, 700)).unwrap();
+        assert!(core.index_is_current(), "the damaged file is still used");
+        assert_eq!(child_ids(&core, epic), [task]);
+        assert_eq!(child_ids(&core, keel), [epic]);
+        assert_eq!(
+            listed(&core, Filter::default()),
+            BTreeSet::from([keel, epic, task])
+        );
+        let list_view = Filter::And(vec![
+            Filter::Predicate(Predicate::Project {
+                projects: vec![keel],
+            }),
+            Filter::Predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Epic, NodeKind::Task, NodeKind::Subtask],
+            }),
+        ]);
+        assert_eq!(listed(&core, list_view), BTreeSet::from([epic, task]));
+    }
+
+    /// A project whose `kind` the index cannot read is listed from the document, where the
+    /// index's own list of projects would leave it out.
+    #[test]
+    fn a_project_kind_the_index_cannot_read_is_answered_from_the_document() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        run(&mut core, create_project("Other", "OTH"));
+        let keel = project_id(&core, "KEEL");
+        let other = project_id(&core, "OTH");
+        drop(core);
+
+        damage_kind(&dir.join("index.sqlite"), keel, "project", "projecx");
+
+        let core = Core::open(&dir, config(1, 700)).unwrap();
+        assert!(core.index_is_current(), "the damaged file is still used");
+        let held: BTreeSet<NodeId> = projects(&core, false).into_iter().map(|p| p.id).collect();
+        assert_eq!(held, BTreeSet::from([keel, other]));
     }
 
     #[test]

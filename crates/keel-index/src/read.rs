@@ -34,18 +34,62 @@ pub enum KeyLookup {
     OtherVersion,
 }
 
+/// The tags a `nodes` row's `kind` can hold, the kind each stands for, in the byte order the
+/// column compares them in ([`check_kinds`] reads the gaps between them).
+const KIND_TAGS: [(&str, NodeKind); 4] = [
+    ("epic", NodeKind::Epic),
+    ("project", NodeKind::Project),
+    ("subtask", NodeKind::Subtask),
+    ("task", NodeKind::Task),
+];
+
 /// The kind a row's tag stands for.
 fn node_kind(tag: &str) -> Option<NodeKind> {
-    Some(match tag {
-        "project" => NodeKind::Project,
-        "epic" => NodeKind::Epic,
-        "task" => NodeKind::Task,
-        "subtask" => NodeKind::Subtask,
-        _ => return None,
-    })
+    KIND_TAGS
+        .iter()
+        .find_map(|(known, kind)| (*known == tag).then_some(*kind))
 }
 
-/// The `nodes` rows as [`keel_domain::placement`] reads the tree. A read that fails is kept in
+fn unknown_kind(node: &str, tag: &str) -> IndexError {
+    IndexError::Read(ReadError::new(format!(
+        "the index holds kind {tag:?} of node {node}, which is not a kind"
+    )))
+}
+
+/// Fails when any row of `nodes` holds a `kind` that is not one of [`KIND_TAGS`], naming the
+/// first it finds. A row like that is no node of any kind, so a read that selects by kind
+/// (`Predicate::Kind`, the projects) would drop it unseen; this is the read that tells the
+/// caller the index cannot answer. It seeks each gap between the known tags in `nodes_by_kind`,
+/// so it costs a handful of index lookups, not a scan.
+pub(crate) fn check_kinds(conn: &Transaction<'_>) -> Result<(), IndexError> {
+    let bounds: Vec<Option<&str>> = std::iter::once(None)
+        .chain(KIND_TAGS.iter().map(|(tag, _)| Some(*tag)))
+        .chain(std::iter::once(None))
+        .collect();
+    for gap in bounds.windows(2) {
+        let conditions: Vec<&str> = [(gap[0], "kind > ?"), (gap[1], "kind < ?")]
+            .into_iter()
+            .filter_map(|(bound, condition)| bound.map(|_| condition))
+            .collect();
+        let sql = format!(
+            "SELECT id, kind FROM nodes WHERE {} LIMIT 1",
+            conditions.join(" AND ")
+        );
+        let found = conn
+            .prepare_cached(&sql)?
+            .query_row(rusqlite::params_from_iter(gap.iter().flatten()), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        if let Some((node, tag)) = found {
+            return Err(unknown_kind(&node, &tag));
+        }
+    }
+    Ok(())
+}
+
+/// The `nodes` rows as [`keel_domain::placement`] reads the tree. A read that fails, or a row
+/// that holds what it cannot (a parent that is not an ID, a kind that is not a tag), is kept in
 /// `failed` and reads as a node that is not there, and the caller returns the error.
 pub(crate) struct IndexPlace<'a> {
     conn: &'a Transaction<'a>,
@@ -107,8 +151,12 @@ impl TreeView for IndexPlace<'_> {
 
 impl PlaceView for IndexPlace<'_> {
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
-        self.row(node, "kind", |row| row.get::<_, String>(0))
-            .and_then(|tag| node_kind(&tag))
+        let tag = self.row(node, "kind", |row| row.get::<_, String>(0))?;
+        let kind = node_kind(&tag);
+        if kind.is_none() {
+            self.fail(unknown_kind(&node.to_string(), &tag));
+        }
+        kind
     }
 
     fn is_live(&self, node: NodeId) -> bool {
@@ -131,7 +179,8 @@ impl Index {
     /// # Errors
     ///
     /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
-    /// holds an ID that is not one.
+    /// holds an ID that is not one, or when the `kind` of the row of `parent` is not a tag (the
+    /// kinds of its children and ancestors are not read).
     pub fn visible_children(&self, parent: NodeId, version: &[u8]) -> Result<Listing, IndexError> {
         self.visible_children_with(parent, version, &|| {})
     }
@@ -223,7 +272,8 @@ impl Index {
     /// # Errors
     ///
     /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
-    /// holds an ID that is not one.
+    /// holds an ID that is not one, or when the `kind` of any row of `nodes` is not a tag (the
+    /// listing selects by kind, so a row of unknown kind would otherwise be left out unseen).
     pub fn root_projects(
         &self,
         include_deleted: bool,
@@ -238,6 +288,7 @@ impl Index {
         if recorded.as_deref() != Some(version) {
             return Ok(Listing::OtherVersion);
         }
+        check_kinds(&snapshot)?;
         let mut query = snapshot.prepare_cached(
             "SELECT id FROM nodes WHERE parent_id IS NULL AND kind = 'project'              AND (?1 OR deleted = 0) ORDER BY rank, id",
         )?;
@@ -262,7 +313,8 @@ impl Index {
     /// # Errors
     ///
     /// [`IndexError::Sqlite`] when the database cannot be read, [`IndexError::Read`] when it
-    /// holds an ID that is not one.
+    /// holds an ID that is not one, or, without `include_deleted`, when the `kind` of the row of
+    /// a candidate whose place is read is not a tag (the kinds of other rows are not read).
     pub fn item_by_key(
         &self,
         key: &ItemKey,
@@ -302,5 +354,21 @@ impl Index {
             return Err(err);
         }
         Ok(found.map_or(KeyLookup::NotFound, KeyLookup::Found))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rebuild::kind_tag;
+
+    #[test]
+    fn the_known_tags_are_sorted_and_those_the_index_writes() {
+        assert!(KIND_TAGS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for (tag, kind) in KIND_TAGS {
+            assert_eq!(kind_tag(kind), tag);
+            assert_eq!(node_kind(tag), Some(kind));
+        }
+        assert_eq!(node_kind("unknown"), None);
     }
 }
