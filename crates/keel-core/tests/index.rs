@@ -811,13 +811,19 @@ mod index {
             }
         }
 
+        check_listing_and_reopen(core, &dir)
+    }
+
+    /// The listing of every node is what the document alone gives, and a reopened workspace
+    /// holds the index a rebuild would.
+    fn check_listing_and_reopen(core: Core, dir: &std::path::Path) -> Result<(), TestCaseError> {
         let after = world(&core);
         let wanted = expected_listing(&after, &core);
         for (parent, shown) in wanted {
             prop_assert_eq!(child_ids(&core, parent), shown, "listing of {}", parent);
         }
         drop(core);
-        let reopened = Core::open(&dir, config(1, 900)).unwrap();
+        let reopened = Core::open(dir, config(1, 900)).unwrap();
         prop_assert!(reopened.index_is_current());
         prop_assert_eq!(
             reopened.index_dump().unwrap().unwrap(),
@@ -852,11 +858,59 @@ mod index {
         }
     }
 
-    /// The input a run of `incremental_equals_rebuild` once reached: a batch of 80 subtasks created
-    /// under a task, the task deleted, and the subtask that was below it restored.
+    /// The input a run of `incremental_equals_rebuild` once reached: a batch that creates 80
+    /// subtasks under a task, deletes the task and restores the subtask that was below it. The
+    /// selector has to emit that batch and the batch has to commit, so a change to the generator
+    /// that makes it emit nothing, or something the core refuses, fails here instead of passing
+    /// as a skipped or refused case.
     #[test]
     fn batch_that_creates_under_a_task_deletes_it_and_restores_a_subtask() {
-        check_sequence(&[[39, 138, 6, 16]]).unwrap();
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        seed(&mut core);
+        let next =
+            command(&world(&core), &mut 0, [39, 63, 2, 16]).expect("the selector emits a command");
+        let Command::Batch { commands } = &next else {
+            panic!("the selector emitted {}, not a batch", next.name());
+        };
+        let created = commands
+            .iter()
+            .filter(|inner| matches!(inner, Command::CreateItem { .. }))
+            .count();
+        assert_eq!(created, 80);
+        let task = match commands.first() {
+            Some(Command::CreateItem { parent, .. }) => *parent,
+            other => panic!("the batch does not start with a create: {other:?}"),
+        };
+        assert!(
+            commands.contains(&Command::DeleteItem { id: task }),
+            "the batch deletes the task"
+        );
+        let restored = commands
+            .iter()
+            .find_map(|inner| match inner {
+                Command::RestoreItem { id } => Some(*id),
+                _ => None,
+            })
+            .expect("the batch restores an item");
+        let epic = world(&core)
+            .nodes
+            .iter()
+            .find_map(|(node, parent)| (node.id == task).then_some(*parent))
+            .unwrap();
+        assert_eq!(child_ids(&core, task), [restored]);
+
+        let done = run(&mut core, next);
+        assert!(done.change.is_some(), "the batch committed nothing");
+        assert_equals_rebuild(&core, "after the batch");
+        // The task is deleted and lists nothing; the restored subtask is shown where the nearest
+        // live ancestor lists it.
+        assert!(get_item(&core, task, false).is_none());
+        assert_eq!(child_ids(&core, task), []);
+        assert!(get_item(&core, restored, false).is_some());
+        assert_eq!(child_ids(&core, epic), [restored]);
+        check_listing_and_reopen(core, &dir).unwrap();
     }
 
     /// The rows a key prefix change rewrites, the keys of the items and their aliases, are the
