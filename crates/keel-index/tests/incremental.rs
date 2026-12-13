@@ -8,8 +8,9 @@ mod common;
 
 mod incremental {
     use keel_domain::{
-        FieldDef, FieldId, FieldOption, FieldType, Node, NodeEntry, NodeId, Person, PersonId, Rank,
-        ReadError, StatusCategory, TreeView, Workflow, WorkflowId, Workspace, WorkspaceRead,
+        FieldDef, FieldId, FieldOption, FieldType, FieldValue, Node, NodeEntry, NodeId, Person,
+        PersonId, Rank, ReadError, StatusCategory, TreeView, Workflow, WorkflowId, Workspace,
+        WorkspaceRead,
     };
     use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
     use keel_store::{Position, StoreError, WorkspaceDoc};
@@ -231,9 +232,33 @@ mod incremental {
     fn a_field_type_change_rebuilds_because_values_that_did_not_read_now_do() {
         let mut generated = generate(60);
         let doc = &mut generated.doc;
+        // An item holds a number under the text field: it does not read as text, so it has no
+        // row, and it will read as a number.
+        let mut holder = doc
+            .nodes()
+            .unwrap()
+            .into_iter()
+            .find(|entry| !entry.node.field_values.contains_key(&id(ids::TEXT)))
+            .unwrap()
+            .node;
+        holder
+            .field_values
+            .insert(id(ids::TEXT), FieldValue::Number(42.0).to_json());
+        doc.put_node_fields(&holder).unwrap();
+        commit(doc, 1);
         let dir = TempDir::new();
         let mut index = built(doc, &dir);
         let mut before = token(doc);
+        let text_rows = || {
+            let conn = Connection::open(dir.path("index.sqlite")).unwrap();
+            conn.query_row(
+                "SELECT count(*) FROM field_values WHERE node_id = ?1 AND field_id = ?2",
+                [holder.id.to_string(), id::<FieldId>(ids::TEXT).to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(text_rows(), 0);
 
         // Renaming a field is an incremental update.
         let mut text = doc.get_field(id(ids::TEXT)).unwrap().unwrap();
@@ -258,6 +283,7 @@ mod incremental {
         assert_eq!(apply(&mut index, doc, &changes, &before), Applied::Rebuilt);
         assert_equals_rebuild(&index, doc);
         assert_ne!(index.canonical_dump().unwrap()["field_values"], rows_before);
+        assert_eq!(text_rows(), 1);
     }
 
     #[test]
