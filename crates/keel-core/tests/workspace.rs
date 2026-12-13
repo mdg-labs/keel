@@ -4,7 +4,9 @@
 //!
 //! The tests that kill a creation start this test binary again, running only `child_process`,
 //! which does what the `KEEL_WORKSPACE_CHILD` variable names; each child is killed and waited
-//! for when its guard drops, also when an assertion fails.
+//! for when its guard drops, also when an assertion fails. The paths a child works with are each
+//! in a variable of their own, set from a `Path` and read back as one, so that no path passes
+//! through text.
 
 mod common;
 
@@ -28,6 +30,9 @@ mod workspace {
     };
 
     const CHILD_ENV: &str = "KEEL_WORKSPACE_CHILD";
+    const CHILD_DIR_ENV: &str = "KEEL_WORKSPACE_CHILD_DIR";
+    const CHILD_FILE_ENV: &str = "KEEL_WORKSPACE_CHILD_FILE";
+    const CHILD_STAGE_ENV: &str = "KEEL_WORKSPACE_CHILD_STAGE";
     const WAIT: Duration = Duration::from_secs(60);
     const STAGES: [CreateStage; 5] = [
         CreateStage::FolderLocked,
@@ -48,15 +53,22 @@ mod workspace {
         }
     }
 
-    fn spawn_child(spec: &[&str]) -> Guard {
-        let child = Command::new(std::env::current_exe().unwrap())
+    /// Starts a child that plays `role` on the workspace folder `dir`. `file` is the path the
+    /// child publishes to (the marker of `abort_at`, the acknowledgement of `create_then_abort`)
+    /// and `stage` the stage `abort_at` stops at.
+    fn spawn_child(role: &str, dir: &Path, file: &Path, stage: Option<CreateStage>) -> Guard {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", "workspace::child_process", "--nocapture"])
-            .env(CHILD_ENV, spec.join("|"))
+            .env(CHILD_ENV, role)
+            .env(CHILD_DIR_ENV, dir)
+            .env(CHILD_FILE_ENV, file)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        Guard(child)
+            .stdout(Stdio::null());
+        if let Some(stage) = stage {
+            command.env(CHILD_STAGE_ENV, format!("{stage:?}"));
+        }
+        Guard(command.spawn().unwrap())
     }
 
     fn wait_exit(child: &mut Guard) -> ExitStatus {
@@ -80,21 +92,23 @@ mod workspace {
     /// The body of a child process; a plain run of the test binary skips it.
     #[test]
     fn child_process() {
-        let Ok(spec) = std::env::var(CHILD_ENV) else {
+        let Ok(role) = std::env::var(CHILD_ENV) else {
             return;
         };
-        let parts: Vec<&str> = spec.split('|').collect();
-        let dir = PathBuf::from(parts[1]);
-        match parts[0] {
+        let path = |name: &str| {
+            PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")))
+        };
+        let dir = path(CHILD_DIR_ENV);
+        let file = path(CHILD_FILE_ENV);
+        match role.as_str() {
             // Creates the workspace and dies without any cleanup when it reaches the stage,
             // after publishing the stage it died at, so that a child that stopped any other way
             // is told apart.
             "abort_at" => {
-                let stage = stage_named(parts[2]);
-                let marker = PathBuf::from(parts[3]);
+                let stage = stage_named(&std::env::var(CHILD_STAGE_ENV).unwrap());
                 let hook = move |at: CreateStage| {
                     if at == stage {
-                        publish(&marker, &format!("{at:?}"));
+                        publish(&file, &format!("{at:?}"));
                         std::process::abort();
                     }
                 };
@@ -104,7 +118,7 @@ mod workspace {
             // Creates the workspace, says so, and dies without any cleanup.
             "create_then_abort" => {
                 let core = Core::create(&dir, "Home", &first_person(), config(1, 100)).unwrap();
-                publish(Path::new(parts[2]), "acknowledged");
+                publish(&file, "acknowledged");
                 std::mem::forget(core);
                 std::process::abort();
             }
@@ -370,12 +384,7 @@ mod workspace {
                 .enumerate()
             {
                 let marker = tmp.path(&format!("marker-{run}-{at}"));
-                let mut child = spawn_child(&[
-                    "abort_at",
-                    dir.to_str().unwrap(),
-                    &format!("{stage:?}"),
-                    marker.to_str().unwrap(),
-                ]);
+                let mut child = spawn_child("abort_at", &dir, &marker, Some(stage));
                 let status = wait_exit(&mut child);
                 assert!(
                     !status.success(),
@@ -407,11 +416,7 @@ mod workspace {
         for run in 0..20 {
             let dir = tmp.path(&format!("ws-{run}"));
             let ack = tmp.path(&format!("ack-{run}"));
-            let mut child = spawn_child(&[
-                "create_then_abort",
-                dir.to_str().unwrap(),
-                ack.to_str().unwrap(),
-            ]);
+            let mut child = spawn_child("create_then_abort", &dir, &ack, None);
             assert!(
                 !wait_exit(&mut child).success(),
                 "the child was meant to abort"
