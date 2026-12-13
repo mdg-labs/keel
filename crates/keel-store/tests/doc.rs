@@ -970,6 +970,16 @@ mod doc {
         let merged = a.get_workflow(id(0x20)).unwrap().unwrap();
         assert_eq!(merged.statuses.len(), 4);
         assert!(merged.statuses.iter().any(|s| s.name == "Review"));
+        let renamed = workflow.statuses[0].id;
+        assert_eq!(
+            merged
+                .statuses
+                .iter()
+                .find(|s| s.id == renamed)
+                .map(|s| s.name.as_str()),
+            Some("Backlog"),
+            "A's rename of the first status survives B's concurrent write"
+        );
 
         // A workflow written without a member the document holds does not remove it.
         let mut fewer = merged.clone();
