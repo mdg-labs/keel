@@ -22,12 +22,6 @@ export const activityRoute = createRoute({
   component: () => <Placeholder title="Activity" />,
 });
 
-export const trashRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/trash",
-  component: () => <Placeholder title="Trash" />,
-});
-
 export const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",

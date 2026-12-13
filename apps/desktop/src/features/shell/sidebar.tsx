@@ -1,12 +1,14 @@
-import { Link, useParams, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import {
   ActivityIcon,
   FolderIcon,
+  PlusIcon,
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
   type LucideIcon,
 } from "lucide-react";
+import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
 import { ThemeSwitch } from "@/components/theme-switch";
 import {
@@ -22,8 +24,11 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar";
+import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
+import { ProjectMenu } from "@/features/projects/project-menu";
 import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
 import { useCoreQuery } from "@/lib/use-core";
+import { forgetLastOpen } from "./device-state";
 import { ErrorState } from "./states";
 
 type Destination = {
@@ -42,6 +47,7 @@ const DESTINATIONS: Destination[] = [
 function Projects() {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
   const { projectId: activeProjectId } = useParams({ strict: false });
+  const navigate = useNavigate();
 
   if (projects.isPending) {
     return (
@@ -69,7 +75,17 @@ function Projects() {
       {projects.data.map((project) => {
         const active = project.id === activeProjectId;
         return (
-          <SidebarMenuItem key={project.id}>
+          <ProjectMenu
+            key={project.id}
+            onDeleted={() => {
+              // The page of a project that no longer exists would only say so: leave it, and do not
+              // let the start page return to it.
+              if (!active) return;
+              forgetLastOpen(project.id);
+              void navigate({ to: "/" });
+            }}
+            project={project}
+          >
             <SidebarMenuButton
               aria-current={active ? "page" : undefined}
               isActive={active}
@@ -81,7 +97,7 @@ function Projects() {
                 {project.title}
               </span>
             </SidebarMenuButton>
-          </SidebarMenuItem>
+          </ProjectMenu>
         );
       })}
     </SidebarMenu>
@@ -111,8 +127,10 @@ function Destinations() {
   );
 }
 
-/** The workspace switcher, the projects and the places outside a project, with the theme and version. */
+/** The workspace switcher, the projects (with "New project" and a context menu on each) and the places outside a project, with the theme and version. */
 export function AppSidebar({ workspaceName }: { workspaceName: string }) {
+  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
   return (
     <Sidebar>
       <SidebarHeader>
@@ -123,6 +141,14 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
             <Projects />
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton onClick={() => setCreating(true)}>
+                  <PlusIcon />
+                  <span>New project</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
         <SidebarGroup>
@@ -137,6 +163,14 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
           <ThemeSwitch />
         </div>
       </SidebarFooter>
+      <CreateProjectDialog
+        onCreated={(projectId) => {
+          if (projectId === null) return;
+          void navigate({ to: "/projects/$projectId/list", params: { projectId } });
+        }}
+        onOpenChange={setCreating}
+        open={creating}
+      />
     </Sidebar>
   );
 }

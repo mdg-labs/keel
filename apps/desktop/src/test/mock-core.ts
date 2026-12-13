@@ -223,6 +223,9 @@ const PATCH: Shape<Patch<string>> = {
 const COMMAND_FIELDS: {
   [T in
     | "create_project"
+    | "rename_project"
+    | "delete_project"
+    | "restore_project"
     | "create_item"
     | "update_item"
     | "set_status"
@@ -254,6 +257,9 @@ const COMMAND_FIELDS: {
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
+  rename_project: { type: true, id: true, name: true },
+  delete_project: { type: true, id: true },
+  restore_project: { type: true, id: true },
   create_item: {
     type: true,
     kind: true,
@@ -332,6 +338,9 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
   command: {
     rename_workspace: ["name"],
     create_project: ["name", "key_prefix"],
+    rename_project: ["id", "name"],
+    delete_project: ["id"],
+    restore_project: ["id"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
     set_status: ["id", "status"],
@@ -609,7 +618,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.wrongAnswer = null;
           return answer;
         }
-        return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "projects",
+          value: state.projects.filter((project) => include_deleted || !project.tombstone),
+        } satisfies QueryResult_Serialize;
       }
       case "core_query:get_project": {
         const { id } = tagged as unknown as { id: string };
@@ -670,6 +683,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const id = `p${state.projects.length + 1}`;
         state.projects.push(node(id, "project", key_prefix, name));
         return await sendChange([{ type: "project", id }]);
+      }
+      case "core_execute:rename_project":
+      case "core_execute:delete_project":
+      case "core_execute:restore_project": {
+        const edit = tagged as unknown as { type: string; id: string; name?: string };
+        const target = state.projects.find((candidate) => candidate.id === edit.id);
+        if (target) {
+          if (edit.type === "rename_project" && edit.name !== undefined) target.title = edit.name;
+          if (edit.type === "delete_project") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_project") target.tombstone = null;
+        }
+        return await sendChange([{ type: "project", id: edit.id }]);
       }
       case "core_execute:create_item": {
         const created = tagged as unknown as {
