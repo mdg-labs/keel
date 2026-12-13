@@ -143,6 +143,11 @@ mod tree {
         let order = children(&a, Some(1));
         assert_eq!(order, children(&b, Some(1)));
         assert_eq!(order.len(), 5);
+        assert!(
+            order[..2] == [node_id(6), node_id(7)] || order[..2] == [node_id(7), node_id(6)],
+            "the two inserted nodes come first, in either order: {:?}",
+            &order[..2]
+        );
         assert_eq!(&order[2..], [node_id(2), node_id(3), node_id(4)]);
     }
 
