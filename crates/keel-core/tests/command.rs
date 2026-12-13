@@ -4,7 +4,8 @@
 //!
 //! Every test works in a temporary directory it creates and removes. `ack_is_durable` starts
 //! this test binary again, running only `child_process`, which does what the `KEEL_CORE_CHILD`
-//! variable names; the child is killed and waited for when its guard drops.
+//! variable names, with the folder and the file it works on in variables of their own; the
+//! child is killed and waited for when its guard drops.
 
 mod command {
     use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +25,15 @@ mod command {
     use keel_store::test_support::Migration;
     use keel_store::{ChangeId, PeerPolicy, Store};
 
+    /// The role of a child process and the number of its writer, as `role|writer`.
     const CHILD_ENV: &str = "KEEL_CORE_CHILD";
+    /// The workspace folder a child opens, a path of its own so that no character of it is read
+    /// as a separator.
+    const CHILD_DIR_ENV: &str = "KEEL_CORE_CHILD_DIR";
+    /// The file a child publishes its result to.
+    const CHILD_OUT_ENV: &str = "KEEL_CORE_CHILD_OUT";
+    /// The name a child renames the workspace to.
+    const CHILD_NAME_ENV: &str = "KEEL_CORE_CHILD_NAME";
     const WAIT: Duration = Duration::from_secs(60);
 
     // ---- helpers -------------------------------------------------------------------------
@@ -206,10 +215,13 @@ mod command {
         }
     }
 
-    fn spawn_child(spec: &[&str]) -> Guard {
+    fn spawn_child(role: &str, writer: u32, dir: &Path, out: &Path, name: &str) -> Guard {
         let child = Process::new(std::env::current_exe().unwrap())
             .args(["--exact", "command::child_process", "--nocapture"])
-            .env(CHILD_ENV, spec.join("|"))
+            .env(CHILD_ENV, format!("{role}|{writer}"))
+            .env(CHILD_DIR_ENV, dir)
+            .env(CHILD_OUT_ENV, out)
+            .env(CHILD_NAME_ENV, name)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -241,17 +253,19 @@ mod command {
         let Ok(spec) = std::env::var(CHILD_ENV) else {
             return;
         };
-        let parts: Vec<&str> = spec.split('|').collect();
-        let dir = PathBuf::from(parts[1]);
-        let writer: u32 = parts[2].parse().unwrap();
+        let (role, writer) = spec.split_once('|').unwrap();
+        let writer: u32 = writer.parse().unwrap();
+        let dir = PathBuf::from(std::env::var_os(CHILD_DIR_ENV).unwrap());
+        let out = PathBuf::from(std::env::var_os(CHILD_OUT_ENV).unwrap());
         let mut core = Core::open(&dir, CoreConfig::new(author(writer))).unwrap();
-        match parts[0] {
+        match role {
             // Reports the name this fresh process reads.
-            "read_name" => publish(Path::new(parts[3]), &name_of(&core)),
+            "read_name" => publish(&out, &name_of(&core)),
             // Acknowledges one command, says so, and dies without any cleanup.
             "rename_then_abort" => {
-                core.execute(&author(writer), rename(parts[3])).unwrap();
-                publish(Path::new(parts[4]), "acknowledged");
+                let name = std::env::var(CHILD_NAME_ENV).unwrap();
+                core.execute(&author(writer), rename(&name)).unwrap();
+                publish(&out, "acknowledged");
                 std::process::abort();
             }
             other => panic!("unknown child role {other}"),
@@ -433,25 +447,20 @@ mod command {
         // A fresh process, while this one still has the workspace open and has not shut down
         // in any way, reads what was acknowledged.
         let seen = tmp.path("seen");
-        let mut child = spawn_child(&[
-            "read_name",
-            dir.to_str().unwrap(),
-            "2",
-            seen.to_str().unwrap(),
-        ]);
+        let mut child = spawn_child("read_name", 2, &dir, &seen, "");
         assert!(wait_exit(&mut child).success());
         assert_eq!(fs::read_to_string(&seen).unwrap(), "Acknowledged");
         drop(core);
 
         // A process that dies right after the acknowledgement loses nothing.
         let ack = tmp.path("ack");
-        let mut child = spawn_child(&[
+        let mut child = spawn_child(
             "rename_then_abort",
-            dir.to_str().unwrap(),
-            "3",
+            3,
+            &dir,
+            &ack,
             "Written by a process that died",
-            ack.to_str().unwrap(),
-        ]);
+        );
         assert!(
             !wait_exit(&mut child).success(),
             "the child was meant to abort"
