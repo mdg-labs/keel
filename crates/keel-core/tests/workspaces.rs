@@ -319,6 +319,9 @@ mod workspaces {
         // The index of the last rename that was acknowledged.
         let acknowledged = AtomicUsize::new(0);
         let done = AtomicBool::new(false);
+        // The clean listings that began after the first rename was acknowledged and ended before
+        // the last was: made while the writer was at work.
+        let while_writing = AtomicUsize::new(0);
 
         let (clean, with_problem) = std::thread::scope(|scope| {
             let lister = scope.spawn(|| {
@@ -326,6 +329,7 @@ mod workspaces {
                 while !done.load(Ordering::SeqCst) {
                     let floor = acknowledged.load(Ordering::SeqCst);
                     let listed = list_workspaces(&data).unwrap();
+                    let ceiling = acknowledged.load(Ordering::SeqCst);
                     assert_eq!(listed.len(), 1, "{listed:?}");
                     if listed[0].problem.is_some() {
                         assert_eq!(listed[0].name, None, "{:?}", listed[0]);
@@ -342,6 +346,9 @@ mod workspaces {
                         "listed {name} after {floor} was acknowledged"
                     );
                     clean += 1;
+                    if floor >= 1 && ceiling < LAST {
+                        while_writing.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
                 (clean, with_problem)
             });
@@ -350,14 +357,35 @@ mod workspaces {
             // lister that never stops.
             let stop = StopOnDrop(&done);
             for n in 1..=LAST {
+                if n == LAST {
+                    // The last rename waits for a clean listing made while the writer was at
+                    // work, so that the writer cannot finish before the lister has had its
+                    // chance (the lister ending, or the time running out, lets it go on, and
+                    // the assertion below fails).
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while while_writing.load(Ordering::SeqCst) == 0
+                        && !lister.is_finished()
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 rename(&mut core, &format!("N{n:04}"));
                 acknowledged.store(n, Ordering::SeqCst);
             }
             drop(stop);
             lister.join().unwrap()
         });
-        eprintln!("listings while writing: {clean} clean, {with_problem} with a problem");
-        assert!(clean > 0, "no listing finished while the core was writing");
+        let while_writing = while_writing.load(Ordering::SeqCst);
+        eprintln!(
+            "listings while writing: {clean} clean ({while_writing} of them between the first and \
+             the last rename), {with_problem} with a problem"
+        );
+        assert!(
+            while_writing > 0,
+            "no clean listing began after the first rename and ended before the last, while the \
+             core was writing"
+        );
         // The compactions went on all the same: one about every third command.
         assert!(
             newest_snapshot(&dir) >= (LAST / 6) as u64,
