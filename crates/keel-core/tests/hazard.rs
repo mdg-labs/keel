@@ -237,12 +237,12 @@ mod hazard {
         let tmp = TempDir::new();
         let folder = tmp.path("Dropbox");
         let dir = folder.join("Keel");
-        let valid = String::from_utf8(info_for(&[("personal", &folder)])).unwrap();
-        let cut = valid[..valid.len() / 2].to_owned();
+        let valid = info_for(&[("personal", &folder)]);
+        let cut = valid[..valid.len() / 2].to_vec();
         let cases: [(&str, &[u8]); 8] = [
             ("empty", b""),
             ("not json", b"personal = Dropbox"),
-            ("truncated", cut.as_bytes()),
+            ("truncated", cut.as_slice()),
             ("not UTF-8", b"\xFF\xFE{\0}\0"),
             ("array", b"[]"),
             ("account is a string", br#"{"personal":"Dropbox"}"#),
