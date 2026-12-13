@@ -1018,6 +1018,251 @@ fn a_status_of_a_new_workflow_with_an_unknown_field_is_refused() {
     refused_for(&error, "colour");
 }
 
+// One sample of every command, written out by hand and independent of the fixtures above, which
+// hold only the commands that had a JSON form before the types gained their derives. `Command`
+// is `#[non_exhaustive]`, so a test outside the crate cannot match it without a wildcard arm;
+// `Command::NAMES` is the list the crate itself keeps complete (a variant without a row in its
+// table does not compile), and `the_command_inventory_has_one_sample_of_every_command` fails
+// until a command added to it has a sample here. The strictness tests below read every command
+// from this list.
+fn every_command() -> Vec<Command> {
+    let project: NodeId = id(1);
+    let filter = Filter::Predicate(Predicate::Unassigned);
+    let sort = vec![SortSpec {
+        key: SortKey::Title,
+        direction: Direction::Ascending,
+    }];
+    vec![
+        Command::RenameWorkspace {
+            name: "Home".to_owned(),
+        },
+        Command::CreatePerson {
+            kind: PersonKind::Human,
+            display_name: "Ada".to_owned(),
+            email: Some("ada@example.com".to_owned()),
+        },
+        Command::UpdatePerson {
+            id: id(4),
+            display_name: "Ada L.".to_owned(),
+            email: None,
+        },
+        Command::DeletePerson { id: id(4) },
+        Command::RestorePerson { id: id(4) },
+        Command::CreateProject {
+            name: "Alpha".to_owned(),
+            key_prefix: "ALPHA".to_owned(),
+            workflow: None,
+        },
+        Command::RenameProject {
+            id: project,
+            name: "Beta".to_owned(),
+        },
+        Command::DeleteProject { id: project },
+        Command::RestoreProject { id: project },
+        Command::SetProjectKeyPrefix {
+            project,
+            key_prefix: "BETA".to_owned(),
+        },
+        Command::CreateItem {
+            kind: NodeKind::Task,
+            parent: project,
+            title: "First".to_owned(),
+            place: Place::Last,
+            status: None,
+            assignees: BTreeSet::from([id(4)]),
+            start_date: Some("2026-12-01".parse().unwrap()),
+            due_date: None,
+            priority: Some(Priority::High),
+            fields: BTreeMap::from([(id(5), json!({"n": 1}))]),
+        },
+        Command::UpdateItem {
+            id: id(6),
+            title: Some("Renamed".to_owned()),
+            start_date: Patch::Keep,
+            due_date: Patch::Set("2026-12-31".parse().unwrap()),
+            priority: Patch::Clear,
+        },
+        Command::SetDescription {
+            id: id(6),
+            text: "Text".to_owned(),
+        },
+        Command::SetStatus {
+            id: id(6),
+            status: id(3),
+        },
+        Command::SetAssignees {
+            id: id(6),
+            persons: BTreeSet::from([id(4)]),
+        },
+        Command::MoveItem {
+            id: id(6),
+            new_parent: project,
+            place: Place::First,
+        },
+        Command::ReorderItem {
+            id: id(6),
+            between: (Some(id(7)), None),
+        },
+        Command::DeleteItem { id: id(6) },
+        Command::RestoreItem { id: id(6) },
+        Command::CreateWorkflow {
+            name: "Flow".to_owned(),
+            statuses: vec![NewStatus {
+                name: "Open".to_owned(),
+                category: StatusCategory::Todo,
+                color: "blue".to_owned(),
+            }],
+        },
+        Command::RenameWorkflow {
+            id: id(2),
+            name: "Flow 2".to_owned(),
+        },
+        Command::AddStatus {
+            workflow: id(2),
+            name: "Review".to_owned(),
+            category: StatusCategory::InProgress,
+            color: "red".to_owned(),
+            after: Some(id(3)),
+        },
+        Command::RenameStatus {
+            status: id(3),
+            name: "Backlog".to_owned(),
+        },
+        Command::ReorderStatus {
+            status: id(3),
+            between: (None, Some(id(8))),
+        },
+        Command::SetStatusCategory {
+            status: id(3),
+            category: StatusCategory::Done,
+        },
+        Command::SetTransitions {
+            workflow: id(2),
+            transitions: Some(vec![(id(3), id(8))]),
+        },
+        Command::DeleteStatus {
+            status: id(3),
+            move_items_to: id(8),
+        },
+        Command::SetProjectWorkflow {
+            project,
+            workflow: id(2),
+            mapping: BTreeMap::from([(id(3), id(8))]),
+        },
+        Command::CreateField {
+            name: "Estimate".to_owned(),
+            field_type: FieldType::SingleSelect,
+            options: vec!["S".to_owned()],
+        },
+        Command::RenameField {
+            field: id(5),
+            name: "Size".to_owned(),
+        },
+        Command::SetFieldRequired {
+            field: id(5),
+            required: true,
+        },
+        Command::AddFieldOption {
+            field: id(5),
+            name: "M".to_owned(),
+            after: Some(id(11)),
+        },
+        Command::RenameFieldOption {
+            field: id(5),
+            option: id(11),
+            name: "Medium".to_owned(),
+        },
+        Command::ReorderFieldOption {
+            field: id(5),
+            option: id(11),
+            between: (None, Some(id(12))),
+        },
+        Command::DeleteFieldOption {
+            field: id(5),
+            option: id(11),
+        },
+        Command::ChangeFieldType {
+            field: id(5),
+            new_type: FieldType::Text,
+        },
+        Command::DeleteField { field: id(5) },
+        Command::RestoreField { field: id(5) },
+        Command::EnableFieldForProject {
+            field: id(5),
+            project,
+        },
+        Command::DisableFieldForProject {
+            field: id(5),
+            project,
+        },
+        Command::SetFieldValue {
+            item: id(6),
+            field: id(5),
+            value: Some(json!("x")),
+        },
+        Command::CreateView {
+            name: "Open work".to_owned(),
+            kind: keel_core::ViewKind::List,
+            scope: keel_core::ViewScope::Workspace,
+            filter: filter.clone(),
+            sort: sort.clone(),
+            group_by: Some(keel_core::GroupKey::Status),
+            columns: vec![keel_core::ColumnKey::Title],
+        },
+        Command::RenameView {
+            id: id(9),
+            name: "Triage".to_owned(),
+        },
+        Command::UpdateView {
+            id: id(9),
+            filter: Patch::Set(filter),
+            sort: Patch::Set(sort),
+            group_by: Patch::Clear,
+            columns: Patch::Keep,
+        },
+        Command::ReorderView {
+            id: id(9),
+            between: (None, Some(id(10))),
+        },
+        Command::DeleteView { id: id(9) },
+        Command::RestoreView { id: id(9) },
+        Command::Batch {
+            commands: vec![
+                Command::RenameWorkspace {
+                    name: "Home".to_owned(),
+                },
+                Command::DeleteItem { id: id(6) },
+            ],
+        },
+    ]
+}
+
+#[test]
+fn the_command_inventory_has_one_sample_of_every_command() {
+    let inventory = every_command();
+    let names: Vec<&str> = inventory.iter().map(Command::name).collect();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), names.len(), "a command has two samples");
+    let all: BTreeSet<&str> = Command::NAMES.iter().copied().collect();
+    assert_eq!(
+        unique, all,
+        "the inventory and Command::NAMES name different commands"
+    );
+    for sample in inventory {
+        let name = sample.name();
+        let value = serde_json::to_value(&sample).unwrap();
+        assert_eq!(
+            value["type"], name,
+            "the JSON of {name} is not tagged by its name"
+        );
+        assert_eq!(
+            serde_json::from_value::<Command>(value).unwrap(),
+            sample,
+            "{name} does not read back"
+        );
+    }
+}
+
 #[test]
 fn every_command_and_query_refuses_a_field_it_does_not_have() {
     fn with_extra(sample: &impl Serialize) -> Value {
@@ -1034,6 +1279,14 @@ fn every_command_and_query_refuses_a_field_it_does_not_have() {
         assert!(
             error.to_string().contains("unknown field"),
             "command {name}: {error}"
+        );
+    }
+    for command in every_command() {
+        let error = serde_json::from_value::<Command>(with_extra(&command)).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field"),
+            "command {}: {error}",
+            command.name()
         );
     }
     for (name, query) in queries() {
@@ -1596,6 +1849,13 @@ fn walk_objects<T: Serialize + DeserializeOwned>(what: &str, samples: Vec<(&'sta
 #[test]
 fn an_unknown_key_in_any_object_of_a_command_or_query_is_refused() {
     walk_objects("command", commands());
+    walk_objects(
+        "command",
+        every_command()
+            .into_iter()
+            .map(|command| (command.name(), command))
+            .collect(),
+    );
     walk_objects("command", nested_commands());
     walk_objects("query", queries());
     walk_objects("query", nested_queries());
