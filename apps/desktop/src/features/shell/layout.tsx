@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
+import { useUndo } from "@/features/undo/use-undo";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
 import { AppSidebar } from "./sidebar";
@@ -11,6 +12,7 @@ import { SyncedFolderBanner } from "./synced-folder-banner";
 
 function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
   const [open, setOpen] = useState(readSidebarOpen);
+  useUndo();
 
   return (
     <SidebarProvider

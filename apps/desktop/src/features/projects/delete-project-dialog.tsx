@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useProjectCommand } from "./project-data";
 
@@ -34,6 +35,7 @@ export function DeleteProjectDialog({
     try {
       const done = await command.run({ type: "delete_project", id: project.id });
       if (!done) return;
+      announceDestructive(done, { title: `Deleted ${project.title}` });
       onDeleted();
       onClose();
     } catch (failure) {

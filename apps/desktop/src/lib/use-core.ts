@@ -53,7 +53,9 @@ export function useCoreQuery<K extends AnswerKind>(
 
 /**
  * Writes to the core: `mutate(command)` runs one core command. Nothing is refetched here; the
- * core reports what the command changed through `core-changed`.
+ * core reports what the command changed through `core-changed`. The inverse the core answers with
+ * is kept for undo by `execute` (`onCommandExecuted`, `features/undo`), so every command sent
+ * through here is recorded.
  */
 export function useCoreCommand(): UseMutationResult<
   Executed_Serialize,

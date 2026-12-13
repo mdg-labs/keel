@@ -65,6 +65,20 @@ const closedListeners = new Set<ClosedListener>();
  */
 let switches = 0;
 
+type SwitchListener = () => void;
+const switchListeners = new Set<SwitchListener>();
+
+/**
+ * Calls `listener` each time the app has switched to another workspace, before the call that made
+ * the switch returns, until the returned function is called.
+ */
+export function onWorkspaceSwitched(listener: SwitchListener): () => void {
+  switchListeners.add(listener);
+  return () => {
+    switchListeners.delete(listener);
+  };
+}
+
 /** The number of switches so far; a value read before a request and after it tells whether one happened. */
 export function workspaceSwitches(): number {
   return switches;
@@ -122,8 +136,34 @@ export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> 
   );
 }
 
+type ExecutedListener = (executed: Executed_Serialize, command: Command_Deserialize) => void;
+const executedListeners = new Set<ExecutedListener>();
+
+/**
+ * Calls `listener` with every command `execute` has run and the core answered, until the returned
+ * function is called. Undo records the inverse of each one this way, so that a command is
+ * recorded wherever in the app it was sent from. A command whose answer arrives after the app
+ * switched to another workspace is about the workspace that was left and is not announced.
+ */
+export function onCommandExecuted(listener: ExecutedListener): () => void {
+  executedListeners.add(listener);
+  return () => {
+    executedListeners.delete(listener);
+  };
+}
+
 /** Runs a core command as the app's author and gives what the core answers. */
-export function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
+export async function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
+  const asked = switches;
+  const executed = await settle(commands.coreExecute(command));
+  if (asked === switches) {
+    for (const listener of executedListeners) listener(executed, command);
+  }
+  return executed;
+}
+
+/** Runs a command that undoes or redoes an earlier one. It is not announced to `onCommandExecuted`. */
+export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
   return settle(commands.coreExecute(command));
 }
 
@@ -186,6 +226,7 @@ export function createWorkspace(name: string): Promise<WorkspaceSummary_Serializ
 export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Serialize> {
   const info = await settle(commands.workspaceOpen(id));
   switches += 1;
+  for (const listener of switchListeners) listener();
   return info;
 }
 

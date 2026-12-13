@@ -524,15 +524,19 @@ function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
-/** What the core answers after a command that wrote `changed`. */
-function executed(version: number, changed: ChangedEntity[]): Executed_Serialize {
+/** What the core answers after a command that wrote `changed`, with the command that undoes it, if any. */
+function executed(
+  version: number,
+  changed: ChangedEntity[],
+  inverse: Command_Serialize | null = null,
+): Executed_Serialize {
   return {
     command_id: `c${version}`,
     change: changed.length > 0 ? { peer: "1", counter: version } : null,
     version: version.toString(16).padStart(2, "0"),
     created: changed,
     changed,
-    inverse: null,
+    inverse,
   };
 }
 
@@ -678,8 +682,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };
+        const was = openWorkspace().name;
         openWorkspace().name = name;
-        return await sendChange([{ type: "workspace", id: state.openWorkspaceId }]);
+        return await sendChange(
+          [{ type: "workspace", id: state.openWorkspaceId }],
+          // The core's inverse of a rename gives the name it replaced back; the first naming has none.
+          was ? { type: "rename_workspace", name: was } : null,
+        );
       }
       case "core_query:list_projects": {
         if (state.wrongAnswer) {
@@ -814,12 +823,22 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_execute:restore_project": {
         const edit = tagged as unknown as { type: string; id: string; name?: string };
         const target = state.projects.find((candidate) => candidate.id === edit.id);
+        const was = target?.title;
         if (target) {
           if (edit.type === "rename_project" && edit.name !== undefined) target.title = edit.name;
           if (edit.type === "delete_project") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
           if (edit.type === "restore_project") target.tombstone = null;
         }
-        return await sendChange([{ type: "project", id: edit.id }]);
+        // The inverses of the core: a delete and a restore undo each other, a rename goes back to the old name.
+        const inverse: Command_Serialize | null =
+          edit.type === "delete_project"
+            ? { type: "restore_project", id: edit.id }
+            : edit.type === "restore_project"
+              ? { type: "delete_project", id: edit.id }
+              : was === undefined
+                ? null
+                : { type: "rename_project", id: edit.id, name: was };
+        return await sendChange([{ type: "project", id: edit.id }], inverse);
       }
       case "core_execute:create_item": {
         const created = tagged as unknown as {
@@ -858,13 +877,29 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           priority?: Patch<string>;
         };
         const item = state.items.find((candidate) => candidate.id === id);
+        // As the core does, the inverse of a title edit is an `update_item` with the old title.
+        const oldTitle = item && title && title !== item.title ? item.title : null;
         if (item && title) item.title = title;
         for (const field of ["start_date", "due_date", "priority"] as const) {
           const patch = patches[field];
           if (item && patch?.type === "set") Object.assign(item, { [field]: patch.value });
           if (item && patch?.type === "clear") Object.assign(item, { [field]: null });
         }
-        return await sendChange([{ type: "item", id }]);
+        // The core stamps an edit, and a view that waits for the stamp to move shows the stored title.
+        if (item && oldTitle !== null) item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+        return await sendChange(
+          [{ type: "item", id }],
+          oldTitle === null
+            ? null
+            : {
+                type: "update_item",
+                id,
+                title: oldTitle,
+                start_date: { type: "keep" },
+                due_date: { type: "keep" },
+                priority: { type: "keep" },
+              },
+        );
       }
       case "core_execute:set_status": {
         const { id, status } = tagged as unknown as { id: string; status: string };
@@ -1158,9 +1193,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   }
 
   /** Sends `core-changed` for a change the core made, and answers what `core_execute` answers. */
-  async function sendChange(entities: ChangedEntity[]): Promise<Executed_Serialize> {
+  async function sendChange(
+    entities: ChangedEntity[],
+    inverse: Command_Serialize | null = null,
+  ): Promise<Executed_Serialize> {
     version += 1;
-    const answer = executed(version, entities);
+    const answer = executed(version, entities, inverse);
     await emit("core-changed", {
       command_id: answer.command_id,
       entities,

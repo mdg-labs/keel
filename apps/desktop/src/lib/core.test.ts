@@ -1,6 +1,17 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
-import { ask, CoreError, execute, query, settle, workspaceInfo } from "./core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  ask,
+  CoreError,
+  execute,
+  onCommandExecuted,
+  onWorkspaceSwitched,
+  openWorkspace,
+  query,
+  replay,
+  settle,
+  workspaceInfo,
+} from "./core";
 
 afterEach(() => clearMocks());
 
@@ -117,6 +128,64 @@ describe("execute and query", () => {
       expect(raised.kind).toBe("framework");
       expect(raised.message).toBe("The command did not finish: Error: the webview lost the shell");
     }
+  });
+});
+
+describe("announcing commands", () => {
+  const command = { type: "rename_workspace", name: "Home" } as const;
+  const answer = { command_id: "c1", version: "01", inverse: null };
+
+  it("tells a listener about each command execute ran and what the core answered", async () => {
+    mockIPC(() => answer);
+    const seen: unknown[] = [];
+    const stop = onCommandExecuted((executed, ran) => seen.push({ executed, ran }));
+    await execute(command);
+    expect(seen).toEqual([{ executed: answer, ran: command }]);
+    stop();
+    await execute(command);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("does not announce a command that failed, or one that replay ran", async () => {
+    const seen: unknown[] = [];
+    const stop = onCommandExecuted((executed) => seen.push(executed));
+    mockIPC(() => {
+      throw { kind: "conflict", message: "the command no longer fits" };
+    });
+    await failure(execute(command));
+    mockIPC(() => answer);
+    expect(await replay(command)).toEqual(answer);
+    expect(seen).toEqual([]);
+    stop();
+  });
+
+  it("does not announce a command that was answered after the app switched workspaces", async () => {
+    let answerNow: () => void = () => {};
+    mockIPC((name) => {
+      if (name === "workspace_open") return { workspace: { id: "w2", name: "Second" } };
+      return new Promise((resolve) => {
+        answerNow = () => resolve(answer);
+      });
+    });
+    const seen: unknown[] = [];
+    const stop = onCommandExecuted((executed) => seen.push(executed));
+    const running = execute(command);
+    await openWorkspace("w2");
+    answerNow();
+    await running;
+    expect(seen).toEqual([]);
+    stop();
+  });
+
+  it("tells a listener when the app has switched workspaces", async () => {
+    mockIPC(() => ({ workspace: { id: "w2", name: "Second" } }));
+    const switched = vi.fn();
+    const stop = onWorkspaceSwitched(switched);
+    await openWorkspace("w2");
+    expect(switched).toHaveBeenCalledTimes(1);
+    stop();
+    await openWorkspace("w2");
+    expect(switched).toHaveBeenCalledTimes(1);
   });
 });
 
