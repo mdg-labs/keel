@@ -321,30 +321,38 @@ fn first_placements(command: &Command) -> (u64, u64) {
     }
 }
 
-/// Runs `command` on the setup workspace; a refusal is part of normal operation.
-fn setup_run(core: &mut Core, command: Command) {
-    let _ = core.execute(&author(1), command);
+/// Runs `command` on the setup workspace. The core refusing it as invalid is part of normal
+/// operation (the generator aims at what the workspace has, and not every aim is valid) and
+/// gives `Ok(false)`; any other error fails the setup, since the workspace the replicas start
+/// from would then not be the one the case asked for.
+pub fn setup_run(core: &mut Core, command: Command) -> Result<bool, String> {
+    match core.execute(&author(1), command) {
+        Ok(_) => Ok(true),
+        Err(KeelError::Validation(_)) => Ok(false),
+        Err(other) => Err(fail("run a setup command", &other)),
+    }
 }
 
 /// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for and
 /// two saved views.
-fn build_base(core: &mut Core, setup: &Setup) {
+fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
     seed(core);
     let mut counter = 0;
-    let run_op = |core: &mut Core, op: Op, counter: &mut u32| {
+    let run_op = |core: &mut Core, op: Op, counter: &mut u32| -> Result<(), String> {
         if let Some(next) = command(&world(core), counter, op) {
-            setup_run(core, next);
+            setup_run(core, next)?;
         }
+        Ok(())
     };
     for at in 0..setup.people {
-        run_op(core, [0, at, at, at], &mut counter);
+        run_op(core, [0, at, at, at], &mut counter)?;
     }
     for at in 0..setup.workflows {
-        run_op(core, [17, at, at, at], &mut counter);
+        run_op(core, [17, at, at, at], &mut counter)?;
     }
     for at in 0..setup.projects {
         // An odd `c` leaves the project on the default workflow.
-        run_op(core, [4, at, 1, 1], &mut counter);
+        run_op(core, [4, at, 1, 1], &mut counter)?;
     }
     // Two views of the workspace, for the view commands to aim at from the first round (a
     // reorder needs two). They are written by the first wave of items, in the same commit, or
@@ -362,15 +370,15 @@ fn build_base(core: &mut Core, setup: &Setup) {
     let mut base_views = Some(vec![new_view("First view"), new_view("Second view")]);
     for at in 0..setup.fields {
         let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
-        run_op(core, [26, (at + 3) % kind, at, at], &mut counter);
-        run_op(core, [36, at, at, 0], &mut counter);
+        run_op(core, [26, (at + 3) % kind, at, at], &mut counter)?;
+        run_op(core, [36, at, at, 0], &mut counter)?;
     }
     for (bit, op) in [[2, 1, 0, 0], [34, 0, 0, 0], [6, 1, 0, 0], [15, 0, 0, 0]]
         .into_iter()
         .enumerate()
     {
         if setup.deleted >> bit & 1 == 1 {
-            run_op(core, op, &mut counter);
+            run_op(core, op, &mut counter)?;
         }
     }
     for wave in setup.item_selectors().chunks(12) {
@@ -383,23 +391,21 @@ fn build_base(core: &mut Core, setup: &Setup) {
             continue;
         }
         creates.extend(base_views.take().into_iter().flatten());
-        if core
-            .execute(
-                &author(1),
-                Command::Batch {
-                    commands: creates.clone(),
-                },
-            )
-            .is_err()
-        {
+        // A wave the core refuses as a whole is run command by command, so that what it accepts
+        // is still made.
+        let batch = Command::Batch {
+            commands: creates.clone(),
+        };
+        if !setup_run(core, batch)? {
             for create in creates {
-                setup_run(core, create);
+                setup_run(core, create)?;
             }
         }
     }
     if let Some(commands) = base_views {
-        setup_run(core, Command::Batch { commands });
+        setup_run(core, Command::Batch { commands })?;
     }
+    Ok(())
 }
 
 impl Cluster {
@@ -415,7 +421,7 @@ impl Cluster {
             config_for(author(1), 100),
         )
         .map_err(|error| fail("create the workspace", &error))?;
-        build_base(&mut base, &case.setup);
+        build_base(&mut base, &case.setup)?;
         drop(base);
         let mut replicas = Vec::new();
         for at in 0..case.replicas {

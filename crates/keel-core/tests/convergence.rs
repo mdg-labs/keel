@@ -847,6 +847,25 @@ mod convergence {
     }
 
     #[test]
+    fn the_setup_tells_a_refusal_from_an_error_that_fails_it() {
+        use keel_core::SeededIdSource;
+        use keel_domain::IdSourceExt;
+
+        let (_tmp, mut a, _b) = two_cores();
+        let rename = |name: &str| Command::RenameWorkspace {
+            name: name.to_owned(),
+        };
+        assert_eq!(delivery::setup_run(&mut a, rename("Renamed")), Ok(true));
+        // A command the core refuses as invalid is normal in a setup: nothing is made of it.
+        assert_eq!(delivery::setup_run(&mut a, rename(" ")), Ok(false));
+        // Any other error is not a refusal, and the setup fails with it.
+        let unknown: keel_core::NodeId = SeededIdSource::new(5).next_id();
+        let reason = delivery::setup_run(&mut a, Command::DeleteItem { id: unknown }).unwrap_err();
+        assert!(reason.starts_with("run a setup command"), "{reason}");
+        assert!(reason.contains("NotFound"), "{reason}");
+    }
+
+    #[test]
     fn a_case_replays_identically_from_its_inputs() {
         let mut runner = TestRunner::deterministic();
         let case = collide::case().new_tree(&mut runner).unwrap().current();
