@@ -1473,8 +1473,8 @@ fn skip_for_tail(
             SkipKind::Damaged,
             *offset,
             format!(
-                "a record's length reaches past the end of the log but a complete record starts \
-                 inside it; {} bytes not read",
+                "a record's length reaches past the end of the log, and a complete record starts \
+                 inside it or the search for one ran out of its budget; {} bytes not read",
                 unread(*offset)
             ),
         ),
