@@ -101,30 +101,57 @@ export function ListView({
 }) {
   const lookups = useItemLookups();
   const items = useItemPages(projectId, toSortSpec(sort), pageSize);
-  const { rows, total, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } =
-    items;
+  const {
+    rows,
+    total,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+  } = items;
   const ready = items.data !== undefined && !lookups.isPending && lookups.error === null;
 
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
 
-  // The next page is asked for when the end of the loaded rows comes into view. A page that failed
-  // is not asked for again until the footer's retry, or the view would loop on the error.
+  // The next page is asked for when the end of the loaded rows comes into view, once nothing is
+  // being fetched: the loaded pages are refreshed first, and asking in the middle of that would
+  // cancel the refresh. A page that failed is not asked for again until the footer's retry, or the
+  // view would loop on the error.
   useEffect(() => {
     const root = scroller.current;
     const end = sentinel.current;
-    if (!ready || !root || !end || !hasNextPage || isFetchingNextPage || isFetchNextPageError) {
+    if (
+      !ready ||
+      !root ||
+      !end ||
+      !hasNextPage ||
+      isFetching ||
+      isFetchingNextPage ||
+      isFetchNextPageError
+    ) {
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) void fetchNextPage();
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void fetchNextPage({ cancelRefetch: false });
+        }
       },
       { root, rootMargin: "0px 0px 200px 0px" },
     );
     observer.observe(end);
     return () => observer.disconnect();
-  }, [ready, hasNextPage, isFetchingNextPage, isFetchNextPageError, rows.length, fetchNextPage]);
+  }, [
+    ready,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    rows.length,
+    fetchNextPage,
+  ]);
 
   // The scroll position of the last visit is restored once the rows reach it.
   const pendingScroll = useRef<number | null>(null);

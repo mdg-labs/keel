@@ -220,6 +220,35 @@ describe("paging", () => {
     expect(shell.callsOf("core_query:items")).toHaveLength(calls);
   });
 
+  it("refreshes the loaded pages before it asks for the next one", async () => {
+    const shell = seed(250);
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("core_query:items")).toHaveLength(1);
+
+    // A change refreshes the loaded page, and the refresh is under way when the end of the list
+    // comes into view.
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await shell.emitChange([{ type: "item", id: "i1" }]);
+    await expect.poll(() => shell.callsOf("core_query:items")).toHaveLength(2);
+    scroller().scrollTop = scroller().scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(shell.callsOf("core_query:items")).toHaveLength(2);
+
+    release();
+    await expect.element(page.getByText("200 of 250", { exact: true })).toBeInTheDocument();
+    const offsets = shell
+      .callsOf("core_query:items")
+      .map((call) => (call.payload as { query: { page: { offset: number } } }).query.page.offset);
+    expect(offsets).toEqual([0, 0, 100]);
+  });
+
   it("lists a row once that a change moved onto two pages", async () => {
     const shell = seed(150);
     await renderApp("/projects/p1/list");
