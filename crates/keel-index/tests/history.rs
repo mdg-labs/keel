@@ -112,9 +112,8 @@ mod history {
 
     #[test]
     fn a_page_beyond_the_limits_is_refused_before_anything_is_read() {
-        let index = Index::open(&TempDir::new().path("index.sqlite"), b"v")
-            .unwrap()
-            .0;
+        let dir = TempDir::new();
+        let index = Index::open(&dir.path("index.sqlite"), b"v").unwrap().0;
         for limit in [0, MAX_PAGE_LIMIT + 1] {
             let error = index
                 .query_history(
