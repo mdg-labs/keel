@@ -2,7 +2,11 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use keel_domain::{
     Audit, AuthorContext, Client, CommitMeta, FixedClock, Node, NodeId, NodeKind, PeerId, PersonId,
@@ -122,5 +126,39 @@ impl Rng {
             let other = self.below(end + 1);
             items.swap(end, other);
         }
+    }
+}
+
+/// A temporary directory that only this value owns: `new` makes it with `create_dir`, which
+/// fails on an existing path, so it never adopts a folder it did not make, and it is removed
+/// when the value drops, also when the test fails.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "keel-store-test-{}-{}-{nanos}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    /// `name` inside the directory.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // The directory was made by `new` and is this test's own.
+        let _ = fs::remove_dir_all(&self.0);
     }
 }

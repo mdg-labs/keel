@@ -4,9 +4,6 @@
 mod common;
 
 mod views {
-    use std::fs;
-    use std::path::PathBuf;
-
     use keel_domain::{
         ColumnKey, Direction, FieldId, Filter, FixedClock, GroupKey, MAX_FILTER_DEPTH, NodeId,
         PersonId, Predicate, Rank, SavedView, SeededIdSource, SortKey, SortSpec, StatusId, TextOp,
@@ -14,7 +11,7 @@ mod views {
     };
     use keel_store::{PeerPolicy, Store, WorkspaceDoc};
 
-    use crate::common::{audit, commit, fork, id, meta, new_doc, sync};
+    use crate::common::{TempDir, audit, commit, fork, id, meta, new_doc, sync};
 
     fn view(n: u32, name: &str) -> SavedView {
         SavedView {
@@ -366,37 +363,17 @@ mod views {
         assert!(doc.commit(&meta(2)).unwrap().is_none());
     }
 
-    struct Folder(PathBuf);
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            // The directory is this test's own.
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn folder(name: &str) -> Folder {
-        let path = std::env::temp_dir().join(format!(
-            "keel-views-{}-{name}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        Folder(path)
-    }
-
     #[test]
     fn views_survive_a_close_a_compaction_and_a_reopen() {
-        let dir = folder("compact");
+        let tmp = TempDir::new();
+        let dir = tmp.path("workspace");
         let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
-        Store::create(&dir.0, id(1), &SeededIdSource::new(7), &clock).unwrap();
+        Store::create(&dir, id(1), &SeededIdSource::new(7), &clock).unwrap();
         let policy = PeerPolicy::new(keel_domain::AuthorContext::new(
             id::<PersonId>(0x10),
             keel_domain::Client::Cli,
         ));
-        let (mut store, report) = Store::open(&dir.0, &policy).unwrap();
+        let (mut store, report) = Store::open(&dir, &policy).unwrap();
         assert_eq!(report.migrated.len(), 0);
         let one = view(1, "One");
         let deleted = SavedView {
@@ -419,7 +396,7 @@ mod views {
         assert_eq!(store.doc().canonical_export(), export);
         drop(store);
 
-        let (store, report) = Store::open(&dir.0, &policy).unwrap();
+        let (store, report) = Store::open(&dir, &policy).unwrap();
         assert!(report.migrated.is_empty() && !report.read_only);
         assert_eq!(store.doc().canonical_export(), export);
         assert_eq!(store.doc().views().unwrap().views, [one, deleted]);

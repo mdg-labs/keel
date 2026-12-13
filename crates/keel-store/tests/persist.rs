@@ -11,8 +11,7 @@ mod persist {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime};
 
     use keel_domain::{
         AuthorContext, Client, FixedClock, PeerId, Person, PersonId, PersonKind, SeededIdSource,
@@ -29,7 +28,7 @@ mod persist {
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
-    use crate::common::{audit, id, meta};
+    use crate::common::{TempDir, audit, id, meta};
 
     /// What a child process does: the role, the person and a number, separated by `|`.
     const CHILD_ENV: &str = "KEEL_PERSIST_CHILD";
@@ -41,36 +40,6 @@ mod persist {
     const SEGMENT_HEADER_LEN: usize = 56;
     const RECORD_HEADER_LEN: usize = 8;
     const WAIT: Duration = Duration::from_secs(60);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "keel-persist-{}-{}-{nanos}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            // The directory was made by `new` and is this test's own.
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn author(n: u32) -> AuthorContext {
         AuthorContext::new(id::<PersonId>(0x10 + n), Client::Cli)

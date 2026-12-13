@@ -14,8 +14,6 @@ mod migrate {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use keel_domain::{
         Audit, AuthorContext, Client, CommandId, FixedClock, PeerId, Person, PersonId, PersonKind,
@@ -27,40 +25,10 @@ mod migrate {
         StoreError, WorkspaceDoc,
     };
 
-    use crate::common::{audit, commit, id, meta, new_doc, node_id, project, task};
+    use crate::common::{TempDir, audit, commit, id, meta, new_doc, node_id, project, task};
 
     const STEP_A: &str = "test-add-person";
     const STEP_B: &str = "test-add-second-person";
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "keel-migrate-{}-{}-{nanos}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            // The directory was made by `new` and is this test's own.
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     // The test-only migrations.
 
