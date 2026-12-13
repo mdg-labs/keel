@@ -7,6 +7,7 @@ import type {
   CustomOp,
   DateFilter,
   Executed_Serialize,
+  FieldDef_Serialize,
   Filter_Serialize,
   NodeKind,
   Node_Serialize,
@@ -219,9 +220,14 @@ const COMMAND_FIELDS: {
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
 const QUERY_FIELDS: {
-  [T in "list_projects" | "list_people" | "list_workflows" | "items"]: Variant<Query_Serialize, T>;
+  [T in "list_projects" | "get_project" | "list_people" | "list_workflows" | "list_fields" | "items"]: Variant<
+    Query_Serialize,
+    T
+  >;
 } = {
   list_projects: { type: true, include_deleted: true },
+  get_project: { type: true, id: true },
+  list_fields: { type: true, project: true, include_deleted: true },
   list_people: { type: true, include_deleted: true },
   list_workflows: { type: true, include_deleted: true },
   items: {
@@ -241,7 +247,14 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     update_item: ["id"],
     move_item: ["id", "new_parent"],
   },
-  query: { list_projects: [], list_people: [], list_workflows: [], items: [] },
+  query: {
+    list_projects: [],
+    get_project: ["id"],
+    list_people: [],
+    list_workflows: [],
+    list_fields: [],
+    items: [],
+  },
 };
 
 const has = (object: object, key: string) => Object.hasOwn(object, key);
@@ -342,6 +355,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     people: [] as Person_Serialize[],
     /** The fixtures `list_workflows` answers from. */
     workflows: [] as Workflow_Serialize[],
+    /** The fixtures `list_fields` answers from, whatever project it asks about. */
+    fields: [] as FieldDef_Serialize[],
     /** The status an item is shown with when that is not its stored one, by item ID. */
     shownStatus: new Map<string, string | null>(),
     /** The match count the `items` answers report instead of the number of rows. */
@@ -423,6 +438,15 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         }
         return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
       }
+      case "core_query:get_project": {
+        const { id } = tagged as unknown as { id: string };
+        return {
+          type: "project",
+          value: state.projects.find((project) => project.id === id) ?? null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:list_fields":
+        return { type: "fields", value: state.fields } satisfies QueryResult_Serialize;
       case "core_query:list_people":
         return { type: "people", value: state.people } satisfies QueryResult_Serialize;
       case "core_query:list_workflows":
@@ -453,9 +477,31 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return await sendChange([{ type: "project", id }]);
       }
       case "core_execute:create_item": {
-        const { title, parent } = tagged as unknown as { title: string; parent: string };
+        const created = tagged as unknown as {
+          kind: NodeKind;
+          parent: string;
+          title: string;
+          status?: string | null;
+          priority?: Node_Serialize["priority"];
+          assignees?: string[];
+          start_date?: string | null;
+          due_date?: string | null;
+          fields?: Node_Serialize["field_values"];
+        };
         const id = `i${state.items.length + 1}`;
-        state.items.push(node(id, "task", `${parent}-${state.items.length + 1}`, title));
+        const item = node(
+          id,
+          created.kind,
+          `${created.parent}-${state.items.length + 1}`,
+          created.title,
+        );
+        item.status = created.status ?? null;
+        item.priority = created.priority ?? null;
+        item.assignees = created.assignees ?? [];
+        item.start_date = created.start_date ?? null;
+        item.due_date = created.due_date ?? null;
+        item.field_values = created.fields ?? {};
+        state.items.push(item);
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:update_item": {

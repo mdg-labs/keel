@@ -1,5 +1,5 @@
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,11 +11,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useItemLookups } from "@/features/items/lookups";
 import { ErrorState } from "@/features/shell/states";
 import { COLUMNS } from "./columns";
 import { type ListSort, nextSort, toSortSpec } from "./list-search";
 import { readScroll, storeScroll } from "./list-state";
+import { QuickAddRow } from "./quick-add-row";
 import { PAGE_SIZE, useItemPages } from "./use-item-pages";
 
 const SKELETON_ROWS = 8;
@@ -166,6 +168,9 @@ export function ListView({
     if (root.scrollTop >= target - 1 || !hasNextPage) pendingScroll.current = null;
   }, [projectId, ready, rows.length, hasNextPage]);
 
+  // The "New item" dialog, open with the title a quick add handed over, if it did.
+  const [dialog, setDialog] = useState<{ title: string } | null>(null);
+
   const saveTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(saveTimer.current), []);
 
@@ -188,68 +193,86 @@ export function ListView({
       />
     );
   }
-  if (total === 0 && rows.length === 0) {
-    return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>No items yet</EmptyTitle>
-          <EmptyDescription>This project has no epics, tasks or subtasks.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
-    );
-  }
-
+  const empty = total === 0 && rows.length === 0;
   const context = { statuses: lookups.statuses, people: lookups.people };
+  // One tree for the empty and the filled list: the first item added from the quick add row turns
+  // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
     <div className="flex min-h-0 flex-col gap-2">
-      <div
-        className="rounded-lg border"
-        data-testid="list-scroller"
-        onScroll={(event) => {
-          const top = event.currentTarget.scrollTop;
-          window.clearTimeout(saveTimer.current);
-          saveTimer.current = window.setTimeout(() => storeScroll(projectId, top), 200);
+      <div className="flex justify-end">
+        <Button onClick={() => setDialog({ title: "" })} size="sm">
+          <PlusIcon />
+          New item
+        </Button>
+      </div>
+      {empty ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>No items yet</EmptyTitle>
+            <EmptyDescription>This project has no epics, tasks or subtasks.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div
+          className="rounded-lg border"
+          data-testid="list-scroller"
+          onScroll={(event) => {
+            const top = event.currentTarget.scrollTop;
+            window.clearTimeout(saveTimer.current);
+            saveTimer.current = window.setTimeout(() => storeScroll(projectId, top), 200);
+          }}
+          ref={scroller}
+          // The list scrolls inside the page, and the scrolling is what loads the next page, so it
+          // does not wait for a stylesheet.
+          style={{ maxHeight: "calc(100svh - 12rem)", overflow: "auto" }}
+        >
+          <Table>
+            <HeaderRow onSortChange={onSortChange} sort={sort} />
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow
+                  className="cursor-pointer"
+                  key={row.node.id}
+                  onClick={() => onOpenItem(row.node.id)}
+                >
+                  {COLUMNS.map((column) => (
+                    <TableCell key={column.id}>{column.cell(row, context)}</TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <div aria-hidden className="h-px" ref={sentinel} />
+        </div>
+      )}
+      <QuickAddRow onNeedsFields={(title) => setDialog({ title })} projectId={projectId} />
+      <CreateItemDialog
+        initialTitle={dialog?.title}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
         }}
-        ref={scroller}
-        // The list scrolls inside the page, and the scrolling is what loads the next page, so it
-        // does not wait for a stylesheet.
-        style={{ maxHeight: "calc(100svh - 12rem)", overflow: "auto" }}
-      >
-        <Table>
-          <HeaderRow onSortChange={onSortChange} sort={sort} />
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow
-                className="cursor-pointer"
-                key={row.node.id}
-                onClick={() => onOpenItem(row.node.id)}
-              >
-                {COLUMNS.map((column) => (
-                  <TableCell key={column.id}>{column.cell(row, context)}</TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        <div aria-hidden className="h-px" ref={sentinel} />
-      </div>
-      <div className="flex items-center gap-3 text-muted-foreground text-sm">
-        <p aria-live="polite">
-          {rows.length.toLocaleString()} of {total.toLocaleString()}
-        </p>
-        {isFetchingNextPage ? <span>Loading more&hellip;</span> : null}
-        {items.isError ? (
-          <ErrorState
-            error={items.error}
-            onRetry={() => void (isFetchNextPageError ? fetchNextPage() : items.refetch())}
-            title={
-              isFetchNextPageError
-                ? "The next items could not be loaded"
-                : "The items could not be refreshed"
-            }
-          />
-        ) : null}
-      </div>
+        open={dialog !== null}
+        projectId={projectId}
+      />
+      {empty ? null : (
+        <div className="flex items-center gap-3 text-muted-foreground text-sm">
+          <p aria-live="polite">
+            {rows.length.toLocaleString()} of {total.toLocaleString()}
+          </p>
+          {isFetchingNextPage ? <span>Loading more&hellip;</span> : null}
+          {items.isError ? (
+            <ErrorState
+              error={items.error}
+              onRetry={() => void (isFetchNextPageError ? fetchNextPage() : items.refetch())}
+              title={
+                isFetchNextPageError
+                  ? "The next items could not be loaded"
+                  : "The items could not be refreshed"
+              }
+            />
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }
