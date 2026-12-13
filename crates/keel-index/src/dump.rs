@@ -8,8 +8,9 @@ use crate::error::IndexError;
 use crate::open::Index;
 use crate::schema::TABLES;
 
-/// Every table's rows, each row as its columns' SQL literals joined by `|`, sorted. The
-/// `index_meta` row is left out: the version it records is the caller's encoding.
+/// Every table's rows, each row as its columns' SQL literals joined by `|`, sorted. A text that
+/// holds a NUL byte is written as `T` and the hex of its bytes, because `quote()` ends it at the
+/// first NUL. The `index_meta` row is left out: the version it records is the caller's encoding.
 pub type Dump = BTreeMap<String, Vec<String>>;
 
 impl Index {
@@ -30,7 +31,7 @@ impl Index {
                 .collect::<Result<Vec<_>, _>>()?;
             let quoted = names
                 .iter()
-                .map(|name| format!("quote(\"{name}\")"))
+                .map(|name| literal(name))
                 .collect::<Vec<_>>()
                 .join(" || '|' || ");
             let mut select = self
@@ -44,6 +45,14 @@ impl Index {
         }
         Ok(dump)
     }
+}
+
+/// The SQL expression that renders column `name` as a literal that keeps every byte.
+fn literal(name: &str) -> String {
+    format!(
+        "CASE WHEN typeof(\"{name}\") = 'text' AND instr(CAST(\"{name}\" AS BLOB), x'00') > 0 \
+         THEN 'T' || hex(\"{name}\") ELSE quote(\"{name}\") END"
+    )
 }
 
 /// The dump of an index freshly rebuilt from `doc`, which is held in memory only.

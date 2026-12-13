@@ -368,6 +368,35 @@ mod rebuild {
     }
 
     #[test]
+    fn dumps_tell_texts_apart_after_an_embedded_nul() {
+        let dir = TempDir::new();
+        let mut indexes = Vec::new();
+        for (name, display_name) in [("a.sqlite", "A"), ("b.sqlite", "A\0B")] {
+            let (index, _) = Index::open(&dir.path(name), b"").unwrap();
+            let other = Connection::open(dir.path(name)).unwrap();
+            other
+                .execute(
+                    "INSERT INTO people (id, kind, display_name, email, deleted) \
+                     VALUES ('p', 'human', ?1, NULL, 0)",
+                    [display_name],
+                )
+                .unwrap();
+            indexes.push(index);
+        }
+        assert_ne!(
+            indexes[0].canonical_dump().unwrap(),
+            indexes[1].canonical_dump().unwrap(),
+            "the library dump"
+        );
+        drop(indexes);
+        assert_ne!(
+            canonical_dump(&dir.path("a.sqlite")),
+            canonical_dump(&dir.path("b.sqlite")),
+            "the test dump"
+        );
+    }
+
+    #[test]
     fn an_empty_document_gives_an_empty_index() {
         let clock = keel_domain::FixedClock::new(keel_domain::Timestamp::from_millis(1));
         let doc = WorkspaceDoc::new(id(1), &keel_domain::SeededIdSource::new(1), &clock).unwrap();

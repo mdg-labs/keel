@@ -613,7 +613,9 @@ pub fn value_rows(conn: &Connection) -> Vec<String> {
 }
 
 /// Every table of the index file, rows rendered and sorted: two indexes of the same document
-/// give equal dumps. The FTS shadow tables are left out; the `nodes_fts` table itself is in.
+/// give equal dumps. The FTS shadow tables are left out; the `nodes_fts` table itself is in. A
+/// text that holds a NUL byte is written as `T` and the hex of its bytes, because `quote()` ends
+/// it at the first NUL.
 pub fn canonical_dump(path: &Path) -> BTreeMap<String, Vec<String>> {
     let conn = Connection::open(path).unwrap();
     let tables: Vec<String> = conn
@@ -637,7 +639,12 @@ pub fn canonical_dump(path: &Path) -> BTreeMap<String, Vec<String>> {
             .collect();
         let rendered = columns
             .iter()
-            .map(|c| format!("quote({c})"))
+            .map(|c| {
+                format!(
+                    "CASE WHEN typeof({c}) = 'text' AND instr(CAST({c} AS BLOB), x'00') > 0 \
+                     THEN 'T' || hex({c}) ELSE quote({c}) END"
+                )
+            })
             .collect::<Vec<_>>()
             .join(" || '|' || ");
         let mut rows: Vec<String> = conn
