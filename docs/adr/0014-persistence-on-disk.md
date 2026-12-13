@@ -302,9 +302,11 @@ Adjusted:
   a reader does not treat an invalid record as an append in flight: it classifies the tail
   (`IncompleteTail` when the file only ends inside a record with no complete record inside it,
   `Damaged` for an invalid record, a record that fails its checksum, or an incomplete record that
-  has a complete one inside it) and reports it. A segment whose only unread bytes are an
-  interrupted append can be removed by a compaction once its records are in a snapshot, because no
-  record is lost with those bytes.
+  has a complete one inside it) and reports it. The search for a complete record inside an
+  incomplete tail checksums at most 64 MiB in all; a tail that uses it up without a verdict is
+  classified like one that has a record inside, so the segment is kept. A segment whose only
+  unread bytes are an interrupted append can be removed by a compaction once its records are in a
+  snapshot, because no record is lost with those bytes.
 - **Foreign segments are flushed before the own append (decided by #25).** A record that is
   complete and passes its checksum is not necessarily durable: its writer's flush may not have
   returned, and a power loss could remove it while a record of the importer that depends on it

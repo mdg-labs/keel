@@ -31,6 +31,15 @@ const HEADER_CRC_AT: usize = PEER_AT + 8;
 pub(crate) const HEADER_LEN: usize = HEADER_CRC_AT + 4;
 const RECORD_HEADER_LEN: usize = 8;
 
+/// The most bytes the search for a record inside an incomplete tail may checksum, in all. The
+/// search tries a record at every offset of the tail, and a candidate whose length field fits
+/// the tail checksums that many bytes, so a damaged tail of size `n` could cost on the order of
+/// `n` squared. A real torn append has no candidate that fits, or a few, and costs a small
+/// fraction of this; a CRC-32 runs at some gigabytes a second, so the bound keeps a read of one
+/// segment well under a second. A search that reaches it has not shown that no record is inside,
+/// so it reports one (see [`Tail::Incomplete`]).
+const RECORD_SEARCH_BUDGET: usize = 64 * 1024 * 1024;
+
 fn checksum(parts: &[&[u8]]) -> u32 {
     let mut hasher = crc32fast::Hasher::new();
     for part in parts {
@@ -70,7 +79,9 @@ pub(crate) enum Tail {
     /// The file ends inside the header or a record: the next record is not all there. What a
     /// writer that died mid-append leaves, or one still appending. `record_inside` is set when
     /// a complete, valid record starts somewhere in the missing record's bytes, which a torn
-    /// append never leaves: the length field was damaged.
+    /// append never leaves: the length field was damaged. It is set as well when the search for
+    /// such a record ran out of its budget ([`RECORD_SEARCH_BUDGET`]) before it had covered the
+    /// tail: the tail is then not shown to be only a torn append, and its segment is kept.
     Incomplete { offset: u64, record_inside: bool },
     /// The next record, or the header, does not check out.
     Invalid { offset: u64, reason: String },
@@ -129,8 +140,7 @@ pub(crate) fn parse(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Parse
             RecordAt::Incomplete => {
                 break Tail::Incomplete {
                     offset,
-                    record_inside: (1..rest.len())
-                        .any(|skip| matches!(record_at(&rest[skip..]), RecordAt::Whole(_))),
+                    record_inside: record_may_be_inside(rest, RECORD_SEARCH_BUDGET),
                 };
             }
             RecordAt::Invalid(reason) => {
@@ -190,31 +200,75 @@ enum RecordAt<'a> {
     Invalid(&'static str),
 }
 
-fn record_at(rest: &[u8]) -> RecordAt<'_> {
+/// A record's frame that fits in the bytes there are: its length bytes, its blob and the
+/// checksum it claims.
+struct Frame<'a> {
+    len_bytes: &'a [u8],
+    blob: &'a [u8],
+    stored: u32,
+}
+
+impl Frame<'_> {
+    fn is_valid(&self) -> bool {
+        checksum(&[self.len_bytes, self.blob]) == self.stored
+    }
+}
+
+/// The frame at the start of `rest`, or what is wrong with it before any checksum is computed.
+fn frame_at(rest: &[u8]) -> Result<Frame<'_>, RecordAt<'_>> {
     if rest.len() < RECORD_HEADER_LEN {
-        return RecordAt::Incomplete;
+        return Err(RecordAt::Incomplete);
     }
     let len_bytes = &rest[..4];
     let len = u32::from_le_bytes(len_bytes.try_into().expect("4 bytes"));
     let stored = u32::from_le_bytes(rest[4..8].try_into().expect("4 bytes"));
     let Ok(len) = usize::try_from(len) else {
-        return RecordAt::Invalid("the record length does not fit memory");
+        return Err(RecordAt::Invalid("the record length does not fit memory"));
     };
     if len == 0 {
-        return RecordAt::Invalid("a record of length 0");
+        return Err(RecordAt::Invalid("a record of length 0"));
     }
     let Some(end) = RECORD_HEADER_LEN.checked_add(len) else {
-        return RecordAt::Invalid("the record length does not fit memory");
+        return Err(RecordAt::Invalid("the record length does not fit memory"));
     };
     if rest.len() < end {
-        return RecordAt::Incomplete;
+        return Err(RecordAt::Incomplete);
     }
-    let blob = &rest[RECORD_HEADER_LEN..end];
-    if checksum(&[len_bytes, blob]) == stored {
-        RecordAt::Whole(blob)
-    } else {
-        RecordAt::Invalid("the record checksum does not match")
+    Ok(Frame {
+        len_bytes,
+        blob: &rest[RECORD_HEADER_LEN..end],
+        stored,
+    })
+}
+
+fn record_at(rest: &[u8]) -> RecordAt<'_> {
+    match frame_at(rest) {
+        Ok(frame) if frame.is_valid() => RecordAt::Whole(frame.blob),
+        Ok(_) => RecordAt::Invalid("the record checksum does not match"),
+        Err(other) => other,
     }
+}
+
+/// Whether a complete, valid record starts at some offset of `rest` after the first, or the
+/// search could not tell within `budget`, the most bytes it may checksum in all. Every candidate
+/// whose length fits `rest` costs its length and four bytes more, so a search over bytes that
+/// all claim long records stops after `budget` and answers `true`: the answer that keeps a
+/// segment is the safe one.
+fn record_may_be_inside(rest: &[u8], mut budget: usize) -> bool {
+    for skip in 1..rest.len() {
+        let Ok(frame) = frame_at(&rest[skip..]) else {
+            continue;
+        };
+        let cost = frame.len_bytes.len() + frame.blob.len();
+        let Some(left) = budget.checked_sub(cost) else {
+            return true;
+        };
+        budget = left;
+        if frame.is_valid() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The one writer of a peer's current segment. The holder of the peer's lock creates it.
@@ -370,6 +424,57 @@ mod tests {
                 record_inside: true
             }
         );
+    }
+
+    /// Bytes in which every fourth offset claims a record of `claimed` bytes that fits what
+    /// follows and fails its checksum, after a first length that reaches past the end.
+    fn tail_of_long_claims(total: usize, claimed: u16) -> Vec<u8> {
+        let mut tail = vec![0xff; 4];
+        let claim = [claimed.to_le_bytes()[0], claimed.to_le_bytes()[1], 0, 0];
+        while tail.len() < total {
+            tail.extend(claim);
+        }
+        tail
+    }
+
+    #[test]
+    fn the_search_inside_a_tail_gives_up_at_its_budget_and_keeps_the_segment() {
+        let tail = tail_of_long_claims(8192, 2000);
+        // About 1,500 candidates of 2,000 bytes each: 3 million bytes in all.
+        assert!(!record_may_be_inside(&tail, 4 * 1024 * 1024));
+        assert!(record_may_be_inside(&tail, 1024 * 1024));
+        // The budget is spent by what is checksummed, not by the offsets looked at.
+        assert!(record_may_be_inside(&tail, 2000 + 3));
+        assert!(!record_may_be_inside(&tail, usize::MAX));
+        assert!(!record_may_be_inside(&[], 0));
+    }
+
+    #[test]
+    fn a_tail_that_runs_the_search_out_of_budget_is_not_torn_only() {
+        let (workspace, peer) = ids();
+        let mut bytes = segment(&[b"first"]);
+        // Claims of 20,000 bytes at every fourth offset of a 70,000-byte tail: about 220 million
+        // bytes to checksum, past the budget.
+        bytes.extend(tail_of_long_claims(70_000, 20_000));
+        let parsed = parse(&bytes, workspace, peer);
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(
+            parsed.tail,
+            Tail::Incomplete {
+                offset: (HEADER_LEN + RECORD_HEADER_LEN + 5) as u64,
+                record_inside: true
+            }
+        );
+        assert!(!parsed.tail.is_torn_only());
+    }
+
+    #[test]
+    fn a_torn_append_with_no_record_inside_is_still_torn_only() {
+        let (workspace, peer) = ids();
+        let whole = segment(&[b"first", b"second record that is cut"]);
+        let cut = HEADER_LEN + RECORD_HEADER_LEN + 5 + RECORD_HEADER_LEN + 10;
+        let parsed = parse(&whole[..cut], workspace, peer);
+        assert!(parsed.tail.is_torn_only(), "{:?}", parsed.tail);
     }
 
     #[test]
