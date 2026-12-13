@@ -1,5 +1,5 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeftIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { ArrowLeftIcon, PencilIcon, RepeatIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { ErrorState } from "@/features/shell/states";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { FieldDef_Serialize, FieldId } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
+import { ChangeTypeDialog } from "./change-type-dialog";
 import { DeleteDialog } from "./delete-dialog";
 import { hasOptions, typeLabel, useFieldData } from "./field-data";
 import { OptionsEditor } from "./options-editor";
@@ -64,12 +65,12 @@ function RequiredToggle({ field }: { field: FieldDef_Serialize }) {
 
 /**
  * The page of one live field: its name and type, the required switch, the options of a select
- * field and the deletion. A deleted field has no page; it is restored from the list.
+ * field, the change of its type and the deletion. A deleted field has no page; it is restored from the list.
  */
 export function FieldPage({ fieldId }: { fieldId: FieldId }) {
   const data = useFieldData();
   const navigate = useNavigate();
-  const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
+  const [dialog, setDialog] = useState<"rename" | "type" | "delete" | null>(null);
 
   if (data.isPending) {
     return (
@@ -117,6 +118,10 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
             <PencilIcon />
             Rename field
           </Button>
+          <Button onClick={() => setDialog("type")} size="sm" variant="outline">
+            <RepeatIcon />
+            Change type…
+          </Button>
           <Button onClick={() => setDialog("delete")} size="sm" variant="outline">
             <Trash2Icon />
             Delete field
@@ -132,6 +137,9 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
       ) : null}
       {dialog === "rename" ? (
         <RenameFieldDialog field={field} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog === "type" ? (
+        <ChangeTypeDialog field={field} onClose={() => setDialog(null)} />
       ) : null}
       {dialog === "delete" ? (
         <DeleteDialog

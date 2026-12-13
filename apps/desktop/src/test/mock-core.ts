@@ -6,6 +6,7 @@ import type {
   Command_Serialize,
   CustomOp,
   DateFilter,
+  DroppedValue,
   Executed_Serialize,
   FieldDef_Serialize,
   FieldType,
@@ -250,6 +251,7 @@ const COMMAND_FIELDS: {
     | "delete_field_option"
     | "delete_field"
     | "restore_field"
+    | "change_field_type"
     | "enable_field_for_project"
     | "disable_field_for_project"
     | "create_person"
@@ -308,6 +310,7 @@ const COMMAND_FIELDS: {
   delete_field_option: { type: true, field: true, option: true },
   delete_field: { type: true, field: true },
   restore_field: { type: true, field: true },
+  change_field_type: { type: true, field: true, new_type: true },
   enable_field_for_project: { type: true, field: true, project: true },
   disable_field_for_project: { type: true, field: true, project: true },
   create_person: { type: true, kind: true, display_name: true, email: true },
@@ -318,13 +321,14 @@ const COMMAND_FIELDS: {
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
 const QUERY_FIELDS: {
-  [T in "list_projects" | "get_project" | "list_people" | "list_workflows" | "list_fields" | "items"]: Variant<
+  [T in "list_projects" | "get_project" | "get_item" | "list_people" | "list_workflows" | "list_fields" | "items"]: Variant<
     Query_Serialize,
     T
   >;
 } = {
   list_projects: { type: true, include_deleted: true },
   get_project: { type: true, id: true },
+  get_item: { type: true, id: true, include_deleted: true },
   list_fields: { type: true, project: true, include_deleted: true },
   list_people: { type: true, include_deleted: true },
   list_workflows: { type: true, include_deleted: true },
@@ -368,6 +372,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     delete_field_option: ["field", "option"],
     delete_field: ["field"],
     restore_field: ["field"],
+    change_field_type: ["field", "new_type"],
     enable_field_for_project: ["field", "project"],
     disable_field_for_project: ["field", "project"],
     create_person: ["kind", "display_name"],
@@ -378,6 +383,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
   query: {
     list_projects: [],
     get_project: ["id"],
+    get_item: ["id"],
     list_people: [],
     list_workflows: [],
     list_fields: [],
@@ -508,6 +514,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     workflows: [] as Workflow_Serialize[],
     /** The fixtures `list_fields` answers from, whatever project it asks about. */
     fields: [] as FieldDef_Serialize[],
+    /** The values the next `change_field_type` that changes the type reports as cleared. */
+    droppedValues: [] as DroppedValue[],
+    /** The project `get_item` answers an item with, by item ID; the first project when not set. */
+    itemProjects: new Map<string, string>(),
     /** The status an item is shown with when that is not its stored one, by item ID. */
     shownStatus: new Map<string, string | null>(),
     /** The match count the `items` answers report instead of the number of rows. */
@@ -644,6 +654,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return {
           type: "project",
           value: state.projects.find((project) => project.id === id) ?? null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:get_item": {
+        const { id, include_deleted } = tagged as unknown as { id: string; include_deleted?: boolean };
+        const found = state.items.find((candidate) => candidate.id === id);
+        const project = state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+        return {
+          type: "item",
+          value:
+            found && (include_deleted || !found.tombstone)
+              ? { node: found, parent: project, shown_status: found.status, project, description: "" }
+              : null,
         } satisfies QueryResult_Serialize;
       }
       case "core_query:list_fields": {
@@ -934,6 +956,25 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (edit.type === "restore_field") target.tombstone = null;
         }
         return await sendChange([{ type: "field", id: edit.field }]);
+      }
+      case "core_execute:change_field_type": {
+        const edit = tagged as unknown as { field: string; new_type: FieldType };
+        const target = state.fields.find((candidate) => candidate.id === edit.field);
+        if (!target) {
+          throw {
+            kind: "not_found",
+            entity: "field",
+            id: edit.field,
+            message: `field ${edit.field} not found`,
+          } satisfies CommandError;
+        }
+        target.field_type = edit.new_type;
+        const dropped = state.droppedValues;
+        return await sendChange([
+          { type: "field", id: edit.field },
+          ...dropped.map((value): ChangedEntity => ({ type: "item", id: value.item })),
+          ...dropped.map((value): ChangedEntity => ({ type: "dropped_value", id: value })),
+        ]);
       }
       case "core_execute:create_person": {
         const created = tagged as unknown as {
