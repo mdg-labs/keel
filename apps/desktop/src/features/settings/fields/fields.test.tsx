@@ -40,6 +40,11 @@ function optionNames(): string[] {
   );
 }
 
+const TAKEN_SEVERITY =
+  'invalid: another live field is already named "Severity" (names compare case-insensitively)';
+const TAKEN_ESTIMATE =
+  'invalid: another live field is already named "Estimate" (names compare case-insensitively)';
+
 async function choose(trigger: string, option: string) {
   await page.getByRole("combobox", { name: trigger, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
@@ -198,6 +203,46 @@ describe("the field list", () => {
     await expect.element(page.getByRole("dialog")).toBeInTheDocument();
   });
 
+  it("sends the create again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_field",
+      refuse({ kind: "validation", message: TAKEN_SEVERITY }),
+    );
+    await renderApp("/settings/fields");
+    await page.getByRole("button", { name: "New field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Severity");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    await expect.element(page.getByText(TAKEN_SEVERITY)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+    await expect.element(name).toHaveAccessibleDescription(TAKEN_SEVERITY);
+
+    await name.fill("Urgency");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_field")).toHaveLength(2);
+    expect(lastCommand(shell, "create_field")).toMatchObject({ name: "Urgency" });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the create again for the same name and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: TAKEN_SEVERITY });
+    shell.state.failNext.set("core_execute:create_field", refusal);
+    await renderApp("/settings/fields");
+    await page.getByRole("button", { name: "New field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Severity");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    await expect.element(page.getByText(TAKEN_SEVERITY)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:create_field", refusal);
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_field")).toHaveLength(2);
+    await expect.element(page.getByText(TAKEN_SEVERITY)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+  });
+
   it("shows EmptyOptionName at the options of the create dialog", async () => {
     const shell = seed();
     shell.state.failNext.set(
@@ -354,6 +399,50 @@ describe("the field page", () => {
       field: "f1",
       name: "Estimate",
     });
+  });
+
+  it("sends the rename again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_field",
+      refuse({ kind: "validation", message: TAKEN_ESTIMATE }),
+    );
+    await renderApp("/settings/fields/f1");
+    await page.getByRole("button", { name: "Rename field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Estimate");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(TAKEN_ESTIMATE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+    await expect.element(name).toHaveAccessibleDescription(TAKEN_ESTIMATE);
+
+    await name.fill("Impact");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_field")).toHaveLength(2);
+    expect(lastCommand(shell, "rename_field")).toEqual({
+      type: "rename_field",
+      field: "f1",
+      name: "Impact",
+    });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the rename again for the same name and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: TAKEN_ESTIMATE });
+    shell.state.failNext.set("core_execute:rename_field", refusal);
+    await renderApp("/settings/fields/f1");
+    await page.getByRole("button", { name: "Rename field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Estimate");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(TAKEN_ESTIMATE)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:rename_field", refusal);
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_field")).toHaveLength(2);
+    await expect.element(page.getByRole("dialog").getByText(TAKEN_ESTIMATE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
   });
 
   it("makes the field required, with the note that items without a value are incomplete", async () => {

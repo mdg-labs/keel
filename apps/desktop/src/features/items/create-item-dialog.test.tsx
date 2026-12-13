@@ -197,7 +197,7 @@ describe("creating an item", () => {
       due_date: "2026-06-20",
       fields: { f1: "Remember the index", f2: 3, f3: "f3-o2", f4: false },
     });
-    await expect.poll(() => onOpenChange).toHaveBeenCalledWith(false);
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
   it("starts in the workflow's initial status under the project, with nothing else set", async () => {
@@ -290,6 +290,72 @@ describe("creating an item", () => {
     await open("   x");
     await page.getByRole("button", { name: "Create item" }).click();
     await expect.poll(() => errorAt("Title")).toBe("the title is empty");
+  });
+
+  it("sends the create again after a refusal at the title once the title is changed", async () => {
+    const shell = seed();
+    const message = "invalid: the title is empty";
+    shell.state.failNext.set("core_execute:create_item", refuse({ kind: "validation", message }));
+    const onOpenChange = await open("   x");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Title")).toBe(message);
+    await expect.element(title).toHaveAttribute("aria-invalid", "true");
+    await expect.element(title).toHaveAccessibleDescription(message);
+
+    await title.fill("A real title");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item")).toHaveLength(2);
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("sends the create again with the same input and shows the refusal again", async () => {
+    const shell = seed();
+    const message = "invalid: the title is empty";
+    const refusal = refuse({ kind: "validation", message });
+    shell.state.failNext.set("core_execute:create_item", refusal);
+    await open("   x");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Title")).toBe(message);
+
+    shell.state.failNext.set("core_execute:create_item", refusal);
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item")).toHaveLength(2);
+    await expect.poll(() => errorAt("Title")).toBe(message);
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("sends the create again after a refusal at a required field once it is changed", async () => {
+    const shell = seed();
+    shell.state.fields.push(field("f1", "Notes", "text"));
+    const message = "invalid: field f1 is required and needs a value";
+    shell.state.failNext.set("core_execute:create_item", refuse({ kind: "validation", message }));
+    const onOpenChange = await open("With notes");
+    const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+    await notes.fill("x");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Notes")).toBe(message);
+    await expect.element(notes).toHaveAttribute("aria-invalid", "true");
+    await expect.element(notes).toHaveAccessibleDescription(message);
+
+    await notes.fill("y");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item")).toHaveLength(2);
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("sends the create once a missing title is entered after the form blocked the submit", async () => {
+    const shell = seed();
+    const onOpenChange = await open();
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Title")).toBe("Enter a title.");
+
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Now it has one");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item")).toHaveLength(1);
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 
   it("keeps the dialog and what was typed, and shows the message, when the create failed", async () => {

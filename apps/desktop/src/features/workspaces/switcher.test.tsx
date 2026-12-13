@@ -317,6 +317,27 @@ describe("creating a workspace", () => {
     expect(shell.callsOf("workspace_open")).toEqual([]);
   });
 
+  it("sends the create again after a refusal of the core once the name is changed", async () => {
+    const shell = seed();
+    await renderApp();
+    const dialog = await openDialog();
+    shell.state.failNext.set(
+      "workspace_create",
+      refuse({ kind: "validation", message: "invalid: the name is too long" }),
+    );
+    const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("Third");
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect
+      .element(dialog.getByRole("alert").getByText("invalid: the name is too long", { exact: true }))
+      .toBeInTheDocument();
+
+    await name.fill("Fourth");
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect.poll(() => shell.callsOf("workspace_create")).toHaveLength(2);
+    await expect.element(trigger("Fourth")).toBeInTheDocument();
+  });
+
   it("says that a workspace was created and could not be opened", async () => {
     const shell = seed();
     await renderApp();
@@ -365,6 +386,27 @@ describe("renaming the open workspace", () => {
       { command: { type: "rename_workspace", name: "Renamed" } },
     ]);
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the rename again after a refusal of the core once the name is changed", async () => {
+    const shell = seed();
+    await renderApp();
+    const dialog = await openDialog();
+    shell.state.failNext.set(
+      "core_execute:rename_workspace",
+      refuse({ kind: "validation", message: "invalid: the name is too long" }),
+    );
+    const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("Renamed");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect
+      .element(dialog.getByRole("alert").getByText("invalid: the name is too long", { exact: true }))
+      .toBeInTheDocument();
+
+    await name.fill("Renamed again");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_workspace")).toHaveLength(2);
+    await expect.element(trigger("Renamed again")).toBeInTheDocument();
   });
 
   it("shows the refusal of the core and keeps the name", async () => {

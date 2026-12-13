@@ -10,7 +10,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
@@ -61,18 +61,19 @@ export function RenameFieldDialog({
         </DialogHeader>
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
           <DialogPanel>
-            <Field invalid={error !== null}>
+            <Field>
               <FieldLabel>Field name</FieldLabel>
               <Input
+                aria-invalid={error !== null || undefined}
                 aria-label="Field name"
                 autoFocus
                 onChange={(event) => setName(event.target.value)}
                 value={name}
               />
               {error ? (
-                <p className="text-destructive-foreground text-xs" role="alert">
+                <FieldError match role="alert">
                   {error}
-                </p>
+                </FieldError>
               ) : null}
             </Field>
           </DialogPanel>

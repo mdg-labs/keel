@@ -103,7 +103,7 @@ function FormField({
   children: ReactNode;
 }) {
   return (
-    <Field invalid={error !== undefined}>
+    <Field>
       <FieldLabel>{label}</FieldLabel>
       {children}
       {description ? <FieldDescription>{description}</FieldDescription> : null}
@@ -288,6 +288,7 @@ function CreateItemForm({
         <div className="flex flex-col gap-4">
           <FormField label="Title" error={errors.title}>
             <Input
+              aria-invalid={errors.title !== undefined || undefined}
               aria-label="Title"
               autoFocus
               onChange={(event) => setTitle(event.target.value)}

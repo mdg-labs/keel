@@ -11,7 +11,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -68,18 +68,19 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
     <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
       <DialogPanel>
         <div className="flex flex-col gap-4">
-          <Field invalid={refusal?.at === "name"}>
+          <Field>
             <FieldLabel>Field name</FieldLabel>
             <Input
+              aria-invalid={refusal?.at === "name" || undefined}
               aria-label="Field name"
               autoFocus
               onChange={(event) => setName(event.target.value)}
               value={name}
             />
             {refusal?.at === "name" ? (
-              <p className="text-destructive-foreground text-xs" role="alert">
+              <FieldError match role="alert">
                 {refusal.text}
-              </p>
+              </FieldError>
             ) : null}
           </Field>
           <Field>

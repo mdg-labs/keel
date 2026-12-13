@@ -49,6 +49,11 @@ function statusNames(): string[] {
   );
 }
 
+const DUPLICATE_DONE =
+  'invalid: more than one live status is named "Done" (names compare case-insensitively)';
+const DELETED_WORKFLOW = "invalid: workflow w2 is deleted";
+const LAST_DONE = `invalid: status ${DONE} is the last live Done status`;
+
 async function choose(trigger: string, option: string) {
   await page.getByRole("combobox", { name: trigger, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
@@ -192,6 +197,26 @@ describe("the workflow list", () => {
       .toBeInTheDocument();
   });
 
+  it("sends the create again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_workflow",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    await name.fill("Support");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(DUPLICATE_DONE)).toBeInTheDocument();
+
+    await name.fill("Support 2");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_workflow")).toHaveLength(2);
+    expect(lastCommand(shell, "create_workflow")).toMatchObject({ name: "Support 2" });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("renames a workflow and shows the new name after the refetch", async () => {
     const shell = seed();
     await renderApp("/settings/workflows");
@@ -208,6 +233,50 @@ describe("the workflow list", () => {
       id: "w2",
       name: "Defects",
     });
+  });
+
+  it("sends the rename again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_workflow",
+      refuse({ kind: "validation", message: DELETED_WORKFLOW }),
+    );
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    await name.fill("Defects");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(DELETED_WORKFLOW)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+    await expect.element(name).toHaveAccessibleDescription(DELETED_WORKFLOW);
+
+    await name.fill("Faults");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_workflow")).toHaveLength(2);
+    expect(lastCommand(shell, "rename_workflow")).toEqual({
+      type: "rename_workflow",
+      id: "w2",
+      name: "Faults",
+    });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the rename again for the same name and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: DELETED_WORKFLOW });
+    shell.state.failNext.set("core_execute:rename_workflow", refusal);
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    await name.fill("Defects");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(DELETED_WORKFLOW)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:rename_workflow", refusal);
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_workflow")).toHaveLength(2);
+    await expect.element(page.getByRole("dialog").getByText(DELETED_WORKFLOW)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
   });
 });
 
@@ -372,6 +441,90 @@ describe("the workflow page", () => {
     ).not.toBeNull();
   });
 
+  it("sends the add again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:add_status",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await name.fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+    await expect.element(name).toHaveAccessibleDescription(DUPLICATE_DONE);
+
+    await name.fill("Review");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:add_status")).toHaveLength(2);
+    expect(lastCommand(shell, "add_status")).toMatchObject({ type: "add_status", name: "Review" });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the add again for the same name and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: DUPLICATE_DONE });
+    shell.state.failNext.set("core_execute:add_status", refusal);
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await name.fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:add_status", refusal);
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:add_status")).toHaveLength(2);
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("sends the status rename again after a refusal once the name is changed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_status",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await name.fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+    await expect.element(name).toHaveAccessibleDescription(DUPLICATE_DONE);
+
+    await name.fill("Doing");
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_status")).toHaveLength(2);
+    expect(lastCommand(shell, "rename_status")).toEqual({
+      type: "rename_status",
+      status: DOING,
+      name: "Doing",
+    });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("sends the status rename again for the same name and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: DUPLICATE_DONE });
+    shell.state.failNext.set("core_execute:rename_status", refusal);
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await name.fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:rename_status", refusal);
+    await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:rename_status")).toHaveLength(2);
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+  });
+
   it("changes the category of a status", async () => {
     const shell = seed();
     await renderApp("/settings/workflows/w1");
@@ -482,6 +635,49 @@ describe("the workflow page", () => {
     const shown = page.getByRole("alertdialog").getByText(message, { exact: true });
     await expect.element(shown).toBeInTheDocument();
     await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+  });
+
+  it("sends the delete again after a refusal once another status is chosen", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:delete_status",
+      refuse({ kind: "validation", message: LAST_DONE }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await choose("Move items to", "To do");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+    await expect.element(page.getByRole("alertdialog").getByText(LAST_DONE)).toBeInTheDocument();
+    const target = page.getByRole("combobox", { name: "Move items to", exact: true });
+    await expect.element(target).toHaveAttribute("aria-invalid", "true");
+
+    await choose("Move items to", "In progress");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:delete_status")).toHaveLength(2);
+    expect(lastCommand(shell, "delete_status")).toEqual({
+      type: "delete_status",
+      status: DONE,
+      move_items_to: DOING,
+    });
+  });
+
+  it("sends the delete again with the same choice and shows the refusal again", async () => {
+    const shell = seed();
+    const refusal = refuse({ kind: "validation", message: LAST_DONE });
+    shell.state.failNext.set("core_execute:delete_status", refusal);
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await choose("Move items to", "To do");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+    await expect.element(page.getByRole("alertdialog").getByText(LAST_DONE)).toBeInTheDocument();
+
+    shell.state.failNext.set("core_execute:delete_status", refusal);
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+    await expect.poll(() => shell.callsOf("core_execute:delete_status")).toHaveLength(2);
+    await expect.element(page.getByRole("alertdialog").getByText(LAST_DONE)).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("combobox", { name: "Move items to", exact: true }))
+      .toHaveAttribute("aria-invalid", "true");
   });
 
   it("shows the refusal to move items to the status being deleted at the choice of the target", async () => {
