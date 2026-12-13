@@ -1128,12 +1128,20 @@ mod views {
         assert_eq!(merged.sort, by_title());
         assert_eq!(merged.columns, [ColumnKey::Key]);
 
-        // A rename and an update of the filter both survive as well.
+        // A rename and an update of the filter and the grouping both survive as well.
+        let low = Filter::Predicate(Predicate::Priority {
+            priorities: vec![Priority::Low],
+        });
+        assert_ne!(low, priority_filter());
         a.execute(&author(1), rename(view, "Renamed")).unwrap();
         b.execute(
             &author(2),
             update(view, |c| {
-                if let Command::UpdateView { group_by, .. } = c {
+                if let Command::UpdateView {
+                    filter, group_by, ..
+                } = c
+                {
+                    *filter = Patch::Set(low.clone());
                     *group_by = Patch::Set(GroupKey::Status);
                 }
             }),
@@ -1143,7 +1151,7 @@ mod views {
         let merged = both(&a, &b, view);
         assert_eq!(merged.name, "Renamed");
         assert_eq!(merged.group_by, Some(GroupKey::Status));
-        assert_eq!(merged.filter, priority_filter());
+        assert_eq!(merged.filter, low);
 
         // The same part on both sides: one of the two whole values, the same on both replicas.
         let one = Filter::Predicate(Predicate::Priority {
