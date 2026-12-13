@@ -62,7 +62,7 @@ mod convergence {
     use crate::common::{TempDir, author, copy_dir, create};
     use crate::support::checks;
     use crate::support::collide::{self, Case, KINDS, MAX_REPLICAS, Setup};
-    use crate::support::delivery::{Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case};
+    use crate::support::delivery::{self, Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case};
     use crate::support::generator::{command, seed, world};
 
     const DEFAULT_CASES: u32 = 128;
@@ -808,6 +808,42 @@ mod convergence {
             !reason.contains("item moves to the first place"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_batch_creates_then_deletes_only_below_the_node_it_deletes_or_restores() {
+        let (_tmp, a, _b) = two_cores();
+        let world = world(&a);
+        let by_title = |title: &str| {
+            world
+                .nodes
+                .iter()
+                .map(|(node, _)| node)
+                .find(|node| node.title == title)
+                .unwrap()
+                .id
+        };
+        let (epic, task, loose) = (by_title("Epic"), by_title("Task"), by_title("Loose task"));
+        let create = |parent| crate::common::create_item(keel_core::NodeKind::Task, parent, "New");
+        let batch = |commands| Command::Batch { commands };
+        let delete = |id| Command::DeleteItem { id };
+        let restore = |id| Command::RestoreItem { id };
+        let counts = |command| delivery::creates_then_deletes(&world, &command);
+        // The node the item is created under, and the one above it, are deleted or restored.
+        assert!(counts(batch(vec![create(task), delete(task)])));
+        assert!(counts(batch(vec![create(task), delete(epic)])));
+        assert!(counts(batch(vec![
+            create(task),
+            delete(epic),
+            restore(epic)
+        ])));
+        // A node the item is not created below is not.
+        assert!(!counts(batch(vec![create(task), delete(loose)])));
+        assert!(!counts(batch(vec![create(task), restore(loose)])));
+        assert!(!counts(batch(vec![create(epic), delete(task)])));
+        // Nor is a delete before the creation, or a command that is no batch.
+        assert!(!counts(batch(vec![delete(task), create(task)])));
+        assert!(!counts(delete(task)));
     }
 
     #[test]

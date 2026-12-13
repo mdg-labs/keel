@@ -365,7 +365,8 @@ fn restore_project(world: &World, b: u8) -> Option<Command> {
     })
 }
 
-fn inside(world: &World, node: NodeId, of: NodeId) -> bool {
+/// Whether `node` is `of` or lies below it.
+pub fn inside(world: &World, node: NodeId, of: NodeId) -> bool {
     let mut at = Some(node);
     while let Some(current) = at {
         if current == of {

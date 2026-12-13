@@ -38,8 +38,8 @@ use keel_core::{
 
 use crate::common::{TempDir, author, config_for, copy_dir, person};
 use crate::support::checks;
-use crate::support::collide::{Case, Op, Setup, command_for};
-use crate::support::generator::{FIELD_TYPES, command, seed, world};
+use crate::support::collide::{Case, Op, Setup, command_for, inside};
+use crate::support::generator::{FIELD_TYPES, World, command, seed, world};
 
 /// The setup's clock starts here (`common::config_for`); a replica's clock starts a million
 /// milliseconds later, past everything the setup wrote.
@@ -144,8 +144,9 @@ pub struct Stats {
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
     pub cases_with_deleted_nodes: u64,
-    /// Batches the core accepted that created an item and then deleted or restored one, so that
-    /// the batch deleted or restored a node below which it had created items.
+    /// Batches the core accepted that created an item and then deleted or restored the node it
+    /// was created under or an ancestor of that node, so that the batch deleted or restored a
+    /// node below which it had created items.
     pub batches_creating_then_deleting: u64,
     /// The item creations to the first place among the siblings that the accepted commands held,
     /// those inside an accepted batch included.
@@ -281,16 +282,23 @@ fn replica_config(case: &Case, replica: usize) -> CoreConfig {
         .with_peer_ids(SeededPeerIds::new(ids ^ 0x5EED))
 }
 
-/// Whether `command` is a batch that creates an item and then deletes or restores one.
-fn creates_then_deletes(command: &Command) -> bool {
+/// Whether `command` is a batch that creates an item and then deletes or restores the node it
+/// created that item under, or an ancestor of that node, as the replica's `world` has them
+/// before the batch runs. A delete or restore of an unrelated node does not count, and nor does
+/// one that comes before the creation.
+pub fn creates_then_deletes(world: &World, command: &Command) -> bool {
     let Command::Batch { commands } = command else {
         return false;
     };
-    let mut created = false;
+    let mut parents = Vec::new();
     for inner in commands {
         match inner {
-            Command::CreateItem { .. } => created = true,
-            Command::DeleteItem { .. } | Command::RestoreItem { .. } if created => return true,
+            Command::CreateItem { parent, .. } => parents.push(*parent),
+            Command::DeleteItem { id } | Command::RestoreItem { id }
+                if parents.iter().any(|parent| inside(world, *parent, *id)) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
@@ -457,7 +465,7 @@ impl Cluster {
                     continue;
                 };
                 let name = next.name();
-                let shaped = creates_then_deletes(&next);
+                let shaped = creates_then_deletes(&world, &next);
                 let firsts = first_placements(&next);
                 *self.stats.generated.entry(name).or_default() += 1;
                 match replica.core.execute(&replica.author, next) {
