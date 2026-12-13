@@ -79,8 +79,8 @@ pub struct WorkspaceInfo {
     /// The person every change the app makes is credited to. It has a `tombstone` when it is
     /// deleted: either the start picked a deleted human because the workspace had no live one, or
     /// the person was deleted while the app was running. The app keeps this person until it
-    /// starts again (a retry runs only after a failed start), and restoring the person makes it
-    /// live again.
+    /// starts again or a retry opens the workspace again (after a failed start, or when the
+    /// open workspace was closed by a failure), and restoring the person makes it live again.
     pub person: Person,
     /// Whether the workspace was written by a newer Keel, so every change is refused.
     pub read_only: bool,
@@ -141,9 +141,9 @@ async fn run<T: Send + 'static>(
 /// Answers once the workspace is open, or with the error that kept it from opening.
 ///
 /// An error of starting is kept and answers again and again. With `retry` set, opening runs once
-/// more when it has failed, and the answer is that of the new attempt. `retry` starts no attempt
-/// while the workspace is open or one is under way; the answer is then that of the open workspace
-/// or of the attempt under way.
+/// more when it has failed, or when the open workspace was closed by a failure, and the answer is
+/// that of the new attempt. `retry` starts no attempt while a working workspace is open or one is
+/// under way; the answer is then that of the open workspace or of the attempt under way.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn workspace_info(
