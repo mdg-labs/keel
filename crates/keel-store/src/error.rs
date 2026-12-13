@@ -88,8 +88,9 @@ pub enum StoreError {
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
     )]
     ReadOnly { doc_version: u32, supported: u32 },
-    /// A migration failed. The document on disk is as it was before that step; steps before it
-    /// are kept.
+    /// A migration failed. Steps before it are kept. The document on disk is as it was before
+    /// the failed step unless the step's record reached the log whole before a flush failed: the
+    /// next open then finds the document at that step's version.
     #[error("migration {name} (schema version {from} to {to}) failed: {reason}")]
     Migration {
         name: &'static str,

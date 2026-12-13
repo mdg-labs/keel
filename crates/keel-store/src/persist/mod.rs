@@ -550,7 +550,8 @@ impl Store {
     /// holds the workspace after [`SHARED_WAIT`](peer_lock::SHARED_WAIT),
     /// [`StoreError::NoSnapshot`] when no snapshot loads, [`StoreError::Io`] for a file
     /// operation, [`StoreError::Migration`] when a pending migration fails (the document on
-    /// disk is as it was before that step). Damage in logs is not an error: it is in the
+    /// disk is as it was before that step, unless its record reached the log whole before a
+    /// flush failed; see the `migrate` module docs). Damage in logs is not an error: it is in the
     /// [`OpenReport`].
     pub fn open(dir: &Path, policy: &PeerPolicy) -> Result<(Self, OpenReport)> {
         Self::open_with_registry(dir, policy, &Registry::shipped(), &SystemClock)

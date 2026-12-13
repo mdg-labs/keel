@@ -27,9 +27,13 @@
 //!
 //! The library has no rollback, so a migration that fails after its first write leaves pending
 //! writes in the document in memory. [`Store::command`] never commits them and `open` returns
-//! [`StoreError::Migration`], dropping the store: nothing of the failed step reached the log.
-//! Steps that finished before it stay, each is complete on its own, and the next `open` resumes
-//! from the version the log holds. A failed open leaves no half-migrated document on disk.
+//! [`StoreError::Migration`], dropping the store: a step whose own code fails reached no log.
+//! A step that was committed but whose append or flush then failed is different: its record
+//! may have been written whole before the flush returned an error, and then it is durable
+//! although the open failed. The next `open` replays it and finds the document at that step's
+//! version, which is consistent, because each step is complete on its own. Steps that finished
+//! before it stay, and the next `open` resumes from the version the log holds. A failed open
+//! leaves no half-migrated document on disk: the log holds whole steps or none of a step.
 //!
 //! # Determinism
 //!
