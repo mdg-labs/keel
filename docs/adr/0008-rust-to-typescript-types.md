@@ -100,13 +100,14 @@ Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta =
   - **`Version` and `PeerId`.** Both are strings: a `Version` is the lower-case hex of its bytes,
     a `PeerId` its decimal digits.
   - **Commands.** The shell registers `app_info`, `workspace_info`, `core_execute`, `core_query`,
-    `workspaces_list`, `workspace_create`, `workspace_open` and `workspace_current`, and the
-    `CoreChanged` event. `core_execute` takes a `Command` and `core_query` a `Query`, so a core
+    `workspaces_list`, `workspace_create`, `workspace_open`, `workspace_current` and
+    `data_dir_hazard`, and the `CoreChanged` event. `core_execute` takes a `Command` and `core_query` a `Query`, so a core
     command or query does not get a Tauri command of its own. `core_execute` and `core_query`
     return the shell's `CommandError` as their error, and so does `workspace_info`, which returns
     a `WorkspaceInfo`; the four workspace commands do too, and return `WorkspaceSummary` values
     (`workspaces_list`, `workspace_create`, `workspace_current`) or a `WorkspaceInfo`
-    (`workspace_open`). `CommandError` is tagged `kind` in snake
+    (`workspace_open`); `data_dir_hazard` returns the synced folder the data directory lies in, or
+    nothing, with the same error. `CommandError` is tagged `kind` in snake
     case, every kind carries `message`, and it has eight kinds in
     `apps/desktop/src-tauri/src/commands.rs`: `validation`, `not_found` (adds `entity` and `id`),
     `read_only` (adds `doc_version` and `supported`), `conflict` and `storage` have the forms of

@@ -11,7 +11,7 @@ use crate::commands::{CommandError, WorkspaceInfo, blocking};
 use crate::state::AppState;
 
 /// Runs `work` with the state on the blocking pool.
-async fn run<T: Send + 'static>(
+pub(crate) async fn run<T: Send + 'static>(
     state: State<'_, AppState>,
     work: impl FnOnce(&AppState) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {

@@ -11,6 +11,7 @@ import type {
   Command_Deserialize,
   Executed_Serialize,
   Query_Deserialize,
+  SyncedFolder,
   WorkspaceInfo_Serialize,
 } from "./bindings.gen";
 import {
@@ -18,6 +19,7 @@ import {
   type AnswerKind,
   ask,
   type CoreError,
+  dataDirHazard,
   execute,
   onWorkspaceClosed,
   workspaceInfo,
@@ -30,6 +32,9 @@ export const WORKSPACE_INFO_KEY = ["workspace-info"] as const;
 
 /** The key of the queries about the workspaces of the data folder (`features/workspaces`). */
 export const WORKSPACES_KEY = ["workspaces"] as const;
+
+/** The key of the check whether the data folder lies in a synced folder (`useDataDirHazard`). */
+export const DATA_DIR_HAZARD_KEY = ["data-dir-hazard"] as const;
 
 /**
  * Reads from the core: the answer of `question`, of the kind the query is documented to give.
@@ -135,4 +140,15 @@ export async function showOpenedWorkspace(
   // Not awaited: a reset ends when the views on screen have asked again.
   void client.resetQueries({ queryKey: [CORE_QUERY_KEY] });
   void client.resetQueries({ queryKey: WORKSPACES_KEY });
+}
+
+/**
+ * The synced folder the data folder lies in, or `null`. The data folder does not change while
+ * the app runs, so the check runs once; a failed check has `error` and is not retried.
+ */
+export function useDataDirHazard(): UseQueryResult<SyncedFolder | null, CoreError> {
+  return useQuery<SyncedFolder | null, CoreError>({
+    queryKey: DATA_DIR_HAZARD_KEY,
+    queryFn: dataDirHazard,
+  });
 }

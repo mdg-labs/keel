@@ -5,6 +5,7 @@ import {
   type Executed_Serialize,
   type Query_Deserialize,
   type QueryResult_Serialize,
+  type SyncedFolder,
   type WorkspaceId,
   type WorkspaceInfo_Serialize,
   type WorkspaceSummary_Serialize,
@@ -186,4 +187,12 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
   const info = await settle(commands.workspaceOpen(id));
   switches += 1;
   return info;
+}
+
+/**
+ * The OneDrive or Dropbox folder the data folder lies in, or `null` when it lies in neither
+ * (`data_dir_hazard`).
+ */
+export function dataDirHazard(): Promise<SyncedFolder | null> {
+  return settle(commands.dataDirHazard());
 }

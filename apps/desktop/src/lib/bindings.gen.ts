@@ -49,6 +49,11 @@ export const commands = {
 	 * that kept it from opening.
 	 */
 	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
+	/**
+	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
+	 * Fails when the data directory cannot be told.
+	 */
+	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
 };
 
 /** Events */
@@ -2343,6 +2348,16 @@ export type Status_Serialize = {
 	color: string,
 	rank: Rank,
 	tombstone: Tombstone_Serialize | null,
+};
+
+/**  The sync tools whose folders are recognized. */
+export type SyncProvider = "one_drive" | "dropbox";
+
+/**  The synced folder a checked folder lies in. */
+export type SyncedFolder = {
+	provider: SyncProvider,
+	/**  The synced folder, as the environment variable or `info.json` gave it. */
+	root: string,
 };
 
 /**  How text is compared (ASCII-case-insensitively, see the module docs). */

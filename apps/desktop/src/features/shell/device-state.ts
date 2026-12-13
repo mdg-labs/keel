@@ -6,6 +6,7 @@
 
 export const SIDEBAR_OPEN_KEY = "keel.sidebar-open";
 export const LAST_OPEN_KEY = "keel.last-open";
+export const DISMISSED_SYNC_WARNINGS_KEY = "keel.dismissed-sync-warnings";
 
 export const PROJECT_VIEWS = ["list", "board"] as const;
 export type ProjectView = (typeof PROJECT_VIEWS)[number];
@@ -68,4 +69,24 @@ export function forgetLastOpen(projectId: string): void {
   } catch {
     // Nothing to drop when storage is blocked.
   }
+}
+
+/** The synced folders whose warning was dismissed, by the folder's path. */
+export function readDismissedSyncWarnings(): string[] {
+  const stored = read(DISMISSED_SYNC_WARNINGS_KEY);
+  if (stored === null) return [];
+  try {
+    const value: unknown = JSON.parse(stored);
+    if (!Array.isArray(value)) return [];
+    return value.filter((path): path is string => typeof path === "string");
+  } catch {
+    return [];
+  }
+}
+
+/** Remembers that the warning about the synced folder `root` was dismissed. */
+export function dismissSyncWarning(root: string): void {
+  const dismissed = readDismissedSyncWarnings();
+  if (dismissed.includes(root)) return;
+  write(DISMISSED_SYNC_WARNINGS_KEY, JSON.stringify([...dismissed, root]));
 }

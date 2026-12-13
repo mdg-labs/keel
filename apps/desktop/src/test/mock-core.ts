@@ -20,6 +20,7 @@ import type {
   SortKey,
   StatusCategory,
   Status_Serialize,
+  SyncedFolder,
   WorkspaceInfo_Serialize,
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
@@ -446,6 +447,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     ] as WorkspaceSummary_Serialize[],
     /** The ID of the workspace that is open: `workspace_info` and `workspace_current` answer for it. */
     openWorkspaceId: "w1",
+    /** The synced folder `data_dir_hazard` reports, or `null` for none. */
+    dataDirHazard: null as SyncedFolder | null,
   };
 
   const openWorkspace = () =>
@@ -504,6 +507,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return state.workspaces;
       case "workspace_current":
         return openWorkspace();
+      case "data_dir_hazard":
+        return state.dataDirHazard;
       case "workspace_create": {
         const { name } = payload as { name: string };
         const id = `w${state.workspaces.length + 1}`;

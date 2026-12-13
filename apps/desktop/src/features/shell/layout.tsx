@@ -7,6 +7,7 @@ import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
 import { AppSidebar } from "./sidebar";
 import { ErrorState, Loading } from "./states";
+import { SyncedFolderBanner } from "./synced-folder-banner";
 
 function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
   const [open, setOpen] = useState(readSidebarOpen);
@@ -25,6 +26,7 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
           <SidebarTrigger />
         </header>
         <div className="flex flex-1 flex-col gap-4 p-6">
+          <SyncedFolderBanner />
           {info.read_only ? (
             <Alert variant="warning">
               <AlertTitle>This workspace is read-only</AlertTitle>

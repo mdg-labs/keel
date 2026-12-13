@@ -4,6 +4,7 @@
 //! TypeScript bindings (`apps/desktop/src/lib/bindings.gen.ts`, ADR-0008).
 
 mod commands;
+mod hazard;
 mod state;
 mod workspaces;
 
@@ -49,6 +50,7 @@ fn bindings<R: Runtime>() -> Builder<R> {
             workspaces::workspace_create,
             workspaces::workspace_open,
             workspaces::workspace_current,
+            hazard::data_dir_hazard,
         ])
         .events(collect_events![CoreChanged])
 }
