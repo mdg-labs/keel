@@ -1200,7 +1200,21 @@ impl Store {
         Ok((loaded, self.doc.schema_version()?))
     }
 
+    /// The number of the next snapshot: one above every snapshot file in the folder.
+    fn next_snapshot_number(&self) -> Result<u64> {
+        let next = match self.layout.snapshots()?.last() {
+            None => Some(1),
+            Some(last) => last.checked_add(1),
+        };
+        next.ok_or_else(|| StoreError::Io {
+            path: self.layout.doc_dir().display().to_string(),
+            message: "no snapshot number is left above the newest snapshot file".to_owned(),
+        })
+    }
+
     fn compact_exclusive(&mut self) -> Result<CompactReport> {
+        // Before anything is imported, written or deleted.
+        let number = self.next_snapshot_number()?;
         // A process that compacted while this one had let go of the lock wrote a newer snapshot
         // and removed the segments it holds; this document may lack its changes, and a snapshot
         // written from it would shadow that one. Their changes are taken in first. The workspace
@@ -1227,7 +1241,6 @@ impl Store {
         self.logged = self.doc.version()?;
         self.unflushed_foreign.extend(loaded.foreign_to_flush);
 
-        let number = self.layout.snapshots()?.last().map_or(1, |last| last + 1);
         snapshot::write(&self.layout, number, &self.doc.export_snapshot()?)?;
         if let Err(err) = self.verify_snapshot(number) {
             // The file is this call's own and is not trusted; the previous snapshot and every

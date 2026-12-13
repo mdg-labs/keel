@@ -1176,6 +1176,26 @@ mod persist {
     }
 
     #[test]
+    fn a_compaction_with_no_snapshot_number_left_changes_nothing() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        // A file that is no snapshot but carries the largest number.
+        let last = dir.join("doc").join(format!("snapshot-{}.bin", u64::MAX));
+        fs::write(&last, b"not a snapshot").unwrap();
+        let before = folder_bytes(&dir);
+
+        let refused = store.compact();
+        assert!(matches!(refused, Err(StoreError::Io { .. })), "{refused:?}");
+        assert_eq!(folder_bytes(&dir), before);
+        add(&mut store, 1);
+        drop(store);
+        let (store, _) = open(&dir, 1);
+        assert!(has(&store, 0) && has(&store, 1));
+    }
+
+    #[test]
     fn compaction_keeps_a_newer_snapshot_it_did_not_load() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
