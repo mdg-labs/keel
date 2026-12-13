@@ -458,6 +458,42 @@ mod convergence {
         assert_eq!(accepted, expected);
     }
 
+    /// The batch of the generator that creates two items and then deletes a node deletes the item
+    /// they were created under, never a project or some other item.
+    #[test]
+    fn a_creating_batch_deletes_the_item_its_items_are_created_under() {
+        let tmp = TempDir::new();
+        let core = rich_core(&tmp.path("rich"));
+        let world = world(&core);
+        let mut made = 0;
+        for b in 0..=u8::MAX {
+            for c in 0..3 {
+                let mut counter = 0;
+                let Some(Command::Batch { commands }) =
+                    command(&world, &mut counter, [39, b, c, 1])
+                else {
+                    continue;
+                };
+                let [
+                    Command::CreateItem { parent: first, .. },
+                    Command::CreateItem { parent: second, .. },
+                    Command::DeleteItem { id },
+                    ..,
+                ] = commands.as_slice()
+                else {
+                    panic!("not two creations and a delete: {commands:?}");
+                };
+                assert_eq!((first, second), (id, id), "b {b}, c {c}");
+                assert!(
+                    world.projects.iter().all(|project| project.id != *id),
+                    "b {b}, c {c}: the parent is a project"
+                );
+                made += 1;
+            }
+        }
+        assert!(made > 100, "only {made} batches were made");
+    }
+
     // ---- each check can fail ---------------------------------------------------------------
 
     /// Two replicas of one small workspace, with nothing exchanged yet.

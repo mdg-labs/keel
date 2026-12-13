@@ -660,17 +660,19 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             }
         }
         39 if d % 2 == 1 => {
-            // Items created under one parent, then that parent deleted, and then restored or
-            // another item restored: what the batch makes of nodes it created itself.
-            let first = command(world, counter, [8, b, c, d])?;
+            // Items created under one item, then that item deleted, and then restored or
+            // another item restored: what the batch makes of nodes it created itself. The
+            // parent is an item (the other branches create under projects), so that the delete
+            // is of the node the items were created under.
+            let at = world.projects.len() + usize::from(b) % items.len().max(1);
+            let first = command(world, counter, [8, u8::try_from(at).ok()?, c, d])?;
             let Command::CreateItem { parent, .. } = &first else {
                 return None;
             };
-            let target = if world.projects.iter().any(|project| project.id == *parent) {
-                pick(&items, c)?.id
-            } else {
-                *parent
-            };
+            let target = *parent;
+            if world.projects.iter().any(|project| project.id == target) {
+                return None;
+            }
             let mut second = first.clone();
             if let Command::CreateItem { title, .. } = &mut second {
                 title.push_str(" (second)");
