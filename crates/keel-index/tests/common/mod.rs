@@ -62,15 +62,10 @@ pub fn latest_commit_history(doc: &WorkspaceDoc) -> Vec<keel_domain::HistoryReco
         .collect()
 }
 
-/// A deterministic token for the document's current state: what a caller would pass as the
-/// document version. The index treats it as opaque bytes.
+/// The token for the document's current state: what a caller passes as the document version,
+/// the bytes of its version. The index treats it as opaque bytes.
 pub fn token(doc: &WorkspaceDoc) -> Vec<u8> {
-    let text = doc.canonical_export().to_string();
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-    }
-    hash.to_be_bytes().to_vec()
+    doc.version().unwrap().to_bytes()
 }
 
 pub struct TempDir(PathBuf);
