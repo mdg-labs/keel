@@ -20,9 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, Client, Command, Core, CoreConfig, Executed, IdSource, IdSourceExt, KeelError,
-    NewPerson, Person, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON, Subscription,
-    SystemIdSource, WorkspaceId, default_data_dir_with,
+    AuthorContext, Client, Command, Core, CoreConfig, EntityId, Executed, IdSource, IdSourceExt,
+    KeelError, NewPerson, Person, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON,
+    Subscription, SystemIdSource, WorkspaceId, default_data_dir_with,
 };
 use uuid::Uuid;
 
@@ -452,9 +452,10 @@ struct FirstIdChosen {
 }
 
 impl FirstIdChosen {
-    fn new() -> (Self, WorkspaceId) {
+    /// The first ID is `first` when there is one, and a fresh one otherwise.
+    fn new(first: Option<WorkspaceId>) -> (Self, WorkspaceId) {
         let source = SystemIdSource::new();
-        let first = source.next_v7();
+        let first = first.map_or_else(|| source.next_v7(), |id| id.as_uuid());
         let id = WorkspaceId::from_uuid(first).expect("a source of UUIDv7 gives UUIDv7");
         let ids = Self {
             first: Mutex::new(Some(first)),
@@ -475,15 +476,24 @@ impl IdSource for FirstIdChosen {
     }
 }
 
+/// The workspace ID a folder is named by, when it is named as this app names the folders it
+/// creates.
+fn workspace_id_of(dir: &Path) -> Option<WorkspaceId> {
+    dir.file_name()?.to_str()?.parse().ok()
+}
+
 /// Creates the workspace "My workspace" with one human person, "Me". It goes in the folder of an
 /// unfinished creation when there is one: creating again at the same path makes that folder
-/// whole and removes only what the interrupted creation left. Otherwise it goes in a new folder
-/// named by the workspace's ID.
+/// whole and removes only what the interrupted creation left. The workspace then has the ID the
+/// folder is named by when it is named as this app names its folders, so that the name and the
+/// ID agree, and a fresh one otherwise. Without an unfinished creation it goes in a new folder
+/// named by its fresh ID.
 fn create_default(
     workspaces: &Path,
     unfinished: Option<PathBuf>,
 ) -> Result<(Session, Subscription), CommandError> {
-    let (ids, workspace) = FirstIdChosen::new();
+    let named = unfinished.as_deref().and_then(workspace_id_of);
+    let (ids, workspace) = FirstIdChosen::new(named);
     let dir = if let Some(dir) = unfinished {
         dir
     } else {
@@ -863,16 +873,12 @@ mod tests {
         assert_eq!(workspace_folders(data.path()), ["broken"]);
     }
 
-    #[test]
-    fn an_unfinished_creation_is_finished_in_its_own_folder() {
-        let data = Dir::new();
-        let workspaces = data.path().join(WORKSPACES_DIR);
-        // A creation that stops once its marker is written, as a crash would leave it.
-        let folder = workspaces.join("00000000-0000-7000-8000-000000000000");
+    /// Leaves `folder` as a creation that stops once its marker is written, as a crash would.
+    fn leave_unfinished(folder: &Path) {
         let stages = std::cell::Cell::new(0);
         let stopped = catch_unwind(AssertUnwindSafe(|| {
             Core::create_hooked(
-                &folder,
+                folder,
                 DEFAULT_WORKSPACE_NAME,
                 &NewPerson {
                     display_name: DEFAULT_PERSON_NAME.to_owned(),
@@ -894,19 +900,42 @@ mod tests {
         assert!(stopped.is_err());
         assert!(folder.join(CREATING_MARKER).is_file());
         assert!(!folder.join(WORKSPACE_MARKER).exists());
+    }
+
+    #[test]
+    fn an_unfinished_creation_is_finished_in_its_own_folder() {
+        let data = Dir::new();
+        let workspaces = data.path().join(WORKSPACES_DIR);
+        let folder = workspaces.join("00000000-0000-7000-8000-000000000000");
+        leave_unfinished(&folder);
 
         let (session, _events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert_eq!(info.workspace.name, DEFAULT_WORKSPACE_NAME);
+        // The same folder is the workspace now, named by its ID, and no other folder was made.
         assert_eq!(
-            session.info().unwrap().workspace.name,
-            DEFAULT_WORKSPACE_NAME
+            info.workspace.id.to_string(),
+            "00000000-0000-7000-8000-000000000000"
         );
-        // The same folder is the workspace now, and no other folder was made.
         assert_eq!(
             workspace_folders(data.path()),
             ["00000000-0000-7000-8000-000000000000"]
         );
         assert!(folder.join(WORKSPACE_MARKER).is_file());
         assert!(!folder.join(CREATING_MARKER).exists());
+    }
+
+    #[test]
+    fn an_unfinished_folder_not_named_by_an_id_is_finished_with_a_fresh_workspace_id() {
+        let data = Dir::new();
+        let folder = data.path().join(WORKSPACES_DIR).join("left-over");
+        leave_unfinished(&folder);
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert_eq!(workspace_folders(data.path()), ["left-over"]);
+        assert_ne!(info.workspace.id.to_string(), "left-over");
+        assert!(folder.join(WORKSPACE_MARKER).is_file());
     }
 
     #[test]
