@@ -5,7 +5,7 @@ import {
   useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type {
   Command_Deserialize,
   Executed_Serialize,
@@ -99,4 +99,16 @@ export function useWorkspaceInfo(): UseQueryResult<WorkspaceInfo_Serialize, Core
       }
     },
   });
+}
+
+/**
+ * Whether the workspace is open, read from the state of the query `useWorkspaceInfo` runs. It
+ * observes nothing, so it can never replace that query's function or start a fetch of its own.
+ */
+export function useWorkspaceOpen(): boolean {
+  const cache = useQueryClient().getQueryCache();
+  return useSyncExternalStore(
+    (notify) => cache.subscribe(notify),
+    () => cache.find({ queryKey: WORKSPACE_INFO_KEY, exact: true })?.state.status === "success",
+  );
 }

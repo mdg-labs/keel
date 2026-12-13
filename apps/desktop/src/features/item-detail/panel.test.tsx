@@ -1,3 +1,6 @@
+// The calendar popover of the date fields is placed by the stylesheet; without it the popover
+// flips between the sides of its trigger while it opens, so a click on a day can miss.
+import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";

@@ -5,7 +5,7 @@ import { cleanup } from "vitest-browser-react";
 import { installDetailCore } from "@/features/item-detail/detail-core";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { node, person, workflow } from "@/test/mock-core";
+import { installMockCore, node, person, workflow } from "@/test/mock-core";
 import { parseItemSearch } from "./item-search";
 
 function seed() {
@@ -84,6 +84,37 @@ describe("the item parameter", () => {
     expect(core.queriesOf("get_item")).toEqual([]);
     open();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
+  });
+});
+
+describe("a workspace that closes while the app and the detail panel are mounted", () => {
+  it("shows the shell's error with a retry, and asks every core query again after it", async () => {
+    const shell = installMockCore();
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    shell.state.items.push(node("i1", "task", "KEEL-1", "Task 1"));
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    const before = shell.callsOf("core_query:items").length;
+
+    shell.state.closed = true;
+    await shell.emitChange();
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([{ retry: false }]);
+
+    shell.state.items[0].title = "Task 1, renamed";
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Task 1, renamed", exact: true }))
+      .toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: true },
+    ]);
+    expect(shell.callsOf("core_query:items").length).toBeGreaterThan(before);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   });
 });
 

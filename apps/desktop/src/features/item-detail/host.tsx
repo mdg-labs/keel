@@ -1,19 +1,18 @@
-import { skipToken, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useWorkspaceOpen } from "@/lib/use-core";
 import { ItemDetailPanel } from "./panel";
 
 /**
  * The detail panel of the route the app is on: it follows the `item` search parameter, so it
  * opens on any route and from a link, and closing it removes the parameter. Nothing renders until
- * the workspace is open. The query below only reads the state of the one `Shell` runs (it has no
- * query function, so it never fetches).
+ * the workspace is open; `Shell` runs the query that opens it and this only reads its state.
  */
 export function ItemDetailHost() {
-  const workspace = useQuery({ queryKey: ["workspace-info"], queryFn: skipToken });
+  const open = useWorkspaceOpen();
   const { item } = useSearch({ strict: false });
   const navigate = useNavigate();
 
-  if (!workspace.isSuccess) return null;
+  if (!open) return null;
   return (
     <ItemDetailPanel
       itemId={item}
