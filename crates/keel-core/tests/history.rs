@@ -823,7 +823,12 @@ mod history {
         // The whole workspace's activity is in the same order, and a rebuild keeps it.
         let all = activity(&core, None);
         drop(core);
-        let _ = fs::remove_file(dir.join("index.sqlite"));
+        assert!(
+            dir.join("index.sqlite").is_file(),
+            "there is an index to remove"
+        );
+        remove_index(&dir);
+        assert!(!dir.join("index.sqlite").exists());
         let core = Core::open(&dir, fixed(901)).unwrap();
         assert_eq!(activity(&core, None), all);
     }
