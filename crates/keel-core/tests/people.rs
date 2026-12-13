@@ -4,19 +4,19 @@
 mod common;
 
 mod people {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     use keel_core::{
-        Audit, AuthorContext, Client, Command, Core, KeelError, NodeKind, Person, PersonId,
-        PersonKind, Query, QueryResult, Rank, SYSTEM_PERSON, Timestamp, ValidationError,
+        AuthorContext, Client, Command, Core, KeelError, NodeKind, Person, PersonId, PersonKind,
+        Place, Query, QueryResult, SYSTEM_PERSON, ValidationError,
     };
-    use keel_domain::{CommandId, CommitMeta, Node, NodeId, NodeKey, StatusId};
-    use keel_store::{PeerPolicy, Position, Store};
+    use keel_domain::{Node, NodeId};
+    use keel_store::{PeerPolicy, Store};
 
     use crate::common::{
         TempDir, assert_commits, author, config, config_for, create, create_person, create_project,
-        people, person, person_id, project_id, projects, workflows,
+        created_item, people, person, person_id, project_id, projects,
     };
 
     fn refused(error: KeelError) -> ValidationError {
@@ -26,53 +26,33 @@ mod people {
         }
     }
 
-    fn item_id() -> NodeId {
-        "01900000-0000-7000-8000-0000000000a1".parse().unwrap()
-    }
-
-    /// Writes a task assigned to `assignee` into the project, below the command layer: the
-    /// item commands arrive later, and no command can make an assignment yet. The folder must
-    /// not be open.
-    fn seed_assigned_item(dir: &Path, project: NodeId, assignee: PersonId, status: StatusId) {
-        let (mut store, _) = Store::open(dir, &PeerPolicy::new(author(1))).unwrap();
-        let task = Node {
-            id: item_id(),
-            kind: NodeKind::Task,
-            title: "Write the spec".to_owned(),
-            key: NodeKey::Item("ABC-1".parse().unwrap()),
-            key_aliases: Vec::new(),
-            status: Some(status),
-            workflow: None,
-            enabled_fields: Vec::new(),
-            next_item_number: None,
-            assignees: BTreeSet::from([assignee]),
-            start_date: None,
-            due_date: None,
-            priority: None,
-            rank: Rank::first(),
-            field_values: std::collections::BTreeMap::new(),
-            attachments: Vec::new(),
-            audit: Audit::created(Timestamp::from_millis(1_770_000_000_000), person(1)),
-            tombstone: None,
-        };
-        let meta = CommitMeta::new(
-            "01900000-0000-7000-8000-0000000000b1"
-                .parse::<CommandId>()
-                .unwrap(),
-            author(1),
-            "seed_item",
-            Timestamp::from_millis(1_770_000_000_000),
-        );
-        store
-            .command(&meta, |doc| {
-                doc.create_node(&task, Some(project), Position::Last)
-            })
+    /// Creates a task assigned to `assignee` below the project, through the item command, and
+    /// returns its ID.
+    fn seed_assigned_item(core: &mut Core, project: NodeId, assignee: PersonId) -> NodeId {
+        let done = core
+            .execute(
+                &author(1),
+                Command::CreateItem {
+                    kind: NodeKind::Task,
+                    parent: project,
+                    title: "Write the spec".to_owned(),
+                    place: Place::Last,
+                    status: None,
+                    assignees: BTreeSet::from([assignee]),
+                    start_date: None,
+                    due_date: None,
+                    priority: None,
+                    fields: BTreeMap::new(),
+                },
+            )
             .unwrap();
+        created_item(&done)
     }
 
-    fn item(dir: &Path) -> Node {
+    /// The item as the document holds it, read with the core closed.
+    fn item(dir: &Path, id: NodeId) -> Node {
         let (store, _) = Store::open(dir, &PeerPolicy::new(author(1))).unwrap();
-        store.doc().get_node(item_id()).unwrap().unwrap()
+        store.doc().get_node(id).unwrap().unwrap()
     }
 
     fn find(core: &Core, id: PersonId, include_deleted: bool) -> Option<Person> {
@@ -92,10 +72,9 @@ mod people {
             .unwrap();
         let bob = person_id(&core, "Bob");
         let alpha = project_id(&core, "ABC");
+        let task = seed_assigned_item(&mut core, alpha, bob);
         drop(core);
-        let status = workflows(&dir)[0].statuses[0].id;
-        seed_assigned_item(&dir, alpha, bob, status);
-        let seeded = item(&dir);
+        let seeded = item(&dir, task);
         assert_eq!(seeded.assignees, BTreeSet::from([bob]));
 
         // The system person cannot be edited, deleted or restored.
@@ -130,7 +109,7 @@ mod people {
         assert_eq!(gone.tombstone.unwrap().deleted_by, person(1));
         assert_eq!(gone.display_name, "Bob");
         drop(core);
-        let after_delete = item(&dir);
+        let after_delete = item(&dir, task);
         assert_eq!(after_delete, seeded, "the item is as it was");
         assert_eq!(after_delete.assignees, BTreeSet::from([bob]));
 
@@ -142,7 +121,7 @@ mod people {
         assert_eq!(find(&core, bob, false), Some(before));
         assert_eq!(people(&core, false).len(), 2);
         drop(core);
-        assert_eq!(item(&dir), seeded);
+        assert_eq!(item(&dir, task), seeded);
         assert_commits(
             &dir,
             author(1),
