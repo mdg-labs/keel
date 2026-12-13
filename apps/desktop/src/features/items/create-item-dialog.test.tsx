@@ -422,3 +422,43 @@ describe("loading and failing to load", () => {
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
   });
 });
+
+describe("a preset kind and parent", () => {
+  async function openPreset(initialKind: "task" | "subtask", initialParent: string) {
+    await renderWithCore(
+      <CreateItemDialog
+        initialKind={initialKind}
+        initialParent={initialParent}
+        onOpenChange={vi.fn()}
+        open
+        projectId="p1"
+      />,
+    );
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  }
+
+  it("starts on the kind and under the parent it was given, and creates the item there", async () => {
+    const shell = seed();
+    await openPreset("subtask", "t1");
+    await expect.element(page.getByRole("combobox", { name: "Kind", exact: true })).toHaveTextContent("Subtask");
+    await expect
+      .element(page.getByRole("combobox", { name: "Parent", exact: true }))
+      .toHaveTextContent("KEEL-2 Task one");
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Proofread");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: { kind: string; parent: string } })
+        .command,
+    ).toMatchObject({ kind: "subtask", parent: "t1" });
+  });
+
+  it("asks for a parent instead of creating the item elsewhere when the preset one is not offered", async () => {
+    const shell = seed();
+    await openPreset("task", "gone");
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Orphan");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Parent")).toBe("Choose a parent.");
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+});

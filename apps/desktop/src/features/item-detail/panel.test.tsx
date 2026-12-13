@@ -351,4 +351,16 @@ describe("the item detail panel", () => {
     const text = document.body.textContent ?? "";
     expect(text.indexOf("The tree goes here.")).toBeLessThan(text.indexOf("The history goes here."));
   });
+
+  it("gives a section that is a function of the item the item it is shown for", async () => {
+    seed();
+    await renderWithCore(
+      <ItemDetailPanel
+        itemId="i1"
+        onClose={() => {}}
+        slots={{ hierarchy: (detail) => <p>Under {detail.parent}.</p> }}
+      />,
+    );
+    await expect.element(page.getByText("Under p1.", { exact: true })).toBeInTheDocument();
+  });
 });

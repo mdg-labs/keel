@@ -205,6 +205,8 @@ function CreateItemForm({
   lookups,
   initialTitle,
   presetStatus,
+  presetKind,
+  presetParent,
   onCreated,
 }: {
   project: Node_Serialize;
@@ -212,11 +214,13 @@ function CreateItemForm({
   lookups: ReturnType<typeof useDetailLookups>;
   initialTitle: string;
   presetStatus: StatusId | undefined;
+  presetKind: ItemKind | undefined;
+  presetParent: NodeId | undefined;
   onCreated: () => void;
 }) {
   const command = useCoreCommand();
-  const [kind, setKind] = useState<ItemKind>("task");
-  const [chosenParent, setChosenParent] = useState<string | null>(null);
+  const [kind, setKind] = useState<ItemKind>(presetKind ?? "task");
+  const [chosenParent, setChosenParent] = useState<string | null>(presetParent ?? null);
   const [title, setTitle] = useState(initialTitle);
   const [status, setStatus] = useState<StatusId | null>(
     () =>
@@ -235,9 +239,13 @@ function CreateItemForm({
 
   const candidates = useParentCandidates(project.id, kind);
   const parents = allowedParents(kind, project, candidates.nodes);
+  // A preset parent that is not offered (still loading, or beyond the listed ones) is no parent:
+  // the form asks for one rather than creating the item somewhere else.
   const parent = parents.some((candidate) => candidate.id === chosenParent)
     ? chosenParent
-    : defaultParent(kind, project, parents);
+    : chosenParent !== null && chosenParent === presetParent
+      ? null
+      : defaultParent(kind, project, parents);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -383,11 +391,15 @@ function DialogBody({
   projectId,
   initialTitle,
   presetStatus,
+  presetKind,
+  presetParent,
   onCreated,
 }: {
   projectId: NodeId;
   initialTitle: string;
   presetStatus: StatusId | undefined;
+  presetKind: ItemKind | undefined;
+  presetParent: NodeId | undefined;
   onCreated: () => void;
 }) {
   const lookups = useDetailLookups(projectId);
@@ -423,6 +435,8 @@ function DialogBody({
       initialTitle={initialTitle}
       lookups={lookups}
       onCreated={onCreated}
+      presetKind={presetKind}
+      presetParent={presetParent}
       presetStatus={presetStatus}
       project={project.data}
       required={requiredOf(fields.data)}
@@ -436,7 +450,8 @@ function DialogBody({
  * required field left empty blocks the submit; a refusal of the core is shown at the field it is
  * about. `initialTitle` is what a quick add carried over, and `initialStatus` the status it starts
  * in instead of the workflow's initial one (ignored when the project's workflow has no such live
- * status).
+ * status). `initialKind` and `initialParent` start the form on that kind and parent, as "Add child"
+ * of an item does.
  */
 export function CreateItemDialog({
   projectId,
@@ -444,12 +459,16 @@ export function CreateItemDialog({
   onOpenChange,
   initialTitle = "",
   initialStatus: presetStatus,
+  initialKind,
+  initialParent,
 }: {
   projectId: NodeId;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTitle?: string;
   initialStatus?: StatusId;
+  initialKind?: ItemKind;
+  initialParent?: NodeId;
 }) {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -461,6 +480,8 @@ export function CreateItemDialog({
         <DialogBody
           initialTitle={initialTitle}
           onCreated={() => onOpenChange(false)}
+          presetKind={initialKind}
+          presetParent={initialParent}
           presetStatus={presetStatus}
           projectId={projectId}
         />

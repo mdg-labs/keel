@@ -5,21 +5,25 @@ import type {
   CommandError,
   Command_Serialize,
   Executed_Serialize,
+  FieldDef_Serialize,
+  ItemRow_Serialize,
   Node_Serialize,
   Person_Serialize,
   Query_Serialize,
   QueryResult_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
-import { workspaceInfo } from "@/test/mock-core";
+import { node, workspaceInfo } from "@/test/mock-core";
 
 type Call = { command: string; payload: unknown };
 
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
- * write: `get_item`, `get_project`, `items`, `list_*`, and `update_item`, `set_status` and
- * `set_assignees`, which change the fixtures and send `core-changed` as the shell does. Install it
- * after `clearMocks()` of the previous test and before rendering.
+ * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, and `update_item`,
+ * `set_status`, `set_assignees`, `move_item` and `create_item`, which change the fixtures and send
+ * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
+ * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
+ * the previous test and before rendering.
  */
 export function installDetailCore() {
   const calls: Call[] = [];
@@ -27,13 +31,16 @@ export function installDetailCore() {
   const state = {
     projects: [] as Node_Serialize[],
     items: [] as Node_Serialize[],
+    /** The node an item is under, by item ID; an item that is not here is under `p1`. */
+    parents: new Map<string, string>(),
+    fields: [] as FieldDef_Serialize[],
     people: [] as Person_Serialize[],
     workflows: [] as Workflow_Serialize[],
     /** What the next command of this type is refused with, once. */
     refuseNext: new Map<string, CommandError>(),
-    /** What the next `core_query` of this type fails with, once. */
+    /** What the next `core_query` of this type fails with, once; `get_item:<id>` for that one's read only. */
     failNextQuery: new Map<string, CommandError>(),
-    /** A query of this type, or `workspace_info`, waits for its gate before it answers. */
+    /** A query of this type (or `get_item:<id>` for one item), or `workspace_info`, waits for its gate before it answers. */
     gates: new Map<string, Promise<void>>(),
   };
 
@@ -57,11 +64,21 @@ export function installDetailCore() {
     throw new Error(`unexpected command ${command}`);
   }
 
+  const parentOf = (id: string) => state.parents.get(id) ?? "p1";
+  const row = (item: Node_Serialize): ItemRow_Serialize => ({
+    node: item,
+    shown_status: item.status ?? null,
+    shown_parent: parentOf(item.id),
+    project: "p1",
+  });
+
   async function answer(query: Query_Serialize): Promise<QueryResult_Serialize> {
-    await state.gates.get(query.type);
-    const failure = state.failNextQuery.get(query.type);
+    const own = "id" in query ? `${query.type}:${query.id}` : query.type;
+    await (state.gates.get(own) ?? state.gates.get(query.type));
+    const failureKey = state.failNextQuery.has(own) ? own : query.type;
+    const failure = state.failNextQuery.get(failureKey);
     if (failure) {
-      state.failNextQuery.delete(query.type);
+      state.failNextQuery.delete(failureKey);
       throw failure;
     }
     switch (query.type) {
@@ -83,7 +100,7 @@ export function installDetailCore() {
           value: item
             ? {
                 node: item,
-                parent: "p1",
+                parent: parentOf(item.id),
                 shown_status: item.status ?? null,
                 project: "p1",
                 description: "",
@@ -94,16 +111,14 @@ export function installDetailCore() {
       case "items":
         return {
           type: "items",
-          value: {
-            rows: state.items.map((item) => ({
-              node: item,
-              shown_status: item.status ?? null,
-              shown_parent: "p1",
-              project: "p1",
-            })),
-            total: state.items.length,
-          },
+          value: { rows: state.items.map(row), total: state.items.length },
         };
+      case "list_children": {
+        const rows = state.items.filter((item) => parentOf(item.id) === query.parent).map(row);
+        return { type: "items", value: { rows, total: rows.length } };
+      }
+      case "list_fields":
+        return { type: "fields", value: state.fields };
       default:
         throw new Error(`unexpected query ${query.type}`);
     }
@@ -139,6 +154,31 @@ export function installDetailCore() {
         if (!item) throw new Error("no such item");
         item.assignees = command.persons;
         return changed([{ type: "item", id: item.id }]);
+      }
+      case "move_item": {
+        const at = state.items.findIndex((candidate) => candidate.id === command.id);
+        const [item] = at < 0 ? [] : state.items.splice(at, 1);
+        if (!item) throw new Error("no such item");
+        state.parents.set(item.id, command.new_parent);
+        const { place } = command;
+        const siblings = state.items.filter((candidate) => parentOf(candidate.id) === command.new_parent);
+        const before =
+          place.type === "first"
+            ? siblings[0]
+            : place.type === "after"
+              ? siblings[siblings.findIndex((sibling) => sibling.id === place.value) + 1]
+              : undefined;
+        const index = before ? state.items.indexOf(before) : state.items.length;
+        state.items.splice(index, 0, item);
+        return changed([{ type: "item", id: item.id }]);
+      }
+      case "create_item": {
+        const id = `n${state.items.length + 1}`;
+        const item = node(id, command.kind, `KEEL-${state.items.length + 100}`, command.title);
+        item.status = command.status ?? null;
+        state.items.push(item);
+        state.parents.set(id, command.parent);
+        return changed([{ type: "item", id }]);
       }
       default:
         throw new Error(`unexpected command ${command.type}`);

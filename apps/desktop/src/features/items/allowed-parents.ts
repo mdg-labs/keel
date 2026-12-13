@@ -1,4 +1,4 @@
-import type { Node_Serialize, NodeKind } from "@/lib/bindings.gen";
+import type { ItemRow_Serialize, Node_Serialize, NodeId, NodeKind } from "@/lib/bindings.gen";
 
 /** The kinds of item the "New item" dialog creates; a project is created elsewhere. */
 export type ItemKind = Exclude<NodeKind, "project">;
@@ -54,4 +54,44 @@ export function defaultParent(
 ): string | null {
   if (kind !== "subtask") return project.id;
   return parents.length === 1 ? (parents[0]?.id ?? null) : null;
+}
+
+/** The kind of item an item of `kind` can have as a child, or `null` for a subtask. */
+export function childKind(kind: ItemKind): ItemKind | null {
+  switch (kind) {
+    case "epic":
+      return "task";
+    case "task":
+      return "subtask";
+    case "subtask":
+      return null;
+  }
+}
+
+/**
+ * The nodes the item can be moved under: what the hierarchy allows for its kind (see
+ * `allowedParents`), in its own project, without the item itself and without anything in its own
+ * subtree. `rows` are the project's items with the node each is shown under, so that an item
+ * whose chain of parents leads to `item` is recognized as in its subtree.
+ */
+export function movableParents(
+  item: Node_Serialize,
+  project: Node_Serialize,
+  rows: readonly Pick<ItemRow_Serialize, "node" | "shown_parent">[],
+): Node_Serialize[] {
+  if (item.kind === "project") return [];
+  const parentOf = new Map(rows.map((row) => [row.node.id, row.shown_parent]));
+  const inSubtree = (id: NodeId): boolean => {
+    const seen = new Set<NodeId>();
+    for (let at = parentOf.get(id); at; at = parentOf.get(at)) {
+      if (at === item.id) return true;
+      if (seen.has(at)) return false;
+      seen.add(at);
+    }
+    return false;
+  };
+  const candidates = rows
+    .map((row) => row.node)
+    .filter((node) => node.id !== item.id && !inSubtree(node.id));
+  return allowedParents(item.kind, project, candidates);
 }

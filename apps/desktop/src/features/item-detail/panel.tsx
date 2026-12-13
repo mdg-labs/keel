@@ -13,7 +13,10 @@ import { useItemEdits } from "./use-item-edits";
 /** The sections later items fill, in the order the panel shows them. */
 export const ITEM_DETAIL_SLOTS = ["hierarchy", "customFields", "description", "history"] as const;
 export type ItemDetailSlot = (typeof ITEM_DETAIL_SLOTS)[number];
-export type ItemDetailSlots = Partial<Record<ItemDetailSlot, ReactNode>>;
+/** A section is its content, or a function of the item when the content depends on it. */
+export type ItemDetailSlots = Partial<
+  Record<ItemDetailSlot, ReactNode | ((detail: ItemDetail_Serialize) => ReactNode)>
+>;
 
 function LoadingDetail() {
   return (
@@ -80,13 +83,15 @@ function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: Item
         statuses={lookups.statuses}
         workflow={lookups.workflow}
       />
-      {ITEM_DETAIL_SLOTS.map((slot) =>
-        slots[slot] ? (
+      {ITEM_DETAIL_SLOTS.map((slot) => {
+        const given = slots[slot];
+        const content = typeof given === "function" ? given(detail) : given;
+        return content ? (
           <section data-slot={`item-detail-${slot}`} key={slot}>
-            {slots[slot]}
+            {content}
           </section>
-        ) : null,
-      )}
+        ) : null;
+      })}
     </div>
   );
 }

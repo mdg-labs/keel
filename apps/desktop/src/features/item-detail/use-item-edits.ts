@@ -3,7 +3,15 @@ import type { Command_Deserialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
 
-export type EditField = "title" | "status" | "priority" | "start_date" | "due_date" | "assignees";
+export type EditField =
+  | "title"
+  | "status"
+  | "priority"
+  | "start_date"
+  | "due_date"
+  | "assignees"
+  | "parent"
+  | "children";
 
 /**
  * Runs the commands that edit an item. A refused or failed command keeps the message of the error
