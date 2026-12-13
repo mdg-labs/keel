@@ -11,7 +11,10 @@
 //!    compacts the folder meanwhile, and one that tries is refused with
 //!    [`StoreError::CreationBusy`]. A creation that is refused has written nothing.
 //! 2. Under the lock the folder is checked again. A folder with `workspace.json` is refused with
-//!    [`StoreError::AlreadyExists`] and left as it is. The leftovers of an unfinished creation
+//!    [`StoreError::AlreadyExists`] and left as it is. A folder with no marker that holds
+//!    anything but what a creation writes before its marker is refused with
+//!    [`StoreError::UnrecognisedFolder`]; that is checked before the lock file is made as well,
+//!    so a refused folder gets no file from this code. The leftovers of an unfinished creation
 //!    are removed (see below).
 //! 3. `workspace.creating` is written, then `doc/`, `doc/updates/`, `attachments/` and the first
 //!    snapshot.
@@ -29,10 +32,12 @@
 //! reads as a marker of a format this Keel understands, and `workspace.json` is not. Then
 //! `doc/` and an empty `attachments/` (the folders the creation made) and the marker's own
 //! temporary file are removed, and the marker last, so a creation interrupted while removing
-//! is recognised again. Anything else is left alone and refused: a folder with `doc/` or
-//! `attachments/` but no marker is [`StoreError::UnrecognisedFolder`], a marker that is not
+//! is recognised again. Anything else is left alone and refused: a folder with no marker that
+//! holds anything but `workspace.lock` and the marker's temporary file (`doc/` and
+//! `attachments/` included) is [`StoreError::UnrecognisedFolder`], a marker that is not
 //! readable or is of a newer format is refused as `workspace.json` would be, and files this
-//! code does not know are not touched. Nothing outside the given folder is touched.
+//! code does not know, next to a marker, are not touched. Nothing outside the given folder is
+//! touched.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -87,6 +92,10 @@ pub(super) fn prepare(
 ) -> Result<Prepared> {
     let layout = Layout::new(dir);
     refuse_existing(&layout)?;
+    // Before the lock file is made, so that a folder that is refused gets no file from here.
+    if read_creating_file(&layout)?.is_none() {
+        refuse_unrecognised_entries(&layout)?;
+    }
     let mut doc = WorkspaceDoc::new(workspace_id, ids, clock)?;
     let snapshot_bytes = doc.export_snapshot()?;
     let file = WorkspaceFile {
@@ -159,14 +168,7 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
     // Only this code writes a file of this name, and only while it writes the marker.
     remove_file_if_present(&layout.creating_temp())?;
     if read_creating_file(layout)?.is_none() {
-        for folder in [layout.doc_dir(), layout.attachments_dir()] {
-            if fs::symlink_metadata(&folder).is_ok() {
-                return Err(StoreError::UnrecognisedFolder(
-                    layout.root().display().to_string(),
-                ));
-            }
-        }
-        return Ok(());
+        return refuse_unrecognised_entries(layout);
     }
     // The creation makes `attachments/` and never writes into it: a folder with anything in it
     // is not what the creation left, and `remove_dir` refuses it.
@@ -183,6 +185,30 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
     remove_file_if_present(&layout.creating_file())
 }
 
+/// [`StoreError::UnrecognisedFolder`] when the folder, which has no marker, holds an entry that
+/// a creation does not write before its marker (see [`Layout::is_written_before_marker`]); a
+/// folder that does not exist yet holds none. Reads only.
+fn refuse_unrecognised_entries(layout: &Layout) -> Result<()> {
+    let entries = match fs::read_dir(layout.root()) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(io_err(layout.root(), &err)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|err| io_err(layout.root(), &err))?;
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(Layout::is_written_before_marker)
+        {
+            return Err(StoreError::UnrecognisedFolder(
+                layout.root().display().to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn remove_file_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -195,8 +221,84 @@ fn remove_file_if_present(path: &Path) -> Result<()> {
 mod tests {
     use std::path::PathBuf;
 
+    use keel_domain::{FixedClock, IdSourceExt, SeededIdSource, Timestamp};
+
     use super::*;
+    use crate::persist::Store;
     use crate::persist::layout::ScratchDir;
+
+    fn create_in(dir: &Path) -> Result<()> {
+        let ids = SeededIdSource::new(7);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(dir, ids.next_id(), &ids, &clock)
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_folder_with_an_unrelated_file_and_no_marker_is_refused_and_written_to_not_at_all() {
+        let scratch = ScratchDir::new("create-unrelated");
+        let notes = scratch.path().join("notes.txt");
+        fs::write(&notes, b"my notes").unwrap();
+
+        let refused = create_in(scratch.path());
+
+        assert!(
+            matches!(refused, Err(StoreError::UnrecognisedFolder(_))),
+            "{refused:?}"
+        );
+        // No lock file, no marker, no workspace.json, and the file as it was.
+        assert_eq!(names_in(scratch.path()), ["notes.txt"]);
+        assert_eq!(fs::read(&notes).unwrap(), b"my notes");
+    }
+
+    #[test]
+    fn an_unrelated_folder_is_refused_too() {
+        let scratch = ScratchDir::new("create-unrelated-dir");
+        fs::create_dir(scratch.path().join("photos")).unwrap();
+        assert!(matches!(
+            create_in(scratch.path()),
+            Err(StoreError::UnrecognisedFolder(_))
+        ));
+        assert_eq!(names_in(scratch.path()), ["photos"]);
+    }
+
+    #[test]
+    fn an_entry_that_appears_after_the_first_check_is_refused_under_the_lock() {
+        let scratch = ScratchDir::new("create-unrelated-late");
+        let layout = Layout::new(scratch.path());
+        // What a concurrent writer could add between the first check and the lock.
+        fs::write(layout.workspace_lock(), b"").unwrap();
+        clear_unfinished(&layout).unwrap();
+        fs::write(scratch.path().join("notes.txt"), b"my notes").unwrap();
+
+        assert!(matches!(
+            clear_unfinished(&layout),
+            Err(StoreError::UnrecognisedFolder(_))
+        ));
+        assert_eq!(names_in(scratch.path()), ["notes.txt", "workspace.lock"]);
+    }
+
+    #[test]
+    fn an_empty_folder_and_one_with_only_what_a_creation_writes_before_its_marker_are_created() {
+        let empty = ScratchDir::new("create-empty");
+        create_in(empty.path()).unwrap();
+        assert!(empty.path().join("workspace.json").is_file());
+
+        let leftovers = ScratchDir::new("create-leftovers");
+        fs::write(leftovers.path().join("workspace.lock"), b"").unwrap();
+        fs::write(leftovers.path().join("workspace.creating.tmp"), b"half").unwrap();
+        create_in(leftovers.path()).unwrap();
+        assert!(leftovers.path().join("workspace.json").is_file());
+        assert!(!leftovers.path().join("workspace.creating.tmp").exists());
+    }
 
     #[test]
     fn a_failed_flush_of_the_new_workspace_file_is_an_error() {

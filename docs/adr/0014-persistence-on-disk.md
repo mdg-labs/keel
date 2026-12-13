@@ -170,8 +170,11 @@ history grows, and updates remain discrete units that a future relay can carry
      (`a_creation_holds_the_folder_until_it_is_over`).
    - **Check.** A folder with `workspace.json` is refused with `StoreError::AlreadyExists` and
      left as it is, before anything is written or locked. The check is repeated under the lock,
-     because another creation may have finished in between. Otherwise the leftovers of an
-     unfinished creation are cleared (below).
+     because another creation may have finished in between. A folder with no marker that holds
+     anything but `workspace.lock` and `workspace.creating.tmp`, the two files a creation writes
+     before its marker, is refused with `StoreError::UnrecognisedFolder`, also before the lock
+     file is made and again under the lock. Otherwise the leftovers of an unfinished creation
+     are cleared (below).
    - **Write.** `workspace.creating` is written through a temporary file
      (`workspace.creating.tmp`, flushed and renamed), then `doc/`, `doc/updates/`, `attachments/`
      and the first snapshot. The caller runs the creation command against the store opened on
@@ -197,8 +200,9 @@ history grows, and updates remain discrete units that a future relay can carry
      marker's temporary file and, last, the marker, so that a clearing that is interrupted is
      recognised again. What the creation command wrote goes with it, because a creation is
      acknowledged only after the rename. Everything else is refused, and neither `doc/`,
-     `attachments/` nor the marker is removed: `doc/` or `attachments/` without a marker
-     (`StoreError::UnrecognisedFolder`), a marker that is unreadable
+     `attachments/` nor the marker is removed: a folder without a marker that holds anything
+     beyond the files a creation writes before it (`doc/`, `attachments/` or any other entry;
+     `StoreError::UnrecognisedFolder`), a marker that is unreadable
      (`StoreError::BadWorkspaceFile`) or of a newer format (`StoreError::NewerFormat`), and a
      non-empty `attachments/` (`StoreError::Io`). Files this code does not know are not touched,
      and neither is anything outside the folder
