@@ -383,8 +383,18 @@ async function testTheme() {
   const original = await fixtureText("11-realistic.md");
   mkdirSync(shotDir, { recursive: true });
   const { send } = await connect();
-  const toRgb = (color) =>
-    evaluate(`(() => { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); c.fillStyle = '#000'; c.fillStyle = ${JSON.stringify(color)}; c.fillRect(0, 0, 1, 1); return Array.from(c.getImageData(0, 0, 1, 1).data.slice(0, 3)); })()`);
+  // The colour reaches the page as a call argument, not as code (CodeQL js/bad-code-sanitization).
+  const toRgb = async (color) => {
+    const { result: page } = await send("Runtime.evaluate", { expression: "globalThis" });
+    const { result, exceptionDetails } = await send("Runtime.callFunctionOn", {
+      objectId: page.objectId,
+      functionDeclaration: `function (color) { const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); c.fillStyle = '#000'; c.fillStyle = color; c.fillRect(0, 0, 1, 1); return Array.from(c.getImageData(0, 0, 1, 1).data.slice(0, 3)); }`,
+      arguments: [{ value: color }],
+      returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
   const luminance = ([r, g, b]) => {
     const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
     return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
