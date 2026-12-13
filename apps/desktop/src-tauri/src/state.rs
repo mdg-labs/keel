@@ -71,6 +71,12 @@ impl Session {
         })
     }
 
+    /// Whether the core can still answer: false once a failed write the core could not recover
+    /// from has closed it, or a command panicked while holding it.
+    fn is_usable(&self) -> bool {
+        self.core().is_ok_and(|core| core.peer_id().is_ok())
+    }
+
     /// The person and client every command of this app runs as.
     #[cfg(test)]
     pub fn author(&self) -> AuthorContext {
@@ -174,17 +180,38 @@ impl AppState {
         self.0.changed.notify_all();
     }
 
-    /// Runs the start again when it has failed. Does nothing in any other state, so of several
-    /// retries at once one runs and the others find it under way (and then wait for it in
+    /// Runs the start again when it has failed, or when the open workspace is closed: a failed
+    /// write the core could not recover from leaves it answering every call with an error, and
+    /// only opening the workspace anew helps. The command that failed is not run again. Does
+    /// nothing in any other state, so a workspace that works stays open, and of several retries
+    /// at once one runs and the others find it under way (and then wait for it in
     /// [`session`](Self::session)).
     pub fn retry(&self) {
-        {
+        let seen = match &*self.phase() {
+            Phase::Failed(_) => None,
+            Phase::Ready(session) => Some(session.clone()),
+            Phase::Starting => return,
+        };
+        // Asked without the phase lock held: a command that is running holds the core, and
+        // everyone who wants the session would wait behind it.
+        if seen.as_ref().is_some_and(|session| session.is_usable()) {
+            return;
+        }
+        let replaced = {
             let mut phase = self.phase();
-            if !matches!(*phase, Phase::Failed(_)) {
+            let unchanged = match (&*phase, &seen) {
+                (Phase::Failed(_), None) => true,
+                (Phase::Ready(now), Some(then)) => Arc::ptr_eq(now, then),
+                _ => false,
+            };
+            if !unchanged {
                 return;
             }
-            *phase = Phase::Starting;
-        }
+            std::mem::replace(&mut *phase, Phase::Starting)
+        };
+        // The closed session lets go of the workspace before it is opened again.
+        drop(seen);
+        drop(replaced);
         self.run_start();
     }
 
@@ -991,6 +1018,71 @@ mod tests {
         state.retry();
         assert!(state.session().is_ok());
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+        state.close();
+    }
+
+    fn project_titles(session: &Session) -> Vec<String> {
+        let QueryResult::Items(items) = session.query(&Query::Items(ItemQuery::default())).unwrap()
+        else {
+            panic!("items");
+        };
+        items.rows.into_iter().map(|row| row.node.title).collect()
+    }
+
+    #[test]
+    fn a_retry_opens_a_closed_workspace_again_and_leaves_a_working_one_open() {
+        let data = Dir::new();
+        let (state, runs) = counting_state(data.path(), 0);
+        state.run_start();
+        let session = state.session().unwrap();
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // A workspace that works stays the same session.
+        state.retry();
+        assert!(Arc::ptr_eq(&session, &state.session().unwrap()));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // A write fails and the core cannot open the workspace again, so it is closed.
+        let marker = data
+            .path()
+            .join(WORKSPACES_DIR)
+            .join(&workspace_folders(data.path())[0])
+            .join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        session.core().unwrap().fail_next_command_after(1);
+        let failed = session.execute(Command::CreateProject {
+            name: "Lost".to_owned(),
+            key_prefix: "LOST".to_owned(),
+            workflow: None,
+        });
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+        assert!(session.query(&Query::Workspace).is_err());
+        assert!(session.info().is_err());
+        // Still the same closed session: nothing opens it by itself.
+        assert!(Arc::ptr_eq(&session, &state.session().unwrap()));
+
+        // The retry opens the workspace again; the failed command is not run again.
+        fs::write(&marker, marker_bytes).unwrap();
+        state.retry();
+        let reopened = state.session().unwrap();
+        assert!(!Arc::ptr_eq(&session, &reopened));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            reopened.info().unwrap().workspace.name,
+            DEFAULT_WORKSPACE_NAME
+        );
+        assert_eq!(project_titles(&reopened), Vec::<String>::new());
+        reopened
+            .execute(Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            })
+            .unwrap();
+        assert_eq!(project_titles(&reopened), ["Alpha"]);
+
+        drop((session, reopened));
         state.close();
     }
 
