@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   useMutation,
   type UseMutationResult,
   useQuery,
@@ -20,10 +21,15 @@ import {
   execute,
   onWorkspaceClosed,
   workspaceInfo,
+  workspaceSwitches,
 } from "./core";
 import { CORE_QUERY_KEY, coreQueryKey } from "./query-client";
 
-const WORKSPACE_INFO_KEY = ["workspace-info"] as const;
+/** The key of the open workspace and the person the app acts as in it (`useWorkspaceInfo`). */
+export const WORKSPACE_INFO_KEY = ["workspace-info"] as const;
+
+/** The key of the queries about the workspaces of the data folder (`features/workspaces`). */
+export const WORKSPACES_KEY = ["workspaces"] as const;
 
 /**
  * Reads from the core: the answer of `question`, of the kind the query is documented to give.
@@ -66,12 +72,12 @@ export function useCoreCommand(): UseMutationResult<
 export function useWorkspaceInfo(): UseQueryResult<WorkspaceInfo_Serialize, CoreError> {
   const client = useQueryClient();
   const failed = useRef(false);
-  const closed = useRef<CoreError | null>(null);
+  const closed = useRef<{ error: CoreError; switches: number } | null>(null);
 
   useEffect(
     () =>
       onWorkspaceClosed((error) => {
-        closed.current = error;
+        closed.current = { error, switches: workspaceSwitches() };
         void client.invalidateQueries({ queryKey: WORKSPACE_INFO_KEY });
       }),
     [client],
@@ -81,11 +87,12 @@ export function useWorkspaceInfo(): UseQueryResult<WorkspaceInfo_Serialize, Core
     queryKey: WORKSPACE_INFO_KEY,
     queryFn: async () => {
       const reported = closed.current;
-      if (reported) {
+      closed.current = null;
+      // A report that is older than the last switch is about the workspace that was left.
+      if (reported && reported.switches === workspaceSwitches()) {
         // The failure is reported once: the next load, the window's retry, asks for a new start.
-        closed.current = null;
         failed.current = true;
-        throw reported;
+        throw reported.error;
       }
       const restarting = failed.current;
       try {
@@ -111,4 +118,21 @@ export function useWorkspaceOpen(): boolean {
     (notify) => cache.subscribe(notify),
     () => cache.find({ queryKey: WORKSPACE_INFO_KEY, exact: true })?.state.status === "success",
   );
+}
+
+/**
+ * Makes the app show the workspace `info` that was just opened in place of the one that was
+ * open: `["workspace-info"]` describes the new workspace, and every core query and the list of
+ * workspaces start over, so that no view keeps an answer of the one that was left. A view that is
+ * on screen asks again. A load of the workspace info that was started before is dropped.
+ */
+export async function showOpenedWorkspace(
+  client: QueryClient,
+  info: WorkspaceInfo_Serialize,
+): Promise<void> {
+  await client.cancelQueries({ queryKey: WORKSPACE_INFO_KEY });
+  client.setQueryData(WORKSPACE_INFO_KEY, info);
+  // Not awaited: a reset ends when the views on screen have asked again.
+  void client.resetQueries({ queryKey: [CORE_QUERY_KEY] });
+  void client.resetQueries({ queryKey: WORKSPACES_KEY });
 }

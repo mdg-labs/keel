@@ -21,6 +21,7 @@ import type {
   StatusCategory,
   Status_Serialize,
   WorkspaceInfo_Serialize,
+  WorkspaceSummary_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
 
@@ -80,9 +81,12 @@ export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "na
 }
 
 /** The answer of `workspace_info`. */
-export function workspaceInfo(readOnly = false): WorkspaceInfo_Serialize {
+export function workspaceInfo(
+  readOnly = false,
+  workspace: { id: string; name: string } = { id: "w1", name: "My workspace" },
+): WorkspaceInfo_Serialize {
   return {
-    workspace: { id: "w1", name: "My workspace", schema_version: 2, audit },
+    workspace: { ...workspace, schema_version: 2, audit },
     person: {
       id: PERSON,
       kind: "human",
@@ -197,6 +201,7 @@ const COMMAND_FIELDS: {
     | "create_item"
     | "update_item"
     | "move_item"
+    | "rename_workspace"
     | "create_workflow"
     | "rename_workflow"
     | "add_status"
@@ -205,6 +210,7 @@ const COMMAND_FIELDS: {
     | "set_status_category"
     | "delete_status"]: Variant<Command_Serialize, T>;
 } = {
+  rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
   create_item: {
     type: true,
@@ -265,6 +271,7 @@ const QUERY_FIELDS: {
 /** The fields the core requires of a variant (the others are optional and default). */
 const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
   command: {
+    rename_workspace: ["name"],
     create_project: ["name", "key_prefix"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
@@ -427,7 +434,22 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      */
     closed: false,
     reopenError: null as CommandError | null,
+    /** The workspaces of the data folder, as `workspaces_list` answers them. */
+    workspaces: [
+      {
+        id: "w1",
+        dir: "C:\\data\\workspaces\\w1",
+        name: "My workspace",
+        read_only: false,
+        problem: null,
+      },
+    ] as WorkspaceSummary_Serialize[],
+    /** The ID of the workspace that is open: `workspace_info` and `workspace_current` answer for it. */
+    openWorkspaceId: "w1",
   };
+
+  const openWorkspace = () =>
+    state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
 
   mockIPC(
     async (command, payload) => {
@@ -472,7 +494,34 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (state.reopenError) throw state.reopenError;
           state.closed = false;
         }
-        return workspaceInfo(options.readOnly);
+        const open = openWorkspace();
+        return workspaceInfo(options.readOnly || open.read_only, {
+          id: state.openWorkspaceId,
+          name: open.name ?? "",
+        });
+      }
+      case "workspaces_list":
+        return state.workspaces;
+      case "workspace_current":
+        return openWorkspace();
+      case "workspace_create": {
+        const { name } = payload as { name: string };
+        const id = `w${state.workspaces.length + 1}`;
+        const created = { id, dir: `C:\\data\\workspaces\\${id}`, name, read_only: false, problem: null };
+        state.workspaces.push(created);
+        return created;
+      }
+      case "workspace_open": {
+        const { id } = payload as { id: string };
+        const target = state.workspaces.find((workspace) => workspace.id === id);
+        if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
+        state.openWorkspaceId = id;
+        return workspaceInfo(target.read_only, { id, name: target.name ?? "" });
+      }
+      case "core_execute:rename_workspace": {
+        const { name } = tagged as unknown as { name: string };
+        openWorkspace().name = name;
+        return await sendChange([{ type: "workspace", id: state.openWorkspaceId }]);
       }
       case "core_query:list_projects": {
         if (state.wrongAnswer) {

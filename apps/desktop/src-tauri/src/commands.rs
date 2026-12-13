@@ -98,7 +98,7 @@ pub struct CoreChanged(pub ChangeEvent);
 
 /// Runs `work` on the blocking pool, so a call that waits for the workspace or for the core
 /// never holds up the main thread or an async worker.
-async fn blocking<T: Send + 'static, E: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static, E: Send + 'static>(
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
     unfinished: impl FnOnce(String) -> E,
 ) -> Result<T, E> {
@@ -189,7 +189,7 @@ mod tests {
 
     use super::*;
     use crate::bindings;
-    use crate::state::{self, Starter, testdir::Dir};
+    use crate::state::{Host, testdir::Dir};
 
     /// A mock app with a workspace of its own in a temporary folder, wired the way `run` wires
     /// the real one: events mounted, state managed, changes forwarded.
@@ -207,22 +207,19 @@ mod tests {
             let app = mock_app();
             bindings::<MockRuntime>().mount_events(&app).unwrap();
             let forwarders = Arc::new(Mutex::new(Vec::new()));
-            let starter: Starter = {
-                let (handle, dir, forwarders) = (
-                    app.handle().clone(),
-                    data.path().to_path_buf(),
-                    forwarders.clone(),
-                );
-                Arc::new(move || {
-                    let (session, events) = state::open_or_create(&dir)?;
-                    forwarders
-                        .lock()
-                        .unwrap()
-                        .push(crate::forward_changes(handle.clone(), events));
-                    Ok(session)
-                })
+            let host = Host {
+                data_dir: Ok(data.path().to_path_buf()),
+                attach: Box::new({
+                    let (handle, forwarders) = (app.handle().clone(), forwarders.clone());
+                    move |events| {
+                        forwarders
+                            .lock()
+                            .unwrap()
+                            .push(crate::forward_changes(handle.clone(), events));
+                    }
+                }),
             };
-            app.manage(AppState::new(starter));
+            app.manage(AppState::new(host));
             Self {
                 app,
                 forwarders,
@@ -991,7 +988,7 @@ mod tests {
         fixture.state().run_start();
 
         let failed = block_on(workspace_info(fixture.state(), false)).unwrap_err();
-        let CommandError::Startup { message } = &failed else {
+        let CommandError::Storage { message } = &failed else {
             panic!("starting failed: {failed:?}");
         };
         // The error is kept: asking again, by any command, gives an error, never an empty result.
@@ -1002,7 +999,7 @@ mod tests {
         let unavailable = query(&fixture, Query::Workspace).unwrap_err();
         assert_eq!(
             unavailable,
-            CommandError::Startup {
+            CommandError::Storage {
                 message: message.clone()
             }
         );
@@ -1072,7 +1069,7 @@ mod tests {
         std::fs::write(fixture.data.path().join("workspaces"), b"x").unwrap();
         fixture.state().run_start();
         let error = block_on(workspace_info(fixture.state(), true)).unwrap_err();
-        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+        assert!(matches!(error, CommandError::Storage { .. }), "{error:?}");
     }
 
     #[test]

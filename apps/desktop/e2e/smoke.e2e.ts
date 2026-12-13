@@ -29,7 +29,7 @@ describe("Keel desktop app", () => {
     // sidebar and the page both show the empty workspace state.
     const sidebar = $('[data-slot="sidebar"]');
     await sidebar.waitForDisplayed();
-    await expect(sidebar.$("p=My workspace")).toBeDisplayed();
+    await expect(sidebar.$("span=My workspace")).toBeDisplayed();
     await expect(sidebar.$("p=No projects yet")).toBeDisplayed();
     await expect($("div=This workspace is empty")).toBeDisplayed();
 

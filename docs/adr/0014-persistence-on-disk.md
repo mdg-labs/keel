@@ -25,7 +25,10 @@ history grows, and updates remain discrete units that a future relay can carry
 2. **One folder per workspace** under the app's data directory (on Windows
    `%APPDATA%\Keel\workspaces\<workspace-id>\`). `keel-core` resolves it, so the app, the CLI and
    the MCP server agree; it is not Tauri's app data directory, which is named after the bundle
-   identifier. `KEEL_DATA_DIR` overrides it for tests and development runs:
+   identifier. `KEEL_DATA_DIR` overrides it for tests and development runs. The folder is named
+   by the workspace ID when the app creates it. A workspace is identified by the ID in its
+   `workspace.json`, never by the name of its folder: a creation that is resumed in the folder an
+   interrupted creation left (point 8) keeps that folder's name, so the two can differ.
 
    ```text
    <workspace-id>/

@@ -5,8 +5,7 @@
 
 mod commands;
 mod state;
-
-use std::sync::Arc;
+mod workspaces;
 
 use serde::Serialize;
 use specta::Type;
@@ -14,7 +13,7 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_commands, collect_events};
 
 use commands::CoreChanged;
-use state::AppState;
+use state::{AppState, Host};
 
 /// The app's name and version.
 #[derive(Debug, Clone, Serialize, Type)]
@@ -46,6 +45,10 @@ fn bindings<R: Runtime>() -> Builder<R> {
             commands::workspace_info,
             commands::core_execute,
             commands::core_query,
+            workspaces::workspaces_list,
+            workspaces::workspace_create,
+            workspaces::workspace_open,
+            workspaces::workspace_current,
         ])
         .events(collect_events![CoreChanged])
 }
@@ -65,21 +68,6 @@ fn forward_changes<R: Runtime>(
     })
 }
 
-/// What opens the workspace through `open` and forwards its changes to the UI.
-fn starter<R: Runtime>(
-    app: AppHandle<R>,
-    open: impl Fn() -> Result<(state::Session, keel_core::Subscription), commands::CommandError>
-    + Send
-    + Sync
-    + 'static,
-) -> state::Starter {
-    Arc::new(move || {
-        let (session, changes) = open()?;
-        drop(forward_changes(app.clone(), changes));
-        Ok(session)
-    })
-}
-
 /// Builds and runs the desktop app.
 ///
 /// # Panics
@@ -91,9 +79,11 @@ pub fn run() {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             bindings.mount_events(app)?;
-            let state = AppState::new(starter(app.handle().clone(), || {
-                state::open_default(|name| std::env::var_os(name))
-            }));
+            let handle = app.handle().clone();
+            let state = AppState::new(Host {
+                data_dir: keel_core::default_data_dir().map_err(commands::CommandError::from),
+                attach: Box::new(move |changes| drop(forward_changes(handle.clone(), changes))),
+            });
             app.manage(state.clone());
             // Opening can take seconds: not on the main thread, which has to show the window.
             tauri::async_runtime::spawn_blocking(move || state.run_start());

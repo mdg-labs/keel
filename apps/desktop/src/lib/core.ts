@@ -5,7 +5,9 @@ import {
   type Executed_Serialize,
   type Query_Deserialize,
   type QueryResult_Serialize,
+  type WorkspaceId,
   type WorkspaceInfo_Serialize,
+  type WorkspaceSummary_Serialize,
 } from "./bindings.gen";
 
 /**
@@ -56,6 +58,18 @@ type ClosedListener = (error: CoreError) => void;
 const closedListeners = new Set<ClosedListener>();
 
 /**
+ * Counts the workspaces the app has switched to. A request that was made before a switch is about
+ * the workspace that was open then, so what it reports of that workspace (that it was closed) is
+ * no longer news once another one is open.
+ */
+let switches = 0;
+
+/** The number of switches so far; a value read before a request and after it tells whether one happened. */
+export function workspaceSwitches(): number {
+  return switches;
+}
+
+/**
  * Calls `listener` with every request that is answered as a closed workspace, until the returned
  * function is called.
  */
@@ -86,6 +100,7 @@ type Settled<T, E> = { status: "ok"; data: T } | { status: "error"; error: E };
  * with an `Error` (the bindings rethrow it) is a framework failure as well.
  */
 export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> {
+  const asked = switches;
   let result: Settled<T, E>;
   try {
     result = await request;
@@ -95,7 +110,7 @@ export async function settle<T, E>(request: Promise<Settled<T, E>>): Promise<T> 
   if (result.status === "ok") return result.data;
   if (isTypedError(result.error)) {
     const failure = CoreError.keel(result.error);
-    if (failure.workspaceClosed) {
+    if (failure.workspaceClosed && asked === switches) {
       for (const listener of closedListeners) listener(failure);
     }
     throw failure;
@@ -145,4 +160,30 @@ export async function ask<K extends AnswerKind>(
  */
 export function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Serialize> {
   return settle(commands.workspaceInfo(retry));
+}
+
+/** The workspaces of the data folder, with their names and states (`workspaces_list`). */
+export function listWorkspaces(): Promise<WorkspaceSummary_Serialize[]> {
+  return settle(commands.workspacesList());
+}
+
+/** The open workspace as `listWorkspaces` lists one (`workspace_current`). */
+export function currentWorkspace(): Promise<WorkspaceSummary_Serialize> {
+  return settle(commands.workspaceCurrent());
+}
+
+/** Creates a workspace named `name` in the data folder; it does not open it (`workspace_create`). */
+export function createWorkspace(name: string): Promise<WorkspaceSummary_Serialize> {
+  return settle(commands.workspaceCreate(name));
+}
+
+/**
+ * Opens the workspace `id` and gives what `workspace_info` gives for it. When it cannot be opened
+ * the open workspace stays open and the call fails. Once it has worked, requests that were made
+ * before are about the workspace that was left (see `workspaceSwitches`).
+ */
+export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Serialize> {
+  const info = await settle(commands.workspaceOpen(id));
+  switches += 1;
+  return info;
 }

@@ -455,7 +455,10 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 
 See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace under
 `%APPDATA%\Keel\workspaces\<id>\` (resolved by `keel-core`, so the app and the CLI agree) with snapshots, per-peer update logs, a content-addressed
-attachment store and the rebuildable `index.sqlite`.
+attachment store and the rebuildable `index.sqlite`. The folder is named by the workspace ID when
+it is created, except that a creation resumed in a folder an interrupted one left keeps that
+folder's name: a workspace is identified by the ID in its `workspace.json`, never by its folder's
+name.
 
 ## 9. Quality: tests and CI
 

@@ -27,6 +27,28 @@ export const commands = {
 	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { command }, options)),
 	/** Answers a core query. */
 	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { query }, options)),
+	/**
+	 * The workspaces of the data directory, with their names and states, without opening any of
+	 * them. A workspace that cannot be read is listed with its `problem`.
+	 */
+	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
+	/**
+	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
+	 * the one the app acts as in the open workspace, copied by name and email. The open workspace
+	 * stays open; `workspace_open` opens the new one.
+	 */
+	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
+	/**
+	 * Opens the workspace `id` and lets go of the open one, and remembers it as the one to open at
+	 * the next start. When it cannot be opened the open workspace stays open. Answers like
+	 * `workspace_info`, about the workspace that is open afterwards.
+	 */
+	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_open", { id }, options)),
+	/**
+	 * The open workspace as `workspaces_list` lists it, once the workspace is open, or the error
+	 * that kept it from opening.
+	 */
+	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
 };
 
 /** Events */
@@ -2523,6 +2545,61 @@ export type WorkspaceInfo_Serialize = {
 	person: Person_Serialize,
 	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
 	read_only: boolean,
+};
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary = WorkspaceSummary_Serialize | WorkspaceSummary_Deserialize;
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary_Deserialize = {
+	/**
+	 *  The workspace, from the folder's `workspace.json`: the folder is not necessarily named
+	 *  after it. `None` when that file cannot be read (see `problem`).
+	 */
+	id?: WorkspaceId | null,
+	/**  The workspace folder, to open it with [`Core::open`](crate::Core::open). */
+	dir: string,
+	/**
+	 *  The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
+	 *  its document has no workspace row yet.
+	 */
+	name?: string | null,
+	/**
+	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
+	 *  it read-only.
+	 */
+	read_only: boolean,
+	/**
+	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
+	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
+	 */
+	problem?: string | null,
+};
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary_Serialize = {
+	/**
+	 *  The workspace, from the folder's `workspace.json`: the folder is not necessarily named
+	 *  after it. `None` when that file cannot be read (see `problem`).
+	 */
+	id: WorkspaceId | null,
+	/**  The workspace folder, to open it with [`Core::open`](crate::Core::open). */
+	dir: string,
+	/**
+	 *  The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
+	 *  its document has no workspace row yet.
+	 */
+	name: string | null,
+	/**
+	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
+	 *  it read-only.
+	 */
+	read_only: boolean,
+	/**
+	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
+	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
+	 */
+	problem: string | null,
 };
 
 /* Tauri Specta runtime */

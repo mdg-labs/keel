@@ -22,6 +22,7 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar";
+import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
 import { useCoreQuery } from "@/lib/use-core";
 import { ErrorState } from "./states";
 
@@ -110,14 +111,12 @@ function Destinations() {
   );
 }
 
-/** The workspace's name, its projects and the places outside a project, with the theme and version. */
+/** The workspace switcher, the projects and the places outside a project, with the theme and version. */
 export function AppSidebar({ workspaceName }: { workspaceName: string }) {
   return (
     <Sidebar>
       <SidebarHeader>
-        <p className="truncate px-2 py-1 font-semibold text-sm" title={workspaceName}>
-          {workspaceName}
-        </p>
+        <WorkspaceSwitcher workspaceName={workspaceName} />
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
