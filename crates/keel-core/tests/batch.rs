@@ -29,13 +29,15 @@ mod batch {
     /// A workspace with the project `ALPHA`, an epic below it, a task below the epic, a
     /// subtask below the task and a text field enabled for the project.
     struct Fixture {
-        _tmp: TempDir,
         core: Core,
         epic: NodeId,
         task: NodeId,
         subtask: NodeId,
         /// A text field enabled for the project.
         note: FieldId,
+        /// Declared after `core`, so the core and its workspace lock are dropped before the
+        /// directory is removed.
+        _tmp: TempDir,
     }
 
     fn fixture() -> Fixture {
@@ -71,12 +73,12 @@ mod batch {
             },
         );
         Fixture {
-            _tmp: tmp,
             core,
             epic,
             task,
             subtask,
             note,
+            _tmp: tmp,
         }
     }
 
