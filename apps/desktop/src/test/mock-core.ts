@@ -246,7 +246,11 @@ const COMMAND_FIELDS: {
     | "delete_field"
     | "restore_field"
     | "enable_field_for_project"
-    | "disable_field_for_project"]: Variant<Command_Serialize, T>;
+    | "disable_field_for_project"
+    | "create_person"
+    | "update_person"
+    | "delete_person"
+    | "restore_person"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -296,6 +300,10 @@ const COMMAND_FIELDS: {
   restore_field: { type: true, field: true },
   enable_field_for_project: { type: true, field: true, project: true },
   disable_field_for_project: { type: true, field: true, project: true },
+  create_person: { type: true, kind: true, display_name: true, email: true },
+  update_person: { type: true, id: true, display_name: true, email: true },
+  delete_person: { type: true, id: true },
+  restore_person: { type: true, id: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -347,6 +355,10 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     restore_field: ["field"],
     enable_field_for_project: ["field", "project"],
     disable_field_for_project: ["field", "project"],
+    create_person: ["kind", "display_name"],
+    update_person: ["id", "display_name"],
+    delete_person: ["id"],
+    restore_person: ["id"],
   },
   query: {
     list_projects: [],
@@ -613,8 +625,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           value: state.fields.filter((candidate) => include_deleted || !candidate.tombstone),
         } satisfies QueryResult_Serialize;
       }
-      case "core_query:list_people":
-        return { type: "people", value: state.people } satisfies QueryResult_Serialize;
+      case "core_query:list_people": {
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "people",
+          value: state.people.filter((candidate) => include_deleted || !candidate.tombstone),
+        } satisfies QueryResult_Serialize;
+      }
       case "core_query:list_workflows":
         return { type: "workflows", value: state.workflows } satisfies QueryResult_Serialize;
       case "core_query:items": {
@@ -831,6 +848,39 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (edit.type === "restore_field") target.tombstone = null;
         }
         return await sendChange([{ type: "field", id: edit.field }]);
+      }
+      case "core_execute:create_person": {
+        const created = tagged as unknown as {
+          kind: Person_Serialize["kind"];
+          display_name: string;
+          email?: string | null;
+        };
+        const id = `u${state.people.length + 1}`;
+        const added = person(id, created.display_name);
+        added.kind = created.kind;
+        added.email = created.email ?? null;
+        state.people.push(added);
+        return await sendChange([{ type: "person", id }]);
+      }
+      case "core_execute:update_person":
+      case "core_execute:delete_person":
+      case "core_execute:restore_person": {
+        const edit = tagged as unknown as {
+          type: string;
+          id: string;
+          display_name?: string;
+          email?: string | null;
+        };
+        const target = state.people.find((candidate) => candidate.id === edit.id);
+        if (target) {
+          if (edit.type === "update_person") {
+            target.display_name = edit.display_name ?? target.display_name;
+            target.email = edit.email ?? null;
+          }
+          if (edit.type === "delete_person") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_person") target.tombstone = null;
+        }
+        return await sendChange([{ type: "person", id: edit.id }]);
       }
       case "core_execute:add_field_option":
       case "core_execute:rename_field_option":

@@ -21,6 +21,12 @@ function SettingsIndex() {
             The fields items can hold, and which projects have them.
           </p>
         </li>
+        <li>
+          <Link className="font-medium underline-offset-4 hover:underline" to="/settings/people">
+            People
+          </Link>
+          <p className="text-muted-foreground">The people of the workspace, and who you are.</p>
+        </li>
       </ul>
     </section>
   );

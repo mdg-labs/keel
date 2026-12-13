@@ -12,7 +12,7 @@ import App from "@/App";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { field, installMockCore, node, workflow } from "@/test/mock-core";
+import { field, installMockCore, node, person, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { routerOptions } from "./router";
 import { rootRouteOptions } from "./root";
@@ -217,6 +217,19 @@ describe("the settings routes", () => {
       .element(page.getByRole("heading", { level: 1, name: "Severity", exact: true }))
       .toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings/fields/f1");
+  });
+
+  it("reaches the people from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    shell.state.people.push(person("u1", "Ada Lovelace"));
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "People", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "People", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("row", { name: /Ada Lovelace/ })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/people");
   });
 });
 
