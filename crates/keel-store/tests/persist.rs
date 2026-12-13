@@ -31,7 +31,13 @@ mod persist {
 
     use crate::common::{audit, id, meta};
 
+    /// What a child process does: the role, the person and a number, separated by `|`.
     const CHILD_ENV: &str = "KEEL_PERSIST_CHILD";
+    /// The paths a child works with, one variable each, so that a path needs no encoding: the
+    /// workspace folder, the file the child publishes to, and the file it waits for.
+    const CHILD_DIR_ENV: &str = "KEEL_PERSIST_CHILD_DIR";
+    const CHILD_OUT_ENV: &str = "KEEL_PERSIST_CHILD_OUT";
+    const CHILD_RELEASE_ENV: &str = "KEEL_PERSIST_CHILD_RELEASE";
     const SEGMENT_HEADER_LEN: usize = 56;
     const RECORD_HEADER_LEN: usize = 8;
     const WAIT: Duration = Duration::from_secs(60);
@@ -194,16 +200,30 @@ mod persist {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn spawn_child(spec: &[&str]) -> Guard {
+    /// Starts a child that does `role` for `person` on the workspace `dir`, with `n` as its
+    /// number, publishes to `out` and, when it waits to be told to go on, waits for `release`.
+    fn spawn_child(
+        role: &str,
+        person: u32,
+        n: u32,
+        dir: &Path,
+        out: &Path,
+        release: Option<&Path>,
+    ) -> Guard {
         let child = {
             let _starting = no_spawn_meanwhile();
-            Command::new(std::env::current_exe().unwrap())
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
                 .args(["--exact", "persist::child_process", "--nocapture"])
-                .env(CHILD_ENV, spec.join("|"))
+                .env(CHILD_ENV, format!("{role}|{person}|{n}"))
+                .env(CHILD_DIR_ENV, dir)
+                .env(CHILD_OUT_ENV, out)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap()
+                .stdout(Stdio::null());
+            if let Some(release) = release {
+                command.env(CHILD_RELEASE_ENV, release);
+            }
+            command.spawn().unwrap()
         };
         Guard(child)
     }
@@ -248,29 +268,29 @@ mod persist {
             return;
         };
         let parts: Vec<&str> = spec.split('|').collect();
-        let dir = PathBuf::from(parts[1]);
-        let person_n: u32 = parts[2].parse().unwrap();
+        let path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let (dir, out) = (path(CHILD_DIR_ENV), path(CHILD_OUT_ENV));
+        let person_n: u32 = parts[1].parse().unwrap();
+        let n: u32 = parts[2].parse().unwrap();
         match parts[0] {
             // Acknowledges one command, says so, and dies without any cleanup.
             "append_then_abort" => {
-                let n: u32 = parts[3].parse().unwrap();
                 let (mut store, _) = open(&dir, person_n);
                 add(&mut store, n);
-                publish(Path::new(parts[4]), "acknowledged");
+                publish(&out, "acknowledged");
                 std::process::abort();
             }
             // Writes one command and reports the peer it wrote as.
             "write_once" => {
-                let n: u32 = parts[3].parse().unwrap();
                 let (mut store, report) = open(&dir, person_n);
                 add(&mut store, n);
-                publish(Path::new(parts[4]), &report.peer.to_string());
+                publish(&out, &report.peer.to_string());
             }
             // Holds a peer until told to let go.
             "hold" => {
                 let (_store, report) = open(&dir, person_n);
-                publish(Path::new(parts[3]), &report.peer.to_string());
-                let release = Path::new(parts[4]);
+                publish(&out, &report.peer.to_string());
+                let release = path(CHILD_RELEASE_ENV);
                 let deadline = Instant::now() + WAIT;
                 while !release.exists() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(20));
@@ -288,13 +308,7 @@ mod persist {
         let dir = create(&tmp);
         for n in 0..20u32 {
             let ack = tmp.path(&format!("ack-{n}"));
-            let mut child = spawn_child(&[
-                "append_then_abort",
-                dir.to_str().unwrap(),
-                "1",
-                &n.to_string(),
-                ack.to_str().unwrap(),
-            ]);
+            let mut child = spawn_child("append_then_abort", 1, n, &dir, &ack, None);
             let status = wait_exit(&mut child);
             assert!(!status.success(), "the child was meant to abort");
             assert_eq!(fs::read_to_string(&ack).unwrap(), "acknowledged");
@@ -458,13 +472,12 @@ mod persist {
     fn peer_lock() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
-        let dir_arg = dir.to_str().unwrap();
 
         // This process holds a peer; a second process of the same person cannot write as it.
         let (mut held, report) = open(&dir, 1);
         add(&mut held, 0);
         let out = tmp.path("child-peer");
-        let mut child = spawn_child(&["write_once", dir_arg, "1", "1", out.to_str().unwrap()]);
+        let mut child = spawn_child("write_once", 1, 1, &dir, &out, None);
         assert!(wait_exit(&mut child).success());
         let child_peer: u64 = wait_for_file(&out).parse().unwrap();
         assert_ne!(child_peer, report.peer.get());
@@ -481,13 +494,7 @@ mod persist {
         // A second process holds a peer; this process opens with another one.
         let ready = tmp.path("ready");
         let release = tmp.path("release");
-        let mut holder = spawn_child(&[
-            "hold",
-            dir_arg,
-            "1",
-            ready.to_str().unwrap(),
-            release.to_str().unwrap(),
-        ]);
+        let mut holder = spawn_child("hold", 1, 0, &dir, &ready, Some(&release));
         let held_peer: u64 = wait_for_file(&ready).parse().unwrap();
         let (mut store, report) = open(&dir, 1);
         assert_ne!(report.peer.get(), held_peer);
