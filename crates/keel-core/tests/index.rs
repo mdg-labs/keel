@@ -3,7 +3,8 @@
 //!
 //! Every test works in a temporary directory it creates and removes. `crash_between_commit_and_index`
 //! starts this test binary again, running only `child_process`, which does what the
-//! `KEEL_INDEX_CHILD` variable names; the child is killed and waited for when its guard drops.
+//! `KEEL_INDEX_CHILD` variable names in the workspace `KEEL_INDEX_CHILD_DIR` names; the child is
+//! killed and waited for when its guard drops.
 
 #![allow(clippy::too_many_lines)]
 
@@ -13,7 +14,7 @@ mod support;
 mod index {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command as Process, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -35,6 +36,8 @@ mod index {
     use crate::support::generator::{World, command, key, seed, world};
 
     const CHILD_ENV: &str = "KEEL_INDEX_CHILD";
+    const CHILD_DIR_ENV: &str = "KEEL_INDEX_CHILD_DIR";
+    const CHILD_TITLE_ENV: &str = "KEEL_INDEX_CHILD_TITLE";
     const WAIT: Duration = Duration::from_secs(60);
 
     // ---- helpers -------------------------------------------------------------------------
@@ -85,10 +88,12 @@ mod index {
         }
     }
 
-    fn spawn_child(spec: &[&str]) -> Guard {
+    fn spawn_child(role: &str, dir: &Path, title: &str) -> Guard {
         let child = Process::new(std::env::current_exe().unwrap())
             .args(["--exact", "index::child_process", "--nocapture"])
-            .env(CHILD_ENV, spec.join("|"))
+            .env(CHILD_ENV, role)
+            .env(CHILD_DIR_ENV, dir)
+            .env(CHILD_TITLE_ENV, title)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
@@ -110,18 +115,18 @@ mod index {
     /// The body of a child process; a plain run of the test binary skips it.
     #[test]
     fn child_process() {
-        let Ok(spec) = std::env::var(CHILD_ENV) else {
+        let Ok(role) = std::env::var(CHILD_ENV) else {
             return;
         };
-        let parts: Vec<&str> = spec.split('|').collect();
-        let dir = PathBuf::from(parts[1]);
-        match parts[0] {
+        let dir = PathBuf::from(std::env::var_os(CHILD_DIR_ENV).expect("the workspace folder"));
+        match role.as_str() {
             // Makes one commit durable and dies before the index is updated for it.
             "abort_after_commit" => {
                 let mut core = Core::open(&dir, config(1, 300)).unwrap();
                 let project = project_id(&core, "KEEL");
                 core.set_after_commit_hook(|| std::process::abort());
-                let _ = core.execute(&author(1), create_item(NodeKind::Task, project, parts[2]));
+                let title = std::env::var(CHILD_TITLE_ENV).expect("the title of the item");
+                let _ = core.execute(&author(1), create_item(NodeKind::Task, project, &title));
                 unreachable!("the hook aborts the process");
             }
             other => panic!("unknown child role {other}"),
@@ -140,7 +145,7 @@ mod index {
         make(&mut core, NodeKind::Task, keel, "Before");
         drop(core);
 
-        let mut child = spawn_child(&["abort_after_commit", dir.to_str().unwrap(), "Lost"]);
+        let mut child = spawn_child("abort_after_commit", &dir, "Lost");
         assert!(
             !wait_exit(&mut child).success(),
             "the child was meant to abort"
