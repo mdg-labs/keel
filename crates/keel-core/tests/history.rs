@@ -762,22 +762,15 @@ mod history {
             max_bytes: u64::MAX,
         };
         let mut core = Core::open(&dir, config(1, 800).with_compaction(policy)).unwrap();
+        let snapshot = newest_snapshot(&dir);
         let keel = busy_workspace(&mut core);
         for n in 0..10 {
             make(&mut core, NodeKind::Task, keel, &format!("Task {n}"));
         }
-        let snapshots = fs::read_dir(dir.join("doc"))
-            .unwrap()
-            .filter(|entry| {
-                entry
-                    .as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("snapshot-")
-            })
-            .count();
-        assert!(snapshots >= 1);
+        assert!(
+            newest_snapshot(&dir) > snapshot,
+            "the log passed its threshold and was compacted"
+        );
         let before = activity(&core, None);
         let rows = history_rows(&core);
         assert_eq!(local_rebuilt_rows(&core), rows);
@@ -1313,6 +1306,21 @@ mod history {
     fn key(n: u32) -> String {
         let letter = |at: u32| char::from(b'A' + u8::try_from((n / at) % 26).unwrap());
         format!("{}{}", letter(26), letter(1))
+    }
+
+    /// The newest snapshot number in the workspace folder.
+    fn newest_snapshot(dir: &Path) -> u64 {
+        fs::read_dir(dir.join("doc"))
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                name.strip_prefix("snapshot-")?
+                    .strip_suffix(".bin")?
+                    .parse()
+                    .ok()
+            })
+            .max()
+            .unwrap()
     }
 
     fn remove_index(dir: &Path) {
