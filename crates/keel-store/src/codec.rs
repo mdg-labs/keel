@@ -71,11 +71,21 @@ impl Reader {
         }
     }
 
+    /// The scalar under `key`: `None` when the key is missing or holds `null`. A child container
+    /// is a wrong shape, not an absent value.
+    fn opt_scalar(&self, key: &str, wanted: &str) -> Result<Option<LoroValue>> {
+        match self.map.get(key) {
+            None | Some(ValueOrContainer::Value(LoroValue::Null)) => Ok(None),
+            Some(ValueOrContainer::Value(value)) => Ok(Some(value)),
+            Some(ValueOrContainer::Container(_)) => Err(self.bad(key, wanted)),
+        }
+    }
+
     pub(crate) fn opt_str(&self, key: &str) -> Result<Option<String>> {
-        match self.value(key) {
+        match self.opt_scalar(key, "not text")? {
             Some(LoroValue::String(text)) => Ok(Some(text.to_string())),
-            Some(LoroValue::Null) | None => Ok(None),
             Some(_) => Err(self.bad(key, "not text")),
+            None => Ok(None),
         }
     }
 
@@ -88,10 +98,10 @@ impl Reader {
     }
 
     pub(crate) fn opt_i64(&self, key: &str) -> Result<Option<i64>> {
-        match self.value(key) {
+        match self.opt_scalar(key, "not an integer")? {
             Some(LoroValue::I64(number)) => Ok(Some(number)),
-            Some(LoroValue::Null) | None => Ok(None),
             Some(_) => Err(self.bad(key, "not an integer")),
+            None => Ok(None),
         }
     }
 
@@ -291,5 +301,78 @@ impl<'a> Writer<'a> {
             Writer::new(&child).set(member, true)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use loro::LoroDoc;
+
+    use super::*;
+
+    fn row(doc: &LoroDoc) -> LoroMap {
+        doc.get_map("row")
+    }
+
+    fn reason(err: StoreError) -> String {
+        match err {
+            StoreError::Malformed { reason, .. } => reason,
+            other => panic!("expected Malformed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_optional_scalar_is_absent_for_a_missing_key_or_null_and_set_for_its_own_type() {
+        let doc = LoroDoc::new();
+        let map = row(&doc);
+        map.insert("text", "hello").unwrap();
+        map.insert("number", 7_i64).unwrap();
+        map.insert("nothing", LoroValue::Null).unwrap();
+        let reader = Reader::new(map, "test", "row");
+
+        assert_eq!(reader.opt_str("text").unwrap().as_deref(), Some("hello"));
+        assert_eq!(reader.opt_str("missing").unwrap(), None);
+        assert_eq!(reader.opt_str("nothing").unwrap(), None);
+        assert_eq!(reader.opt_i64("number").unwrap(), Some(7));
+        assert_eq!(reader.opt_i64("missing").unwrap(), None);
+        assert_eq!(reader.opt_i64("nothing").unwrap(), None);
+    }
+
+    #[test]
+    fn an_optional_scalar_of_another_type_is_malformed() {
+        let doc = LoroDoc::new();
+        let map = row(&doc);
+        map.insert("number", 7_i64).unwrap();
+        map.insert("text", "hello").unwrap();
+        let reader = Reader::new(map, "test", "row");
+
+        assert_eq!(
+            reason(reader.opt_str("number").unwrap_err()),
+            "number: not text"
+        );
+        assert_eq!(
+            reason(reader.opt_i64("text").unwrap_err()),
+            "text: not an integer"
+        );
+    }
+
+    #[test]
+    fn an_optional_scalar_held_by_a_child_container_is_malformed_not_absent() {
+        let doc = LoroDoc::new();
+        let map = row(&doc);
+        map.insert_container("as_map", LoroMap::new()).unwrap();
+        map.insert_container("as_list", LoroList::new()).unwrap();
+        let reader = Reader::new(map, "test", "row");
+
+        for key in ["as_map", "as_list"] {
+            assert_eq!(
+                reason(reader.opt_str(key).unwrap_err()),
+                format!("{key}: not text")
+            );
+            assert_eq!(
+                reason(reader.opt_i64(key).unwrap_err()),
+                format!("{key}: not an integer")
+            );
+        }
     }
 }
