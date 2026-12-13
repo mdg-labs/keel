@@ -245,8 +245,9 @@ Vite uses `strictPort`, so the command fails when something else already holds p
 first build compiles the Tauri shell and its dependencies; later runs rebuild only what changed.
 Stop it with Ctrl+C.
 
-Like every other run of the app, it opens the first workspace in the data directory when it starts
-and creates one there when there is none (see [Workspace data](#workspace-data)). To run it
+Like every other run of the app, it opens the workspace remembered in the data directory when it
+starts, else the first one there, and creates one when there is none (see
+[Workspace data](#workspace-data)). To run it
 against a throwaway workspace, set `KEEL_DATA_DIR` to a temporary folder:
 
 ```bash
@@ -262,9 +263,13 @@ Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by
 Tauri's identifier-based app data directory), and `KEEL_DATA_DIR` overrides the location for tests
 and development runs ([ADR-0014](adr/0014-persistence-on-disk.md), `docs/open-questions.md` Q22).
 The override is used when the variable is set and not empty; the data directory is then the value
-itself, not a `Keel` folder inside it. When the app starts it opens the first workspace folder
-under `workspaces/` and, when there is none, creates a workspace named "My workspace" with one
-person, "Me" (`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
+itself, not a `Keel` folder inside it. When the app starts it opens the workspace whose ID
+`last-workspace.json`, in the data directory itself, remembers, written each time a workspace
+opens. A missing, unreadable or stale file, or a remembered workspace that cannot be opened, is
+passed over: the app then opens the first workspace folder under `workspaces/` by folder name, and
+when the first cannot be opened the start fails and creates nothing. When there is no workspace,
+it creates one named "My workspace" with one person, "Me"
+(`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
 the reason given [above](#where-the-repository-lives).
 
 While you develop, never point a test, a spike or an agent at the folder you use for real

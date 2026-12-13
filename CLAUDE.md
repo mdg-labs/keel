@@ -81,7 +81,8 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Workflow lint | `actionlint` |
 
 Every run of the desktop app (`pnpm --dir apps/desktop tauri dev` and the built executable alike)
-opens the first workspace under `workspaces/` in the data directory when it starts, and creates one
+opens the workspace remembered in `last-workspace.json` in the data directory when it starts, else
+the first one under `workspaces/` by folder name, and creates one
 ("My workspace") when there is none. The data directory is `KEEL_DATA_DIR` when that is set and not
 empty, `%APPDATA%\Keel` otherwise. An agent sets `KEEL_DATA_DIR` to a temporary folder for every run
 it starts, for example `KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev` in Git Bash.

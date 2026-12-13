@@ -12,9 +12,10 @@ convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
 `crates/keel-core/tests/convergence.rs`: replicas run random commands and exchange updates in a
 random order, and the suite checks that they end with equal documents and equal query answers, that
 the document keeps the domain invariants, and that the incrementally updated index equals a
-rebuild. The Tauri shell opens the first workspace under the data directory when the app starts
-(and creates one when there is none) and exposes the whole core to the UI through generated
-bindings: `core_execute` takes any core `Command` and `core_query` any `Query`, next to
+rebuild. The Tauri shell opens the workspace remembered in `last-workspace.json` in the data
+directory when the app starts, else the first one by folder name (and creates one when there is
+none) and exposes the whole core to the UI through generated bindings: `core_execute` takes any
+core `Command` and `core_query` any `Query`, next to
 `workspace_info` (which opens the workspace again after a failed start and names the person the app
 acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
 window shows one workspace screen on them (the projects, and the items of the selected project,
