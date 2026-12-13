@@ -1041,8 +1041,24 @@ mod tests {
         fixture.app.handle().listen("core-changed", move |event| {
             let _ = sender.send(event.payload().to_owned());
         });
-        create_project(&fixture, "Beta", "BETA");
-        assert!(receiver.recv_timeout(Duration::from_secs(10)).is_ok());
+        let beta = create_project(&fixture, "Beta", "BETA");
+        // Events of earlier changes may still be on their way: read until the one for Beta, within
+        // one deadline for all the reads.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let beta_entity = serde_json::json!({ "type": "project", "id": beta.to_string() });
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let payload = receiver
+                .recv_timeout(left)
+                .expect("core-changed was emitted for Beta");
+            let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            if event["entities"]
+                .as_array()
+                .is_some_and(|entities| entities.contains(&beta_entity))
+            {
+                break;
+            }
+        }
     }
 
     #[test]
