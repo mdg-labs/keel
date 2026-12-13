@@ -125,8 +125,6 @@ pub struct Stats {
     /// Of the pair deliveries, those in which both replicas then wrote repair commits for the
     /// merged document, and the repairs of the two were compared.
     pub independent_repairs: u64,
-    /// Imports whose normalization did not settle or failed.
-    pub unsettled_imports: u64,
     pub exchanges: u64,
     pub max_exchanges: u64,
     pub cases_with_concurrent_entities: u64,
@@ -175,7 +173,6 @@ impl Stats {
             repair_commits: 0,
             simultaneous_passes: 0,
             independent_repairs: 0,
-            unsettled_imports: 0,
             exchanges: 0,
             max_exchanges: 0,
             cases_with_concurrent_entities: 0,
@@ -212,7 +209,6 @@ impl Stats {
         self.repair_commits += other.repair_commits;
         self.simultaneous_passes += other.simultaneous_passes;
         self.independent_repairs += other.independent_repairs;
-        self.unsettled_imports += other.unsettled_imports;
         self.exchanges += other.exchanges;
         self.max_exchanges = self.max_exchanges.max(other.max_exchanges);
         self.cases_with_concurrent_entities += other.cases_with_concurrent_entities;
@@ -581,8 +577,12 @@ impl Cluster {
 
     /// Takes `bytes` into replica `to`. `None` when the core refused them because they build on
     /// changes the replica lacks, which must leave the replica as it was; otherwise whether the
-    /// document changed and how many repair commits normalization made after it.
-    fn import(&mut self, to: usize, bytes: &[u8]) -> Result<Option<(bool, u32)>, String> {
+    /// document changed and how many repair commits normalization made after it. An import that
+    /// changed the document and whose normalization did not settle or failed fails the case:
+    /// normalization is a function of the document and finishes within its pass bound, so
+    /// nothing a case does leaves it unsettled, and an unsettled replica could otherwise stay
+    /// unrepaired until a later import happened to repair it.
+    pub fn import(&mut self, to: usize, bytes: &[u8]) -> Result<Option<(bool, u32)>, String> {
         let core = &mut self.replicas[to].core;
         let before = core
             .version()
@@ -595,7 +595,11 @@ impl Cluster {
                 }
                 self.stats.repair_commits += u64::from(done.normalized.commits);
                 if done.changed && (!done.normalized.settled || done.normalized.error.is_some()) {
-                    self.stats.unsettled_imports += 1;
+                    return Err(format!(
+                        "[exchange] replica {to} took in changes and normalization did not \
+                         settle: {:?}",
+                        done.normalized
+                    ));
                 }
                 Ok(Some((done.changed, done.normalized.commits)))
             }

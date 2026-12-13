@@ -896,6 +896,46 @@ mod convergence {
         assert_eq!(stats.racing_prefix_changes, 2);
     }
 
+    /// Each replica of the cluster creates an item with the same display key; returns what
+    /// replica 0 made, for replica 1 to take in, which makes normalization repair one of the
+    /// two keys.
+    fn clashing_update(cluster: &mut Cluster) -> Vec<u8> {
+        let project = crate::common::project_id(&cluster.replicas[0].core, "ALPHA");
+        for replica in &mut cluster.replicas {
+            replica
+                .core
+                .execute(
+                    &replica.author,
+                    crate::common::create_item(keel_core::NodeKind::Task, project, "Same key"),
+                )
+                .unwrap();
+        }
+        let since = cluster.replicas[1].core.version().unwrap();
+        cluster.replicas[0]
+            .core
+            .export_updates_since(&since)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_import_whose_normalization_does_not_settle_fails_the_case() {
+        let case = small_case(2);
+        // Normalization repairs the clash and settles: the import is accepted.
+        let mut cluster = Cluster::start(&case).unwrap();
+        let update = clashing_update(&mut cluster);
+        let (changed, repairs) = cluster.import(1, &update).unwrap().unwrap();
+        assert!(changed && repairs > 0);
+        // The same import, with the repair failing after its first write, is a failure.
+        let mut cluster = Cluster::start(&case).unwrap();
+        let update = clashing_update(&mut cluster);
+        cluster.replicas[1]
+            .core
+            .fail_next_repair(0, 1, keel_core::normalize::MAX_PASSES);
+        let reason = cluster.import(1, &update).unwrap_err();
+        assert!(reason.starts_with("[exchange]"), "{reason}");
+        assert!(reason.contains("did not settle"), "{reason}");
+    }
+
     #[test]
     fn a_case_replays_identically_from_its_inputs() {
         let mut runner = TestRunner::deterministic();
