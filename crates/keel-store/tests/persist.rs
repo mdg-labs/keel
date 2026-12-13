@@ -1063,7 +1063,9 @@ mod persist {
         }
     }
 
-    /// Holds a file so that reading it fails, and lets go when dropped.
+    /// Holds a file so that reading it fails, and lets go when dropped. Where permissions do not
+    /// bind the process (a root user on Unix), the file stays readable:
+    /// [`blocks_reads`](Self::blocks_reads) tells, and the test skips itself.
     struct Unreadable(Option<fs::File>, PathBuf, Option<fs::Permissions>);
 
     impl Unreadable {
@@ -1085,11 +1087,12 @@ mod persist {
                 fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
                 Self(None, path.to_path_buf(), Some(before))
             };
-            assert!(
-                fs::read(path).is_err(),
-                "the file could not be made unreadable"
-            );
             held
+        }
+
+        /// Whether reading the file fails now.
+        fn blocks_reads(&self) -> bool {
+            fs::read(&self.1).is_err()
         }
     }
 
@@ -1124,6 +1127,10 @@ mod persist {
         let newest = dir.join("doc").join("snapshot-2.bin");
 
         let held = Unreadable::new(&newest);
+        if !held.blocks_reads() {
+            eprintln!("skipped: permissions do not stop this process from reading the snapshot");
+            return;
+        }
         let refused = Store::open(&dir, &policy(1));
         assert!(
             matches!(refused, Err(StoreError::Io { .. })),
@@ -1167,6 +1174,14 @@ mod persist {
             *hooked.borrow_mut() = Some(Unreadable::new(&remote_segment));
         });
         let failed = store.compact();
+        if guard
+            .borrow()
+            .as_ref()
+            .is_some_and(|held| !held.blocks_reads())
+        {
+            eprintln!("skipped: permissions do not stop this process from reading the segment");
+            return;
+        }
         assert!(matches!(failed, Err(StoreError::Io { .. })), "{failed:?}");
         assert!(
             has(&store, 1),
