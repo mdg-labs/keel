@@ -7,8 +7,11 @@
 //! [`Violation`], each with a [`Handling`]:
 //!
 //! * **Repaired**: a duplicate display key, an item counter that is not past the numbers its
-//!   project's items hold, and equal ranks within a project. [`Analysis::repairs`] holds the
-//!   writes that fix them.
+//!   project's items hold, equal ranks within a project, and an item key under another prefix
+//!   than its project holds. [`Analysis::repairs`] holds the writes that fix the first three;
+//!   the keys under a stale prefix are found by [`stale_key_prefixes`], which the core rewrites
+//!   before it makes the analysis, because the analysis numbers past the keys under the project's
+//!   prefix.
 //! * **Tolerated**: the state is left in the document and has a read-time interpretation: a
 //!   deleted status, a status of another workflow, an item under a deleted parent, a misplaced
 //!   node, a project prefix or a status or field name used twice, an item without a value for a
@@ -84,6 +87,16 @@ pub enum Violation {
         project: NodeId,
         counter: u32,
         next_free: u32,
+    },
+    /// An item's key is under another prefix than the project the item is in holds: the prefix
+    /// was changed while another replica created the item under the old one, or two replicas
+    /// changed it to two prefixes and the item kept the key of the one that lost. `prefix` is the
+    /// project's. A merge is the only way to this state, and normalization rewrites the key
+    /// before it makes the analysis (see [`stale_key_prefixes`]).
+    StaleKeyPrefix {
+        item: NodeId,
+        key: ItemKey,
+        prefix: ProjectKey,
     },
     /// Several items of a project hold one rank, so a reorder between two of them is refused.
     /// `items` is in ID order: the last keeps the rank.
@@ -171,9 +184,10 @@ impl Violation {
     #[must_use]
     pub const fn handling(&self) -> Handling {
         match self {
-            Self::DuplicateKey { .. } | Self::CounterBehindKeys { .. } | Self::TiedRanks { .. } => {
-                Handling::Repaired
-            }
+            Self::DuplicateKey { .. }
+            | Self::CounterBehindKeys { .. }
+            | Self::StaleKeyPrefix { .. }
+            | Self::TiedRanks { .. } => Handling::Repaired,
             Self::StatusDeleted { .. }
             | Self::StatusOfOtherWorkflow { .. }
             | Self::StatusUnknown { .. }
@@ -347,6 +361,44 @@ impl PlaceView for Tree<'_> {
     }
 }
 
+/// An item whose key is under another prefix than the one its project holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rekey {
+    pub item: NodeId,
+    /// The key the item holds.
+    pub key: ItemKey,
+    /// The prefix of the project the item is in.
+    pub prefix: ProjectKey,
+}
+
+/// The items, deleted and hidden ones included, whose key is not under the prefix of the project
+/// they are in, in node ID order. Command `SetProjectKeyPrefix` rewrites the keys of the items it
+/// sees, so a merge is the only way to this state. An item that no chain of parents connects to a
+/// project is left out: [`analyze`] reports it as [`Violation::NotInProject`].
+#[must_use]
+pub fn stale_key_prefixes(nodes: &[NodeEntry]) -> Vec<Rekey> {
+    let tree = Tree::new(nodes);
+    let mut entries: Vec<&NodeEntry> = nodes.iter().collect();
+    entries.sort_by_key(|entry| entry.node.id);
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let NodeKey::Item(key) = &entry.node.key else {
+                return None;
+            };
+            let project = tree.by_id.get(&tree.project_of(entry)?)?;
+            let NodeKey::Project(prefix) = &project.node.key else {
+                return None;
+            };
+            (key.project() != prefix).then(|| Rekey {
+                item: entry.node.id,
+                key: key.clone(),
+                prefix: prefix.clone(),
+            })
+        })
+        .collect()
+}
+
 fn by_creation(a: &Node, b: &Node) -> std::cmp::Ordering {
     a.audit
         .created_at
@@ -366,6 +418,13 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
     let mut analysis = Analysis::default();
     let mut members: BTreeMap<NodeId, Vec<&Node>> = BTreeMap::new();
     let mut projects: Vec<&Node> = Vec::new();
+    for rekey in stale_key_prefixes(snapshot.nodes) {
+        analysis.violations.push(Violation::StaleKeyPrefix {
+            item: rekey.item,
+            key: rekey.key,
+            prefix: rekey.prefix,
+        });
+    }
     let mut entries: Vec<&NodeEntry> = snapshot.nodes.iter().collect();
     entries.sort_by_key(|entry| entry.node.id);
     for entry in entries {
@@ -1306,6 +1365,50 @@ mod tests {
             markers(&analysis.violations),
             [Marker::Misplaced { node: id(3) }]
         );
+    }
+
+    #[test]
+    fn a_key_under_another_prefix_than_its_project_is_reported_on_its_own() {
+        // The only defect: no duplicate key and a counter that is past every number.
+        let mut stale = task(2, 1, 10, &Rank::first());
+        stale.node.key = "OLD-1".parse().unwrap();
+        let analysis = run(&[project(2), stale]);
+        assert_eq!(
+            analysis.violations,
+            [Violation::StaleKeyPrefix {
+                item: id(2),
+                key: "OLD-1".parse().unwrap(),
+                prefix: "KEEL".parse().unwrap(),
+            }]
+        );
+        assert_eq!(analysis.violations[0].handling(), Handling::Repaired);
+        // The keys are rewritten before the analysis is made, so it has nothing to write for them.
+        assert!(analysis.repairs.is_empty());
+    }
+
+    #[test]
+    fn a_key_under_another_prefix_is_found_for_deleted_and_nested_items_and_not_outside_a_project()
+    {
+        let first = Rank::first();
+        let second = Rank::after(&first);
+        let mut deleted = task(2, 1, 10, &first);
+        deleted.node.key = "OLD-1".parse().unwrap();
+        deleted.node.tombstone = Some(Tombstone::new(Timestamp::from_millis(50), id(0x10)));
+        let mut nested = node(3, NodeKind::Subtask, "OLD-2", 11);
+        nested.rank = second;
+        let mut orphan = node(4, NodeKind::Task, "OLD-3", 12);
+        orphan.rank = first;
+        let nodes = [
+            project(3),
+            deleted,
+            entry(nested, Some(2)),
+            entry(orphan, None),
+        ];
+        let found: Vec<NodeId> = stale_key_prefixes(&nodes)
+            .into_iter()
+            .map(|rekey| rekey.item)
+            .collect();
+        assert_eq!(found, [id(2), id(3)]);
     }
 
     #[test]

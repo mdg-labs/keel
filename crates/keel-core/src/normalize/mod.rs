@@ -58,9 +58,11 @@
 //! A pass reads the whole document (`Loaded`), computes the repairs from it and commits them.
 //! The keys under a prefix their project left come first, in commits of at most 500 items (like
 //! the other repairs of keys); the document is then read again, because the analysis numbers
-//! the items it renumbers past the keys under the project's prefix. Those keys are not reported
-//! by [`check_invariants`], which lists violations of the domain rules: no merge of the
-//! commands leaves them once a normalization has run. Passes repeat until one finds nothing to
+//! the items it renumbers past the keys under the project's prefix. The same detection
+//! (`keel_domain::normalize::stale_key_prefixes`) makes [`check_invariants`] report those keys
+//! as [`Violation::StaleKeyPrefix`], so it lists them on a document that has not been
+//! normalized, with no duplicate key or counter behind; no merge of the commands leaves them
+//! once a normalization has run. Passes repeat until one finds nothing to
 //! repair, at most [`MAX_PASSES`]: a repair is a pure
 //! function of the document, so the second pass finds nothing unless the first could not
 //! write everything, and a bound that is hit leaves the rest to the next import or open
@@ -96,6 +98,7 @@
 mod check;
 mod repair;
 
+use keel_domain::normalize::stale_key_prefixes;
 use keel_domain::{
     AuthorContext, CommandId, CommitMeta, Handling, IdSourceExt, PeerInfo, SYSTEM_PERSON,
     Violation, analyze,
@@ -177,7 +180,7 @@ pub(crate) fn run(
         };
         // Keys under a prefix the project left come first: the analysis reads the keys as they
         // are, and its duplicate-key repair numbers past the keys under the project's prefix.
-        let stale = repair::stale_prefixes(&loaded);
+        let stale = stale_key_prefixes(loaded.nodes());
         if !stale.is_empty() {
             for chunk in stale.chunks(repair::MAX_NODES_PER_COMMIT) {
                 let plan = match repair::rekey_plan(store.doc(), chunk) {
