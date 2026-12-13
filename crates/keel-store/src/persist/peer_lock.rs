@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 use keel_domain::{AuthorContext, Client, PeerId, WorkspaceId};
 
 use super::PeerIdSource;
-use super::layout::{Layout, io_err, write_atomic};
+use super::layout::{Layout, io_err, sync_dir, write_atomic};
 use super::log::{self, Tail};
 use crate::error::StoreError;
 
@@ -273,6 +273,10 @@ fn new_slot(layout: &Layout, owner: &[u8], new: &NewPeers<'_>) -> Result<Slot> {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(io_err(&dir, &err)),
         }
+        // The directory's own entry is made durable before anything is written in it, or a
+        // power loss could take the directory with the records acknowledged in it. The
+        // directory stays as it is when this fails; with no `owner` file nobody takes the slot.
+        sync_dir(&updates)?;
         let lock_path = layout.peer_lock(peer);
         let Some(lock) = try_lock_exclusive(&lock_path)? else {
             return Err(StoreError::Io {
