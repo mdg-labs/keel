@@ -95,7 +95,8 @@
 //! commit, a container that cannot be placed (an unknown root, an unexpected kind of container,
 //! a row key that is not an ID, a tree node without an ID) or a value that is not plain data, is
 //! nested deeper than `MAX_HISTORY_VALUE_DEPTH` levels or is larger than
-//! `MAX_HISTORY_VALUE_SIZE` (counted as its nodes plus the UTF-8 bytes of its strings) is
+//! `MAX_HISTORY_VALUE_SIZE` (counted as its nodes plus the UTF-8 bytes of its strings and map
+//! keys) is
 //! described under [`HistoryEntity::Unplaced`] with one change per such container naming it and
 //! saying why; the rest of the commit is described as usual. A change log that cannot be
 //! traversed at all is described by one such record of its own. The commit's author comes from
@@ -1058,22 +1059,27 @@ fn ensure_only_rows(delta: &MapDelta<'_>) -> Placed<()> {
 }
 
 /// `value` as JSON, for a value of the shapes Keel writes: at most [`MAX_HISTORY_VALUE_DEPTH`]
-/// levels deep and [`MAX_HISTORY_VALUE_SIZE`] in size (nodes plus the UTF-8 bytes of strings), so
-/// the conversion recurses a bounded number of times and builds a bounded value whatever the value
-/// holds. A value over both limits reports the first it meets, in key order.
+/// levels deep and [`MAX_HISTORY_VALUE_SIZE`] in size (nodes plus the UTF-8 bytes of strings and
+/// of map keys), so the conversion recurses a bounded number of times and builds a bounded value
+/// whatever the value holds. A map whose entries and keys alone do not fit is refused before its
+/// entries are collected; otherwise a value over both limits reports the first it meets, in key
+/// order.
 fn history_json(value: &LoroValue, depth: usize, budget: &mut usize) -> Placed<serde_json::Value> {
     if depth > MAX_HISTORY_VALUE_DEPTH {
         return Err(format!(
             "a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels"
         ));
     }
+    let too_large = || {
+        format!(
+            "a value larger than {MAX_HISTORY_VALUE_SIZE} (nodes plus bytes of strings and keys)"
+        )
+    };
     let cost = 1 + match value {
         LoroValue::String(text) => text.len(),
         _ => 0,
     };
-    *budget = budget.checked_sub(cost).ok_or_else(|| {
-        format!("a value larger than {MAX_HISTORY_VALUE_SIZE} (nodes plus bytes of strings)")
-    })?;
+    *budget = budget.checked_sub(cost).ok_or_else(too_large)?;
     Ok(match value {
         LoroValue::Null => serde_json::Value::Null,
         LoroValue::Bool(flag) => serde_json::Value::Bool(*flag),
@@ -1089,6 +1095,18 @@ fn history_json(value: &LoroValue, depth: usize, budget: &mut usize) -> Placed<s
                 .collect::<Placed<Vec<_>>>()?,
         ),
         LoroValue::Map(entries) => {
+            // Each entry costs at least its own node, which its conversion charges, and its key,
+            // which is charged here; a map that cannot afford that is refused before anything
+            // is collected or sorted.
+            let key_bytes = entries
+                .keys()
+                .try_fold(0_usize, |total, key| total.checked_add(key.len()))
+                .ok_or_else(too_large)?;
+            let minimum = key_bytes.checked_add(entries.len()).ok_or_else(too_large)?;
+            if minimum > *budget {
+                return Err(too_large());
+            }
+            *budget -= key_bytes;
             // In key order, so that a value over both limits always reports the same one.
             let mut sorted: Vec<_> = entries.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -1232,4 +1250,53 @@ fn list_size(items: &[ListDiffItem]) -> (usize, usize) {
         }
     }
     (added, removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn map(entries: impl IntoIterator<Item = (String, LoroValue)>) -> LoroValue {
+        LoroValue::from(entries.into_iter().collect::<HashMap<_, _>>())
+    }
+
+    #[test]
+    fn a_map_charges_its_nodes_and_the_bytes_of_its_keys_once() {
+        let value = map([
+            ("ab".to_owned(), LoroValue::Null),
+            ("c".to_owned(), LoroValue::from("xyz")),
+            ("d".to_owned(), LoroValue::from(vec![LoroValue::from(1)])),
+        ]);
+        // The map, three entries, the text's bytes, the list's one item and three key bytes.
+        let cost = 1 + 3 + 3 + 1 + 4;
+        let mut budget = cost;
+        let json = history_json(&value, 1, &mut budget).unwrap();
+        assert_eq!(json, serde_json::json!({"ab": null, "c": "xyz", "d": [1]}));
+        assert_eq!(budget, 0);
+
+        let mut short = cost - 1;
+        assert!(history_json(&value, 1, &mut short).is_err());
+    }
+
+    #[test]
+    fn a_map_whose_keys_alone_exceed_the_budget_is_refused() {
+        // Nodes alone fit, nodes and keys together do not.
+        let count = MAX_HISTORY_VALUE_SIZE / 4;
+        let value = map((0..count).map(|at| (format!("{at:05}"), LoroValue::Null)));
+        let mut budget = MAX_HISTORY_VALUE_SIZE;
+        let err = history_json(&value, 1, &mut budget).unwrap_err();
+        assert!(err.contains("a value larger than 65536"), "{err}");
+    }
+
+    #[test]
+    fn a_map_that_cannot_afford_its_entries_is_refused_before_they_are_read() {
+        // Read on, the entry would be refused as too deep; the size is what is reported.
+        let value = map([("key".to_owned(), LoroValue::Null)]);
+        let mut budget = 1;
+        let err = history_json(&value, MAX_HISTORY_VALUE_DEPTH, &mut budget).unwrap_err();
+        assert!(err.contains("a value larger than"), "{err}");
+        assert_eq!(budget, 0, "nothing past the map's own node is charged");
+    }
 }
