@@ -52,7 +52,9 @@
 //!   rank with it or with a neighbour;
 //! * `DisableFieldForProject` of a field that is not the last one the project lists, or that it
 //!   lists more than once: `EnableFieldForProject` adds a field at the end of the list;
-//! * `SetFieldValue` over a value written as another type, which no command writes.
+//! * `SetFieldValue` over a value written as another type, which no command writes, and over a
+//!   value the write rules refuse in the state the write leaves: an option or a person deleted
+//!   since it was chosen, or a clear of a required field.
 //!
 //! An inverse is an ordinary command and no exception to any rule: the undo of a field's deletion
 //! is refused while another live field has its name (as is the undo of a rename whose old name
@@ -698,9 +700,7 @@ pub(super) fn set_value(
         return Err(invalid(FieldError::FieldDeleted(field)));
     }
     let held = current.field_values.get(&field);
-    let had_value = held.is_some_and(
-        |raw| matches!(read_value(&definition, raw), FieldRead::Value(value) if !value.is_empty()),
-    );
+    let had_value = holds_value(&definition, held);
     let stored = if let Some(raw) = value.filter(|raw| !raw.is_null()) {
         let parsed = FieldValue::parse(definition.field_type, &raw).map_err(invalid)?;
         let stored = parsed.to_json();
@@ -709,12 +709,7 @@ pub(super) fn set_value(
         }
         let lookup = Held {
             draft,
-            person: held
-                .and_then(FieldValue::from_stored)
-                .and_then(|value| match value {
-                    FieldValue::Person(person) => Some(person),
-                    _ => None,
-                }),
+            person: person_of(held),
         };
         validate(&definition, Some(&parsed), &lookup).map_err(invalid)?;
         check_required(&definition, Some(&parsed), Write::Update { had_value }).map_err(invalid)?;
@@ -726,7 +721,7 @@ pub(super) fn set_value(
         }
         serde_json::Value::Null
     };
-    let inverse = value_inverse(&definition, current.id, field, held);
+    let inverse = value_inverse(draft, &definition, current.id, field, held, &stored);
     let mut field_values: BTreeMap<FieldId, serde_json::Value> = current.field_values.clone();
     field_values.insert(field, stored);
     let updated = Node {
@@ -737,14 +732,33 @@ pub(super) fn set_value(
     Ok(inverse)
 }
 
-/// What puts back the value an item held for `field`: setting it again, or clearing the field
-/// when the item held none. A value that was written as another type (a leftover of a type
-/// change) reads as empty and cannot be written again, so a write over it has no inverse.
+/// Whether a stored value reads as a value of the field that is not empty.
+fn holds_value(definition: &FieldDef, stored: Option<&serde_json::Value>) -> bool {
+    stored.is_some_and(
+        |raw| matches!(read_value(definition, raw), FieldRead::Value(value) if !value.is_empty()),
+    )
+}
+
+/// The person a stored value names, when it is one.
+fn person_of(stored: Option<&serde_json::Value>) -> Option<PersonId> {
+    match stored.and_then(FieldValue::from_stored)? {
+        FieldValue::Person(person) => Some(person),
+        _ => None,
+    }
+}
+
+/// What puts back the value an item held for `field` (`held`) after a write left it holding
+/// `left`: setting it again, or clearing the field when the item held none. A value that was
+/// written as another type (a leftover of a type change) reads as empty and cannot be written
+/// again, so a write over it has no inverse. Nor has a write over a value the write rules
+/// refuse in the state `left` leaves, such as an option deleted since it was chosen.
 fn value_inverse(
+    draft: &Draft,
     definition: &FieldDef,
     item: NodeId,
     field: FieldId,
     held: Option<&serde_json::Value>,
+    left: &serde_json::Value,
 ) -> Inverse {
     let value = match held {
         None | Some(serde_json::Value::Null) => None,
@@ -753,5 +767,25 @@ fn value_inverse(
             _ => return Inverse::Unavailable,
         },
     };
-    Inverse::Command(Command::SetFieldValue { item, field, value })
+    let parsed = match &value {
+        Some(plain) => match FieldValue::parse(definition.field_type, plain) {
+            Ok(parsed) => Some(parsed),
+            Err(_) => return Inverse::Unavailable,
+        },
+        None => None,
+    };
+    let lookup = Held {
+        draft,
+        person: person_of(Some(left)),
+    };
+    let had_value = holds_value(definition, Some(left));
+    let allowed = parsed
+        .as_ref()
+        .is_none_or(|parsed| validate(definition, Some(parsed), &lookup).is_ok())
+        && check_required(definition, parsed.as_ref(), Write::Update { had_value }).is_ok();
+    if allowed {
+        Inverse::Command(Command::SetFieldValue { item, field, value })
+    } else {
+        Inverse::Unavailable
+    }
 }

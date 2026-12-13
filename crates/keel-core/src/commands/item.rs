@@ -68,7 +68,8 @@
 //!
 //! * `MoveItem` of an item whose parent is deleted or shown nowhere (no move goes under one);
 //! * `ReorderItem` of an item whose rank another item holds;
-//! * `SetFieldValue` over a value written as another type, which no command writes;
+//! * `SetFieldValue` over a value written as another type, which no command writes, and over a
+//!   value the write rules refuse in the state the write leaves;
 //! * `SetStatus` of an item that stores no status;
 //! * `DeleteItem` while another node holds a mark that names the item (the restore would clear
 //!   that mark too);
