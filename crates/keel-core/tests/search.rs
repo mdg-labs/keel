@@ -577,6 +577,51 @@ mod query {
         assert_eq!(small, whole.iter().map(|node| node.id).collect::<Vec<_>>());
     }
 
+    /// Two matches that tie on the score and on the `rank` (the first item of two different
+    /// projects, whose ranks are counted apart) are ordered by their IDs, and a page boundary between them shows each of them
+    /// once. The descriptions are written in the reverse of the creation order, so the index
+    /// holds the rows in the reverse of the IDs and only the last tie-break puts them right.
+    #[test]
+    fn search_pages_split_matches_that_tie_on_score_and_rank() {
+        let (_tmp, mut core, keel) = workspace();
+        run(&mut core, create_project("Other", "OTH"));
+        let other = project_id(&core, "OTH");
+        let earlier = make(&mut core, NodeKind::Task, keel, "needle twin");
+        let later = make(&mut core, NodeKind::Task, other, "needle twin");
+        describe(&mut core, later, "shared words");
+        describe(&mut core, earlier, "shared words");
+        for n in 0..5 {
+            make(&mut core, NodeKind::Task, keel, &format!("haystack {n}"));
+        }
+        assert!(earlier < later, "the IDs follow the creation order");
+
+        let whole = nodes(&core, search("needle"));
+        assert_eq!(whole.len(), 2);
+        assert_eq!(whole[0].rank, whole[1].rank, "the ranks tie");
+        assert_eq!(
+            whole.iter().map(|node| node.id).collect::<Vec<_>>(),
+            [earlier, later],
+            "the IDs decide"
+        );
+
+        let paged: Vec<NodeId> = (0..3)
+            .flat_map(|offset| {
+                ids(
+                    &core,
+                    SearchQuery {
+                        page: Page { limit: 1, offset },
+                        ..search("needle")
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            paged,
+            [earlier, later],
+            "each match comes once, in ID order"
+        );
+    }
+
     // ---- when the index cannot answer ----------------------------------------------------
 
     #[test]
