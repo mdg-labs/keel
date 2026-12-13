@@ -217,8 +217,9 @@ type Result<T> = std::result::Result<T, StoreError>;
 /// Where a process takes the peer ID of a new slot from. The default is random; a source can
 /// be injected so that equal inputs give equal documents (the peer ID breaks ties between
 /// concurrent writes). Whatever it returns is only a proposal: an ID that already has a slot
-/// directory (retired slots included), that the document already holds operations of, or that
-/// the library cannot write as is skipped and the source is asked again, so a source that repeats
+/// directory (retired slots included), that the document already holds operations of (or, for
+/// the slot that replaces a retired one, that a record waiting for missing predecessors holds
+/// or depends on), or that the library cannot write as is skipped and the source is asked again, so a source that repeats
 /// itself never makes two writers share a peer ID.
 pub trait PeerIdSource: Send + Sync {
     fn next_peer_id(&self) -> PeerId;
@@ -753,7 +754,11 @@ impl Store {
         loaded: &mut LoadedLogs,
     ) -> Result<peer_lock::Slot> {
         let retired = slot.peer;
-        let replacement = peer_lock::replace(layout, slot, &fresh_ids(policy, doc))?;
+        // The operations of a peer whose records wait are not in the document, but its ID is
+        // taken all the same.
+        let mut avoid = fresh_ids(policy, doc);
+        avoid.used.extend(loaded.blocked.iter().copied());
+        let replacement = peer_lock::replace(layout, slot, &avoid)?;
         let held: Vec<PathBuf> = loaded
             .segments
             .iter()

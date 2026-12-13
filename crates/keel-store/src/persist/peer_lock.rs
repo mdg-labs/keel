@@ -12,9 +12,10 @@
 //! its directory), and makes a new one with a random peer ID
 //! otherwise. A caller may inject the source the new ID is proposed by (so that equal inputs give
 //! equal documents); a proposal is never trusted: an ID that has a directory (a retired slot
-//! keeps its own), that the document holds operations of, or that the library does not write as
-//! is skipped and the source asked again, and after 16 proposals that were not usable the call
-//! fails. A lock that cannot be taken, or an error taking it, means "do not write as this
+//! keeps its own), that the document holds operations of (a replacement for a retired slot
+//! also avoids those of records waiting for missing predecessors), or that the library does
+//! not write as is skipped and the source asked again, and after 16 proposals that were not
+//! usable the call fails. A lock that cannot be taken, or an error taking it, means "do not write as this
 //! peer"; nothing falls back to writing.
 //!
 //! # Waiting for a lock
@@ -193,7 +194,9 @@ pub(crate) struct NewPeers<'a> {
     pub author: AuthorContext,
     /// Where IDs are proposed from; `None` draws them at random.
     pub source: Option<&'a dyn PeerIdSource>,
-    /// Peer IDs the document already holds operations of.
+    /// Peer IDs that are taken though they may have no directory: the ones the document holds
+    /// operations of, and, for a replacement slot, the ones records waiting for missing
+    /// predecessors hold or depend on.
     pub used: BTreeSet<PeerId>,
 }
 

@@ -1832,6 +1832,31 @@ mod persist {
         drop(store);
     }
 
+    #[test]
+    fn a_replacement_slot_never_takes_the_id_of_a_peer_whose_records_wait() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut first, held) = open_with_ids(&dir, 1, &Proposals::new(&[100])).unwrap();
+        assert_eq!(held.peer, PeerId::new(100));
+        add(&mut first, 0);
+        // The second process imports the first one's record, and its own command depends on it.
+        let (mut second, report) = open_with_ids(&dir, 2, &Proposals::new(&[200])).unwrap();
+        assert_eq!(report.peer, PeerId::new(200));
+        add(&mut second, 1);
+        drop((first, second));
+        // Everything of peer 100 is gone, its folder included: the second record waits for it,
+        // and nothing but the waiting record says that 100 is taken.
+        fs::remove_dir_all(peer_dir(&dir, PeerId::new(100))).unwrap();
+
+        // The second person's slot is retired because its own record waits, and the source
+        // proposes 100 first: the replacement skips it and takes the next clean ID.
+        let (store, report) = open_with_ids(&dir, 2, &Proposals::new(&[100, 300])).unwrap();
+        assert_eq!(report.orphaned.len(), 1);
+        assert_eq!(report.peer, PeerId::new(300));
+        assert!(!peer_dir(&dir, PeerId::new(100)).exists());
+        drop(store);
+    }
+
     /// Takes `workspace.lock` of `dir` on a handle of this test (exclusively, or shared) and
     /// lets it go from another thread after `delay`, as a duplicate of the lock that outlives
     /// its owner by a moment would. `None` never lets it go; the returned guard holds it until
