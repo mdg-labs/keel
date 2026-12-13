@@ -1,11 +1,14 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Board } from "@/features/board/board";
 import { ListView } from "@/features/list/list-view";
 import { type ListSort, parseListSearch, sortOf } from "@/features/list/list-search";
 import {
   forgetLastOpen,
+  isProjectView,
   type ProjectView,
   storeLastOpen,
 } from "@/features/shell/device-state";
@@ -13,6 +16,30 @@ import { ErrorState, Loading } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
+
+/** The switch between the views of a project: each is a route, and the open item stays open. */
+function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView }) {
+  const navigate = useNavigate();
+  return (
+    <Tabs
+      onValueChange={(next) => {
+        if (!isProjectView(next) || next === view) return;
+        const search = (previous: { item?: string | undefined }) => ({ item: previous.item });
+        void navigate(
+          next === "board"
+            ? { to: "/projects/$projectId/board", params: { projectId }, search }
+            : { to: "/projects/$projectId/list", params: { projectId }, search },
+        );
+      }}
+      value={view}
+    >
+      <TabsList>
+        <TabsTab value="list">List</TabsTab>
+        <TabsTab value="board">Board</TabsTab>
+      </TabsList>
+    </Tabs>
+  );
+}
 
 /** A project's page: its title, and `children` for the project once it is known to exist. */
 function ProjectPage({
@@ -58,7 +85,10 @@ function ProjectPage({
   }
   return (
     <section className="flex flex-col gap-4">
-      <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
+        <ViewSwitch projectId={project.id} view={view} />
+      </div>
       {children(project)}
     </section>
   );
@@ -90,16 +120,19 @@ export const projectListRoute = createRoute({
   component: () => <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>,
 });
 
+/** The board of a project: the open item is in the URL, as on the list. */
+function ProjectBoard({ project }: { project: Node_Serialize }) {
+  const navigate = useNavigate({ from: projectBoardRoute.fullPath });
+  return (
+    <Board
+      onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+      projectId={project.id}
+    />
+  );
+}
+
 export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
-  component: () => (
-    <ProjectPage view="board">
-      {(project) => (
-        <p className="text-muted-foreground text-sm">
-          The board view of {project.key} is not available yet.
-        </p>
-      )}
-    </ProjectPage>
-  ),
+  component: () => <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>,
 });

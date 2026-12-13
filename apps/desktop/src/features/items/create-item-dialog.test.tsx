@@ -58,10 +58,11 @@ function seed(options: { tasks?: boolean } = {}): Shell {
   return shell;
 }
 
-async function open(initialTitle?: string) {
+async function open(initialTitle?: string, initialStatus?: string) {
   const onOpenChange = vi.fn();
   await renderWithCore(
     <CreateItemDialog
+      initialStatus={initialStatus}
       initialTitle={initialTitle}
       onOpenChange={onOpenChange}
       open
@@ -214,6 +215,28 @@ describe("creating an item", () => {
       title: "From the quick add",
       status: TODO,
     });
+  });
+
+  it("starts in the status it was given instead of the workflow's initial one", async () => {
+    const shell = seed();
+    await open("From a column", DOING);
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: { status: string } }).command
+        .status,
+    ).toBe(DOING);
+  });
+
+  it("falls back to the initial status when the one it was given is not in the workflow", async () => {
+    const shell = seed();
+    await open("From a column", "s-gone");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: { status: string } }).command
+        .status,
+    ).toBe(TODO);
   });
 
   it("blocks the submit for a required field left empty, and sends nothing", async () => {

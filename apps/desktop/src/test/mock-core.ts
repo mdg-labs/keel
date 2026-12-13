@@ -318,6 +318,20 @@ function read(argument: unknown, name: "command" | "query"): Tagged {
   return value;
 }
 
+/** The statuses a filter asks for through a `status` predicate, or `null` when it has none. */
+function statusesOf(filter: Filter_Serialize | undefined): string[] | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "status" ? filter.value.statuses : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = statusesOf(inner);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
 export function refuse(error: CommandError) {
   return () => {
@@ -452,13 +466,25 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_query:list_workflows":
         return { type: "workflows", value: state.workflows } satisfies QueryResult_Serialize;
       case "core_query:items": {
-        const { page } = tagged as unknown as { page?: { limit?: number; offset?: number } };
+        const { page, filter } = tagged as unknown as {
+          page?: { limit?: number; offset?: number };
+          filter?: Filter_Serialize;
+        };
         const offset = page?.offset ?? 0;
-        const limit = page?.limit ?? state.items.length;
+        // Only the `status` predicate is read, on the shown status, as the core does.
+        const statuses = statusesOf(filter);
+        const matching = state.items.filter(
+          (item) =>
+            statuses === null ||
+            statuses.includes(
+              (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "",
+            ),
+        );
+        const limit = page?.limit ?? matching.length;
         return {
           type: "items",
           value: {
-            rows: state.items.slice(offset, offset + limit).map((item) => ({
+            rows: matching.slice(offset, offset + limit).map((item) => ({
               node: item,
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
@@ -466,7 +492,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
               shown_parent: "p1",
               project: "p1",
             })),
-            total: state.itemsTotal ?? state.items.length,
+            total: state.itemsTotal ?? matching.length,
           },
         } satisfies QueryResult_Serialize;
       }

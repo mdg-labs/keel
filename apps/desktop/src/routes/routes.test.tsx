@@ -60,8 +60,8 @@ describe("/", () => {
       .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByText("The board view of WEB is not available yet.", { exact: true }))
-      .toBeInTheDocument();
+      .element(page.getByRole("tab", { name: "Board", exact: true }))
+      .toHaveAttribute("aria-selected", "true");
     expect(router.state.location.pathname).toBe("/projects/p2/board");
   });
 
@@ -113,12 +113,10 @@ describe("the project routes", () => {
       .toBe(JSON.stringify({ projectId: "p2", view: "list" }));
   });
 
-  it("shows the board placeholder", async () => {
+  it("shows the board of the project, here without a workflow to draw columns from", async () => {
     withProjects(installMockCore());
     await renderApp("/projects/p1/board");
-    await expect
-      .element(page.getByText("The board view of KEEL is not available yet.", { exact: true }))
-      .toBeInTheDocument();
+    await expect.element(page.getByText("No workflow", { exact: true })).toBeInTheDocument();
   });
 
   it("says when the project does not exist", async () => {

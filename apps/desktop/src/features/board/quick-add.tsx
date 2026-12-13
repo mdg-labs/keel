@@ -1,0 +1,109 @@
+import { PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { readRequiredFields } from "@/features/items/required-fields";
+import type { NodeId, StatusId } from "@/lib/bindings.gen";
+import { CoreError } from "@/lib/core";
+import { useCoreCommand } from "@/lib/use-core";
+
+/**
+ * The end of a column: a button that opens a title input, and Enter creates a task under the
+ * project in this column's status. The input is cleared and keeps focus for the next one; Escape
+ * closes it. A project with required fields cannot be filled by a title alone, so the title is
+ * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
+ * creating anything. A failed create keeps the title and shows why.
+ */
+export function QuickAdd({
+  projectId,
+  status,
+  statusName,
+  onNeedsFields,
+}: {
+  projectId: NodeId;
+  status: StatusId;
+  statusName: string;
+  onNeedsFields: (title: string, status: StatusId) => void;
+}) {
+  const command = useCoreCommand();
+  const input = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    const typed = title.trim();
+    if (typed === "" || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      if ((await readRequiredFields(projectId)).length > 0) {
+        setTitle("");
+        setOpen(false);
+        onNeedsFields(typed, status);
+        return;
+      }
+      await command.mutateAsync({
+        type: "create_item",
+        kind: "task",
+        parent: projectId,
+        title: typed,
+        status,
+      });
+      setTitle("");
+      input.current?.focus();
+    } catch (failure) {
+      setError(failure instanceof CoreError ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <Button
+        aria-label={`Add task to ${statusName}`}
+        className="justify-start"
+        onClick={() => setOpen(true)}
+        size="sm"
+        variant="ghost"
+      >
+        <PlusIcon />
+        Add task
+      </Button>
+    );
+  }
+  return (
+    <form
+      className="flex flex-col gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <Input
+        aria-invalid={error !== null}
+        aria-label={`New task title in ${statusName}`}
+        autoComplete="off"
+        autoFocus
+        onChange={(event) => setTitle(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          setOpen(false);
+          setTitle("");
+          setError(null);
+        }}
+        placeholder="Add a task and press Enter"
+        ref={input}
+        value={title}
+      />
+      {error ? (
+        <p className="text-destructive-foreground text-xs" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
+  );
+}

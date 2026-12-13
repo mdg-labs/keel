@@ -56,7 +56,7 @@ describe("the item parameter", () => {
     seed();
     await renderApp("/projects/p1/board?item=i1");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
-    await expect.element(page.getByText("The board view of KEEL is not available yet.")).toBeInTheDocument();
+    await expect.element(page.getByTestId("board")).toBeInTheDocument();
   });
 
   it("closes on Esc by removing the parameter, and keeps the rest of the URL", async () => {

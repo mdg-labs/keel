@@ -204,19 +204,25 @@ function CreateItemForm({
   required,
   lookups,
   initialTitle,
+  presetStatus,
   onCreated,
 }: {
   project: Node_Serialize;
   required: FieldDef_Serialize[];
   lookups: ReturnType<typeof useDetailLookups>;
   initialTitle: string;
+  presetStatus: StatusId | undefined;
   onCreated: () => void;
 }) {
   const command = useCoreCommand();
   const [kind, setKind] = useState<ItemKind>("task");
   const [chosenParent, setChosenParent] = useState<string | null>(null);
   const [title, setTitle] = useState(initialTitle);
-  const [status, setStatus] = useState<StatusId | null>(() => initialStatus(lookups.statuses));
+  const [status, setStatus] = useState<StatusId | null>(
+    () =>
+      lookups.statuses.find((candidate) => candidate.id === presetStatus)?.id ??
+      initialStatus(lookups.statuses),
+  );
   const [priority, setPriority] = useState<Priority | null>(null);
   const [assignees, setAssignees] = useState<PersonId[]>([]);
   const [startDate, setStartDate] = useState<string | null>(null);
@@ -375,10 +381,12 @@ function CreateItemForm({
 function DialogBody({
   projectId,
   initialTitle,
+  presetStatus,
   onCreated,
 }: {
   projectId: NodeId;
   initialTitle: string;
+  presetStatus: StatusId | undefined;
   onCreated: () => void;
 }) {
   const lookups = useDetailLookups(projectId);
@@ -414,6 +422,7 @@ function DialogBody({
       initialTitle={initialTitle}
       lookups={lookups}
       onCreated={onCreated}
+      presetStatus={presetStatus}
       project={project.data}
       required={requiredOf(fields.data)}
     />
@@ -424,18 +433,22 @@ function DialogBody({
  * The "New item" dialog of a project: kind, parent (only those the hierarchy allows for the kind),
  * title, status, priority, assignees, dates and an input for each required custom field. A
  * required field left empty blocks the submit; a refusal of the core is shown at the field it is
- * about. `initialTitle` is what a quick add carried over.
+ * about. `initialTitle` is what a quick add carried over, and `initialStatus` the status it starts
+ * in instead of the workflow's initial one (ignored when the project's workflow has no such live
+ * status).
  */
 export function CreateItemDialog({
   projectId,
   open,
   onOpenChange,
   initialTitle = "",
+  initialStatus: presetStatus,
 }: {
   projectId: NodeId;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTitle?: string;
+  initialStatus?: StatusId;
 }) {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -447,6 +460,7 @@ export function CreateItemDialog({
         <DialogBody
           initialTitle={initialTitle}
           onCreated={() => onOpenChange(false)}
+          presetStatus={presetStatus}
           projectId={projectId}
         />
       </DialogPopup>
