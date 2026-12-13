@@ -147,12 +147,13 @@ mod convergence {
     /// What a whole run must have reached for its result to mean anything, so that a generator
     /// that stops colliding fails the suite instead of passing it: commands accepted, view
     /// commands accepted, key prefix changes accepted and written while another replica wrote
-    /// to the same project, entities written by two replicas in one round, views among them, updates delivered twice and delivered before the
-    /// ones they build on, simultaneous deliveries, deliveries in which two replicas repaired
-    /// the same merged document on their own, cases that made a repair during delivery and that
-    /// ended with a tolerated violation, batches that created an item and then deleted or restored
-    /// one, item creations and moves to the first place among the siblings, and, from 64 cases
-    /// on, one that ended with a marker.
+    /// to the same project, entities written by two replicas in one round, views among them,
+    /// updates delivered twice and delivered before the ones they build on, simultaneous
+    /// deliveries, deliveries in which two replicas repaired the same merged document on their
+    /// own, cases that made a repair during delivery and that ended with a tolerated violation,
+    /// batches that created an item and then deleted or restored one, item creations to the first
+    /// place among the siblings and, counted apart from them, item moves to it, and, from 64
+    /// cases on, one that ended with a marker.
     /// The bounds scale with the case count and sit far below what a run of 128 cases reaches
     /// (see the tallies it prints), so that a run is not failed by chance. A run of fewer than 16
     /// cases (one that replays a saved failure, say) is not held to them.
@@ -250,9 +251,18 @@ mod convergence {
             cases / 32,
         );
         need(
-            "item creations and moves to the first place among the siblings were accepted",
-            stats.first_placements,
+            "item creations to the first place among the siblings were accepted",
+            stats.first_creates,
             cases / 8,
+        );
+        // Moves are drawn a third as often as creations, and a move to the first place the item
+        // holds already changes nothing: about one case in fourteen accepts one, some 13 in a run
+        // of 128. At least one per 128 cases keeps a correct run from failing by chance (a bound
+        // of 4 failed about one run in 130).
+        need(
+            "item moves to the first place among the siblings were accepted",
+            stats.first_moves,
+            cases / 128,
         );
         need(
             "batches created an item and then deleted or restored one",
@@ -755,6 +765,29 @@ mod convergence {
         assert!(reason.contains("commands were accepted"), "{reason}");
         assert!(reason.contains("by two replicas"), "{reason}");
         assert_eq!(minimums(&Stats::new(), 0), Ok(()));
+    }
+
+    #[test]
+    fn first_place_creations_do_not_stand_in_for_first_place_moves() {
+        let mut stats = Stats::new();
+        stats.first_creates = 1_000;
+        let reason = minimums(&stats, 128).unwrap_err();
+        assert!(reason.contains("item moves to the first place"), "{reason}");
+        assert!(
+            !reason.contains("item creations to the first place"),
+            "{reason}"
+        );
+        stats.first_creates = 0;
+        stats.first_moves = 1_000;
+        let reason = minimums(&stats, 128).unwrap_err();
+        assert!(
+            reason.contains("item creations to the first place"),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains("item moves to the first place"),
+            "{reason}"
+        );
     }
 
     #[test]
