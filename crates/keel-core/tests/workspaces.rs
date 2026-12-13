@@ -9,7 +9,7 @@ mod workspaces {
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::SystemTime;
+    use std::time::{Duration, Instant, SystemTime};
 
     use keel_core::{
         Command, CompactionPolicy, Core, KeelError, Query, QueryResult, SteppingClock, Timestamp,
@@ -269,6 +269,38 @@ mod workspaces {
         assert_eq!(workspace_row(&reopened).name, "After 11");
     }
 
+    /// Sets the flag when it drops.
+    struct StopOnDrop<'a>(&'a AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_writer_that_unwinds_stops_the_lister() {
+        let done = AtomicBool::new(false);
+        let stopped_by_the_writer = AtomicBool::new(false);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    // Bounded, so that a guard that does not stop it fails the test instead of
+                    // hanging it.
+                    let deadline = Instant::now() + Duration::from_secs(20);
+                    while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    stopped_by_the_writer.store(done.load(Ordering::SeqCst), Ordering::SeqCst);
+                });
+                let _stop = StopOnDrop(&done);
+                panic!("the writer failed");
+            });
+        }));
+        assert!(outcome.is_err());
+        assert!(stopped_by_the_writer.load(Ordering::SeqCst));
+    }
+
     #[test]
     fn list_while_open_and_compacting() {
         let tmp = TempDir::new();
@@ -313,11 +345,15 @@ mod workspaces {
                 }
                 (clean, with_problem)
             });
+            // Stops the lister when the writer is done and also when it unwinds, so that a
+            // rename that panics fails the test instead of leaving the scope waiting for a
+            // lister that never stops.
+            let stop = StopOnDrop(&done);
             for n in 1..=LAST {
                 rename(&mut core, &format!("N{n:04}"));
                 acknowledged.store(n, Ordering::SeqCst);
             }
-            done.store(true, Ordering::SeqCst);
+            drop(stop);
             lister.join().unwrap()
         });
         eprintln!("listings while writing: {clean} clean, {with_problem} with a problem");
