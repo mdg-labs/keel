@@ -46,12 +46,12 @@ Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta =
   `apps/desktop/src/lib/bindings.gen.ts` and fails when it differs from the git index, when the
   generator fails or writes nothing, or when the file is not tracked. `scripts/gate.sh` runs it, so
   CI fails on stale bindings.
-- **Errors:** `ErrorHandlingMode::Result`. A command returning `Result<T, KeelError>` resolves to
-  `{ status: "ok"; data: T } | { status: "error"; error: KeelError }`; a command that cannot fail
+- **Errors:** `ErrorHandlingMode::Result`. A command returning `Result<T, CommandError>` resolves to
+  `{ status: "ok"; data: T } | { status: "error"; error: CommandError }`; a command that cannot fail
   resolves to `T`. Tauri rejects framework failures (unknown command, bad argument, permission
   denied) with a plain string, which this mode also returns as `error`, typed as the command's
   error type. The frontend's command layer therefore treats an `error` that is not an object with
-  a `kind` as a framework failure, not as a `KeelError`.
+  a `kind` as a framework failure, not as a `CommandError`.
 - **Wide integers:** the exporter's default stays on: `u64`, `i64`, `usize` and the other wide
   integers fail the export. A type crossing the boundary uses `u32`/`i32` where the value fits, or
   serializes the value as a string and declares `#[specta(type = String)]`. A field that may
@@ -92,18 +92,25 @@ Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta =
     Custom field values use it: `CreateItem.fields`, `SetFieldValue.value`, `Node.field_values`
     and `FieldChange.old` / `new`.
   - **`KeelError`.** Its `Serialize` and `specta::Type` are written by hand in
-    `crates/keel-core/src/error.rs` through a private enum, tagged `kind` in snake case, that is
-    exported under the name `KeelError`. Every kind carries `message`; `not_found` adds `entity`
-    and `id`, and `read_only` adds `doc_version` and `supported`. The error types of the domain
-    nested in a `KeelError` are not part of the wire form.
+    `crates/keel-core/src/error.rs` through a private enum, tagged `kind` in snake case. Every
+    kind carries `message`; `not_found` adds `entity` and `id`, and `read_only` adds `doc_version`
+    and `supported`. The error types of the domain nested in a `KeelError` are not part of the
+    wire form. No command returns it directly, so the generated bindings do not export it: the
+    shell's `CommandError` carries these forms to the frontend.
   - **`Version` and `PeerId`.** Both are strings: a `Version` is the lower-case hex of its bytes,
     a `PeerId` its decimal digits.
   - **Commands.** The shell registers `app_info`, `workspace_info`, `core_execute` and
     `core_query`, and the `CoreChanged` event. `core_execute` takes a `Command` and `core_query` a
-    `Query`, so a core command or query does not get a Tauri command of its own; both return
-    `KeelError` as their error. `workspace_info` returns a `WorkspaceInfo` and, as its error, the
-    shell's `CommandError`, which has the forms of `KeelError` and two more kinds, `startup` and
-    `other`.
+    `Query`, so a core command or query does not get a Tauri command of its own. `core_execute`
+    and `core_query` return the shell's `CommandError` as their error, and so does
+    `workspace_info`, which returns a `WorkspaceInfo`. `CommandError` is tagged `kind` in snake
+    case, every kind carries `message`, and it has eight kinds in
+    `apps/desktop/src-tauri/src/commands.rs`: `validation`, `not_found` (adds `entity` and `id`),
+    `read_only` (adds `doc_version` and `supported`), `conflict` and `storage` have the forms of
+    the matching `KeelError` kinds; `workspace_closed` (the open workspace was closed by a failure
+    it could not recover from, and every call fails until `workspace_info` is asked to retry),
+    `startup` (the app could not open a workspace at start) and `other` (a failure none of the
+    others describes) are the shell's.
   - **What `FiniteNumber` depends on.** It is an untagged enum with the attribute
     `specta:finite_number`, which `specta-typescript` 0.0.16 reads when it writes an enum and
     answers with `number`. `specta` rc.29 sets the same attribute on its own `serde_json::Number`.
