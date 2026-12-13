@@ -13,12 +13,20 @@ export function coreQueryKey(query: Query_Deserialize) {
  * A client for core queries. The core is local and tells every change through `core-changed`
  * (`core-events.ts`), so a cached answer stays current until an event invalidates it; nothing
  * refetches on its own. A failed request is not retried: the errors of the core are answers.
+ *
+ * Every request goes to the local core over Tauri IPC and never to the network, so none waits for
+ * the network: the default network mode would pause them while the system reports being offline.
  */
 export function createQueryClient() {
   return new QueryClient({
     defaultOptions: {
-      queries: { staleTime: Infinity, retry: false, refetchOnWindowFocus: false },
-      mutations: { retry: false },
+      queries: {
+        staleTime: Infinity,
+        retry: false,
+        refetchOnWindowFocus: false,
+        networkMode: "always",
+      },
+      mutations: { retry: false, networkMode: "always" },
     },
   });
 }
