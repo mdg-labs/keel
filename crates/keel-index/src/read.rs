@@ -49,7 +49,7 @@ fn node_kind(tag: &str) -> Option<NodeKind> {
 /// `failed` and reads as a node that is not there, and the caller returns the error.
 pub(crate) struct IndexPlace<'a> {
     conn: &'a Transaction<'a>,
-    failed: std::cell::RefCell<Option<rusqlite::Error>>,
+    failed: std::cell::RefCell<Option<IndexError>>,
 }
 
 impl<'a> IndexPlace<'a> {
@@ -62,7 +62,7 @@ impl<'a> IndexPlace<'a> {
 
     /// The read that failed, if one did: the answers of [`placement`] up to then are not to be
     /// trusted.
-    pub(crate) fn into_failure(self) -> Option<rusqlite::Error> {
+    pub(crate) fn into_failure(self) -> Option<IndexError> {
         self.failed.into_inner()
     }
 
@@ -79,18 +79,29 @@ impl<'a> IndexPlace<'a> {
         match found {
             Ok(found) => found,
             Err(err) => {
-                self.failed.borrow_mut().get_or_insert(err);
+                self.fail(err.into());
                 None
             }
         }
+    }
+
+    fn fail(&self, err: IndexError) {
+        self.failed.borrow_mut().get_or_insert(err);
     }
 }
 
 impl TreeView for IndexPlace<'_> {
     fn parent(&self, node: NodeId) -> Option<NodeId> {
-        self.row(node, "parent_id", |row| row.get::<_, Option<String>>(0))
-            .flatten()
-            .and_then(|id| id.parse().ok())
+        let held = self
+            .row(node, "parent_id", |row| row.get::<_, Option<String>>(0))
+            .flatten()?;
+        let parent = held.parse().ok();
+        if parent.is_none() {
+            self.fail(IndexError::Read(ReadError::new(format!(
+                "the index holds parent ID {held:?} of node {node}, which is not an ID"
+            ))));
+        }
+        parent
     }
 }
 
@@ -166,7 +177,7 @@ impl Index {
         let place = IndexPlace::new(&snapshot);
         let hidden = placement(&place, parent) == Placement::Hidden;
         if let Some(err) = place.into_failure() {
-            return Err(err.into());
+            return Err(err);
         }
         if hidden {
             return Ok(Listing::Children(Vec::new()));
@@ -288,7 +299,7 @@ impl Index {
             .into_iter()
             .find(|id| include_deleted || matches!(placement(&place, *id), Placement::Under(_)));
         if let Some(err) = place.into_failure() {
-            return Err(err.into());
+            return Err(err);
         }
         Ok(found.map_or(KeyLookup::NotFound, KeyLookup::Found))
     }

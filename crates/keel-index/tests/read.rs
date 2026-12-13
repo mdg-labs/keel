@@ -7,7 +7,8 @@ mod read {
     use std::cell::RefCell;
 
     use keel_domain::{ItemKey, NodeId, NodeKey, NodeKind, Timestamp, Tombstone, WorkspaceRead};
-    use keel_index::{Index, IndexState, KeyLookup, Listing};
+    use keel_index::{Index, IndexError, IndexState, KeyLookup, Listing};
+    use rusqlite::Connection;
 
     use crate::common::{TempDir, commit, generate, id, ids, token};
 
@@ -17,6 +18,40 @@ mod read {
             .into_iter()
             .filter(|child| doc.get_node(*child).unwrap().unwrap().is_live())
             .collect()
+    }
+
+    /// A `parent_id` that is not an ID is damage, reported as an error: the node does not read as
+    /// a root, and a missing parent (NULL) stays the root's own.
+    #[test]
+    fn a_parent_that_is_not_an_id_fails_the_read() {
+        let generated = generate(30);
+        let doc = &generated.doc;
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let version = token(doc);
+        let (mut index, _) = Index::open(&path, &version).unwrap();
+        index.rebuild_from(doc, &version).unwrap();
+        let project: NodeId = id(ids::NODE);
+        let item = live_children(doc, project)[0];
+        assert!(matches!(
+            index.visible_children(item, &version).unwrap(),
+            Listing::Children(_)
+        ));
+        assert!(matches!(
+            index.visible_children(project, &version).unwrap(),
+            Listing::Children(_)
+        ));
+
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute(
+                "UPDATE nodes SET parent_id = 'not an id' WHERE id = ?1",
+                [item.to_string()],
+            )
+            .unwrap();
+        let err = index.visible_children(item, &version).unwrap_err();
+        assert!(matches!(err, IndexError::Read(_)), "{err}");
+        assert!(err.to_string().contains("not an id"), "{err}");
     }
 
     /// A rebuild by another connection that commits between the version check and the row reads

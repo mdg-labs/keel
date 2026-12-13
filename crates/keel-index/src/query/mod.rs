@@ -246,7 +246,7 @@ fn facts(
                 Placement::Root => None,
                 Placement::Hidden => {
                     if let Some(err) = place.into_failure() {
-                        return Err(err.into());
+                        return Err(err);
                     }
                     return Err(IndexError::Read(ReadError::new(format!(
                         "the index lists node {id}, which is shown nowhere"
@@ -262,7 +262,7 @@ fn facts(
         });
     }
     if let Some(err) = place.into_failure() {
-        return Err(err.into());
+        return Err(err);
     }
     Ok(rows)
 }
