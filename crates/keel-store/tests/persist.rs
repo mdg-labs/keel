@@ -1202,20 +1202,49 @@ mod persist {
         let (mut store, _) = open(&dir, 1);
         add(&mut store, 0);
         drop(store);
-        // A newer snapshot this open cannot use.
+        // A newer snapshot of another workspace, which this open cannot use.
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
         let newer = dir.join("doc").join("snapshot-2.bin");
-        fs::write(&newer, b"junk").unwrap();
+        fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newer).unwrap();
+        let foreign_bytes = fs::read(&newer).unwrap();
 
         let (mut store, report) = open(&dir, 1);
         assert_eq!(report.snapshot, 1);
         let done = store.compact().unwrap();
         assert_eq!(done.snapshot, 3);
         drop(store);
-        assert_eq!(fs::read(&newer).unwrap(), b"junk");
+        assert_eq!(fs::read(&newer).unwrap(), foreign_bytes);
         assert!(!dir.join("doc").join("snapshot-1.bin").exists());
         let (store, report) = open(&dir, 1);
         assert_eq!(report.snapshot, 3);
         assert!(has(&store, 0));
+    }
+
+    #[test]
+    fn a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        // A snapshot another process wrote after this one loaded, damaged: its changes may be
+        // in no other file, so a newer snapshot written without it would shadow it for good.
+        let damaged = dir.join("doc").join("snapshot-2.bin");
+        fs::write(&damaged, b"junk").unwrap();
+        let before = folder_bytes(&dir);
+
+        let refused = store.compact();
+        assert!(matches!(refused, Err(StoreError::Io { .. })), "{refused:?}");
+        assert_eq!(
+            folder_bytes(&dir),
+            before,
+            "no snapshot written, nothing removed"
+        );
+        add(&mut store, 1);
+        drop(store);
+        assert_eq!(fs::read(&damaged).unwrap(), b"junk");
+        let (store, _) = open(&dir, 1);
+        assert!(has(&store, 0) && has(&store, 1));
     }
 
     #[test]
@@ -1236,19 +1265,17 @@ mod persist {
         let newer = dir.join("doc").join("snapshot-2.bin");
         fs::copy(other.join("doc").join("snapshot-2.bin"), &newer).unwrap();
 
-        // Another workspace's snapshot and a damaged one are never merged and never deleted.
+        // Another workspace's snapshot is never merged and never deleted.
         let foreign = tmp.path("foreign");
         create_in(&foreign, 2);
         let wrong = dir.join("doc").join("snapshot-8.bin");
         fs::copy(foreign.join("doc").join("snapshot-1.bin"), &wrong).unwrap();
-        let damaged = dir.join("doc").join("snapshot-9.bin");
-        fs::write(&damaged, b"junk").unwrap();
 
         store.compact().unwrap();
         drop(store);
-        assert!(wrong.exists() && damaged.exists());
+        assert!(wrong.exists());
         let (store, report) = open(&dir, 1);
-        assert_eq!(report.snapshot, 10);
+        assert_eq!(report.snapshot, 9);
         assert!(has(&store, 0) && has(&store, 1), "a change was lost");
         assert_eq!(store.doc().workspace_id().unwrap(), id(1));
         assert!(!newer.exists(), "the snapshot that was merged is redundant");

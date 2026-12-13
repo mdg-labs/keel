@@ -84,13 +84,15 @@ history grows, and updates remain discrete units that a future relay can carry
    - It first imports every record of every log and every valid snapshot of this workspace that is
      newer than the one it loaded from (for example one written by a compaction that ran while
      this process had let go of the lock), because a snapshot written without their changes would
-     shadow them. A newer snapshot that cannot be read fails the compaction, since it may hold
-     changes this process lacks.
+     shadow them. A newer snapshot that cannot be read, or is damaged, fails the compaction,
+     since it may hold changes this process lacks: another process's compaction wrote it and
+     removed the segments it holds. A newer snapshot of another workspace is passed over.
    - It writes the next snapshot (the number above every snapshot file in the folder), reads it
      back and compares its version with the document's. Only then does it delete the segments
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
-     ones it merged. It never deletes a newer snapshot it did not merge: a damaged one, or one of
-     another workspace, survives the compaction.
+     ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
+     the failed compaction, and one of another workspace survives a successful one
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`).
    - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
      anything but a clean end or an interrupted append with no record inside.
    - A crash at any point leaves either the previous snapshot with every segment, or the new

@@ -151,9 +151,9 @@
 //! and only then deletes the segments whose records the snapshot holds and the older
 //! snapshots, except any newer than the snapshot this store is based on that it did not take
 //! in. Compaction takes in every valid snapshot of this workspace that another process wrote
-//! since (and removes it after the new snapshot is verified); a newer one that is damaged or
-//! belongs to another workspace is neither merged nor removed, and one that cannot be read
-//! fails the compaction. A segment is kept when it has an orphaned or unimportable record, or
+//! since (and removes it after the new snapshot is verified); a newer one that belongs to
+//! another workspace is neither merged nor removed, and one that cannot be read or is damaged
+//! fails the compaction and stays where it is. A segment is kept when it has an orphaned or unimportable record, or
 //! when it ends in anything but a clean end or an interrupted append with no record inside. A
 //! crash at any point leaves either the previous snapshot with every segment or the new snapshot with some
 //! segments that the next compaction removes. Dropping history is not done here. If what the

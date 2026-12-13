@@ -8,7 +8,7 @@
 //! without acknowledged changes. An older snapshot is deleted only after the next one has been
 //! read back, and never a newer one than the snapshot the store loaded from unless the new
 //! snapshot was built with its changes imported (a compaction takes in every valid snapshot
-//! another process wrote since).
+//! another process wrote since, and fails if a newer one cannot be read or is damaged).
 
 use std::fs;
 
@@ -80,10 +80,11 @@ pub(crate) fn load_newest(
 }
 
 /// The snapshots numbered above `base` that load and belong to `workspace`, each with its
-/// number: what another process wrote since the document was based on `base`. Damaged ones and
-/// ones of another workspace are left alone, and unlike a load they are not reported: they stay
-/// on disk. One that cannot be read is an error, because it may hold changes the caller must
-/// not write a newer snapshot without.
+/// number: what another process wrote since the document was based on `base`. Ones of another
+/// workspace are left alone, and unlike a load they are not reported: they stay on disk. One
+/// that cannot be read or is damaged is an error, because another process's compaction wrote
+/// it and deleted the segments it holds, so it may hold changes the caller must not write a
+/// newer snapshot without, and a newer snapshot would shadow it at every later load.
 pub(crate) fn load_newer(
     layout: &Layout,
     workspace: WorkspaceId,
@@ -96,13 +97,18 @@ pub(crate) fn load_newer(
         }
         match load(layout, number, workspace) {
             Ok(doc) => found.push((number, doc)),
-            Err((SkipKind::Unreadable, message)) => {
+            Err((SkipKind::WrongWorkspace, _)) => {}
+            Err((kind, message)) => {
+                let message = if kind == SkipKind::Damaged {
+                    format!("a newer snapshot is damaged: {message}")
+                } else {
+                    message
+                };
                 return Err(StoreError::Io {
                     path: layout.snapshot(number).display().to_string(),
                     message,
                 });
             }
-            Err(_) => {}
         }
     }
     Ok(found)
