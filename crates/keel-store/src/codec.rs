@@ -198,13 +198,17 @@ impl Reader {
         Ok(rows)
     }
 
-    /// The keys of the child map under `key`: a set stored as a map from member to `true`.
+    /// The keys of the child map under `key`: a set stored as a map from member to `true`. A
+    /// missing child is an empty set; an entry that is not `true` is malformed.
     pub(crate) fn members(&self, key: &str) -> Result<BTreeSet<String>> {
         let mut members = BTreeSet::new();
         if let Some(child) = self.child_map(key)? {
             for name in child.keys() {
-                if matches!(child.get(&name), Some(ValueOrContainer::Value(_))) {
-                    members.insert(name.to_string());
+                match child.get(&name) {
+                    Some(ValueOrContainer::Value(LoroValue::Bool(true))) => {
+                        members.insert(name.to_string());
+                    }
+                    _ => return Err(self.bad(key, format!("entry {name} is not true"))),
                 }
             }
         }
@@ -372,6 +376,44 @@ mod tests {
             assert_eq!(
                 reason(reader.opt_i64(key).unwrap_err()),
                 format!("{key}: not an integer")
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_reads_its_true_entries_and_a_missing_child_is_empty() {
+        let doc = LoroDoc::new();
+        let map = row(&doc);
+        let set = map.insert_container("set", LoroMap::new()).unwrap();
+        set.insert("b", true).unwrap();
+        set.insert("a", true).unwrap();
+        let reader = Reader::new(map, "test", "row");
+
+        let members: Vec<String> = reader.members("set").unwrap().into_iter().collect();
+        assert_eq!(members, ["a", "b"]);
+        assert!(reader.members("missing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_set_entry_that_is_not_true_is_malformed() {
+        for wrong in ["false", "text", "null", "container"] {
+            let doc = LoroDoc::new();
+            let map = row(&doc);
+            let set = map.insert_container("set", LoroMap::new()).unwrap();
+            set.insert("ok", true).unwrap();
+            match wrong {
+                "false" => set.insert("m", false).unwrap(),
+                "text" => set.insert("m", "true").unwrap(),
+                "null" => set.insert("m", LoroValue::Null).unwrap(),
+                _ => {
+                    set.insert_container("m", LoroMap::new()).unwrap();
+                }
+            }
+            let reader = Reader::new(map, "test", "row");
+            assert_eq!(
+                reason(reader.members("set").unwrap_err()),
+                "set: entry m is not true",
+                "{wrong}"
             );
         }
     }
