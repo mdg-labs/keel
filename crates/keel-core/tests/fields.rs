@@ -12,8 +12,8 @@ mod fields {
     use keel_core::{ChangedEntity, Command, DroppedValue};
     use keel_core::{
         Completeness, Core, Executed, FieldDef, FieldError, FieldId, FieldRead, FieldType,
-        FieldValue, KeelError, Node, NodeId, NodeKind, OptionId, PersonId, PersonKind, Query,
-        QueryResult, ValidationError, ValueDropReason, completeness, read_value,
+        FieldValue, KeelError, MAX_TEXT_CHARS, Node, NodeId, NodeKind, OptionId, PersonId,
+        PersonKind, Query, QueryResult, ValidationError, ValueDropReason, completeness, read_value,
     };
     use serde_json::{Value, json};
 
@@ -473,6 +473,62 @@ mod fields {
             read(&core, first, pick),
             FieldRead::Value(FieldValue::SingleSelect(low))
         );
+    }
+
+    #[test]
+    fn change_type_clears_a_select_whose_option_name_is_too_long_for_a_text() {
+        let (_tmp, _dir, mut core, keel) = world();
+        // Characters are counted, not bytes: two bytes each here.
+        let at_the_limit = "\u{e9}".repeat(MAX_TEXT_CHARS);
+        let over_the_limit = "\u{e9}".repeat(MAX_TEXT_CHARS + 1);
+        let pick = enabled(
+            &mut core,
+            keel,
+            "Pick",
+            FieldType::SingleSelect,
+            &[&at_the_limit, &over_the_limit],
+        );
+        let fits = make(&mut core, NodeKind::Task, keel, "Fits");
+        let too_long = make(&mut core, NodeKind::Task, keel, "Too long");
+        let fits_option = option_id(&field(&core, pick), &at_the_limit);
+        let too_long_option = option_id(&field(&core, pick), &over_the_limit);
+        set(&mut core, fits, pick, json!(fits_option.to_string()));
+        set(
+            &mut core,
+            too_long,
+            pick,
+            json!(too_long_option.to_string()),
+        );
+
+        let done = run(
+            &mut core,
+            Command::ChangeFieldType {
+                field: pick,
+                new_type: FieldType::Text,
+            },
+        );
+
+        assert_eq!(
+            dropped(&done),
+            vec![DroppedValue {
+                item: too_long,
+                field: pick,
+                reason: ValueDropReason::Unparseable
+            }]
+        );
+        assert_eq!(read(&core, too_long, pick), FieldRead::Empty);
+        assert_eq!(stored(&core, too_long, pick), Some(Value::Null));
+        assert_eq!(
+            read(&core, fits, pick),
+            FieldRead::Value(FieldValue::Text(at_the_limit.clone()))
+        );
+        // What the conversion keeps is text that `SetFieldValue` accepts.
+        set(&mut core, too_long, pick, json!(at_the_limit));
+        let refused = field_error(refuse(
+            &mut core,
+            set_cmd(too_long, pick, Some(json!(over_the_limit))),
+        ));
+        assert!(matches!(refused, FieldError::TextTooLong { .. }));
     }
 
     #[test]
