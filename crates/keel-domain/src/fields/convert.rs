@@ -23,10 +23,12 @@
 //! Details: a text becomes a number, date or checkbox only when its trimmed form parses as one
 //! (`"42"` is `42`, `"abc"` is dropped; a checkbox reads `true` or `false`, any case); a text
 //! becomes a select value when it names a live option, compared case-insensitively. A select
-//! becomes text through its option names, joined with `", "` in option order. A multi select
-//! becomes a single select by keeping its first option by option rank (ties by option ID, the
-//! order [`FieldDef::live_options`](super::FieldDef::live_options) uses); deleted options still
-//! have a rank and a name here, because the value being converted may name one. Numbers format
+//! becomes text through its option names, joined with `", "` in option order; a multi select
+//! whose joined names are longer than [`MAX_TEXT_CHARS`] characters is dropped, as a text of that
+//! length cannot be stored. A multi select becomes a single select by keeping its first option by
+//! option rank (ties by option ID, the order
+//! [`FieldDef::live_options`](super::FieldDef::live_options) uses); deleted options still have a
+//! rank and a name here, because the value being converted may name one. Numbers format
 //! without a trailing `.0`.
 //!
 //! A value that is not of the `from` type is dropped as [`DropReason::NotOfSourceType`].
@@ -54,7 +56,8 @@ pub enum DropReason {
     NotConvertible,
     /// The value is not of the type it is said to be converted from.
     NotOfSourceType,
-    /// The text does not parse as the new type.
+    /// The text does not parse as the new type, or is longer than [`MAX_TEXT_CHARS`] characters
+    /// where the new type holds no more.
     Unparseable,
     /// The text names no live option of the field.
     NoMatchingOption,
@@ -201,7 +204,12 @@ fn from_multi(to: FieldType, chosen: &[OptionId], options: &[FieldOption]) -> Co
                 Dropped(DropReason::UnknownOption)
             } else {
                 let names: Vec<&str> = known.iter().map(|option| option.name.as_str()).collect();
-                Converted(FieldValue::Text(names.join(", ")))
+                let joined = names.join(", ");
+                if joined.chars().count() > MAX_TEXT_CHARS {
+                    Dropped(DropReason::Unparseable)
+                } else {
+                    Converted(FieldValue::Text(joined))
+                }
             }
         }
         FieldType::SingleSelect => {
@@ -512,6 +520,44 @@ mod tests {
                 &FieldValue::MultiSelect(vec![id(3), id(1)])
             ),
             Kept(FieldValue::MultiSelect(vec![id(3), id(1)]))
+        );
+    }
+
+    #[test]
+    fn multi_select_to_text_keeps_text_the_write_path_accepts_and_drops_longer_text() {
+        // Characters are counted, not bytes: two bytes each here.
+        let long = |chars: usize| "\u{e9}".repeat(chars);
+        let named = |first: usize, second: usize| {
+            vec![
+                option(1, &long(first), false),
+                option(2, &long(second), false),
+            ]
+        };
+        let chosen = FieldValue::MultiSelect(vec![id(1), id(2)]);
+        // The two names and the ", " between them make exactly MAX_TEXT_CHARS characters.
+        let at_the_limit = convert_value(
+            T::MultiSelect,
+            T::Text,
+            &chosen,
+            &named(5_000, MAX_TEXT_CHARS - 5_000 - 2),
+        );
+        assert_eq!(
+            at_the_limit,
+            Converted(text(&format!(
+                "{}, {}",
+                long(5_000),
+                long(MAX_TEXT_CHARS - 5_000 - 2)
+            )))
+        );
+        // One character more is text that `validate` refuses, so the value is dropped.
+        assert_eq!(
+            convert_value(
+                T::MultiSelect,
+                T::Text,
+                &chosen,
+                &named(5_000, MAX_TEXT_CHARS - 5_000 - 1),
+            ),
+            Dropped(DropReason::Unparseable)
         );
     }
 
