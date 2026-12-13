@@ -164,7 +164,7 @@ export function ListView({
     if (!ready || !root || target === null) return;
     root.scrollTop = target;
     if (root.scrollTop >= target - 1 || !hasNextPage) pendingScroll.current = null;
-  }, [ready, rows.length, hasNextPage]);
+  }, [projectId, ready, rows.length, hasNextPage]);
 
   const saveTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(saveTimer.current), []);

@@ -1,8 +1,10 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { cleanup } from "vitest-browser-react";
+import { cleanup, render } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
+import { CoreProvider } from "@/lib/core-provider";
+import { createQueryClient } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
@@ -291,6 +293,33 @@ describe("paging", () => {
     await renderApp("/projects/p1/list");
     await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
     await expect.poll(() => scroller().scrollTop).toBeGreaterThan(1400);
+  });
+
+  it("restores the saved position of the project it switches to when its rows are already loaded", async () => {
+    seed(250);
+    const view = (projectId: string) => (
+      <CoreProvider client={client}>
+        <ListView
+          onOpenItem={() => {}}
+          onSortChange={() => {}}
+          projectId={projectId}
+          sort={DEFAULT_SORT}
+        />
+      </CoreProvider>
+    );
+    const client = createQueryClient();
+    const { rerender } = await render(view("p1"));
+    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    scroller().scrollTop = 800;
+    await expect.poll(() => window.localStorage.getItem("keel.list-scroll.p1")).toBe("800");
+
+    // The other project is loaded, then the first is shown again from the cache: the rows, their
+    // count and whether there is a next page are what they were, and only the project differs.
+    await rerender(view("p2"));
+    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    expect(scroller().scrollTop).toBe(0);
+    await rerender(view("p1"));
+    await expect.poll(() => scroller().scrollTop).toBeGreaterThan(700);
   });
 
   it("keeps the scroll position on this device", async () => {
