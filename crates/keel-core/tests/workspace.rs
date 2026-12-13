@@ -86,11 +86,15 @@ mod workspace {
         let parts: Vec<&str> = spec.split('|').collect();
         let dir = PathBuf::from(parts[1]);
         match parts[0] {
-            // Creates the workspace and dies without any cleanup when it reaches the stage.
+            // Creates the workspace and dies without any cleanup when it reaches the stage,
+            // after publishing the stage it died at, so that a child that stopped any other way
+            // is told apart.
             "abort_at" => {
                 let stage = stage_named(parts[2]);
+                let marker = PathBuf::from(parts[3]);
                 let hook = move |at: CreateStage| {
                     if at == stage {
+                        publish(&marker, &format!("{at:?}"));
                         std::process::abort();
                     }
                 };
@@ -361,13 +365,28 @@ mod workspace {
             let dir = tmp.path(&format!("ws-{run}"));
             // Two creations in a row are killed, at different points: the second starts from
             // what the first left.
-            for stage in [STAGES[run % 5], STAGES[(run + 2) % 5]] {
-                let mut child =
-                    spawn_child(&["abort_at", dir.to_str().unwrap(), &format!("{stage:?}")]);
+            for (at, stage) in [STAGES[run % 5], STAGES[(run + 2) % 5]]
+                .into_iter()
+                .enumerate()
+            {
+                let marker = tmp.path(&format!("marker-{run}-{at}"));
+                let mut child = spawn_child(&[
+                    "abort_at",
+                    dir.to_str().unwrap(),
+                    &format!("{stage:?}"),
+                    marker.to_str().unwrap(),
+                ]);
                 let status = wait_exit(&mut child);
                 assert!(
                     !status.success(),
                     "run {run}: the child was meant to abort at {stage:?}"
+                );
+                // The child aborted from the hook of that stage, not before it (a setup error,
+                // a folder that did not open) and not by stopping some other way.
+                assert_eq!(
+                    fs::read_to_string(&marker).ok(),
+                    Some(format!("{stage:?}")),
+                    "run {run}: the child did not abort at {stage:?}"
                 );
                 // What is left is not a usable-but-empty workspace: it does not open.
                 let opened = Core::open(&dir, config(1, 200));
