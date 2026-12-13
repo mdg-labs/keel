@@ -8,8 +8,8 @@ mod common;
 
 mod incremental {
     use keel_domain::{
-        FieldDef, FieldId, FieldType, Node, NodeEntry, NodeId, Person, PersonId, ReadError,
-        StatusCategory, TreeView, Workflow, WorkflowId, Workspace, WorkspaceRead,
+        FieldDef, FieldId, FieldOption, FieldType, Node, NodeEntry, NodeId, Person, PersonId, Rank,
+        ReadError, StatusCategory, TreeView, Workflow, WorkflowId, Workspace, WorkspaceRead,
     };
     use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
     use keel_store::{Position, StoreError, WorkspaceDoc};
@@ -257,6 +257,70 @@ mod incremental {
         assert_eq!(apply(&mut index, doc, &changes, &before), Applied::Rebuilt);
         assert_equals_rebuild(&index, doc);
         assert_ne!(index.canonical_dump().unwrap()["field_values"], rows_before);
+    }
+
+    #[test]
+    fn a_new_option_of_a_field_rebuilds_because_values_naming_it_now_read() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        // Some items hold a value naming an option the field does not define: no row.
+        let unknown = id(ids::SINGLE_OPTION + 9);
+        let holders = doc
+            .nodes()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry.node.field_values.get(&id(ids::SINGLE))
+                    == Some(&keel_domain::FieldValue::SingleSelect(unknown).to_json())
+            })
+            .count();
+        assert!(holders > 0);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+        let rows_before = index.canonical_dump().unwrap()["field_values"].clone();
+
+        // The field gains that option; only the field is named, and the items holding a value
+        // of it now read as having one.
+        let mut single = doc.get_field(id(ids::SINGLE)).unwrap().unwrap();
+        let last = single.options.last().unwrap().rank.clone();
+        single.options.push(FieldOption {
+            id: unknown,
+            name: "Late".to_owned(),
+            rank: Rank::after(&last),
+            tombstone: None,
+        });
+        doc.put_field(&single).unwrap();
+        commit(doc, 2);
+        let changes = [IndexChange::Field(single.id)];
+        assert_eq!(apply(&mut index, doc, &changes, &before), Applied::Rebuilt);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(
+            index.canonical_dump().unwrap()["field_values"].len(),
+            rows_before.len() + holders
+        );
+    }
+
+    #[test]
+    fn renaming_moving_or_deleting_the_options_a_field_has_is_incremental() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+
+        let mut single = doc.get_field(id(ids::SINGLE)).unwrap().unwrap();
+        single.options[0].name = "Renamed".to_owned();
+        single.options[1].rank = Rank::after(&single.options[3].rank);
+        single.options[2].tombstone = single.options[3].tombstone;
+        doc.put_field(&single).unwrap();
+        commit(doc, 2);
+        let changes = [IndexChange::Field(single.id)];
+        assert_eq!(
+            apply(&mut index, doc, &changes, &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
     }
 
     #[test]

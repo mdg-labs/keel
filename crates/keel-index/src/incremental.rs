@@ -21,7 +21,10 @@
 //!   order and corrected where they differ.
 //! * A field whose **type** differs from its old row changes how every item's value of that
 //!   field reads, and which items hold one is not known to the index (a value that did not read
-//!   as the old type has no row). The whole index is rebuilt then.
+//!   as the old type has no row). The whole index is rebuilt then. So it is when the field
+//!   gains an **option** the index does not hold: an item can hold a value naming an option the
+//!   field did not define yet, which has no row until the option exists. Renaming, re-ranking
+//!   and deleting options the index holds change no item's value rows.
 //!
 //! Nothing is stored about visibility: a node's `deleted` column is set when the document gives
 //! the node a tombstone, which is its own or the one the store derives from a `deleted_with` mark
@@ -34,7 +37,8 @@
 //! hold, inside the write transaction. A different version means someone else wrote to the
 //! index file (another process on the same workspace), or that it was rebuilt from another
 //! state; the rows can no longer be patched, and the whole index is rebuilt from the document.
-//! The same happens for a field type change. [`Applied`] says which of the two happened.
+//! The same happens for a field type change or a new field option. [`Applied`] says which of
+//! the two happened.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -202,7 +206,18 @@ fn apply(
                 |row| row.get(0),
             )
             .optional()?;
-        if old.is_some_and(|old| old != field_type_tag(def.field_type)) {
+        let Some(old) = old else {
+            continue;
+        };
+        if old != field_type_tag(def.field_type) {
+            return Ok(Step::Rebuild);
+        }
+        let held = option_ids(tx, *id)?;
+        if def
+            .options
+            .iter()
+            .any(|option| !held.contains(&option.id.to_string()))
+        {
             return Ok(Step::Rebuild);
         }
     }
@@ -255,6 +270,15 @@ fn apply(
         [version],
     )?;
     Ok(Step::Done)
+}
+
+/// The IDs of the options the index holds for `field`, deleted ones included.
+fn option_ids(tx: &Transaction<'_>, field: FieldId) -> Result<HashSet<String>, IndexError> {
+    let mut query = tx.prepare_cached("SELECT id FROM field_options WHERE field_id = ?1")?;
+    let ids = query
+        .query_map([field.to_string()], |row| row.get::<_, String>(0))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    Ok(ids)
 }
 
 fn statuses_of(tx: &Transaction<'_>, workflow: WorkflowId) -> Result<Vec<StatusId>, IndexError> {
