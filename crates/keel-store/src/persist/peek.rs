@@ -14,7 +14,7 @@
 //! * It takes no peer slot and creates, renames, truncates and removes nothing: no migration,
 //!   no repair, no compaction, no index, no temporary file, no folder. The only calls that
 //!   touch the file system are `symlink_metadata`, `read_dir` and reads of files (`workspace.json`
-//!   up to 64 KiB and one byte more, every other file whole), which std opens for reading with
+//!   and the creation marker up to 64 KiB and one byte more, every other file whole), which std opens for reading with
 //!   every sharing mode, so a writer's append, rename or delete of
 //!   the same file is not refused while a peek has it.
 //! * It follows no link. A folder, `workspace.json` or anything in `doc/` that is a symbolic
@@ -41,7 +41,7 @@ use std::path::Path;
 
 use keel_domain::WorkspaceId;
 
-use super::layout::{Layout, io_err, read_workspace_file};
+use super::layout::{Layout, io_err, read_creating_file, read_workspace_file};
 use super::{load_logs, snapshot};
 use crate::entities::read_workspace_row;
 use crate::error::StoreError;
@@ -85,9 +85,9 @@ impl WorkspacePeek {
 /// Looks at the workspace folder `dir` without opening it, as the module docs describe.
 ///
 /// `None` when the folder is positively not a workspace: it has no `workspace.json` and either
-/// carries the marker of an unfinished creation (`workspace.creating`) or holds nothing but what
-/// a creation writes before that marker (nothing at all, `workspace.lock`, the marker's
-/// temporary file). Whatever else is wrong with the folder is a `problem` of the returned
+/// carries the marker of an unfinished creation (`workspace.creating`, a regular file that
+/// reads as a marker of a format this Keel understands) or holds nothing but what a creation
+/// writes before that marker (nothing at all, `workspace.lock`, the marker's temporary file). Whatever else is wrong with the folder is a `problem` of the returned
 /// peek, so that one folder that cannot be read never hides the others.
 #[must_use]
 pub fn peek_workspace(dir: &Path) -> Option<WorkspacePeek> {
@@ -128,12 +128,22 @@ pub fn peek_workspace(dir: &Path) -> Option<WorkspacePeek> {
     Some(WorkspacePeek::failed(Some(id), problem))
 }
 
-/// The folder has no `workspace.json`: `None` when that is all an unfinished creation leaves,
-/// otherwise the folder holds something that is not recognised and is reported.
+/// The folder has no `workspace.json`: `None` when that is all an unfinished creation leaves
+/// (a marker that reads as one, or nothing but what a creation writes before its marker),
+/// otherwise the folder holds something that is not recognised, or a marker that is not valid,
+/// and is reported.
 fn not_yet_a_workspace(layout: &Layout) -> Option<WorkspacePeek> {
     let failed = |problem: String| Some(WorkspacePeek::failed(None, problem));
     match fs::symlink_metadata(layout.creating_file()) {
-        Ok(_) => return None,
+        Ok(meta) if !meta.file_type().is_file() => {
+            return failed("workspace.creating is not a regular file".to_owned());
+        }
+        Ok(_) => match read_creating_file(layout) {
+            Ok(Some(_)) => return None,
+            // Removed between the two calls: the folder is looked at as one without a marker.
+            Ok(None) => {}
+            Err(err) => return failed(describe(layout.root(), &err)),
+        },
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => {
             return failed(describe(
@@ -246,8 +256,11 @@ fn describe(dir: &Path, err: &StoreError) -> String {
                 );
             format!("{shown}: {}", reason(message))
         }
-        StoreError::BadWorkspaceFile { reason: why, .. } => {
-            format!("workspace.json is not valid: {}", reason(why))
+        StoreError::BadWorkspaceFile { path, reason: why } => {
+            let file = Path::new(path)
+                .file_name()
+                .map_or_else(|| "workspace.json".into(), |name| name.to_string_lossy());
+            format!("{file} is not valid: {}", reason(why))
         }
         StoreError::NewerFormat { found, supported } => format!(
             "written by a newer Keel (folder format {found}; this Keel reads up to {supported})"
@@ -282,7 +295,7 @@ mod tests {
         SeededIdSource, Timestamp, Workspace,
     };
 
-    use super::super::layout::ScratchDir;
+    use super::super::layout::{FORMAT_VERSION, ScratchDir, WorkspaceFile};
     use super::super::{PeerPolicy, Store};
     use super::*;
 
@@ -296,6 +309,66 @@ mod tests {
         if let Some(hook) = HOOK.with(|hook| hook.borrow_mut().take()) {
             hook();
         }
+    }
+
+    fn marker_of(format_version: u32) -> Vec<u8> {
+        let file = WorkspaceFile {
+            format_version,
+            workspace_id: SeededIdSource::new(3).next_id(),
+            created_at: Timestamp::from_millis(1),
+        };
+        serde_json::to_vec_pretty(&file).unwrap()
+    }
+
+    fn peeked_with_marker(tag: &str, marker: &[u8]) -> Option<WorkspacePeek> {
+        let scratch = ScratchDir::new(tag);
+        fs::write(scratch.path().join("workspace.creating"), marker).unwrap();
+        peek_workspace(scratch.path())
+    }
+
+    #[test]
+    fn a_valid_creation_marker_hides_the_folder_as_an_unfinished_creation() {
+        assert_eq!(
+            peeked_with_marker("peek-marker-valid", &marker_of(FORMAT_VERSION)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_marker_that_is_not_valid_is_a_problem_of_the_folder() {
+        for (tag, marker, expected) in [
+            (
+                "peek-marker-garbage",
+                b"not json".to_vec(),
+                "workspace.creating is not valid: ",
+            ),
+            (
+                "peek-marker-empty",
+                Vec::new(),
+                "workspace.creating is not valid: ",
+            ),
+            (
+                "peek-marker-newer",
+                marker_of(FORMAT_VERSION + 1),
+                "written by a newer Keel",
+            ),
+        ] {
+            let peeked = peeked_with_marker(tag, &marker).expect("a problem is reported");
+            let problem = peeked.problem.unwrap_or_default();
+            assert!(problem.starts_with(expected), "{tag}: {problem}");
+            assert_eq!((peeked.id, peeked.name), (None, None));
+        }
+    }
+
+    #[test]
+    fn a_marker_that_is_not_a_file_is_a_problem_of_the_folder() {
+        let scratch = ScratchDir::new("peek-marker-dir");
+        fs::create_dir(scratch.path().join("workspace.creating")).unwrap();
+        let peeked = peek_workspace(scratch.path()).expect("a problem is reported");
+        assert_eq!(
+            peeked.problem.as_deref(),
+            Some("workspace.creating is not a regular file")
+        );
     }
 
     #[test]
