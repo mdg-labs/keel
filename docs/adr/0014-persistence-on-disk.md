@@ -133,6 +133,17 @@ history grows, and updates remain discrete units that a future relay can carry
      changes (`an_unreadable_newest_snapshot_fails_the_open_and_loses_nothing`). When no snapshot
      loads, the open fails with `StoreError::NoSnapshot` instead of starting from an empty
      document.
+   - **A newer schema opens read-only and writes nothing.** The schema version in the document
+     decides what the rest of the open does: a document newer than this client understands is
+     opened read-only, without a peer slot, a log segment, a removed temporary file or a
+     compaction. That is why the logs are read once before a slot is taken. The workspace lock is
+     shared, so another process can migrate the document between that read and the second read a
+     writing open makes with its slot held; the open checks the version again after the second
+     read and opens read-only, creating no segment and running no migration, but the temporary
+     file removal and the slot allocation it did before are not undone: the slot is a peer
+     directory with no segment, and its lock is let go
+     (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
+     `crates/keel-store/src/persist/mod.rs`).
    - **A log is read up to its first record that does not check out.** Nothing after it is read,
      because no trusted length says where the next record starts. A file that merely ends inside a
      record is an `IncompleteTail`; anything else, including damage in the middle of the log, is

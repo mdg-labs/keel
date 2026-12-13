@@ -135,8 +135,12 @@
 //! what it was and [`Store::command`] and [`Store::compact`] return [`StoreError::ReadOnly`].
 //! That is why the logs are read once before a peer slot is taken, only to learn the schema
 //! version. A writing open reads them again, in full, with the slot held (see the previous
-//! section). A store whose compaction imports a newer schema becomes read-only too (see
-//! Compaction).
+//! section), and checks the schema version once more: a document that another process
+//! migrated in between is opened read-only too, before a log is created or written and before
+//! a migration runs. The workspace lock is shared, so nothing keeps another process from
+//! migrating between the two reads; what that open already did stays done, the temporary files
+//! it removed and the peer slot it took (a directory with no segment, whose lock is let go).
+//! A store whose compaction imports a newer schema becomes read-only too (see Compaction).
 //!
 //! # Compaction
 //!
@@ -532,7 +536,10 @@ impl Store {
     /// every record of every peer's log, then runs the document migrations that are pending.
     /// Nothing in the folder is touched when the format is newer than this Keel reads, and
     /// nothing is written when the document's schema version is newer (see
-    /// [`is_read_only`](Self::is_read_only)).
+    /// [`is_read_only`](Self::is_read_only)). The one exception: when the newer schema appears
+    /// only between the open's two reads of the logs (another process migrated meanwhile),
+    /// the open has removed temporary files and taken a peer slot already. It then creates no
+    /// segment and appends nothing, and lets the slot go.
     ///
     /// # Errors
     ///
@@ -655,6 +662,8 @@ impl Store {
         tests::between_read_and_slot();
         let removed_temp_files = layout.remove_temp_files()?;
         let mut slot = peer_lock::allocate(&layout, workspace, &fresh_ids(policy, &doc))?;
+        #[cfg(test)]
+        tests::between_slot_and_second_read();
         // With the slot held nobody else appends to its log, so the document must hold every
         // record of it before this process writes: another process may have appended to the
         // log and ended since the first read, and the next operation of this peer ID has to
@@ -668,20 +677,29 @@ impl Store {
             &baseline,
             &mut skipped,
         )?;
+        // Another process may have migrated the document since the first read. The open result
+        // follows the schema this read loaded: a newer one opens read-only, before a log is
+        // written or a migration runs. What the open did before the first read's verdict was
+        // overturned (temporary files removed, a slot taken) stays done.
+        let doc_version = doc.schema_version()?;
+        if doc_version > registry.current() {
+            let (store, mut report) = Self::read_only(
+                layout,
+                workspace,
+                doc,
+                snapshot,
+                shared,
+                (doc_version, registry.current()),
+                (loaded, skipped),
+            )?;
+            report.removed_temp_files = removed_temp_files;
+            return Ok((store, report));
+        }
         // If records that wait for missing predecessors hold or depend on operations of the
         // slot's peer ID, the document does not continue after them and a write would reuse
         // their IDs: the slot is retired.
         if loaded.blocked.contains(&slot.peer) {
-            let retired = slot.peer;
-            slot = peer_lock::replace(&layout, slot, &fresh_ids(policy, &doc))?;
-            // Records of the retired peer were read as its own; they are another peer's now.
-            let held: Vec<PathBuf> = loaded
-                .segments
-                .iter()
-                .filter(|segment| segment.peer == retired)
-                .map(|segment| segment.path.clone())
-                .collect();
-            loaded.foreign_to_flush.extend(held);
+            slot = Self::replace_retired(&layout, policy, &doc, slot, &mut loaded)?;
         }
         doc.set_peer_id(slot.peer)?;
         let writer = match layout.segments(slot.peer)?.last() {
@@ -723,6 +741,27 @@ impl Store {
             removed_temp_files,
         };
         Ok((store, report))
+    }
+
+    /// Retires `slot` and takes a new one; the records of the retired peer, read as its own,
+    /// are another peer's now.
+    fn replace_retired(
+        layout: &Layout,
+        policy: &PeerPolicy,
+        doc: &WorkspaceDoc,
+        slot: peer_lock::Slot,
+        loaded: &mut LoadedLogs,
+    ) -> Result<peer_lock::Slot> {
+        let retired = slot.peer;
+        let replacement = peer_lock::replace(layout, slot, &fresh_ids(policy, doc))?;
+        let held: Vec<PathBuf> = loaded
+            .segments
+            .iter()
+            .filter(|segment| segment.peer == retired)
+            .map(|segment| segment.path.clone())
+            .collect();
+        loaded.foreign_to_flush.extend(held);
+        Ok(replacement)
     }
 
     /// The store of a document newer than this client: loaded, never written.
@@ -1458,6 +1497,7 @@ mod tests {
     thread_local! {
         static HOOK: Hook = const { std::cell::RefCell::new(None) };
         static RELEASED: Hook = const { std::cell::RefCell::new(None) };
+        static SLOTTED: Hook = const { std::cell::RefCell::new(None) };
     }
 
     fn run_hook(slot: &'static std::thread::LocalKey<Hook>) {
@@ -1470,6 +1510,12 @@ mod tests {
     /// before it takes its peer slot.
     pub(super) fn between_read_and_slot() {
         run_hook(&HOOK);
+    }
+
+    /// Runs the hook a test set, once: what another process does after `open` took its peer
+    /// slot and before it reads the logs again.
+    pub(super) fn between_slot_and_second_read() {
+        run_hook(&SLOTTED);
     }
 
     /// Runs the hook a test set, once: what another process does after a creation let go of
@@ -1583,6 +1629,82 @@ mod tests {
             assert!(store.doc().get_person(expected.id).unwrap().is_some());
         }
         drop(store);
+    }
+
+    #[test]
+    fn a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only() {
+        use crate::doc::CURRENT_SCHEMA_VERSION;
+        use crate::migrate::Migration;
+
+        let scratch = ScratchDir::new("late-schema");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(9);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::Cli);
+
+        // A client one schema version ahead of this build migrates while the open below is
+        // between taking its slot and reading the logs again.
+        let mut steps = Registry::shipped().migrations().to_vec();
+        steps.push(Migration {
+            from: CURRENT_SCHEMA_VERSION,
+            to: CURRENT_SCHEMA_VERSION + 1,
+            name: "test-newer",
+            apply: |_, _| Ok(()),
+        });
+        let newer = Registry::new(
+            Box::leak(steps.into_boxed_slice()),
+            CURRENT_SCHEMA_VERSION + 1,
+        );
+        let (hook_dir, hook_clock) = (dir.clone(), clock);
+        SLOTTED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let (ahead, report) = Store::open_with_registry(
+                    &hook_dir,
+                    &PeerPolicy::new(author),
+                    &newer,
+                    &hook_clock,
+                )
+                .unwrap();
+                assert_eq!(report.migrated.len(), 1);
+                drop(ahead);
+            }));
+        });
+        let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert!(report.read_only);
+        assert_eq!(report.migrated.len(), 0);
+        assert!(store.is_read_only());
+        assert_eq!(
+            store.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION + 1
+        );
+        let refused = store.command(
+            &CommitMeta::new(
+                ids.next_id(),
+                author,
+                "add_person",
+                Timestamp::from_millis(1),
+            ),
+            |_| Ok(()),
+        );
+        assert!(matches!(refused, Err(StoreError::ReadOnly { .. })));
+        drop(store);
+
+        // The slot this open took has no segment and is free again; the only segment is the
+        // newer client's.
+        let layout = Layout::new(&dir);
+        let mut empty = Vec::new();
+        for peer in layout.peers().unwrap() {
+            if layout.segments(peer).unwrap().is_empty() {
+                empty.push(peer);
+            }
+        }
+        assert_eq!(empty.len(), 1, "{empty:?}");
+        assert!(
+            peer_lock::try_lock_exclusive(&layout.peer_lock(empty[0]))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
