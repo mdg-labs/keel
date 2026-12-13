@@ -225,6 +225,8 @@ const COMMAND_FIELDS: {
     | "create_project"
     | "create_item"
     | "update_item"
+    | "set_status"
+    | "set_assignees"
     | "move_item"
     | "rename_workspace"
     | "create_workflow"
@@ -269,6 +271,8 @@ const COMMAND_FIELDS: {
     due_date: PATCH,
     priority: PATCH,
   },
+  set_status: { type: true, id: true, status: true },
+  set_assignees: { type: true, id: true, persons: { each: true } },
   move_item: { type: true, id: true, new_parent: true, place: PLACE },
   create_workflow: {
     type: true,
@@ -322,6 +326,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     create_project: ["name", "key_prefix"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
+    set_status: ["id", "status"],
+    set_assignees: ["id", "persons"],
     move_item: ["id", "new_parent"],
     create_workflow: ["name", "statuses"],
     rename_workflow: ["id", "name"],
@@ -677,9 +683,33 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:update_item": {
-        const { id, title } = tagged as unknown as { id: string; title?: string };
+        const { id, title, ...patches } = tagged as unknown as {
+          id: string;
+          title?: string;
+          start_date?: Patch<string>;
+          due_date?: Patch<string>;
+          priority?: Patch<string>;
+        };
         const item = state.items.find((candidate) => candidate.id === id);
         if (item && title) item.title = title;
+        for (const field of ["start_date", "due_date", "priority"] as const) {
+          const patch = patches[field];
+          if (item && patch?.type === "set") Object.assign(item, { [field]: patch.value });
+          if (item && patch?.type === "clear") Object.assign(item, { [field]: null });
+        }
+        return await sendChange([{ type: "item", id }]);
+      }
+      case "core_execute:set_status": {
+        const { id, status } = tagged as unknown as { id: string; status: string };
+        const item = state.items.find((candidate) => candidate.id === id);
+        if (item) item.status = status;
+        state.shownStatus.delete(id);
+        return await sendChange([{ type: "item", id }]);
+      }
+      case "core_execute:set_assignees": {
+        const { id, persons } = tagged as unknown as { id: string; persons: string[] };
+        const item = state.items.find((candidate) => candidate.id === id);
+        if (item) item.assignees = persons;
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:create_workflow": {

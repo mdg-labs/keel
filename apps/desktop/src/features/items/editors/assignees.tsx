@@ -20,20 +20,24 @@ export function personName(person: Person_Serialize | undefined): string {
 /**
  * The people an item is assigned to. `people` are all the workspace's people, deleted ones
  * included: only live ones can be added, and an assigned person who was deleted is shown as one
- * and can still be removed.
+ * and can still be removed. `startOpen` opens the list with the input focused, for an editor that
+ * is itself shown on request (a list cell's popover).
  */
 export function AssigneesEditor({
   value,
   people,
   onChange,
+  startOpen = false,
 }: {
   value: readonly PersonId[];
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onChange: (persons: PersonId[]) => void;
+  startOpen?: boolean;
 }) {
   const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
   return (
     <Combobox
+      defaultOpen={startOpen}
       items={options}
       itemToStringLabel={(id: PersonId) => personName(people.get(id))}
       multiple
@@ -54,6 +58,7 @@ export function AssigneesEditor({
               ))}
               <ComboboxChipsInput
                 aria-label="Add assignee"
+                autoFocus={startOpen}
                 placeholder={selected.length > 0 ? undefined : "No assignees"}
               />
             </>

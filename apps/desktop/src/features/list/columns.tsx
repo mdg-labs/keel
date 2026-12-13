@@ -1,30 +1,44 @@
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Assignees } from "@/features/items/assignees";
-import { PriorityBadge } from "@/features/items/priority";
-import { StatusBadge } from "@/features/items/status-badge";
 import type {
   ItemRow_Serialize,
-  LocalDate,
   NodeKind,
   PersonId,
   Person_Serialize,
   StatusId,
   Status_Serialize,
+  Workflow_Serialize,
 } from "@/lib/bindings.gen";
+import { AssigneeCell } from "./cells/assignee-cell";
+import { DateCell, DueDateCell } from "./cells/due-date-cell";
+import type { CellEdit } from "./cells/editable-cell";
+import { PriorityCell } from "./cells/priority-cell";
+import { StatusCell } from "./cells/status-cell";
 import type { SortColumn } from "./list-search";
 
 export type CellContext = {
+  /** The statuses of every workflow, to name the one a row is shown with. */
   statuses: ReadonlyMap<StatusId, Status_Serialize>;
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  /** The list's project's workflow, and its live statuses in display order, for the status editor. */
+  workflow: Workflow_Serialize | null;
+  workflowStatuses: readonly Status_Serialize[];
 };
+
+/** The fields of a row that a cell edits in place. */
+export type EditableField = "status" | "priority" | "assignees" | "due";
 
 export type Column = {
   id: string;
   header: string;
   /** What a click on the header sorts by; the column has no order of its own when absent. */
   sort?: SortColumn;
-  cell: (row: ItemRow_Serialize, context: CellContext) => ReactNode;
+  /** `edit` is the open state of the cell's editor, for the columns that have one. */
+  cell: (
+    row: ItemRow_Serialize,
+    context: CellContext,
+    edit: (field: EditableField) => CellEdit,
+  ) => ReactNode;
 };
 
 const KINDS: Record<NodeKind, string> = {
@@ -33,19 +47,6 @@ const KINDS: Record<NodeKind, string> = {
   task: "Task",
   subtask: "Subtask",
 };
-
-const dateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeZone: "UTC",
-});
-
-/** A date-only value (open question Q11), shown as the calendar day it names in any time zone. */
-function DateCell({ date }: { date: LocalDate | null }) {
-  if (!date) return <span className="text-muted-foreground">&mdash;</span>;
-  const parsed = new Date(`${date}T00:00:00Z`);
-  if (Number.isNaN(parsed.getTime())) return <>{date}</>;
-  return <time dateTime={date}>{dateFormat.format(parsed)}</time>;
-}
 
 export const COLUMNS: Column[] = [
   {
@@ -76,20 +77,20 @@ export const COLUMNS: Column[] = [
     id: "status",
     header: "Status",
     sort: "status",
-    cell: ({ shown_status }, { statuses }) => (
-      <StatusBadge status={shown_status ? statuses.get(shown_status) : null} />
-    ),
+    cell: (row, context, edit) => <StatusCell context={context} edit={edit("status")} row={row} />,
   },
   {
     id: "priority",
     header: "Priority",
     sort: "priority",
-    cell: ({ node }) => <PriorityBadge priority={node.priority} />,
+    cell: (row, _context, edit) => <PriorityCell edit={edit("priority")} row={row} />,
   },
   {
     id: "assignees",
     header: "Assignees",
-    cell: ({ node }, { people }) => <Assignees ids={node.assignees} people={people} />,
+    cell: (row, context, edit) => (
+      <AssigneeCell context={context} edit={edit("assignees")} row={row} />
+    ),
   },
   {
     id: "start",
@@ -101,6 +102,6 @@ export const COLUMNS: Column[] = [
     id: "due",
     header: "Due",
     sort: "due_date",
-    cell: ({ node }) => <DateCell date={node.due_date} />,
+    cell: (row, _context, edit) => <DueDateCell edit={edit("due")} row={row} />,
   },
 ];

@@ -1,4 +1,12 @@
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { ReactElement } from "react";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectPrimitive,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { StatusId, Status_Serialize } from "@/lib/bindings.gen";
 
 /**
@@ -16,31 +24,44 @@ export function transitionAllowed(
 
 /**
  * The status of an item. `statuses` are the ones to offer, in display order; those the workflow's
- * allow-list does not let the item move to from `value` are shown disabled.
+ * allow-list does not let the item move to from `value` are shown disabled. `trigger`, `open` and
+ * `onOpenChange` let a caller render its own trigger element (a list cell) and control the popup.
  */
 export function StatusEditor({
   value,
   statuses,
   transitions,
   onChange,
+  trigger,
+  open,
+  onOpenChange,
 }: {
   value: StatusId | null;
   statuses: readonly Status_Serialize[];
   transitions: readonly (readonly [StatusId, StatusId])[] | null;
   onChange: (status: StatusId) => void;
+  trigger?: ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const items = statuses.map((status) => ({ value: status.id, label: status.name }));
   return (
     <Select
       items={items}
+      onOpenChange={onOpenChange}
       onValueChange={(next) => {
         if (next !== null && next !== value) onChange(next);
       }}
+      open={open}
       value={value}
     >
-      <SelectTrigger aria-label="Status">
-        <SelectValue placeholder="No status" />
-      </SelectTrigger>
+      {trigger ? (
+        <SelectPrimitive.Trigger render={trigger} />
+      ) : (
+        <SelectTrigger aria-label="Status">
+          <SelectValue placeholder="No status" />
+        </SelectTrigger>
+      )}
       <SelectPopup>
         {statuses.map((status) => (
           <SelectItem

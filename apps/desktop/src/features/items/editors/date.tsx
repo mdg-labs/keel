@@ -1,5 +1,5 @@
 import { CalendarIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactElement, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
@@ -34,37 +34,53 @@ export function formatLocalDate(value: LocalDate): string {
 
 /**
  * A date-only field of an item: a button that shows the day and opens a calendar; picking a day
- * sets it, "Clear" removes it (`null`).
+ * sets it, "Clear" removes it (`null`). `trigger` renders a caller's own element as the button
+ * (a list cell), and `open` and `onOpenChange` let the caller control the popover.
  */
 export function DateEditor({
   label,
   value,
   onChange,
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   label: string;
   value: LocalDate | null;
   onChange: (date: LocalDate | null) => void;
+  trigger?: ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  };
   const selected = value === null ? undefined : (parseLocalDate(value) ?? undefined);
   return (
     <Popover onOpenChange={setOpen} open={open}>
-      <PopoverTrigger
-        render={
-          <Button
-            aria-label={label}
-            className="w-full justify-start font-normal"
-            variant="outline"
-          />
-        }
-      >
-        <CalendarIcon />
-        {value === null ? (
-          <span className="text-muted-foreground">No date</span>
-        ) : (
-          <time dateTime={value}>{formatLocalDate(value)}</time>
-        )}
-      </PopoverTrigger>
+      {trigger ? (
+        <PopoverTrigger render={trigger} />
+      ) : (
+        <PopoverTrigger
+          render={
+            <Button
+              aria-label={label}
+              className="w-full justify-start font-normal"
+              variant="outline"
+            />
+          }
+        >
+          <CalendarIcon />
+          {value === null ? (
+            <span className="text-muted-foreground">No date</span>
+          ) : (
+            <time dateTime={value}>{formatLocalDate(value)}</time>
+          )}
+        </PopoverTrigger>
+      )}
       <PopoverPopup align="start">
         <Calendar
           defaultMonth={selected}

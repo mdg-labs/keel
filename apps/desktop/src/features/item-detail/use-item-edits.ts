@@ -7,7 +7,8 @@ export type EditField = "title" | "status" | "priority" | "start_date" | "due_da
 
 /**
  * Runs the commands that edit an item. A refused or failed command keeps the message of the error
- * under the field it was for, until that field is edited again.
+ * under the field it was for, until that field is edited again. `pending` holds while a command is
+ * in flight.
  */
 export function useItemEdits() {
   const command = useCoreCommand();
@@ -26,5 +27,5 @@ export function useItemEdits() {
     }
   }
 
-  return { run, errors };
+  return { run, errors, pending: command.isPending };
 }

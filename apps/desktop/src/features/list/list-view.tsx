@@ -12,9 +12,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
+import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
 import { useItemLookups } from "@/features/items/lookups";
 import { ErrorState } from "@/features/shell/states";
 import { COLUMNS } from "./columns";
+import { ListRow } from "./list-row";
 import { type ListSort, nextSort, toSortSpec } from "./list-search";
 import { readScroll, storeScroll } from "./list-state";
 import { QuickAddRow } from "./quick-add-row";
@@ -102,6 +104,7 @@ export function ListView({
   pageSize?: number;
 }) {
   const lookups = useItemLookups();
+  const workflow = useDetailLookups(projectId);
   const items = useItemPages(projectId, toSortSpec(sort), pageSize);
   const {
     rows,
@@ -112,7 +115,12 @@ export function ListView({
     isFetchNextPageError,
     fetchNextPage,
   } = items;
-  const ready = items.data !== undefined && !lookups.isPending && lookups.error === null;
+  const ready =
+    items.data !== undefined &&
+    !lookups.isPending &&
+    lookups.error === null &&
+    !workflow.isPending &&
+    workflow.error === null;
 
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
@@ -174,7 +182,7 @@ export function ListView({
   const saveTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(saveTimer.current), []);
 
-  if (items.isPending || lookups.isPending) return <LoadingRows />;
+  if (items.isPending || lookups.isPending || workflow.isPending) return <LoadingRows />;
   if (items.isError && items.data === undefined) {
     return (
       <ErrorState
@@ -193,8 +201,22 @@ export function ListView({
       />
     );
   }
+  if (workflow.error) {
+    return (
+      <ErrorState
+        error={workflow.error}
+        onRetry={workflow.refetch}
+        title="The project's workflow could not be loaded"
+      />
+    );
+  }
   const empty = total === 0 && rows.length === 0;
-  const context = { statuses: lookups.statuses, people: lookups.people };
+  const context = {
+    statuses: lookups.statuses,
+    people: lookups.people,
+    workflow: workflow.workflow,
+    workflowStatuses: workflow.statuses,
+  };
   // One tree for the empty and the filled list: the first item added from the quick add row turns
   // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
@@ -230,15 +252,7 @@ export function ListView({
             <HeaderRow onSortChange={onSortChange} sort={sort} />
             <TableBody>
               {rows.map((row) => (
-                <TableRow
-                  className="cursor-pointer"
-                  key={row.node.id}
-                  onClick={() => onOpenItem(row.node.id)}
-                >
-                  {COLUMNS.map((column) => (
-                    <TableCell key={column.id}>{column.cell(row, context)}</TableCell>
-                  ))}
-                </TableRow>
+                <ListRow context={context} key={row.node.id} onOpenItem={onOpenItem} row={row} />
               ))}
             </TableBody>
           </Table>
