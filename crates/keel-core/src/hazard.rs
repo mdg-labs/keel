@@ -22,7 +22,9 @@
 //!
 //! On Windows the comparison follows Windows conventions: both `\` and `/` separate components,
 //! a `\\?\` prefix is dropped, `.` and `..` are resolved in the text, and components are
-//! compared case-insensitively. A path that is not valid Unicode is not matched. On other
+//! compared case-insensitively. Windows ignores the periods and spaces a component ends with
+//! (`OneDrive.` is `OneDrive`), so they are dropped, except from a `\\?\` path, which Windows
+//! takes as it is. A path that is not valid Unicode is not matched. On other
 //! platforms the paths are compared as `std::path` splits them, case-sensitively; the variables
 //! are the same, so nothing is found unless they are set there.
 
@@ -162,6 +164,7 @@ fn normalize(path: &Path, windows: bool) -> Option<Components> {
 }
 
 fn normalize_windows(text: &str) -> Option<Components> {
+    let verbatim = text.starts_with(r"\\?\");
     let text = strip_device_prefix(text);
     let is_separator = |c: char| c == '\\' || c == '/';
     let mut chars = text.chars();
@@ -205,7 +208,16 @@ fn normalize_windows(text: &str) -> Option<Components> {
                     parts.pop();
                 }
             }
-            name => parts.push(name.to_lowercase()),
+            name => {
+                let name = if verbatim {
+                    name
+                } else {
+                    name.trim_end_matches(['.', ' '])
+                };
+                if !name.is_empty() {
+                    parts.push(name.to_lowercase());
+                }
+            }
         }
     }
     Some(Components {
@@ -314,6 +326,48 @@ mod tests {
         assert!(!inside(
             r"\\?\Volume{1234}\Sync\Keel",
             r"\\?\Volume{1234}\Sync"
+        ));
+    }
+
+    #[test]
+    fn windows_paths_ignore_the_periods_and_spaces_a_component_ends_with() {
+        assert!(inside(
+            r"C:\Users\someone\OneDrive.\Keel",
+            r"C:\Users\someone\OneDrive"
+        ));
+        assert!(inside(
+            r"C:\Users\someone\OneDrive\Keel",
+            r"C:\Users\someone\OneDrive. "
+        ));
+        assert!(inside(
+            r"C:\Users\someone\OneDrive...\Keel. \",
+            r"C:\Users\someone\onedrive"
+        ));
+        assert!(!inside(
+            r"C:\Users\someone\OneDrive.x\Keel",
+            r"C:\Users\someone\OneDrive"
+        ));
+    }
+
+    #[test]
+    fn verbatim_windows_paths_keep_the_periods_and_spaces_a_component_ends_with() {
+        // `\\?\` paths reach the file system as they are: `OneDrive.` is another folder than
+        // `OneDrive`.
+        assert!(!inside(
+            r"\\?\C:\Users\someone\OneDrive.\Keel",
+            r"C:\Users\someone\OneDrive"
+        ));
+        assert!(!inside(
+            r"C:\Users\someone\OneDrive\Keel",
+            r"\\?\C:\Users\someone\OneDrive."
+        ));
+        assert!(inside(
+            r"\\?\C:\Users\someone\OneDrive.\Keel",
+            r"\\?\C:\Users\someone\OneDrive."
+        ));
+        assert!(!inside(
+            r"\\?\UNC\srv\share\Sync.\Keel",
+            r"\\srv\share\Sync"
         ));
     }
 
