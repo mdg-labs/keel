@@ -10,8 +10,8 @@ mod rebuild {
     use std::time::Instant;
 
     use keel_domain::{
-        FieldDef, NodeEntry, NodeId, PeerInfo, Person, ReadError, Workflow, Workspace,
-        WorkspaceRead,
+        FieldDef, NodeEntry, NodeId, PeerInfo, Person, ReadError, StatusCategory, Workflow,
+        Workspace, WorkspaceRead,
     };
     use keel_index::{Index, IndexError, IndexState, RebuildReason};
     use keel_store::WorkspaceDoc;
@@ -64,6 +64,21 @@ mod rebuild {
             "live and deleted nodes: {deleted}"
         );
         let by_id: HashMap<NodeId, &NodeEntry> = entries.iter().map(|e| (e.node.id, e)).collect();
+
+        let workflows = doc.workflows().unwrap();
+        let expected_category = |entry: &NodeEntry| -> Option<String> {
+            let status = entry.node.status?;
+            let own = project_of(&by_id, entry)
+                .and_then(|project| by_id[&project].node.workflow)
+                .and_then(|flow| workflows.iter().find(|w| w.id == flow))
+                .and_then(|flow| flow.status(status));
+            own.or_else(|| workflows.iter().find_map(|flow| flow.status(status)))
+                .map(|found| match found.category {
+                    StatusCategory::Todo => "todo".to_owned(),
+                    StatusCategory::InProgress => "in_progress".to_owned(),
+                    StatusCategory::Done => "done".to_owned(),
+                })
+        };
 
         // Nodes: one row each, with the document's values, and no other row.
         assert_eq!(count(&conn, "nodes"), entries.len());
@@ -131,27 +146,30 @@ mod rebuild {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(rows.len(), 1, "exactly one row for {}", node.id);
+            // The category of the item's status in its project's workflow, else in any workflow,
+            // else none.
+            assert_eq!(
+                rows[0],
+                expected_category(entry),
+                "status category of {}",
+                node.id
+            );
         }
-
-        // Status categories: the item's status in its project's workflow, else in any workflow,
-        // else none.
-        let category = |status: u32| -> Option<String> {
-            conn.query_row(
-                "SELECT status_category FROM nodes WHERE status_id = ?1 LIMIT 1",
-                [id::<keel_domain::StatusId>(status).to_string()],
-                |row| row.get(0),
-            )
-            .unwrap_or(None)
-        };
-        assert_eq!(category(ids::TODO).as_deref(), Some("todo"));
-        assert_eq!(category(ids::IN_PROGRESS).as_deref(), Some("in_progress"));
-        assert_eq!(category(ids::DONE).as_deref(), Some("done"));
-        assert_eq!(
-            category(ids::DELETED_STATUS).as_deref(),
-            Some("in_progress")
-        );
-        assert_eq!(category(ids::OTHER_STATUS).as_deref(), Some("done"));
-        assert_eq!(category(ids::UNKNOWN_STATUS), None);
+        for status in [
+            ids::TODO,
+            ids::IN_PROGRESS,
+            ids::DONE,
+            ids::DELETED_STATUS,
+            ids::OTHER_STATUS,
+            ids::UNKNOWN_STATUS,
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.node.status == Some(id::<keel_domain::StatusId>(status))),
+                "an item is on status {status:#x}"
+            );
+        }
 
         // Assignments.
         let expected: BTreeSet<(String, String)> = entries
