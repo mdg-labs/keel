@@ -43,7 +43,10 @@
 //! | `RestoreView` | `DeleteView` |
 //!
 //! A command that changes nothing has none. The inverse of an update leaves a part the update did
-//! not change alone, so it does not overwrite a later edit of it. `ReorderView` of a view that has
+//! not change alone, so it does not overwrite a later edit of it. An `UpdateView` of a view that
+//! breaks a rule of `SavedView::validate` as stored (a merge or a client with other limits wrote
+//! it) has none either: the update that fixes it is the only way out, and an update that put the
+//! stored view back would be refused. `ReorderView` of a view that has
 //! no place a rank between two live neighbours gives back whatever rank values they have when
 //! the inverse runs has none (a batch undoes its commands in the opposite order, which gives
 //! views other rank values in the same order): another view of the scope, live or deleted, has a
@@ -237,6 +240,9 @@ pub(super) fn update(
         return Ok(Inverse::Nothing);
     }
     updated.validate().map_err(invalid)?;
+    // A stored view that breaks a rule (a merge or a client with other limits wrote it) cannot be
+    // written back by an update, which checks the view it leaves.
+    let restorable = current.validate().is_ok();
     // Each part that changes is set back to what it held; a part that does not is left out.
     let undo = Command::UpdateView {
         id,
@@ -251,6 +257,9 @@ pub(super) fn update(
     };
     let audit = current.audit.touched(env.at, env.by);
     put(draft, SavedView { audit, ..updated }, steps);
+    if !restorable {
+        return Ok(Inverse::Unavailable);
+    }
     Ok(Inverse::Command(undo))
 }
 
@@ -370,4 +379,93 @@ pub(super) fn restore(
         steps,
     );
     Ok(Inverse::Command(Command::DeleteView { id }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use keel_domain::{
+        Direction, MAX_SORT_KEYS, PersonId, SeededIdSource, SortKey, SteppingClock, Timestamp,
+        WorkspaceId,
+    };
+    use keel_store::WorkspaceDoc;
+
+    use super::*;
+    use crate::commands::Draft;
+    use crate::config::SharedIds;
+
+    fn sorted_by(keys: usize) -> Vec<SortSpec> {
+        vec![
+            SortSpec {
+                key: SortKey::Title,
+                direction: Direction::Ascending,
+            };
+            keys
+        ]
+    }
+
+    /// The inverse of the update that sets the sort of a stored view with `stored` sort keys to
+    /// the title alone.
+    fn inverse_of_a_sort_update(stored: usize) -> Inverse {
+        let ids = Arc::new(SeededIdSource::new(5));
+        let shared = SharedIds(ids.clone());
+        let workspace: WorkspaceId = ids.next_id();
+        let by: PersonId = ids.next_id();
+        let mut doc = WorkspaceDoc::new(
+            workspace,
+            &shared,
+            &SteppingClock::new(Timestamp::from_millis(1_000), 1),
+        )
+        .unwrap();
+        let view = SavedView {
+            id: ids.next_id(),
+            name: "View".to_owned(),
+            kind: ViewKind::Board,
+            scope: ViewScope::Workspace,
+            filter: Filter::default(),
+            sort: sorted_by(stored),
+            group_by: None,
+            columns: Vec::new(),
+            rank: Rank::first(),
+            audit: Audit::created(Timestamp::from_millis(1_000), by),
+            tombstone: None,
+        };
+        // The store takes the row as it is; the command layer is what validates.
+        doc.put_view(&view).unwrap();
+        let mut draft = Draft::with_last_ranks(&doc, None);
+        let env = Env {
+            at: Timestamp::from_millis(2_000),
+            by,
+            ids: &shared,
+        };
+        update(
+            &mut draft,
+            &env,
+            view.id,
+            Edit {
+                filter: Patch::Keep,
+                sort: Patch::Set(sorted_by(1)),
+                group_by: Patch::Keep,
+                columns: Patch::Keep,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_update_of_a_stored_view_that_breaks_a_rule_has_no_inverse() {
+        let inverse = inverse_of_a_sort_update(MAX_SORT_KEYS + 1);
+        assert!(matches!(inverse, Inverse::Unavailable), "{inverse:?}");
+    }
+
+    #[test]
+    fn the_update_of_a_valid_stored_view_keeps_its_inverse() {
+        let inverse = inverse_of_a_sort_update(MAX_SORT_KEYS);
+        assert!(
+            matches!(&inverse, Inverse::Command(Command::UpdateView { .. })),
+            "{inverse:?}"
+        );
+    }
 }
