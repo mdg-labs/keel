@@ -40,10 +40,17 @@ fn rows(root: &LoroMap, entity: &'static str) -> Result<BTreeMap<String, LoroMap
     Ok(found)
 }
 
-fn row_of(root: &LoroMap, id: impl std::fmt::Display) -> Option<LoroMap> {
-    match root.get(&id.to_string()) {
-        Some(ValueOrContainer::Container(loro::Container::Map(row))) => Some(row),
-        _ => None,
+/// The row under `id`: `None` when the key is absent, an error when it holds anything but a map.
+fn row_of(
+    root: &LoroMap,
+    entity: &'static str,
+    id: impl std::fmt::Display,
+) -> Result<Option<LoroMap>> {
+    let id = id.to_string();
+    match root.get(&id) {
+        None => Ok(None),
+        Some(ValueOrContainer::Container(loro::Container::Map(row))) => Ok(Some(row)),
+        Some(_) => Err(StoreError::malformed(entity, id, "not a map")),
     }
 }
 
@@ -250,7 +257,7 @@ impl WorkspaceDoc {
     ///
     /// [`StoreError::Malformed`] when the stored row is not a view.
     pub fn get_view(&self, id: ViewId) -> Result<Option<SavedView>> {
-        row_of(&self.doc.get_map(VIEWS), id)
+        row_of(&self.doc.get_map(VIEWS), "view", id)?
             .map(|row| read_view(row, id))
             .transpose()
     }
@@ -303,7 +310,7 @@ impl WorkspaceDoc {
     ///
     /// [`StoreError::Malformed`] when the stored row is not a person.
     pub fn get_person(&self, id: PersonId) -> Result<Option<Person>> {
-        row_of(&self.doc.get_map(PEOPLE), id)
+        row_of(&self.doc.get_map(PEOPLE), "person", id)?
             .map(|row| read_person(row, id))
             .transpose()
     }
@@ -337,7 +344,7 @@ impl WorkspaceDoc {
     ///
     /// [`StoreError::Malformed`] when the stored row is not a peer.
     pub fn get_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>> {
-        row_of(&self.doc.get_map(PEERS), peer)
+        row_of(&self.doc.get_map(PEERS), "peer", peer)?
             .map(|row| read_peer(row, peer))
             .transpose()
     }
@@ -385,7 +392,7 @@ impl WorkspaceDoc {
     ///
     /// [`StoreError::Malformed`] when the stored row is not a workflow.
     pub fn get_workflow(&self, id: WorkflowId) -> Result<Option<Workflow>> {
-        row_of(&self.doc.get_map(WORKFLOWS), id)
+        row_of(&self.doc.get_map(WORKFLOWS), "workflow", id)?
             .map(|row| read_workflow(row, id))
             .transpose()
     }
@@ -429,7 +436,7 @@ impl WorkspaceDoc {
     ///
     /// [`StoreError::Malformed`] when the stored row is not a field definition.
     pub fn get_field(&self, id: FieldId) -> Result<Option<FieldDef>> {
-        row_of(&self.doc.get_map(FIELDS), id)
+        row_of(&self.doc.get_map(FIELDS), "field", id)?
             .map(|row| read_field(row, id))
             .transpose()
     }
@@ -516,5 +523,65 @@ mod tests {
             "asking for the unreadable view is an error, not an absent view"
         );
         assert_eq!(doc.get_view(whole.id).unwrap(), Some(whole));
+    }
+
+    #[test]
+    fn a_present_entry_that_is_not_a_row_is_malformed_and_an_absent_one_is_none() {
+        let ids = SeededIdSource::new(5);
+        let clock = FixedClock::new(Timestamp::from_millis(1));
+        let doc = WorkspaceDoc::new(ids.next_id(), &ids, &clock).unwrap();
+        let view: ViewId = ids.next_id();
+        let person: PersonId = ids.next_id();
+        let peer = PeerId::new(77);
+        let workflow: WorkflowId = ids.next_id();
+        let field: FieldId = ids.next_id();
+        for root in [VIEWS, PEOPLE, PEERS, WORKFLOWS, FIELDS] {
+            let root = doc.doc.get_map(root);
+            for key in [
+                view.to_string(),
+                person.to_string(),
+                peer.to_string(),
+                workflow.to_string(),
+                field.to_string(),
+            ] {
+                root.insert(&key, "not a row").unwrap();
+            }
+        }
+
+        assert!(matches!(
+            doc.get_view(view),
+            Err(StoreError::Malformed { entity: "view", .. })
+        ));
+        assert!(matches!(
+            doc.get_person(person),
+            Err(StoreError::Malformed {
+                entity: "person",
+                ..
+            })
+        ));
+        assert!(matches!(
+            doc.get_peer(peer),
+            Err(StoreError::Malformed { entity: "peer", .. })
+        ));
+        assert!(matches!(
+            doc.get_workflow(workflow),
+            Err(StoreError::Malformed {
+                entity: "workflow",
+                ..
+            })
+        ));
+        assert!(matches!(
+            doc.get_field(field),
+            Err(StoreError::Malformed {
+                entity: "field",
+                ..
+            })
+        ));
+
+        assert_eq!(doc.get_view(ids.next_id()).unwrap(), None);
+        assert_eq!(doc.get_person(ids.next_id()).unwrap(), None);
+        assert_eq!(doc.get_peer(PeerId::new(78)).unwrap(), None);
+        assert_eq!(doc.get_workflow(ids.next_id()).unwrap(), None);
+        assert_eq!(doc.get_field(ids.next_id()).unwrap(), None);
     }
 }
