@@ -571,6 +571,9 @@ pub(super) fn items_by_project(draft: &Draft) -> Result<BTreeMap<NodeId, Vec<Nod
     for entry in draft.doc.nodes()? {
         nodes.insert(entry.node.id, (entry.node, entry.parent));
     }
+    for (id, project) in &draft.projects {
+        nodes.insert(*id, (project.clone(), None));
+    }
     for (id, item) in &draft.items {
         let parent = nodes.get(id).and_then(|(_, parent)| *parent);
         nodes.insert(*id, (item.clone(), parent));
