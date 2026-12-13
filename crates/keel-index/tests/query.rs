@@ -624,7 +624,19 @@ mod query {
         let generated = generate(60);
         let dir = TempDir::new();
         let (index, version) = open(&generated.doc, &dir);
-        let day = keel_domain::LocalDate::new(2026, 6, 15).unwrap();
+        // The fixture has due dates before, on and after this day, so a comparison that
+        // includes the day itself gives another answer.
+        let day = keel_domain::LocalDate::new(2026, 1, 9).unwrap();
+        let dues: Vec<_> = generated
+            .doc
+            .nodes()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry.node.due_date)
+            .collect();
+        assert!(dues.iter().any(|due| *due < day));
+        assert!(dues.contains(&day));
+        assert!(dues.iter().any(|due| *due > day));
         let before = ids_of(
             index
                 .query_items(
@@ -650,5 +662,11 @@ mod query {
             .collect();
         assert_ne!(wanted, Vec::<NodeId>::new());
         assert_eq!(before, wanted);
+        let earlier = dues.iter().filter(|due| **due < day).count();
+        assert_eq!(
+            before.len(),
+            earlier,
+            "the day itself is not before the day"
+        );
     }
 }
