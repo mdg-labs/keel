@@ -342,6 +342,30 @@ fn first_placements(command: &Command) -> (u64, u64) {
     }
 }
 
+/// Whether taking in an update that replica `from` exported again, after convergence, left replica
+/// `to` as it was: the import reported no change and the replica's version, read before it and
+/// after, is the same. A refused import (`None`) or one that reported a change is not that, and
+/// nor is one that reported no change over a version that moved.
+pub fn replay_left_alone(
+    from: usize,
+    to: usize,
+    before: &Version,
+    after: &Version,
+    replayed: Option<(bool, u32)>,
+) -> Result<(), String> {
+    match replayed {
+        Some((false, _)) if before == after => Ok(()),
+        Some((false, _)) => Err(format!(
+            "[exchange] after convergence, taking in an update replica {from} exported again \
+             reported no change but moved the version of replica {to}"
+        )),
+        _ => Err(format!(
+            "[exchange] after convergence, taking in an update replica {from} exported again did \
+             not leave replica {to} as it was"
+        )),
+    }
+}
+
 /// Runs `command` on the setup workspace. The core refusing it as invalid is part of normal
 /// operation (the generator aims at what the workspace has, and not every aim is valid) and
 /// gives `Ok(false)`; any other error fails the setup, since the workspace the replicas start
@@ -890,13 +914,16 @@ impl Cluster {
             for _ in 0..2.min(self.pool.len()) {
                 let at = self.rng.below(self.pool.len());
                 let bytes = self.pool[at].bytes.clone();
-                if self.import(to, &bytes)?.is_none_or(|(changed, _)| changed) {
-                    return Err(format!(
-                        "[exchange] after convergence, taking in an update replica {} exported \
-                         again did not leave replica {to} as it was",
-                        self.pool[at].from
-                    ));
-                }
+                let before = self.replicas[to]
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?;
+                let replayed = self.import(to, &bytes)?;
+                let after = self.replicas[to]
+                    .core
+                    .version()
+                    .map_err(|error| fail("read a version", &error))?;
+                replay_left_alone(self.pool[at].from, to, &before, &after, replayed)?;
             }
         }
         Ok(())

@@ -937,6 +937,26 @@ mod convergence {
     }
 
     #[test]
+    fn a_replay_leaves_the_replica_as_it_was_only_when_the_version_agrees_with_the_flag() {
+        let (_tmp, mut a, _b) = two_cores();
+        let before = a.version().unwrap();
+        rename(&mut a, 1, "Moves the version");
+        let after = a.version().unwrap();
+        assert_ne!(before, after);
+        let check = |before: &_, after: &_, replayed| {
+            delivery::replay_left_alone(1, 0, before, after, replayed)
+        };
+        assert_eq!(check(&before, &before, Some((false, 0))), Ok(()));
+        // No change reported over a version that moved.
+        let reason = check(&before, &after, Some((false, 0))).unwrap_err();
+        assert!(reason.contains("moved the version"), "{reason}");
+        // A change reported, with the version moved or not, and a refused import.
+        assert!(check(&before, &after, Some((true, 0))).is_err());
+        assert!(check(&before, &before, Some((true, 0))).is_err());
+        assert!(check(&before, &before, None).is_err());
+    }
+
+    #[test]
     fn a_case_replays_identically_from_its_inputs() {
         let mut runner = TestRunner::deterministic();
         let case = collide::case().new_tree(&mut runner).unwrap().current();
