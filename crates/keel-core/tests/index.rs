@@ -1140,9 +1140,9 @@ mod index {
         let mut succeeded: BTreeSet<&'static str> = BTreeSet::new();
         // Each kind is tried with a spread of selectors, in a fixed order that lets the earlier
         // ones create what the later ones need.
-        let order: [u8; 42] = [
+        let order: [u8; 43] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
-            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 47,
+            32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 47, 40,
         ];
         for kind in order {
             // Moves and reorders need a pair of items that fits, which the diagonal of
@@ -1231,6 +1231,7 @@ mod index {
         view_command(&mut core, [46, pick, 0, 0], "restore_view");
 
         let expected: BTreeSet<&str> = [
+            "rename_workspace",
             "create_person",
             "update_person",
             "delete_person",
