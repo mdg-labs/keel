@@ -1,15 +1,16 @@
 //! The canonical export: the whole document as JSON that is equal for equal documents.
 //!
-//! Built for tests and diagnostics. Every root container is rendered from the stored data, not
-//! from the typed model, so a difference the typed readers would not notice still shows. A stored value JSON cannot hold is rendered as
+//! Built for tests and diagnostics. Every root container, including one the schema does not
+//! know, is rendered from the stored data, not from the typed model, so a difference the typed
+//! readers would not notice still shows. A stored value JSON cannot hold is rendered as
 //! `{"$unsupported": <why>}` where it sits. Object keys are sorted; the tree is a nested outline
 //! in the order the document resolves siblings to, each node as `{"meta": <its metadata map, description included>, "children": [...]}`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use loro::{LoroMap, LoroValue, TreeID, TreeParentId};
 
-use crate::doc::{FIELDS, META, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS, WorkspaceDoc};
 
 /// The key of the object that stands for a value JSON cannot hold. Its value names why.
 const UNSUPPORTED: &str = "$unsupported";
@@ -47,20 +48,31 @@ fn plain(value: &LoroValue) -> serde_json::Value {
 }
 
 impl WorkspaceDoc {
-    /// The document as sorted-key JSON: `meta`, `people`, `peers`, `workflows`, `fields`, `views`
-    /// and `tree`.
+    /// The document as sorted-key JSON, with one entry for every root it stores: `meta`,
+    /// `people`, `peers`, `workflows`, `fields`, `views` and `tree`, which the schema defines
+    /// and which are always present, and any other root, such as one a newer client wrote.
     #[must_use]
     pub fn canonical_export(&self) -> serde_json::Value {
-        let root = |name: &str| plain(&self.doc.get_map(name).get_deep_value());
+        let stored = match self.doc.get_deep_value() {
+            LoroValue::Map(stored) => stored,
+            _ => loro::LoroMapValue::default(),
+        };
+        let mut names: BTreeSet<&str> = [FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS]
+            .into_iter()
+            .collect();
+        names.extend(stored.keys().map(String::as_str));
         let mut export = serde_json::Map::new();
-        for name in [FIELDS, META, PEERS, PEOPLE, VIEWS] {
-            export.insert(name.to_owned(), root(name));
+        for name in names {
+            let value = match name {
+                TREE => self.export_children(TreeParentId::Root),
+                FIELDS | META | PEERS | PEOPLE | VIEWS | WORKFLOWS => {
+                    plain(&self.doc.get_map(name).get_deep_value())
+                }
+                _ => stored.get(name).map_or(serde_json::Value::Null, plain),
+            };
+            export.insert(name.to_owned(), value);
         }
-        export.insert("tree".to_owned(), self.export_children(TreeParentId::Root));
-        export.insert(WORKFLOWS.to_owned(), root(WORKFLOWS));
-        let sorted: std::collections::BTreeMap<String, serde_json::Value> =
-            export.into_iter().collect();
-        serde_json::Value::Object(sorted.into_iter().collect())
+        serde_json::Value::Object(export)
     }
 
     fn export_children(&self, parent: TreeParentId) -> serde_json::Value {
@@ -155,5 +167,64 @@ mod tests {
         let mut meta = export[META].as_object().unwrap().clone();
         meta.remove("bag");
         assert_eq!(serde_json::Value::Object(meta), before[META]);
+    }
+
+    #[test]
+    fn a_root_the_schema_does_not_know_is_exported_in_key_order() {
+        let doc = new_doc();
+        let known: Vec<String> = doc
+            .canonical_export()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            known,
+            [
+                "fields",
+                "meta",
+                "peers",
+                "people",
+                "tree",
+                "views",
+                "workflows"
+            ]
+        );
+
+        doc.doc.get_map("zz_future").insert("v", 1).unwrap();
+        doc.doc.get_map("aa_future").insert("w", "x").unwrap();
+        let export = doc.canonical_export();
+        let names: Vec<&str> = export
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "aa_future",
+                "fields",
+                "meta",
+                "peers",
+                "people",
+                "tree",
+                "views",
+                "workflows",
+                "zz_future"
+            ]
+        );
+        assert_eq!(export["zz_future"], json!({"v": 1}));
+        assert_eq!(export["aa_future"], json!({"w": "x"}));
+    }
+
+    #[test]
+    fn documents_that_differ_only_under_an_unknown_root_export_differently() {
+        let one = new_doc();
+        let other = new_doc();
+        assert_eq!(one.canonical_export(), other.canonical_export());
+        other.doc.get_map("zz_future").insert("v", 1).unwrap();
+        assert_ne!(one.canonical_export(), other.canonical_export());
     }
 }
