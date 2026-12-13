@@ -33,7 +33,7 @@
 //!
 //! A value that is not of the `from` type is dropped as [`DropReason::NotOfSourceType`].
 
-use super::validate::is_http_url;
+use super::validate::is_writable_http_url;
 use super::{FieldOption, FieldType, FieldValue, MAX_TEXT_CHARS};
 use crate::ids::OptionId;
 use crate::time::LocalDate;
@@ -127,7 +127,7 @@ fn from_text(to: FieldType, text: &str, options: &[FieldOption]) -> Conversion {
             }
         }
         FieldType::Url => {
-            if is_http_url(text) && text.chars().count() <= MAX_TEXT_CHARS {
+            if is_writable_http_url(text) && text.chars().count() <= MAX_TEXT_CHARS {
                 Kept(FieldValue::Url(text.to_owned()))
             } else {
                 Dropped(DropReason::Unparseable)
@@ -375,6 +375,14 @@ mod tests {
         );
         assert_eq!(
             convert(T::Text, T::Url, &text("example.com")),
+            Dropped(DropReason::Unparseable)
+        );
+        assert_eq!(
+            convert(T::Text, T::Url, &text("http://[::1]:8080/x")),
+            Kept(FieldValue::Url("http://[::1]:8080/x".to_owned()))
+        );
+        assert_eq!(
+            convert(T::Text, T::Url, &text("http://[not-ip]/")),
             Dropped(DropReason::Unparseable)
         );
         assert_eq!(

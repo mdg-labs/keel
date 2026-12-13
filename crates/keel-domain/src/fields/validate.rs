@@ -46,7 +46,7 @@ pub fn validate(
         FieldValue::Text(text) => check_length(text),
         FieldValue::Url(url) => {
             check_length(url)?;
-            if is_http_url(url) {
+            if is_writable_http_url(url) {
                 Ok(())
             } else {
                 Err(FieldError::InvalidUrl)
@@ -104,8 +104,19 @@ fn check_options(def: &FieldDef, value: &FieldValue) -> Result<(), FieldError> {
 }
 
 /// Whether `text` is an absolute `http` or `https` URL with a host: no whitespace or control
-/// characters, a non-empty host, and a numeric port in range when there is one.
+/// characters, a non-empty host, and a numeric port in range when there is one. This is the
+/// syntax check reads use, so a value stored before the host check below still reads as a URL.
 pub(super) fn is_http_url(text: &str) -> bool {
+    http_url(text, false)
+}
+
+/// [`is_http_url`] and, for a bracketed host, an address that parses as an IPv6 address: what a
+/// write accepts. `IPvFuture` literals and zone IDs are refused, as browsers do not open them.
+pub(super) fn is_writable_http_url(text: &str) -> bool {
+    http_url(text, true)
+}
+
+fn http_url(text: &str, strict_host: bool) -> bool {
     if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
@@ -120,14 +131,18 @@ pub(super) fn is_http_url(text: &str) -> bool {
         .rsplit_once('@')
         .map_or(authority, |(_, tail)| tail);
     let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
-        match bracketed.split_once(']') {
+        let (address, port) = match bracketed.split_once(']') {
             Some((address, "")) => (address, None),
             Some((address, tail)) => match tail.strip_prefix(':') {
                 Some(port) => (address, Some(port)),
                 None => return false,
             },
             None => return false,
+        };
+        if strict_host && address.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
         }
+        (address, port)
     } else {
         match host_port.rsplit_once(':') {
             Some((host, port)) => (host, Some(port)),
@@ -263,6 +278,31 @@ mod tests {
         }
         let long = format!("https://example.com/{}", "a".repeat(10_000));
         assert!(matches!(url(&long), Err(FieldError::TextTooLong { .. })));
+    }
+
+    #[test]
+    fn a_bracketed_host_is_written_only_when_it_is_an_ipv6_address() {
+        let field = def(1, "U", FieldType::Url);
+        let url = |s: &str| check(&field, &FieldValue::Url(s.to_owned()));
+        for good in [
+            "http://[::1]:8080/x",
+            "http://[::1]/",
+            "https://[2001:db8::1]",
+        ] {
+            assert_eq!(url(good), Ok(()), "{good:?}");
+        }
+        for bad in [
+            "http://[not-ip]/x",
+            "http://[not-ip]:80/",
+            "http://[]/",
+            "http://[v1.fe80::a]/",
+            "http://[fe80::1%25eth0]/",
+        ] {
+            assert_eq!(url(bad), Err(FieldError::InvalidUrl), "{bad:?}");
+        }
+        // A value stored before the host check still passes the syntax check that reads use.
+        assert!(is_http_url("http://[not-ip]/x"));
+        assert!(!is_writable_http_url("http://[not-ip]/x"));
     }
 
     #[test]
