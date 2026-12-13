@@ -239,6 +239,8 @@ const COMMAND_FIELDS: {
     | "reorder_status"
     | "set_status_category"
     | "delete_status"
+    | "set_transitions"
+    | "set_project_workflow"
     | "create_field"
     | "rename_field"
     | "set_field_required"
@@ -295,6 +297,8 @@ const COMMAND_FIELDS: {
   reorder_status: { type: true, status: true, between: { each: true } },
   set_status_category: { type: true, status: true, category: true },
   delete_status: { type: true, status: true, move_items_to: true },
+  set_transitions: { type: true, workflow: true, transitions: { each: { each: true } } },
+  set_project_workflow: { type: true, project: true, workflow: true, mapping: true },
   create_field: { type: true, name: true, field_type: true, options: { each: true } },
   rename_field: { type: true, field: true, name: true },
   set_field_required: { type: true, field: true, required: true },
@@ -353,6 +357,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     reorder_status: ["status", "between"],
     set_status_category: ["status", "category"],
     delete_status: ["status", "move_items_to"],
+    set_transitions: ["workflow"],
+    set_project_workflow: ["project", "workflow", "mapping"],
     create_field: ["name", "field_type"],
     rename_field: ["field", "name"],
     set_field_required: ["field", "required"],
@@ -459,6 +465,15 @@ export function refuse(error: CommandError) {
   return () => {
     throw error;
   };
+}
+
+/** The refusal of a command that breaks a rule, with the core's text (it starts with `invalid: `). */
+function refusal(message: string): CommandError {
+  return { kind: "validation", message };
+}
+
+function notFound(entity: string, id: string): CommandError {
+  return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
 /** What the core answers after a command that wrote `changed`. */
@@ -839,6 +854,52 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return await sendChange([
           { type: "workflow", id: owner?.id ?? "" },
           { type: "status", id: edit.status },
+        ]);
+      }
+      case "core_execute:set_transitions": {
+        const { workflow: id, transitions } = tagged as unknown as {
+          workflow: string;
+          transitions?: [string, string][] | null;
+        };
+        const found = state.workflows.find((candidate) => candidate.id === id);
+        if (!found) throw notFound("workflow", id);
+        const live = new Set(found.statuses.filter((status) => !status.tombstone).map((status) => status.id));
+        for (const end of (transitions ?? []).flat()) {
+          if (!live.has(end)) throw refusal(`invalid: status ${end} is not in the workflow`);
+        }
+        found.transitions = transitions ?? null;
+        return await sendChange([{ type: "workflow", id }]);
+      }
+      case "core_execute:set_project_workflow": {
+        // Every item of the fixtures belongs to the project, and the core checks as below.
+        const { project: projectId, workflow: id, mapping } = tagged as unknown as {
+          project: string;
+          workflow: string;
+          mapping: Record<string, string>;
+        };
+        const project = state.projects.find((candidate) => candidate.id === projectId);
+        if (!project) throw notFound("project", projectId);
+        const target = state.workflows.find((candidate) => candidate.id === id && !candidate.tombstone);
+        if (!target) throw refusal(`invalid: unknown workflow ${id}`);
+        if (project.workflow === id) throw refusal("invalid: the project already follows this workflow");
+        const shown = (item: Node_Serialize) =>
+          (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
+        const unmapped = state.items.map(shown).find((status) => !has(mapping, status));
+        if (unmapped !== undefined) throw refusal(`invalid: status ${unmapped} is in use and has no mapping`);
+        const available = new Set(target.statuses.filter((status) => !status.tombstone).map((status) => status.id));
+        for (const [from, to] of Object.entries(mapping)) {
+          if (!available.has(to)) {
+            throw refusal(`invalid: status ${from} maps to ${to}, which is not a live status of the new workflow`);
+          }
+        }
+        for (const item of state.items) {
+          item.status = mapping[shown(item)] ?? item.status;
+          state.shownStatus.delete(item.id);
+        }
+        project.workflow = id;
+        return await sendChange([
+          { type: "project", id: projectId },
+          ...state.items.map((item): ChangedEntity => ({ type: "item", id: item.id })),
         ]);
       }
       case "core_execute:create_field": {

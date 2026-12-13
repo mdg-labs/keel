@@ -7,6 +7,7 @@ import { ErrorState } from "@/features/shell/states";
 import type { NodeId } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { ProjectFields } from "./project-fields";
+import { ProjectWorkflow } from "./project-workflow";
 
 /** The settings of one project, one section for each group of them. */
 export function ProjectSettingsPage({ projectId }: { projectId: NodeId }) {
@@ -59,6 +60,7 @@ export function ProjectSettingsPage({ projectId }: { projectId: NodeId }) {
         </div>
         <h1 className="font-heading font-semibold text-xl">{project.title} settings</h1>
       </div>
+      <ProjectWorkflow project={project} />
       <ProjectFields project={project} />
     </section>
   );

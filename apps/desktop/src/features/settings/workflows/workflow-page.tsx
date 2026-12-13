@@ -11,6 +11,7 @@ import { DeleteStatusDialog } from "./delete-status-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
 import { StatusDialog } from "./status-dialog";
 import { StatusRow } from "./status-row";
+import { TransitionsSection } from "./transitions";
 import { liveStatuses, useWorkflowData } from "./workflow-data";
 
 type Dialog =
@@ -113,6 +114,7 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
           />
         ))}
       </ul>
+      <TransitionsSection statuses={statuses} workflow={workflow} />
       {dialog?.kind === "add" ? (
         <StatusDialog onClose={() => setDialog(null)} workflowId={workflow.id} />
       ) : null}

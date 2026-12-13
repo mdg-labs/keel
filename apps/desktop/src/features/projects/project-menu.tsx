@@ -1,8 +1,10 @@
-import { PencilIcon, Trash2Icon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { PencilIcon, SettingsIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import {
   ContextMenu,
   ContextMenuItem,
+  ContextMenuLinkItem,
   ContextMenuPopup,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
@@ -13,7 +15,8 @@ import { RenameProjectDialog } from "./rename-project-dialog";
 
 /**
  * A project's entry in the sidebar (`children` is what the entry shows) with its context menu:
- * "Rename" and "Delete". Each opens a dialog; `onDeleted` runs once the project is deleted.
+ * "Project settings" (a link to the settings page), "Rename" and "Delete" (each opens a dialog);
+ * `onDeleted` runs once the project is deleted.
  */
 export function ProjectMenu({
   project,
@@ -30,6 +33,12 @@ export function ProjectMenu({
       <ContextMenu>
         <ContextMenuTrigger render={<SidebarMenuItem />}>{children}</ContextMenuTrigger>
         <ContextMenuPopup align="start">
+          <ContextMenuLinkItem
+            render={<Link params={{ projectId: project.id }} to="/projects/$projectId/settings" />}
+          >
+            <SettingsIcon />
+            Project settings
+          </ContextMenuLinkItem>
           <ContextMenuItem onClick={() => setDialog("rename")}>
             <PencilIcon />
             Rename…

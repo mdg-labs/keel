@@ -68,13 +68,29 @@ afterEach(async () => {
 });
 
 describe("the context menu of a project", () => {
-  it("offers Rename and Delete", async () => {
+  it("offers Project settings, Rename and Delete", async () => {
     seed();
     await renderApp();
     await expect.element(keel()).toBeInTheDocument();
     await keel().click({ button: "right" });
+    await expect
+      .element(page.getByRole("menuitem", { name: "Project settings", exact: true }))
+      .toBeInTheDocument();
     await expect.element(page.getByRole("menuitem", { name: "Rename…", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("menuitem", { name: "Delete…", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the project settings entry", () => {
+  it("opens the settings page of the project it was opened on", async () => {
+    seed();
+    await renderApp();
+    await expect.element(website()).toBeInTheDocument();
+    await website().click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Project settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Website settings", exact: true }))
+      .toBeInTheDocument();
   });
 });
 
