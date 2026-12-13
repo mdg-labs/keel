@@ -192,7 +192,8 @@ pub struct Imported {
     pub version: Version,
     /// What normalization did after the import (see the [`normalize`](crate::normalize)
     /// module docs). A repair that failed is reported here and does not fail the import, which
-    /// is durable before normalization starts.
+    /// is durable before normalization starts. An import that took in nothing reports the
+    /// default, unless the last normalization did not settle: that one is made again.
     pub normalized: Normalized,
 }
 
@@ -613,7 +614,9 @@ impl Core {
     /// Takes in changes another replica exported, and makes them durable before returning.
     /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
     /// document lacks is refused, and `export_updates_since` of this document's version always
-    /// applies. A change event without a command ID is sent when the document changed.
+    /// applies. A change event without a command ID is sent when the document changed. An import
+    /// that took in nothing normalizes the document again when the last normalization did not
+    /// settle.
     ///
     /// # Errors
     ///
@@ -631,7 +634,9 @@ impl Core {
         let imported = self.version()?;
         let mut normalized = Normalized::default();
         let mut repairs = Vec::new();
-        if report.changed {
+        // An import that took in nothing still carries on a normalization that stopped short.
+        let recheck = report.changed || !self.normalized.settled;
+        if recheck {
             // The import is durable. Whatever normalization does from here, the import
             // succeeded: a failure is in `normalized`, and the next open or import repairs.
             (normalized, repairs) = self.normalize_after_taking_in();
@@ -653,7 +658,7 @@ impl Core {
                 version: repair.version,
             });
         }
-        if report.changed {
+        if recheck {
             self.normalized = normalized.clone();
         }
         self.compact_if_due();
