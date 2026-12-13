@@ -504,6 +504,30 @@ mod convergence {
         assert!(made > 100, "only {made} batches were made");
     }
 
+    /// The seed workspace stores a value of its select field on a task, so that the first
+    /// field operation a case runs (a type change, say) converts a stored value and not an empty
+    /// field.
+    #[test]
+    fn the_seed_stores_a_value_of_its_select_field() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("seeded"));
+        seed(&mut core);
+        let world = world(&core);
+        let field = world
+            .fields
+            .iter()
+            .find(|field| field.name == "Pick")
+            .expect("the seed makes the field Pick");
+        let option = field.live_options()[0].id.to_string();
+        let held: Vec<_> = world
+            .nodes
+            .iter()
+            .filter_map(|(node, _)| node.field_values.get(&field.id).map(|v| (&node.title, v)))
+            .collect();
+        let stored = serde_json::json!({ "type": "single_select", "value": option });
+        assert_eq!(held, [(&"Task".to_owned(), &stored)]);
+    }
+
     // ---- each check can fail ---------------------------------------------------------------
 
     /// Two replicas of one small workspace, with nothing exchanged yet.

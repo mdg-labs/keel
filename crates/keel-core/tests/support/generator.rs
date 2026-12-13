@@ -824,5 +824,20 @@ pub fn seed(core: &mut Core) -> NodeId {
             project: alpha,
         },
     );
+    let held = world(core);
+    let option = held
+        .fields
+        .iter()
+        .find(|def| def.id == field)
+        .and_then(|def| def.live_options().first().map(|option| option.id))
+        .expect("the field has live options");
+    run(
+        core,
+        Command::SetFieldValue {
+            item: task,
+            field,
+            value: Some(json!(option.to_string())),
+        },
+    );
     alpha
 }
