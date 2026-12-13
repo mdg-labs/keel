@@ -1,8 +1,10 @@
 import { createRootRoute, Link, type ErrorComponentProps } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ItemDetailHost } from "@/features/item-detail/host";
 import { Shell } from "@/features/shell/layout";
 import { ErrorState } from "@/features/shell/states";
+import { parseItemSearch } from "./item-search";
 
 /** What a route that throws renders instead of its page, in place of a blank window. */
 export function RootError({ error, reset }: ErrorComponentProps) {
@@ -29,8 +31,19 @@ export function NotFound() {
   );
 }
 
+/** The frame of every route, and the detail panel of the item the `item` parameter names. */
+function Root() {
+  return (
+    <>
+      <Shell />
+      <ItemDetailHost />
+    </>
+  );
+}
+
 export const rootRouteOptions = {
-  component: Shell,
+  component: Root,
+  validateSearch: parseItemSearch,
   errorComponent: RootError,
   notFoundComponent: NotFound,
 };

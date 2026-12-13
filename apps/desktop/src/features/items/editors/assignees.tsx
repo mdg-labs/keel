@@ -1,0 +1,75 @@
+import {
+  Combobox,
+  ComboboxChip,
+  ComboboxChips,
+  ComboboxChipsInput,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxValue,
+} from "@/components/ui/combobox";
+import { DELETED_PERSON } from "@/features/items/assignees";
+import type { PersonId, Person_Serialize } from "@/lib/bindings.gen";
+
+/** The name of a person, or "deleted person" for one that is deleted or unknown. */
+export function personName(person: Person_Serialize | undefined): string {
+  return person && !person.tombstone ? person.display_name : DELETED_PERSON;
+}
+
+/**
+ * The people an item is assigned to. `people` are all the workspace's people, deleted ones
+ * included: only live ones can be added, and an assigned person who was deleted is shown as one
+ * and can still be removed.
+ */
+export function AssigneesEditor({
+  value,
+  people,
+  onChange,
+}: {
+  value: readonly PersonId[];
+  people: ReadonlyMap<PersonId, Person_Serialize>;
+  onChange: (persons: PersonId[]) => void;
+}) {
+  const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
+  return (
+    <Combobox
+      items={options}
+      itemToStringLabel={(id: PersonId) => personName(people.get(id))}
+      multiple
+      onValueChange={(next: PersonId[]) => onChange(next)}
+      value={[...value]}
+    >
+      <ComboboxChips>
+        <ComboboxValue>
+          {(selected: PersonId[]) => (
+            <>
+              {selected.map((id) => (
+                <ComboboxChip
+                  key={id}
+                  removeProps={{ "aria-label": `Remove ${personName(people.get(id))}` }}
+                >
+                  {personName(people.get(id))}
+                </ComboboxChip>
+              ))}
+              <ComboboxChipsInput
+                aria-label="Add assignee"
+                placeholder={selected.length > 0 ? undefined : "No assignees"}
+              />
+            </>
+          )}
+        </ComboboxValue>
+      </ComboboxChips>
+      <ComboboxPopup>
+        <ComboboxEmpty>No people found.</ComboboxEmpty>
+        <ComboboxList>
+          {(id: PersonId) => (
+            <ComboboxItem key={id} value={id}>
+              {personName(people.get(id))}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
+  );
+}

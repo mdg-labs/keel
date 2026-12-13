@@ -1,0 +1,64 @@
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { StatusId, Status_Serialize } from "@/lib/bindings.gen";
+
+/**
+ * Whether a workflow lets an item move from `from` to `to`: staying put is always fine, and a
+ * workflow without an allow-list (`transitions` is null) allows every move between its statuses.
+ */
+export function transitionAllowed(
+  transitions: readonly (readonly [StatusId, StatusId])[] | null,
+  from: StatusId | null,
+  to: StatusId,
+): boolean {
+  if (transitions === null || from === null || from === to) return true;
+  return transitions.some(([source, target]) => source === from && target === to);
+}
+
+/**
+ * The status of an item. `statuses` are the ones to offer, in display order; those the workflow's
+ * allow-list does not let the item move to from `value` are shown disabled.
+ */
+export function StatusEditor({
+  value,
+  statuses,
+  transitions,
+  onChange,
+}: {
+  value: StatusId | null;
+  statuses: readonly Status_Serialize[];
+  transitions: readonly (readonly [StatusId, StatusId])[] | null;
+  onChange: (status: StatusId) => void;
+}) {
+  const items = statuses.map((status) => ({ value: status.id, label: status.name }));
+  return (
+    <Select
+      items={items}
+      onValueChange={(next) => {
+        if (next !== null && next !== value) onChange(next);
+      }}
+      value={value}
+    >
+      <SelectTrigger aria-label="Status">
+        <SelectValue placeholder="No status" />
+      </SelectTrigger>
+      <SelectPopup>
+        {statuses.map((status) => (
+          <SelectItem
+            disabled={!transitionAllowed(transitions, value, status.id)}
+            key={status.id}
+            value={status.id}
+          >
+            <span className="flex items-center gap-2">
+              <span
+                aria-hidden
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: status.color }}
+              />
+              {status.name}
+            </span>
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
