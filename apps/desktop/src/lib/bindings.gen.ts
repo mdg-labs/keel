@@ -126,19 +126,23 @@ export type AuthorKind = "human" | "agent" |
 
 /**
  *  The document changed. Sent once per command that changed it, after the change is on disk,
- *  and never for a command that failed or changed nothing.
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
  */
 export type ChangeEvent = ChangeEvent_Serialize | ChangeEvent_Deserialize;
 
 /**
  *  The document changed. Sent once per command that changed it, after the change is on disk,
- *  and never for a command that failed or changed nothing.
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
  */
 export type ChangeEvent_Deserialize = {
 	/**
 	 *  The command that made the change; `None` for changes that arrived from elsewhere
-	 *  (updates imported from another replica, or records another process wrote that a
-	 *  compaction took in).
+	 *  (updates imported from another replica, records another process wrote that a
+	 *  compaction took in, or what a reopen after a failed command or import read back).
 	 */
 	command_id?: CommandId | null,
 	/**
@@ -152,13 +156,15 @@ export type ChangeEvent_Deserialize = {
 
 /**
  *  The document changed. Sent once per command that changed it, after the change is on disk,
- *  and never for a command that failed or changed nothing.
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
  */
 export type ChangeEvent_Serialize = {
 	/**
 	 *  The command that made the change; `None` for changes that arrived from elsewhere
-	 *  (updates imported from another replica, or records another process wrote that a
-	 *  compaction took in).
+	 *  (updates imported from another replica, records another process wrote that a
+	 *  compaction took in, or what a reopen after a failed command or import read back).
 	 */
 	command_id: CommandId | null,
 	/**
