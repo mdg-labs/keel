@@ -61,7 +61,8 @@ pub(crate) fn plan_create(
 /// The folder that holds this user's workspaces, the same for the app, the CLI and the MCP
 /// server (ADR-0014, Q22): `KEEL_DATA_DIR` when it is set and not empty; otherwise `Keel` in the
 /// platform's data directory (`%APPDATA%` on Windows, `XDG_DATA_HOME` or `~/.local/share`
-/// elsewhere).
+/// elsewhere; a relative `XDG_DATA_HOME` is invalid by the XDG Base Directory specification and
+/// is ignored).
 ///
 /// It only computes a path: nothing is created, opened or listed.
 ///
@@ -89,6 +90,7 @@ pub fn default_data_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Result<P
     } else {
         let share = set("XDG_DATA_HOME")
             .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
             .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".local").join("share")));
         (share, "XDG_DATA_HOME or HOME")
     };
@@ -214,5 +216,51 @@ fn unlisted(dir: PathBuf, problem: String) -> WorkspaceSummary {
         name: None,
         read_only: false,
         problem: Some(problem),
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let vars: BTreeMap<String, OsString> = pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), OsString::from(*value)))
+            .collect();
+        move |name| vars.get(name).cloned()
+    }
+
+    #[test]
+    fn a_relative_xdg_data_home_is_ignored() {
+        let found = default_data_dir_with(env(&[
+            ("XDG_DATA_HOME", "relative/share"),
+            ("HOME", "/home/someone"),
+        ]))
+        .unwrap();
+        assert_eq!(found, PathBuf::from("/home/someone/.local/share/Keel"));
+
+        // With no home to fall back on there is no folder to name.
+        let error = default_data_dir_with(env(&[("XDG_DATA_HOME", "relative/share")])).unwrap_err();
+        assert!(matches!(error, KeelError::Storage(_)), "{error:?}");
+    }
+
+    #[test]
+    fn an_absolute_xdg_data_home_and_the_explicit_override_are_kept() {
+        let found = default_data_dir_with(env(&[
+            ("XDG_DATA_HOME", "/data/share"),
+            ("HOME", "/home/someone"),
+        ]))
+        .unwrap();
+        assert_eq!(found, PathBuf::from("/data/share/Keel"));
+
+        let found = default_data_dir_with(env(&[
+            ("KEEL_DATA_DIR", "relative/keel"),
+            ("XDG_DATA_HOME", "relative/share"),
+        ]))
+        .unwrap();
+        assert_eq!(found, PathBuf::from("relative/keel"));
     }
 }
