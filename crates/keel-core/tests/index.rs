@@ -566,6 +566,21 @@ mod index {
         },
     }];
 
+    /// The newest snapshot number in the folder.
+    fn newest_snapshot(dir: &std::path::Path) -> u64 {
+        fs::read_dir(dir.join("doc"))
+            .unwrap()
+            .filter_map(|entry| {
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                name.strip_prefix("snapshot-")?
+                    .strip_suffix(".bin")?
+                    .parse()
+                    .ok()
+            })
+            .max()
+            .unwrap()
+    }
+
     /// The files of the index in `dir` with their bytes.
     fn index_files(dir: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
         fs::read_dir(dir)
@@ -653,10 +668,15 @@ mod index {
         let mut core = Core::open(&dir, config(1, 700).with_compaction(policy)).unwrap();
         run(&mut core, create_project("Keel", "KEEL"));
         let keel = project_id(&core, "KEEL");
+        let first_snapshot = newest_snapshot(&dir);
         for n in 0..12 {
             make(&mut core, NodeKind::Task, keel, &format!("Task {n}"));
             assert_equals_rebuild(&core, &format!("after command {n}"));
         }
+        assert!(
+            newest_snapshot(&dir) > first_snapshot,
+            "the log passed its threshold and was compacted"
+        );
         assert_eq!(child_ids(&core, keel).len(), 12);
     }
 
