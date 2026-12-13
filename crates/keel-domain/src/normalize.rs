@@ -374,10 +374,21 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
         if node.kind == NodeKind::Project {
             projects.push(node);
         }
+        // Where a live node is shown (see `placement`) does not depend on the project it is in,
+        // so a node outside every project is checked too. A node that is shown nowhere is not
+        // misplaced.
+        let misplaced = tree
+            .shown_under(entry)
+            .filter(|shown| node.is_live() && !allowed_parent(node.kind, shown.node.kind))
+            .map(|shown| Violation::Misplaced {
+                node: node.id,
+                parent: shown.node.id,
+            });
         let Some(project) = project else {
             analysis
                 .violations
                 .push(Violation::NotInProject { node: node.id });
+            analysis.violations.extend(misplaced);
             continue;
         };
         if node.kind != NodeKind::Project {
@@ -393,24 +404,14 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
         }
         if node.is_live()
             && let Some(parent) = entry.parent.and_then(|id| tree.by_id.get(&id))
+            && !parent.node.is_live()
         {
-            if !parent.node.is_live() {
-                analysis.violations.push(Violation::UnderDeletedParent {
-                    node: node.id,
-                    parent: parent.node.id,
-                });
-            }
-            // Where the node is shown (see `placement`): a node that is shown nowhere is not
-            // misplaced.
-            if let Some(shown) = tree.shown_under(entry)
-                && !allowed_parent(node.kind, shown.node.kind)
-            {
-                analysis.violations.push(Violation::Misplaced {
-                    node: node.id,
-                    parent: shown.node.id,
-                });
-            }
+            analysis.violations.push(Violation::UnderDeletedParent {
+                node: node.id,
+                parent: parent.node.id,
+            });
         }
+        analysis.violations.extend(misplaced);
     }
     projects.sort_by_key(|project| project.id);
     for project in &projects {
@@ -1277,6 +1278,34 @@ mod tests {
             hidden.violations
         );
         assert_eq!(markers(&hidden.violations), []);
+    }
+
+    #[test]
+    fn a_node_outside_every_project_is_still_marked_when_its_kind_does_not_fit() {
+        // A task at the root of the tree, and an epic below it: neither is in a project, and the
+        // epic is shown under a kind the hierarchy does not allow it under.
+        let mut epic = node(3, NodeKind::Epic, "KEEL-2", 11);
+        epic.rank = Rank::after(&Rank::first());
+        let analysis = run(&[
+            project(3),
+            entry(node(2, NodeKind::Task, "KEEL-1", 10), None),
+            entry(epic, Some(2)),
+        ]);
+        assert_eq!(
+            analysis.violations,
+            [
+                Violation::NotInProject { node: id(2) },
+                Violation::NotInProject { node: id(3) },
+                Violation::Misplaced {
+                    node: id(3),
+                    parent: id(2)
+                },
+            ]
+        );
+        assert_eq!(
+            markers(&analysis.violations),
+            [Marker::Misplaced { node: id(3) }]
+        );
     }
 
     #[test]

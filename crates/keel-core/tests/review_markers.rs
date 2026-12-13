@@ -4,11 +4,13 @@
 
 mod common;
 
-use keel_core::{Command, Core, Marker, NodeId, NodeKind, Query, QueryResult, SeededIdSource};
+use keel_core::{
+    Command, Core, Marker, NodeId, NodeKind, Query, QueryResult, SeededIdSource, Violation,
+};
 use keel_domain::IdSourceExt;
 use keel_store::{PeerPolicy, Position, Store};
 
-use crate::common::{TempDir, author, config, create, create_project, make, project_id};
+use crate::common::{TempDir, author, config, create, create_project, item, make, project_id};
 
 fn marked(core: &Core) -> Vec<Marker> {
     match core.query(&Query::Markers { nodes: None }).unwrap() {
@@ -82,4 +84,45 @@ fn the_same_epic_has_no_marker_in_either_query_once_its_project_is_deleted() {
     let (core, epic) = epic_below_a_task(&tmp, true);
     assert_eq!(marked(&core), []);
     assert_eq!(marked_for(&core, &[epic]), []);
+}
+
+/// A task at the root of the tree and an epic below it, written below the commands: neither is
+/// in a project, and the epic is under a kind the hierarchy does not allow it under.
+fn epic_below_a_root_task(tmp: &TempDir) -> (Core, NodeId, NodeId) {
+    let dir = tmp.path("ws");
+    let mut base = create(&dir);
+    base.execute(&author(1), create_project("Keel", "KEEL"))
+        .unwrap();
+    let keel = project_id(&base, "KEEL");
+    let task = make(&mut base, NodeKind::Task, keel, "Task");
+    let epic = make(&mut base, NodeKind::Epic, keel, "Epic");
+    let (mut task, mut epic) = (item(&base, task), item(&base, epic));
+    drop(base);
+    task.id = SeededIdSource::new(77).next_id();
+    epic.id = SeededIdSource::new(78).next_id();
+    let (task_id, epic_id) = (task.id, epic.id);
+    write_raw(&dir, move |doc| {
+        doc.create_node(&task, None, Position::Last)?;
+        doc.create_node(&epic, Some(task_id), Position::Last)
+    });
+    (Core::open(&dir, config(1, 5)).unwrap(), task_id, epic_id)
+}
+
+#[test]
+fn a_node_outside_every_project_is_marked_misplaced_in_both_queries_and_still_reported() {
+    let tmp = TempDir::new();
+    let (core, task, epic) = epic_below_a_root_task(&tmp);
+    assert_eq!(marked(&core), [Marker::Misplaced { node: epic }]);
+    assert_eq!(
+        marked_for(&core, &[epic]),
+        [Marker::Misplaced { node: epic }]
+    );
+    let found = core.check_invariants().unwrap();
+    for node in [task, epic] {
+        assert!(found.contains(&Violation::NotInProject { node }), "{node}");
+    }
+    assert!(found.contains(&Violation::Misplaced {
+        node: epic,
+        parent: task
+    }));
 }
