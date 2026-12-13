@@ -540,6 +540,7 @@ mod items {
         assert_eq!(node.status, Some(doing));
         assert_eq!(node.assignees, BTreeSet::from([bob]));
         assert_eq!(node.start_date, Some(LocalDate::new(2026, 3, 1).unwrap()));
+        assert_eq!(node.due_date, Some(LocalDate::new(2026, 3, 31).unwrap()));
         assert_eq!(node.priority, Some(Priority::High));
 
         let version = core.version().unwrap();
