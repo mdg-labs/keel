@@ -6,10 +6,31 @@ license.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# Derives `specta::Type` on the types that cross the Tauri boundary (ADR-0008), here and in
+# keel-domain. Off by default; only the desktop shell turns it on.
+specta = ["dep:specta", "keel-domain/specta"]
+# Test-only; see the feature of the same name in `keel-index`. Never enable it in a build that
+# ships: nothing in the workspace does, and no script or workflow builds with `--all-features`.
+# `cargo test -p keel-core --features inject-sort-bug --test convergence` is expected to fail.
+inject-sort-bug = ["keel-index/inject-sort-bug"]
+# Helpers for tests of crates that cannot reach the storage crates (`test_support`). Test-only:
+# only a dev-dependency turns it on, and nothing that ships does.
+test-support = []
+
 [dependencies]
 keel-domain = { path = "../keel-domain" }
 keel-store = { path = "../keel-store" }
 keel-index = { path = "../keel-index" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# Optional: see the `specta` feature. Pinned exactly with the shell crate's (ADR-0008).
+specta = { version = "=2.0.0-rc.29", features = ["derive"], optional = true }
+thiserror = "2.0.21"
+uuid = "1.29.3"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"

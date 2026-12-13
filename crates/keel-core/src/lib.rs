@@ -1,5 +1,165 @@
 //! The command and query layer: the only public API for data. Every client (desktop app, CLI,
 //! MCP server) goes through this crate.
+//!
+//! [`Core`] is one open workspace. [`Core::execute`] runs a typed [`Command`] as an
+//! [`AuthorContext`]: it checks the command, makes exactly one CRDT commit that records the
+//! command's ID, author, client, name and time, flushes it, and sends a [`ChangeEvent`] to the
+//! subscribers. [`Core::query`] answers a typed [`Query`]. [`Core::export_updates_since`] and
+//! [`Core::import_updates`] exchange changes with other replicas. Nothing that can write
+//! around the commands is exported: the storage crates' types do not appear in this API.
+//!
+//! ```compile_fail,E0432
+//! use keel_core::Store;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use keel_core::WorkspaceDoc;
+//! ```
+//!
+//! The domain primitives every command takes or returns are re-exported here, so clients never
+//! name `keel-domain` themselves:
+//!
+//! ```
+//! use keel_core::{AuthorContext, Client, IdSourceExt, PersonId, SystemIdSource};
+//!
+//! let ids = SystemIdSource::new();
+//! let person: PersonId = ids.next_id();
+//! let author = AuthorContext::new(person, Client::Mcp);
+//! assert_eq!(author.client, Client::Mcp);
+//! assert_ne!(author.person, keel_core::SYSTEM_PERSON);
+//! ```
+//!
+//! So are the workspace, person, peer and node types and the hierarchy rules the commands
+//! enforce:
+//!
+//! ```
+//! use keel_core::{
+//!     IdSourceExt, ItemKey, NodeKind, ProjectKey, TreeView, allowed_parent, would_create_cycle,
+//! };
+//!
+//! assert!(allowed_parent(NodeKind::Task, NodeKind::Epic));
+//! assert!(!allowed_parent(NodeKind::Project, NodeKind::Project));
+//!
+//! struct Flat;
+//! impl TreeView for Flat {
+//!     fn parent(&self, _: keel_core::NodeId) -> Option<keel_core::NodeId> {
+//!         None
+//!     }
+//! }
+//! let node: keel_core::NodeId = keel_core::SystemIdSource::new().next_id();
+//! assert!(would_create_cycle(&Flat, node, node));
+//!
+//! let key: ItemKey = "KEEL-42".parse().unwrap();
+//! assert_eq!(key.project(), &"KEEL".parse::<ProjectKey>().unwrap());
+//! ```
+//!
+//! And the status workflows, with the transition check commands run before they move an item:
+//!
+//! ```
+//! use keel_core::{
+//!     Audit, IdSourceExt, PersonId, SeededIdSource, StatusCategory, Timestamp,
+//!     check_transition, default_workflow_template, initial_status,
+//! };
+//!
+//! let ids = SeededIdSource::new(7);
+//! let audit = Audit::created(Timestamp::from_millis(0), ids.next_id::<PersonId>());
+//! let workflow = default_workflow_template(ids.next_id(), &ids, audit);
+//! assert_eq!(workflow.validate(), Ok(()));
+//!
+//! let start = initial_status(&workflow).unwrap();
+//! let done = workflow
+//!     .statuses
+//!     .iter()
+//!     .find(|status| status.category == StatusCategory::Done)
+//!     .unwrap();
+//! assert_eq!(check_transition(&workflow, start, done.id), Ok(()));
+//! ```
+//!
+//! And the custom field definitions, with the validation commands run before they store a value
+//! and the read that treats a value of an outdated type as invalid:
+//!
+//! ```
+//! use keel_core::{
+//!     Audit, FieldDef, FieldError, FieldLookup, FieldRead, FieldType, FieldValue, IdSourceExt,
+//!     PersonId, SeededIdSource, Timestamp, read_value, validate,
+//! };
+//!
+//! struct NoPersons;
+//! impl FieldLookup for NoPersons {
+//!     fn is_live_person(&self, _: PersonId) -> bool {
+//!         false
+//!     }
+//! }
+//!
+//! let ids = SeededIdSource::new(9);
+//! let audit = Audit::created(Timestamp::from_millis(0), ids.next_id::<PersonId>());
+//! let estimate = FieldDef {
+//!     id: ids.next_id(),
+//!     name: "Estimate".to_owned(),
+//!     field_type: FieldType::Number,
+//!     options: Vec::new(),
+//!     required: false,
+//!     audit,
+//!     tombstone: None,
+//! };
+//! assert_eq!(validate(&estimate, Some(&FieldValue::Number(3.0)), &NoPersons), Ok(()));
+//! assert_eq!(
+//!     validate(&estimate, Some(&FieldValue::Number(f64::NAN)), &NoPersons),
+//!     Err(FieldError::NonFiniteNumber)
+//! );
+//! let stored_as_text = FieldValue::Text("3".to_owned()).to_json();
+//! assert_eq!(read_value(&estimate, &stored_as_text), FieldRead::Invalid);
+//! ```
+
+mod commands;
+mod config;
+mod core;
+mod error;
+mod event;
+mod hazard;
+pub mod normalize;
+mod pipeline;
+mod query;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support;
+
+pub use commands::{
+    Command, NewPerson, NewStatus, Patch, Place, WorkspaceSummary, default_data_dir,
+    default_data_dir_with, list_workspaces,
+};
+pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
+pub use core::{Core, Executed, Imported};
+pub use error::{KeelError, ValidationError};
+pub use event::{
+    ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
+};
+pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
+pub use normalize::Normalized;
+pub use query::{ItemDetail, ItemPage, ItemRow, Query, QueryResult, ViewList};
+
+pub use keel_domain::{
+    Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,
+    Conversion, CustomOp, DEFAULT_PAGE_LIMIT, DateError, DateFilter, Direction, DropReason,
+    EntityId, FieldChange, FieldDef, FieldError, FieldId, FieldLookup, FieldOption, FieldRead,
+    FieldType, FieldValue, Filter, FilterError, FixedClock, HistoryChange, HistoryEntity,
+    HistoryEntry, HistoryPage, IdError, IdSource, IdSourceExt, ItemKey, ItemQuery, KeyError,
+    LocalDate, MAX_FIELD_CHANGES_PER_RECORD, MAX_FILTER_DEPTH, MAX_FILTER_NODES,
+    MAX_HISTORY_VALUE_CHARS, MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE, MAX_LIST_VALUES,
+    MAX_PAGE_LIMIT, MAX_SEARCH_TERMS, MAX_SEARCH_TEXT_CHARS, MAX_SORT_KEYS, MAX_TEXT_CHARS, Node,
+    NodeError, NodeId, NodeKey, NodeKind, NodeLookup, OptionId, Page, PeerId, PeerInfo, Person,
+    PersonError, PersonId, PersonKind, Predicate, Priority, ProjectKey, Rank, RankError,
+    SYSTEM_PERSON, SearchQuery, SeededIdSource, SizeDelta, SortKey, SortSpec, Status,
+    StatusCategory, StatusId, SteppingClock, SystemClock, SystemIdSource, TextOp, Timestamp,
+    Tombstone, TreeView, ViewId, Workflow, WorkflowError, WorkflowId, Workspace, WorkspaceError,
+    WorkspaceId, Write, allowed_parent, check_name, check_required, check_transition, completeness,
+    convert_value, default_workflow_template, fallback_status, initial_status, read_value,
+    search_terms, validate, validate_raw, validate_status_mapping, would_create_cycle,
+};
+pub use keel_domain::{
+    ColumnKey, GroupKey, SavedView, UnreadableView, ViewError, ViewKind, ViewScope,
+};
+pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
 
 #[cfg(test)]
 mod tests {

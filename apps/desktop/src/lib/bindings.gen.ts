@@ -9,11 +9,29 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/** Returns the product name and version the app was built with (`tauri.conf.json`). */
 	appInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfo>("app_info", undefined, options),
+	/**
+	 * The open workspace, the person the app acts as and whether the workspace is read-only.
+	 * Answers once the workspace is open, or with the error that kept it from opening.
+	 * 
+	 * An error of starting is kept and answers again and again. With `retry` set, opening runs once
+	 * more when it has failed, or when the open workspace was closed by a failure, and the answer is
+	 * that of the new attempt. `retry` starts no attempt while a working workspace is open or one is
+	 * under way; the answer is then that of the open workspace or of the attempt under way.
+	 */
+	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_info", { retry }, options)),
+	/**
+	 * Runs a core command as the app's author (the workspace's human person, client `app`) and
+	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
+	 * The core checks the command; nothing is checked here.
+	 */
+	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, KeelError>(__TAURI_INVOKE("core_execute", { command }, options)),
+	/** Answers a core query. */
+	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, KeelError>(__TAURI_INVOKE("core_query", { query }, options)),
 };
 
 /** Events */
 export const events = {
-	workspaceChanged: makeEvent<WorkspaceChanged, WorkspaceChanged>("workspace-changed"),
+	coreChanged: makeEvent<CoreChanged_Serialize, CoreChanged_Deserialize>("core-changed"),
 };
 
 /** Built-in Tauri events */
@@ -60,12 +78,2473 @@ export type AppInfo = {
 };
 
 /**
- *  Tells the UI that workspace data changed. Nothing emits it yet: the shell has no core commands
- *  before M1.
+ *  What the document stores about an attachment: its hash, name, size and media type, and who
+ *  added it when. The bytes live outside the document.
  */
-export type WorkspaceChanged = null;
+export type AttachmentRef = {
+	sha256: Sha256Hex,
+	file_name: string,
+	/**  Bytes; exact in a JavaScript number up to 8 PiB (ADR-0008). */
+	size: number,
+	media_type: string,
+	added_by: PersonId,
+	added_at: Timestamp,
+};
+
+/**  How the author of an entry was found. */
+export type Attribution = 
+/**  The commit's own metadata names the author. Every commit a Keel command makes. */
+"commit" | 
+/**
+ *  The commit has no readable metadata; the author is the person the `peers` map credits
+ *  the writing peer to.
+ */
+"peer" | 
+/**
+ *  Neither the commit nor the `peers` map says who wrote it: the author shown is the system
+ *  person, as a placeholder.
+ */
+"unknown";
+
+/**  When and by whom an entity was created and last changed. */
+export type Audit = {
+	created_at: Timestamp,
+	created_by: PersonId,
+	updated_at: Timestamp,
+	updated_by: PersonId,
+};
+
+/**  What kind of identity an author is, as the workspace's people say now. */
+export type AuthorKind = "human" | "agent" | 
+/**  The system person: migrations and normalization. */
+"system" | 
+/**
+ *  A person the workspace has no row for, or an author that was never established
+ *  ([`Attribution::Unknown`]).
+ */
+"unknown";
+
+/**
+ *  The document changed. Sent once per command that changed it, after the change is on disk,
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
+ */
+export type ChangeEvent = ChangeEvent_Serialize | ChangeEvent_Deserialize;
+
+/**
+ *  The document changed. Sent once per command that changed it, after the change is on disk,
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
+ */
+export type ChangeEvent_Deserialize = {
+	/**
+	 *  The command that made the change; `None` for changes that arrived from elsewhere
+	 *  (updates imported from another replica, records another process wrote that a
+	 *  compaction took in, or what a reopen after a failed command or import read back).
+	 */
+	command_id?: CommandId | null,
+	/**
+	 *  What the command changed; empty when `command_id` is `None`, where every view has to
+	 *  refresh.
+	 */
+	entities: ChangedEntity[],
+	/**  The document version after the change. */
+	version: Version,
+};
+
+/**
+ *  The document changed. Sent once per command that changed it, after the change is on disk,
+ *  and never for a command that failed or changed nothing. Also sent, without a command, when
+ *  changes arrive from elsewhere or a reopen after a failed command or import reads a version
+ *  not yet sent.
+ */
+export type ChangeEvent_Serialize = {
+	/**
+	 *  The command that made the change; `None` for changes that arrived from elsewhere
+	 *  (updates imported from another replica, records another process wrote that a
+	 *  compaction took in, or what a reopen after a failed command or import read back).
+	 */
+	command_id: CommandId | null,
+	/**
+	 *  What the command changed; empty when `command_id` is `None`, where every view has to
+	 *  refresh.
+	 */
+	entities: ChangedEntity[],
+	/**  The document version after the change. */
+	version: Version,
+};
+
+/**  The commit one command made: its last operation. */
+export type ChangeRef = {
+	peer: PeerId,
+	counter: number,
+};
+
+/**  An entity a command changed. Every command family adds the variants it needs. */
+export type ChangedEntity = { type: "workspace"; id: WorkspaceId } | { type: "person"; id: PersonId } | { type: "workflow"; id: WorkflowId } | 
+/**
+ *  A status of a workflow, reported next to the workflow that holds it so a client can read
+ *  the ID of a status it just added.
+ */
+{ type: "status"; id: StatusId } | 
+/**  A project, which is a node of the tree. */
+{ type: "project"; id: NodeId } | 
+/**  An epic, task or subtask, which is a node of the tree. */
+{ type: "item"; id: NodeId } | 
+/**  A custom field definition. */
+{ type: "field"; id: FieldId } | 
+/**
+ *  An option of a select field, reported next to the field that holds it so a client can
+ *  read the ID of an option it just added.
+ */
+{ type: "field_option"; id: OptionId } | 
+/**  A saved view. */
+{ type: "view"; id: ViewId } | 
+/**
+ *  A value a type change cleared from an item. It is not an entity of its own: it is
+ *  reported next to the `Item` it was cleared from, which the same command rewrote.
+ */
+{ type: "dropped_value"; id: DroppedValue };
+
+/**  The kind of process a change came from. */
+export type Client = 
+/**  The desktop app. */
+"app" | 
+/**  The `keel` command line. */
+"cli" | 
+/**  The MCP server. */
+"mcp" | 
+/**  Migrations and merge normalization. */
+"system";
+
+/**  A column of a list view: a built-in field of a node, or a custom field. */
+export type ColumnKey = { type: "title" } | { type: "key" } | { type: "kind" } | { type: "status" } | { type: "assignees" } | { type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "custom"; field: FieldId };
+
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
+export type Command = Command_Serialize | Command_Deserialize;
+
+/**
+ *  Why [`workspace_info`] failed, tagged by `kind`. `message` is the text to show. The kinds the
+ *  core knows have the form of the matching [`KeelError`]; `startup` and `other` are the shell's:
+ *  the app could not open a workspace, or a failure none of the others describes.
+ */
+export type CommandError = 
+/**  The command or input breaks a rule; nothing was written. */
+{ kind: "validation"; message: string } | 
+/**  The command names something that does not exist. */
+{ kind: "not_found"; entity: string; id: string; message: string } | 
+/**  The workspace was written by a newer Keel: it can be read and not changed. */
+{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
+/**  The command no longer fits the document. */
+{ kind: "conflict"; message: string } | 
+/**  Reading or writing the workspace failed. */
+{ kind: "storage"; message: string } | 
+/**  The app could not open a workspace at start. */
+{ kind: "startup"; message: string } | 
+/**  A failure of another kind, or one the app does not know how to classify. */
+{ kind: "other"; message: string };
+
+/**  One command execution; it names the command's commit in the document. */
+export type CommandId = string;
+
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
+export type Command_Deserialize = 
+/**  Gives the workspace its name; the first one also writes the workspace row. */
+{ type: "rename_workspace"; name: string } | 
+/**  Adds a person, human or agent identity, with a new ID. */
+{ type: "create_person"; kind: PersonKind; display_name: string; email?: string | null } | 
+/**
+ *  Sets the display name and email of a live person. The kind of a person never changes.
+ *  `SYSTEM_PERSON` cannot be edited.
+ */
+{ type: "update_person"; id: PersonId; display_name: string; email?: string | null } | 
+/**
+ *  Deletes a person (a tombstone). Assignments to the person stay and read as a deleted
+ *  person. `SYSTEM_PERSON` cannot be deleted; deleting a deleted person is refused.
+ */
+{ type: "delete_person"; id: PersonId } | 
+/**  Brings a deleted person back; restoring a person that is not deleted is refused. */
+{ type: "restore_person"; id: PersonId } | 
+/**
+ *  Adds a project at the end of the project list. `key_prefix` is read case-insensitively
+ *  and stored in capitals; it must not be the prefix of any project, live or deleted. A
+ *  project with no `workflow` gets the workspace's default one.
+ */
+{ type: "create_project"; name: string; key_prefix: string; workflow?: WorkflowId | null } | 
+/**  Renames a live project. Its key prefix does not change. */
+{ type: "rename_project"; id: NodeId; name: string } | 
+/**
+ *  Deletes a project (a tombstone): the project keeps its node, key prefix and item
+ *  counter. Deleting a deleted project is refused.
+ */
+{ type: "delete_project"; id: NodeId } | 
+/**
+ *  Brings a deleted project back as it was; restoring a project that is not deleted is
+ *  refused.
+ */
+{ type: "restore_project"; id: NodeId } | 
+/**
+ *  Changes the key prefix of a live project, read case-insensitively and stored in capitals.
+ *  The prefix must not be the prefix of another project, live or deleted; the project's own
+ *  prefix changes nothing. In the same commit the key of every item of the project, deleted
+ *  and hidden ones included, gets the new prefix with the same number, and the key it had is
+ *  added to the item's `key_aliases`, so that it still resolves, together with the key it
+ *  gets, which keeps a key that a concurrent change of the prefix overwrites resolving. The
+ *  item counter does not change. Returns no inverse: it rewrites the key of every item of
+ *  the project and adds aliases that no command removes.
+ */
+{ type: "set_project_key_prefix"; project: NodeId; key_prefix: string } | 
+/**
+ *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
+ *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
+ *  a task also under an epic, a subtask under a task). The item takes the project's next
+ *  display key, goes to `place` among the children of `parent` (first, last, or right after
+ *  one of them; last by default), and takes the project's last rank. `status` defaults to
+ *  the workflow's initial status and otherwise must be a live status of the project's
+ *  workflow. `fields` holds the custom field values as JSON, keyed by field; every field
+ *  must be enabled for the project, and every live enabled field that is required needs a
+ *  value.
+ */
+{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; place?: Place; status?: StatusId | null; assignees?: PersonId[]; start_date?: LocalDate | null; due_date?: LocalDate | null; priority?: Priority | null; fields?: { [key in FieldId]: JsonValue } } | 
+/**
+ *  Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
+ *  the item already holds changes nothing.
+ */
+{ type: "update_item"; id: NodeId; title?: string | null; start_date?: Patch<LocalDate>; due_date?: Patch<LocalDate>; priority?: Patch<Priority> } | 
+/**
+ *  Makes the Markdown description of a live item `text`, writing only the difference to the
+ *  text it has, so edits of different parts merge.
+ */
+{ type: "set_description"; id: NodeId; text: string } | 
+/**
+ *  Moves a live item to a live status of its project's workflow, if the workflow allows the
+ *  move from its current status. Setting the status the item has changes nothing.
+ */
+{ type: "set_status"; id: NodeId; status: StatusId } | 
+/**
+ *  Makes `persons` the assignees of a live item. Each must be a live person unless the item
+ *  already has them.
+ */
+{ type: "set_assignees"; id: NodeId; persons: PersonId[] } | 
+/**
+ *  Moves a live item under `new_parent`, a live node of the same project that the hierarchy
+ *  allows and that is not the item or inside its subtree, to `place` among the children of
+ *  `new_parent` (first, last, or right after one of them; last by default). Putting an item
+ *  where it already is changes nothing. The item keeps its key, status and rank.
+ */
+{ type: "move_item"; id: NodeId; new_parent: NodeId; place?: Place } | 
+/**
+ *  Gives a live item a rank between the ranks of two other items of its project (`None` is
+ *  the start or the end of the list), for flat views and board columns. The tree's order
+ *  does not change. An item whose rank is already between them is left as it is. When the
+ *  two neighbours have one rank (a merge, or two reorders into one gap that named the same
+ *  neighbours, gave them it) there is no room between them: the items that share that rank
+ *  are given new ranks by the rule normalization uses (the highest ID keeps the rank, the
+ *  others go between the next smaller rank and it), in the same commit, and the item goes
+ *  between the neighbours as they are then. Doing so reads the items of the project. The
+ *  same ranks given to items elsewhere in the project are left to normalization.
+ */
+{ type: "reorder_item"; id: NodeId; between: [NodeId | null, NodeId | null] } | 
+/**
+ *  Deletes an item (a tombstone on it) and marks every descendant it has that is not deleted
+ *  already as deleted with it, in the same commit: they are listed nowhere and refuse every
+ *  command, and a descendant that was deleted on its own keeps its own deletion. A node that
+ *  another replica moved under the item, or created there, before it saw the deletion is not
+ *  marked: it stays live and is shown under its nearest live ancestor. A node marked by two
+ *  deletions holds the mark that was written last. Deleting a deleted item is refused, and
+ *  so is deleting one that is shown nowhere.
+ */
+{ type: "delete_item"; id: NodeId } | 
+/**
+ *  Brings a deleted item back as it was, and with it every node its deletion marked,
+ *  wherever in the project that node is now (reading the nodes of the project); a
+ *  descendant that was deleted on its own stays deleted. Restoring an item that is not
+ *  deleted is refused, and so is restoring one that would be shown nowhere (below a deleted
+ *  project). An item restored while the node above it is still deleted is live and shown
+ *  under its nearest live ancestor.
+ */
+{ type: "restore_item"; id: NodeId } | 
+/**
+ *  Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
+ *  needs at least one `todo` and one `done` status, and no two names that are the same
+ *  ignoring case and surrounding spaces. Returns no inverse: no command deletes a workflow.
+ */
+{ type: "create_workflow"; name: string; statuses: NewStatus[] } | 
+/**  Renames a live workflow. */
+{ type: "rename_workflow"; id: WorkflowId; name: string } | 
+/**
+ *  Adds a status to a live workflow, right after the live status `after` (last when `None`).
+ *  Returns no inverse: the command that takes a status away, `DeleteStatus`, needs a status to
+ *  move its items to, and no command brings a deleted status back.
+ */
+{ type: "add_status"; workflow: WorkflowId; name: string; category: StatusCategory; color: string; after?: StatusId | null } | 
+/**  Renames a live status. */
+{ type: "rename_status"; status: StatusId; name: string } | 
+/**
+ *  Gives a live status a rank between the ranks of two other live statuses of its workflow
+ *  (`None` is the start or the end of the list). A status whose rank is already between them
+ *  is left as it is. Returns no inverse when another status, live or deleted, has a rank
+ *  from that of the live status right below it to that of the one right above it (those two
+ *  excepted; an end of the list is no bound): a deleted status in the gap or beyond the end
+ *  the status sat at, or a status sharing a rank with it or with one of them.
+ */
+{ type: "reorder_status"; status: StatusId; between: [StatusId | null, StatusId | null] } | 
+/**
+ *  Puts a live status in another category. The workflow keeps a live `todo` and a live `done`
+ *  status.
+ */
+{ type: "set_status_category"; status: StatusId; category: StatusCategory } | 
+/**
+ *  Replaces the allow-list of a live workflow: `None` allows every move between live
+ *  statuses, `Some` exactly the listed `(from, to)` pairs, whose ends must be live statuses
+ *  of the workflow.
+ */
+{ type: "set_transitions"; workflow: WorkflowId; transitions?: ([StatusId, StatusId])[] | null } | 
+/**
+ *  Deletes a live status (a tombstone) of a live workflow, which keeps a live `todo` and a
+ *  live `done` status, and moves every item that holds it, in every project that follows the
+ *  workflow, to `move_items_to`: a live status of the same workflow other than the one
+ *  deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
+ *  one never brings back an item on a deleted status. The allow-list does not apply to this
+ *  move. Returns no inverse: it moves every item that holds the status to another one, which
+ *  no single command moves back, and no command brings a deleted status back.
+ */
+{ type: "delete_status"; status: StatusId; move_items_to: StatusId } | 
+/**
+ *  Makes a live project follow another live workflow and moves every item of the project,
+ *  deleted and hidden ones included, to `mapping[status it is shown with]`. The mapping must
+ *  name a live status of the new workflow for every status the items are shown with (a
+ *  status that was deleted from the old workflow, or belongs to a workflow the project
+ *  followed before, resolves as `fallback_status_among` says). The project already
+ *  following the workflow is refused. The new workflow's allow-list does not apply to this
+ *  move. Returns no inverse: it moves every item of the project to the status its mapping
+ *  names, and the old statuses are not a mapping from the new ones.
+ */
+{ type: "set_project_workflow"; project: NodeId; workflow: WorkflowId; mapping: { [key in StatusId]: StatusId } } | 
+/**
+ *  Adds a custom field, with `options` (names, in this order) for a select type. Its name
+ *  must not be the name of another live field, ignoring case and surrounding spaces. The
+ *  field is not enabled for any project, and not required.
+ */
+{ type: "create_field"; name: string; field_type: FieldType; options?: string[] } | 
+/**  Renames a live field. */
+{ type: "rename_field"; field: FieldId; name: string } | 
+/**
+ *  Makes a live field required or optional. No item is written: an item without a value for
+ *  a field that became required reads as incomplete.
+ */
+{ type: "set_field_required"; field: FieldId; required: boolean } | 
+/**
+ *  Adds an option to a live select field, right after the live option `after` (last when
+ *  `None`). Its inverse is `DeleteFieldOption` of the new option, a deletion like any other:
+ *  an item that chose the option before the undo keeps it, and it reads as a deleted option.
+ *  That undo returns no inverse, so it cannot be redone.
+ */
+{ type: "add_field_option"; field: FieldId; name: string; after?: OptionId | null } | 
+/**  Renames a live option of a live field. */
+{ type: "rename_field_option"; field: FieldId; option: OptionId; name: string } | 
+/**
+ *  Gives a live option a rank between the ranks of two other live options of its field
+ *  (`None` is the start or the end of the list). An option whose rank is already between
+ *  them is left as it is. Returns no inverse when another option, live or deleted, has a
+ *  rank from that of the live option right below it to that of the one right above it (those
+ *  two excepted; an end of the list is no bound): a deleted option in the gap or beyond the
+ *  end the option sat at, or an option sharing a rank with it or with one of them.
+ */
+{ type: "reorder_field_option"; field: FieldId; option: OptionId; between: [OptionId | null, OptionId | null] } | 
+/**
+ *  Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
+ *  option, and no new value can choose it. Returns no inverse: no command brings a deleted
+ *  option back.
+ */
+{ type: "delete_field_option"; field: FieldId; option: OptionId } | 
+/**
+ *  Gives a live field another type and converts the value of every item that holds one
+ *  written as the old type (deleted and hidden items included) with the domain's conversion
+ *  table; a value with no counterpart in the new type is cleared and reported in the result
+ *  as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
+ *  concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
+ *  again if the field later takes the type it was written as. Asking for the type the field
+ *  has changes nothing. Returns no inverse: it converts or clears the value of every item that
+ *  holds one, and a cleared value is stored nowhere.
+ */
+{ type: "change_field_type"; field: FieldId; new_type: FieldType } | 
+/**
+ *  Deletes a live field (a tombstone). The stored rows are not touched: projects keep it in
+ *  their enabled fields (`GetProject` still lists it) and items keep their values (`GetItem`
+ *  still returns them), so restoring the field brings back exactly what was there. Only
+ *  `Query::ListFields` leaves a deleted field out (unless `include_deleted`), and the
+ *  commands refuse to set, clear, enable, disable or edit it; a client that lists a
+ *  project's fields asks `ListFields`.
+ */
+{ type: "delete_field"; field: FieldId } | 
+/**  Brings a deleted field back as it was. Refused while another live field has its name. */
+{ type: "restore_field"; field: FieldId } | 
+/**
+ *  Enables a live field for a live project, at the end of the project's list of fields.
+ *  Enabling a field the project has changes nothing.
+ */
+{ type: "enable_field_for_project"; field: FieldId; project: NodeId } | 
+/**
+ *  Takes a live field out of the enabled fields of a live project. The items keep their
+ *  values, which show again when the field is enabled again. Disabling a field the project
+ *  does not have changes nothing. Returns no inverse for a field that is not the last one of
+ *  the project's list, since enabling adds a field at the end.
+ */
+{ type: "disable_field_for_project"; field: FieldId; project: NodeId } | 
+/**
+ *  Sets the value a live item holds for a field enabled for its project, or clears it with
+ *  `None` (or JSON `null`). `value` is the plain JSON value of `CreateItem.fields`, read as
+ *  the field's type and validated like it, so a client sends one form for both. Clearing the
+ *  value of a required field that has one is refused. Setting what the item holds, or
+ *  clearing what it does not hold, changes nothing.
+ */
+{ type: "set_field_value"; item: NodeId; field: FieldId; value?: JsonValue | null } | 
+/**
+ *  Adds a saved view of `scope`, the workspace or a live project, at the end of the views of
+ *  that scope (deleted ones included). The name must not be blank and is stored as given;
+ *  the filter and the sort are checked against the limits of an item query. The filter, the
+ *  sort and the columns are stored as given and their references (fields, statuses, people,
+ *  projects) are not looked up, now or when the view is read. Two live views with the same
+ *  name in one scope are allowed, and nothing marks them.
+ */
+{ type: "create_view"; name: string; kind: ViewKind; scope: ViewScope; filter?: Filter_Deserialize; sort?: SortSpec_Deserialize[]; group_by?: GroupKey | null; columns?: ColumnKey[] } | 
+/**
+ *  Renames a live view. A blank name is refused; setting the name the view has changes
+ *  nothing. The name may be one another view of the scope has.
+ */
+{ type: "rename_view"; id: ViewId; name: string } | 
+/**
+ *  Changes the parts of a live view that are `Set` or `Clear`; a part that is `Keep` is not
+ *  written, so replicas that change different parts both keep their change. `Clear` gives a
+ *  part its empty value: the filter that matches every node, no sort keys, no columns, no
+ *  grouping. The view as it would be left is checked like a new one. When no part changes
+ *  the stored value, nothing is written and no commit is made. The name, kind and scope of
+ *  a view do not change here.
+ */
+{ type: "update_view"; id: ViewId; filter?: Patch<Filter_Deserialize>; sort?: Patch<SortSpec_Deserialize[]>; group_by?: Patch<GroupKey>; columns?: Patch<ColumnKey[]> } | 
+/**
+ *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
+ *  is the start or the end of the list). A view whose rank is already between them is left
+ *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
+ *  neighbours with one rank leave no room between them, and the reorder is refused. Returns
+ *  no inverse when another view of the scope, live or deleted, has a rank from that of the
+ *  live view right below it to that of the one right above it (those two excepted; an end of
+ *  the list is no bound): a deleted view in the gap or beyond the end the view sat at, or a
+ *  view sharing a rank with it or with one of them; nor while the document holds a row that
+ *  cannot be read as a view.
+ */
+{ type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
+/**
+ *  Deletes a live view (a tombstone); the row stays as it is, so restoring it brings back
+ *  exactly what was there. Deleting a deleted view is refused.
+ */
+{ type: "delete_view"; id: ViewId } | 
+/**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
+{ type: "restore_view"; id: ViewId } | 
+/**
+ *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
+ *  at least one command and no other batch.
+ */
+{ type: "batch"; commands: Command_Deserialize[] };
+
+/**
+ *  A write. Every command family adds the variants it needs. Executing one returns the command
+ *  that undoes it in `Executed::inverse`; the docs of a variant that never does say so, with the
+ *  reason.
+ */
+export type Command_Serialize = 
+/**  Gives the workspace its name; the first one also writes the workspace row. */
+{ type: "rename_workspace"; name: string } | 
+/**  Adds a person, human or agent identity, with a new ID. */
+{ type: "create_person"; kind: PersonKind; display_name: string; email: string | null } | 
+/**
+ *  Sets the display name and email of a live person. The kind of a person never changes.
+ *  `SYSTEM_PERSON` cannot be edited.
+ */
+{ type: "update_person"; id: PersonId; display_name: string; email: string | null } | 
+/**
+ *  Deletes a person (a tombstone). Assignments to the person stay and read as a deleted
+ *  person. `SYSTEM_PERSON` cannot be deleted; deleting a deleted person is refused.
+ */
+{ type: "delete_person"; id: PersonId } | 
+/**  Brings a deleted person back; restoring a person that is not deleted is refused. */
+{ type: "restore_person"; id: PersonId } | 
+/**
+ *  Adds a project at the end of the project list. `key_prefix` is read case-insensitively
+ *  and stored in capitals; it must not be the prefix of any project, live or deleted. A
+ *  project with no `workflow` gets the workspace's default one.
+ */
+{ type: "create_project"; name: string; key_prefix: string; workflow: WorkflowId | null } | 
+/**  Renames a live project. Its key prefix does not change. */
+{ type: "rename_project"; id: NodeId; name: string } | 
+/**
+ *  Deletes a project (a tombstone): the project keeps its node, key prefix and item
+ *  counter. Deleting a deleted project is refused.
+ */
+{ type: "delete_project"; id: NodeId } | 
+/**
+ *  Brings a deleted project back as it was; restoring a project that is not deleted is
+ *  refused.
+ */
+{ type: "restore_project"; id: NodeId } | 
+/**
+ *  Changes the key prefix of a live project, read case-insensitively and stored in capitals.
+ *  The prefix must not be the prefix of another project, live or deleted; the project's own
+ *  prefix changes nothing. In the same commit the key of every item of the project, deleted
+ *  and hidden ones included, gets the new prefix with the same number, and the key it had is
+ *  added to the item's `key_aliases`, so that it still resolves, together with the key it
+ *  gets, which keeps a key that a concurrent change of the prefix overwrites resolving. The
+ *  item counter does not change. Returns no inverse: it rewrites the key of every item of
+ *  the project and adds aliases that no command removes.
+ */
+{ type: "set_project_key_prefix"; project: NodeId; key_prefix: string } | 
+/**
+ *  Adds an epic, task or subtask under `parent`, which must be live and shown somewhere (not
+ *  below a deleted project), and of a kind the hierarchy allows (an epic or task under a project,
+ *  a task also under an epic, a subtask under a task). The item takes the project's next
+ *  display key, goes to `place` among the children of `parent` (first, last, or right after
+ *  one of them; last by default), and takes the project's last rank. `status` defaults to
+ *  the workflow's initial status and otherwise must be a live status of the project's
+ *  workflow. `fields` holds the custom field values as JSON, keyed by field; every field
+ *  must be enabled for the project, and every live enabled field that is required needs a
+ *  value.
+ */
+{ type: "create_item"; kind: NodeKind; parent: NodeId; title: string; place: Place; status: StatusId | null; assignees: PersonId[]; start_date: LocalDate | null; due_date: LocalDate | null; priority: Priority | null; fields: { [key in FieldId]: JsonValue } } | 
+/**
+ *  Changes the title, dates and priority of a live item; what is `Keep` stays. Setting what
+ *  the item already holds changes nothing.
+ */
+{ type: "update_item"; id: NodeId; title: string | null; start_date: Patch<LocalDate>; due_date: Patch<LocalDate>; priority: Patch<Priority> } | 
+/**
+ *  Makes the Markdown description of a live item `text`, writing only the difference to the
+ *  text it has, so edits of different parts merge.
+ */
+{ type: "set_description"; id: NodeId; text: string } | 
+/**
+ *  Moves a live item to a live status of its project's workflow, if the workflow allows the
+ *  move from its current status. Setting the status the item has changes nothing.
+ */
+{ type: "set_status"; id: NodeId; status: StatusId } | 
+/**
+ *  Makes `persons` the assignees of a live item. Each must be a live person unless the item
+ *  already has them.
+ */
+{ type: "set_assignees"; id: NodeId; persons: PersonId[] } | 
+/**
+ *  Moves a live item under `new_parent`, a live node of the same project that the hierarchy
+ *  allows and that is not the item or inside its subtree, to `place` among the children of
+ *  `new_parent` (first, last, or right after one of them; last by default). Putting an item
+ *  where it already is changes nothing. The item keeps its key, status and rank.
+ */
+{ type: "move_item"; id: NodeId; new_parent: NodeId; place: Place } | 
+/**
+ *  Gives a live item a rank between the ranks of two other items of its project (`None` is
+ *  the start or the end of the list), for flat views and board columns. The tree's order
+ *  does not change. An item whose rank is already between them is left as it is. When the
+ *  two neighbours have one rank (a merge, or two reorders into one gap that named the same
+ *  neighbours, gave them it) there is no room between them: the items that share that rank
+ *  are given new ranks by the rule normalization uses (the highest ID keeps the rank, the
+ *  others go between the next smaller rank and it), in the same commit, and the item goes
+ *  between the neighbours as they are then. Doing so reads the items of the project. The
+ *  same ranks given to items elsewhere in the project are left to normalization.
+ */
+{ type: "reorder_item"; id: NodeId; between: [NodeId | null, NodeId | null] } | 
+/**
+ *  Deletes an item (a tombstone on it) and marks every descendant it has that is not deleted
+ *  already as deleted with it, in the same commit: they are listed nowhere and refuse every
+ *  command, and a descendant that was deleted on its own keeps its own deletion. A node that
+ *  another replica moved under the item, or created there, before it saw the deletion is not
+ *  marked: it stays live and is shown under its nearest live ancestor. A node marked by two
+ *  deletions holds the mark that was written last. Deleting a deleted item is refused, and
+ *  so is deleting one that is shown nowhere.
+ */
+{ type: "delete_item"; id: NodeId } | 
+/**
+ *  Brings a deleted item back as it was, and with it every node its deletion marked,
+ *  wherever in the project that node is now (reading the nodes of the project); a
+ *  descendant that was deleted on its own stays deleted. Restoring an item that is not
+ *  deleted is refused, and so is restoring one that would be shown nowhere (below a deleted
+ *  project). An item restored while the node above it is still deleted is live and shown
+ *  under its nearest live ancestor.
+ */
+{ type: "restore_item"; id: NodeId } | 
+/**
+ *  Adds a workflow with these statuses, in this order, and no allow-list of transitions. It
+ *  needs at least one `todo` and one `done` status, and no two names that are the same
+ *  ignoring case and surrounding spaces. Returns no inverse: no command deletes a workflow.
+ */
+{ type: "create_workflow"; name: string; statuses: NewStatus[] } | 
+/**  Renames a live workflow. */
+{ type: "rename_workflow"; id: WorkflowId; name: string } | 
+/**
+ *  Adds a status to a live workflow, right after the live status `after` (last when `None`).
+ *  Returns no inverse: the command that takes a status away, `DeleteStatus`, needs a status to
+ *  move its items to, and no command brings a deleted status back.
+ */
+{ type: "add_status"; workflow: WorkflowId; name: string; category: StatusCategory; color: string; after: StatusId | null } | 
+/**  Renames a live status. */
+{ type: "rename_status"; status: StatusId; name: string } | 
+/**
+ *  Gives a live status a rank between the ranks of two other live statuses of its workflow
+ *  (`None` is the start or the end of the list). A status whose rank is already between them
+ *  is left as it is. Returns no inverse when another status, live or deleted, has a rank
+ *  from that of the live status right below it to that of the one right above it (those two
+ *  excepted; an end of the list is no bound): a deleted status in the gap or beyond the end
+ *  the status sat at, or a status sharing a rank with it or with one of them.
+ */
+{ type: "reorder_status"; status: StatusId; between: [StatusId | null, StatusId | null] } | 
+/**
+ *  Puts a live status in another category. The workflow keeps a live `todo` and a live `done`
+ *  status.
+ */
+{ type: "set_status_category"; status: StatusId; category: StatusCategory } | 
+/**
+ *  Replaces the allow-list of a live workflow: `None` allows every move between live
+ *  statuses, `Some` exactly the listed `(from, to)` pairs, whose ends must be live statuses
+ *  of the workflow.
+ */
+{ type: "set_transitions"; workflow: WorkflowId; transitions: ([StatusId, StatusId])[] | null } | 
+/**
+ *  Deletes a live status (a tombstone) of a live workflow, which keeps a live `todo` and a
+ *  live `done` status, and moves every item that holds it, in every project that follows the
+ *  workflow, to `move_items_to`: a live status of the same workflow other than the one
+ *  deleted. Deleted items and items hidden under a deleted ancestor move too, so restoring
+ *  one never brings back an item on a deleted status. The allow-list does not apply to this
+ *  move. Returns no inverse: it moves every item that holds the status to another one, which
+ *  no single command moves back, and no command brings a deleted status back.
+ */
+{ type: "delete_status"; status: StatusId; move_items_to: StatusId } | 
+/**
+ *  Makes a live project follow another live workflow and moves every item of the project,
+ *  deleted and hidden ones included, to `mapping[status it is shown with]`. The mapping must
+ *  name a live status of the new workflow for every status the items are shown with (a
+ *  status that was deleted from the old workflow, or belongs to a workflow the project
+ *  followed before, resolves as `fallback_status_among` says). The project already
+ *  following the workflow is refused. The new workflow's allow-list does not apply to this
+ *  move. Returns no inverse: it moves every item of the project to the status its mapping
+ *  names, and the old statuses are not a mapping from the new ones.
+ */
+{ type: "set_project_workflow"; project: NodeId; workflow: WorkflowId; mapping: { [key in StatusId]: StatusId } } | 
+/**
+ *  Adds a custom field, with `options` (names, in this order) for a select type. Its name
+ *  must not be the name of another live field, ignoring case and surrounding spaces. The
+ *  field is not enabled for any project, and not required.
+ */
+{ type: "create_field"; name: string; field_type: FieldType; options: string[] } | 
+/**  Renames a live field. */
+{ type: "rename_field"; field: FieldId; name: string } | 
+/**
+ *  Makes a live field required or optional. No item is written: an item without a value for
+ *  a field that became required reads as incomplete.
+ */
+{ type: "set_field_required"; field: FieldId; required: boolean } | 
+/**
+ *  Adds an option to a live select field, right after the live option `after` (last when
+ *  `None`). Its inverse is `DeleteFieldOption` of the new option, a deletion like any other:
+ *  an item that chose the option before the undo keeps it, and it reads as a deleted option.
+ *  That undo returns no inverse, so it cannot be redone.
+ */
+{ type: "add_field_option"; field: FieldId; name: string; after: OptionId | null } | 
+/**  Renames a live option of a live field. */
+{ type: "rename_field_option"; field: FieldId; option: OptionId; name: string } | 
+/**
+ *  Gives a live option a rank between the ranks of two other live options of its field
+ *  (`None` is the start or the end of the list). An option whose rank is already between
+ *  them is left as it is. Returns no inverse when another option, live or deleted, has a
+ *  rank from that of the live option right below it to that of the one right above it (those
+ *  two excepted; an end of the list is no bound): a deleted option in the gap or beyond the
+ *  end the option sat at, or an option sharing a rank with it or with one of them.
+ */
+{ type: "reorder_field_option"; field: FieldId; option: OptionId; between: [OptionId | null, OptionId | null] } | 
+/**
+ *  Deletes a live option (a tombstone). Items that hold it keep it; it reads as a deleted
+ *  option, and no new value can choose it. Returns no inverse: no command brings a deleted
+ *  option back.
+ */
+{ type: "delete_field_option"; field: FieldId; option: OptionId } | 
+/**
+ *  Gives a live field another type and converts the value of every item that holds one
+ *  written as the old type (deleted and hidden items included) with the domain's conversion
+ *  table; a value with no counterpart in the new type is cleared and reported in the result
+ *  as a `ChangedEntity::DroppedValue`. A value written as any other type, a leftover of a
+ *  concurrent type change, is left as it is: it reads as invalid, and reads as a valid value
+ *  again if the field later takes the type it was written as. Asking for the type the field
+ *  has changes nothing. Returns no inverse: it converts or clears the value of every item that
+ *  holds one, and a cleared value is stored nowhere.
+ */
+{ type: "change_field_type"; field: FieldId; new_type: FieldType } | 
+/**
+ *  Deletes a live field (a tombstone). The stored rows are not touched: projects keep it in
+ *  their enabled fields (`GetProject` still lists it) and items keep their values (`GetItem`
+ *  still returns them), so restoring the field brings back exactly what was there. Only
+ *  `Query::ListFields` leaves a deleted field out (unless `include_deleted`), and the
+ *  commands refuse to set, clear, enable, disable or edit it; a client that lists a
+ *  project's fields asks `ListFields`.
+ */
+{ type: "delete_field"; field: FieldId } | 
+/**  Brings a deleted field back as it was. Refused while another live field has its name. */
+{ type: "restore_field"; field: FieldId } | 
+/**
+ *  Enables a live field for a live project, at the end of the project's list of fields.
+ *  Enabling a field the project has changes nothing.
+ */
+{ type: "enable_field_for_project"; field: FieldId; project: NodeId } | 
+/**
+ *  Takes a live field out of the enabled fields of a live project. The items keep their
+ *  values, which show again when the field is enabled again. Disabling a field the project
+ *  does not have changes nothing. Returns no inverse for a field that is not the last one of
+ *  the project's list, since enabling adds a field at the end.
+ */
+{ type: "disable_field_for_project"; field: FieldId; project: NodeId } | 
+/**
+ *  Sets the value a live item holds for a field enabled for its project, or clears it with
+ *  `None` (or JSON `null`). `value` is the plain JSON value of `CreateItem.fields`, read as
+ *  the field's type and validated like it, so a client sends one form for both. Clearing the
+ *  value of a required field that has one is refused. Setting what the item holds, or
+ *  clearing what it does not hold, changes nothing.
+ */
+{ type: "set_field_value"; item: NodeId; field: FieldId; value: JsonValue | null } | 
+/**
+ *  Adds a saved view of `scope`, the workspace or a live project, at the end of the views of
+ *  that scope (deleted ones included). The name must not be blank and is stored as given;
+ *  the filter and the sort are checked against the limits of an item query. The filter, the
+ *  sort and the columns are stored as given and their references (fields, statuses, people,
+ *  projects) are not looked up, now or when the view is read. Two live views with the same
+ *  name in one scope are allowed, and nothing marks them.
+ */
+{ type: "create_view"; name: string; kind: ViewKind; scope: ViewScope; filter: Filter_Serialize; sort: SortSpec_Serialize[]; group_by: GroupKey | null; columns: ColumnKey[] } | 
+/**
+ *  Renames a live view. A blank name is refused; setting the name the view has changes
+ *  nothing. The name may be one another view of the scope has.
+ */
+{ type: "rename_view"; id: ViewId; name: string } | 
+/**
+ *  Changes the parts of a live view that are `Set` or `Clear`; a part that is `Keep` is not
+ *  written, so replicas that change different parts both keep their change. `Clear` gives a
+ *  part its empty value: the filter that matches every node, no sort keys, no columns, no
+ *  grouping. The view as it would be left is checked like a new one. When no part changes
+ *  the stored value, nothing is written and no commit is made. The name, kind and scope of
+ *  a view do not change here.
+ */
+{ type: "update_view"; id: ViewId; filter: Patch<Filter_Serialize>; sort: Patch<SortSpec_Serialize[]>; group_by: Patch<GroupKey>; columns: Patch<ColumnKey[]> } | 
+/**
+ *  Gives a live view a rank between the ranks of two other live views of its scope (`None`
+ *  is the start or the end of the list). A view whose rank is already between them is left
+ *  as it is. Views are read by rank and then by ID, and equal ranks are not repaired: two
+ *  neighbours with one rank leave no room between them, and the reorder is refused. Returns
+ *  no inverse when another view of the scope, live or deleted, has a rank from that of the
+ *  live view right below it to that of the one right above it (those two excepted; an end of
+ *  the list is no bound): a deleted view in the gap or beyond the end the view sat at, or a
+ *  view sharing a rank with it or with one of them; nor while the document holds a row that
+ *  cannot be read as a view.
+ */
+{ type: "reorder_view"; id: ViewId; between: [ViewId | null, ViewId | null] } | 
+/**
+ *  Deletes a live view (a tombstone); the row stays as it is, so restoring it brings back
+ *  exactly what was there. Deleting a deleted view is refused.
+ */
+{ type: "delete_view"; id: ViewId } | 
+/**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
+{ type: "restore_view"; id: ViewId } | 
+/**
+ *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
+ *  at least one command and no other batch.
+ */
+{ type: "batch"; commands: Command_Serialize[] };
+
+/**  A comparison of numbers. */
+export type Compare = "equals" | "greater" | "greater_or_equal" | "less" | "less_or_equal";
+
+/**
+ *  Tells the UI that the workspace changed: one event for every change event of the core. Its
+ *  `entities` are the entities written; they are empty when the change is not itemised, and then
+ *  every view has to refresh.
+ */
+export type CoreChanged = CoreChanged_Serialize | CoreChanged_Deserialize;
+
+/**
+ *  Tells the UI that the workspace changed: one event for every change event of the core. Its
+ *  `entities` are the entities written; they are empty when the change is not itemised, and then
+ *  every view has to refresh.
+ */
+export type CoreChanged_Deserialize = ChangeEvent_Deserialize;
+
+/**
+ *  Tells the UI that the workspace changed: one event for every change event of the core. Its
+ *  `entities` are the entities written; they are empty when the change is not itemised, and then
+ *  every view has to refresh.
+ */
+export type CoreChanged_Serialize = ChangeEvent_Serialize;
+
+/**  A condition on the value of one custom field, by the field's type. */
+export type CustomOp = 
+/**
+ *  No value: never set, cleared, of another type than the field's now, or an empty multi
+ *  select. A text value, even an empty one, is a value. Fits every type.
+ */
+{ type: "is_empty" } | 
+/**  Text and URL fields. */
+{ type: "text"; op: TextOp; value: string } | 
+/**  Number fields. */
+{ type: "number"; op: Compare; value: number | null } | 
+/**  Date fields; [`DateFilter::Empty`] is the same as [`CustomOp::IsEmpty`] here. */
+{ type: "date"; date: DateFilter } | 
+/**
+ *  Single select fields (the chosen option is one of them) and multi select fields (at
+ *  least one chosen option is one of them). A deleted option still matches.
+ */
+{ type: "options"; options: OptionId[] } | 
+/**  Person fields: the chosen person is one of them. */
+{ type: "people"; people: PersonId[] } | 
+/**  Checkbox fields; an unchecked box is the value `false`, not empty. */
+{ type: "checkbox"; value: boolean };
+
+/**  A condition on a date; no date never satisfies a condition but [`DateFilter::Empty`]. */
+export type DateFilter = 
+/**  Strictly before `date`. */
+{ type: "before"; date: LocalDate } | 
+/**  Strictly after `date`. */
+{ type: "after"; date: LocalDate } | 
+/**  From `from` to `to`, both included. */
+{ type: "between"; from: LocalDate; to: LocalDate } | { type: "empty" };
+
+/**  Which way a sort key runs. */
+export type Direction = "ascending" | "descending";
+
+/**  A value a field's type change cleared from an item. */
+export type DroppedValue = {
+	item: NodeId,
+	field: FieldId,
+	reason: ValueDropReason,
+};
+
+/**  What [`Core::execute`] did. */
+export type Executed = Executed_Serialize | Executed_Deserialize;
+
+/**  What [`Core::execute`] did. */
+export type Executed_Deserialize = {
+	/**
+	 *  Names this execution. The commit records it, so history can name the command; when
+	 *  `change` is `None` it is recorded nowhere.
+	 */
+	command_id: CommandId,
+	/**  The commit the command made, or `None` when it changed nothing and so made none. */
+	change?: ChangeRef | null,
+	/**  The document version after the command. */
+	version: Version,
+	/**
+	 *  The entities the command created, in the order it wrote them: what a client reads to
+	 *  find the ID of the project or item it just made. Empty when `change` is `None`.
+	 */
+	created: ChangedEntity[],
+	/**
+	 *  Every entity the command wrote, the created ones included, and every item that reads
+	 *  differently because of what it wrote (a node whose deletion mark names an item the
+	 *  command deletes reads that item's tombstone): what the change event carries. Empty when
+	 *  `change` is `None`.
+	 */
+	changed: ChangedEntity[],
+	/**
+	 *  The command that undoes this one: executed on the state this command left, it brings back
+	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
+	 *  `None`, and when no single command puts the change back: the kinds of command that
+	 *  `Command::without_inverse` names, and the changes the docs of the command families name.
+	 */
+	inverse?: Command_Deserialize | null,
+};
+
+/**  What [`Core::execute`] did. */
+export type Executed_Serialize = {
+	/**
+	 *  Names this execution. The commit records it, so history can name the command; when
+	 *  `change` is `None` it is recorded nowhere.
+	 */
+	command_id: CommandId,
+	/**  The commit the command made, or `None` when it changed nothing and so made none. */
+	change: ChangeRef | null,
+	/**  The document version after the command. */
+	version: Version,
+	/**
+	 *  The entities the command created, in the order it wrote them: what a client reads to
+	 *  find the ID of the project or item it just made. Empty when `change` is `None`.
+	 */
+	created: ChangedEntity[],
+	/**
+	 *  Every entity the command wrote, the created ones included, and every item that reads
+	 *  differently because of what it wrote (a node whose deletion mark names an item the
+	 *  command deletes reads that item's tombstone): what the change event carries. Empty when
+	 *  `change` is `None`.
+	 */
+	changed: ChangedEntity[],
+	/**
+	 *  The command that undoes this one: executed on the state this command left, it brings back
+	 *  what this command changed, and it returns its own inverse (redo). `None` when `change` is
+	 *  `None`, and when no single command puts the change back: the kinds of command that
+	 *  `Command::without_inverse` names, and the changes the docs of the command families name.
+	 */
+	inverse: Command_Serialize | null,
+};
+
+/**  One field an entity's commit changed. */
+export type FieldChange = FieldChange_Serialize | FieldChange_Deserialize;
+
+/**  One field an entity's commit changed. */
+export type FieldChange_Deserialize = {
+	/**
+	 *  The field. Fields of an entity's sub-rows are prefixed by their place (`fields.<id>` for
+	 *  the custom values of a node, `statuses.<id>.name` for the name of a workflow's status).
+	 */
+	field: string,
+	/**  The value before the commit; `null` when the field held none. */
+	old: JsonValue,
+	/**  The value after the commit; `null` when the commit cleared the field. */
+	new: JsonValue,
+	/**
+	 *  For a text (a description) or a list (attachments): how much it changed. `old` and `new`
+	 *  are `null` then.
+	 */
+	delta?: SizeDelta | null,
+};
+
+/**  One field an entity's commit changed. */
+export type FieldChange_Serialize = {
+	/**
+	 *  The field. Fields of an entity's sub-rows are prefixed by their place (`fields.<id>` for
+	 *  the custom values of a node, `statuses.<id>.name` for the name of a workflow's status).
+	 */
+	field: string,
+	/**  The value before the commit; `null` when the field held none. */
+	old: JsonValue,
+	/**  The value after the commit; `null` when the commit cleared the field. */
+	new: JsonValue,
+	/**
+	 *  For a text (a description) or a list (attachments): how much it changed. `old` and `new`
+	 *  are `null` then.
+	 */
+	delta?: SizeDelta,
+};
+
+/**  The definition of a custom field. */
+export type FieldDef = FieldDef_Serialize | FieldDef_Deserialize;
+
+/**  The definition of a custom field. */
+export type FieldDef_Deserialize = {
+	id: FieldId,
+	name: string,
+	field_type: FieldType,
+	/**
+	 *  Every option the field has ever had, deleted ones included; empty unless the type
+	 *  [`has_options`](FieldType::has_options). The display order is by `rank` (see
+	 *  [`FieldDef::live_options`]), not by position in this list.
+	 */
+	options: FieldOption_Deserialize[],
+	required: boolean,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  The definition of a custom field. */
+export type FieldDef_Serialize = {
+	id: FieldId,
+	name: string,
+	field_type: FieldType,
+	/**
+	 *  Every option the field has ever had, deleted ones included; empty unless the type
+	 *  [`has_options`](FieldType::has_options). The display order is by `rank` (see
+	 *  [`FieldDef::live_options`]), not by position in this list.
+	 */
+	options: FieldOption_Serialize[],
+	required: boolean,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**  A custom field definition. */
+export type FieldId = string;
+
+/**  One choice of a select field. */
+export type FieldOption = FieldOption_Serialize | FieldOption_Deserialize;
+
+/**  One choice of a select field. */
+export type FieldOption_Deserialize = {
+	id: OptionId,
+	name: string,
+	rank: Rank,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  One choice of a select field. */
+export type FieldOption_Serialize = {
+	id: OptionId,
+	name: string,
+	rank: Rank,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**  What kind of value a field holds. */
+export type FieldType = "text" | "number" | "date" | "single_select" | "multi_select" | "person" | "checkbox" | "url";
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter = Filter_Serialize | Filter_Deserialize;
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter_Deserialize = 
+/**  All of them; true for none. */
+{ type: "and"; value: Filter_Deserialize[] } | 
+/**  At least one of them; false for none. */
+{ type: "or"; value: Filter_Deserialize[] } | { type: "not"; value: Filter_Deserialize } | { type: "predicate"; value: Predicate_Deserialize };
+
+/**  A condition on a node: a tree over [`Predicate`]s. */
+export type Filter_Serialize = 
+/**  All of them; true for none. */
+{ type: "and"; value: Filter_Serialize[] } | 
+/**  At least one of them; false for none. */
+{ type: "or"; value: Filter_Serialize[] } | { type: "not"; value: Filter_Serialize } | { type: "predicate"; value: Predicate_Serialize };
+
+/**  What a board splits its items into columns by. */
+export type GroupKey = { type: "status" } | { type: "assignee" } | { type: "priority" } | { type: "kind" } | { type: "parent" } | { type: "custom"; field: FieldId };
+
+/**
+ *  The commit a record comes from, named by its first change (the library may store a large
+ *  commit as several consecutive changes of one peer).
+ */
+export type HistoryChange = {
+	/**  The peer that wrote the commit. */
+	peer: PeerId,
+	/**
+	 *  The counter of the commit's first operation: with `peer`, it names the commit on every
+	 *  replica.
+	 */
+	counter: number,
+	/**
+	 *  The Lamport time of the commit's first operation: later than that of every change it
+	 *  builds on, the same on every replica. It orders entries that carry the same `ts`.
+	 */
+	lamport: number,
+};
+
+/**  An entity that has history. */
+export type HistoryEntity = { type: "workspace"; id: WorkspaceId } | { type: "person"; id: PersonId } | 
+/**  A workflow; the changes of its statuses are listed under it as `statuses.<id>.<field>`. */
+{ type: "workflow"; id: WorkflowId } | 
+/**  A custom field; the changes of its options are listed under it as `options.<id>.<field>`. */
+{ type: "field"; id: FieldId } | 
+/**
+ *  A saved view; every property of its row is listed under it by its key (`name`, `filter`,
+ *  `rank`, ...).
+ */
+{ type: "view"; id: ViewId } | 
+/**  A project, epic, task or subtask. */
+{ type: "node"; id: NodeId } | 
+/**
+ *  What a commit wrote that history cannot place under an entity. Its changes name the
+ *  container (`field`) and say why in `new`. A commit that acts on a container nested deeper
+ *  than history reads is one change named `commit` and is described by nothing else. There is
+ *  at most one such record per commit.
+ */
+{ type: "unplaced" };
+
+/**  A [`HistoryRecord`] with its author's kind. */
+export type HistoryEntry = HistoryEntry_Serialize | HistoryEntry_Deserialize;
+
+/**  A [`HistoryRecord`] with its author's kind. */
+export type HistoryEntry_Deserialize = {
+	change: HistoryChange,
+	command_id: CommandId,
+	ts: Timestamp,
+	author: PersonId,
+	author_kind: AuthorKind,
+	client: Client,
+	attribution: Attribution,
+	command: string,
+	entity: HistoryEntity,
+	changes: FieldChange_Deserialize[],
+};
+
+/**  A [`HistoryRecord`] with its author's kind. */
+export type HistoryEntry_Serialize = {
+	change: HistoryChange,
+	command_id: CommandId,
+	ts: Timestamp,
+	author: PersonId,
+	author_kind: AuthorKind,
+	client: Client,
+	attribution: Attribution,
+	command: string,
+	entity: HistoryEntity,
+	changes: FieldChange_Serialize[],
+};
+
+/**  One page of history, newest first. */
+export type HistoryPage = HistoryPage_Serialize | HistoryPage_Deserialize;
+
+/**  One page of history, newest first. */
+export type HistoryPage_Deserialize = {
+	/**
+	 *  The entries of the page: newest `ts` first, then latest `change.lamport`, then by
+	 *  `change.peer` (compared as text) and `change.counter`, highest first, then by entity; the
+	 *  order is total and the same on every replica.
+	 */
+	entries: HistoryEntry_Deserialize[],
+	/**
+	 *  How many entries the whole query matches, the other pages included. Exact in a JavaScript
+	 *  number up to 2^53 - 1 (ADR-0008).
+	 */
+	total: number,
+};
+
+/**  One page of history, newest first. */
+export type HistoryPage_Serialize = {
+	/**
+	 *  The entries of the page: newest `ts` first, then latest `change.lamport`, then by
+	 *  `change.peer` (compared as text) and `change.counter`, highest first, then by entity; the
+	 *  order is total and the same on every replica.
+	 */
+	entries: HistoryEntry_Serialize[],
+	/**
+	 *  How many entries the whole query matches, the other pages included. Exact in a JavaScript
+	 *  number up to 2^53 - 1 (ADR-0008).
+	 */
+	total: number,
+};
+
+/**  An item with the parts that are not on its node row. */
+export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
+
+/**  An item with the parts that are not on its node row. */
+export type ItemDetail_Deserialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Deserialize,
+	/**
+	 *  The node the item is shown under (see [`Query::GetItem`]): its parent in the tree, or the
+	 *  nearest live ancestor when that parent is deleted, and with `include_deleted` its parent
+	 *  in the tree.
+	 */
+	parent: NodeId,
+	/**  The status the item is shown with, as on [`ItemRow::shown_status`]. */
+	shown_status?: StatusId | null,
+	/**  The project the item is in. */
+	project: NodeId,
+	/**  The Markdown description, empty when none was written. */
+	description: string,
+};
+
+/**  An item with the parts that are not on its node row. */
+export type ItemDetail_Serialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Serialize,
+	/**
+	 *  The node the item is shown under (see [`Query::GetItem`]): its parent in the tree, or the
+	 *  nearest live ancestor when that parent is deleted, and with `include_deleted` its parent
+	 *  in the tree.
+	 */
+	parent: NodeId,
+	/**  The status the item is shown with, as on [`ItemRow::shown_status`]. */
+	shown_status: StatusId | null,
+	/**  The project the item is in. */
+	project: NodeId,
+	/**  The Markdown description, empty when none was written. */
+	description: string,
+};
+
+/**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
+export type ItemKey = string;
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage = ItemPage_Serialize | ItemPage_Deserialize;
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage_Deserialize = {
+	/**  The rows of the page, in the order of the query. */
+	rows: ItemRow_Deserialize[],
+	/**
+	 *  How many nodes the query matches, the other pages included: the same on every page of a
+	 *  query, and the rows of a page past the last are empty with this total.
+	 */
+	total: number,
+};
+
+/**  One page of a listing: the rows asked for, and how many nodes the listing holds in all. */
+export type ItemPage_Serialize = {
+	/**  The rows of the page, in the order of the query. */
+	rows: ItemRow_Serialize[],
+	/**
+	 *  How many nodes the query matches, the other pages included: the same on every page of a
+	 *  query, and the rows of a page past the last are empty with this total.
+	 */
+	total: number,
+};
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery = ItemQuery_Serialize | ItemQuery_Deserialize;
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery_Deserialize = {
+	filter?: Filter_Deserialize,
+	sort?: SortSpec_Deserialize[],
+	page?: Page_Deserialize,
+	include_deleted?: boolean,
+};
+
+/**
+ *  A query for nodes: a condition, an order and a page.
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`; with it, [`Predicate::Deleted`]
+ *  picks them out. Nor are the nodes below a deleted project. A live node below a deleted node
+ *  stays a candidate whatever its kind and is the child of its nearest live ancestor, wherever
+ *  the tree keeps it: the epic that was deleted while a task was moved under it leaves the task
+ *  listed under the project, a subtask below a deleted task is listed under the epic, and
+ *  restoring the deleted node puts them under it again (ARCHITECTURE.md section 4.1).
+ *  `include_deleted` lists every node, each under its tree parent.
+ */
+export type ItemQuery_Serialize = {
+	filter: Filter_Serialize,
+	sort: SortSpec_Serialize[],
+	page: Page_Serialize,
+	include_deleted: boolean,
+};
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow = ItemRow_Serialize | ItemRow_Deserialize;
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow_Deserialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Deserialize,
+	/**
+	 *  The status the node is shown with, and the one a filter on a status selects it by: its
+	 *  stored status when that is a live status of its project's workflow (or the document holds
+	 *  no workflow for the project); otherwise the workflow's first live status of the category the stored one has
+	 *  where it lives, else the workflow's first live `todo` status
+	 *  ([`fallback_status_among`](keel_domain::fallback_status_among)). `None` for a node with no
+	 *  stored status (a project) and when the workflow has no live `todo` status to fall back to,
+	 *  which workflow validation refuses.
+	 */
+	shown_status?: StatusId | null,
+	/**
+	 *  The node the row is shown under: its parent in the tree, or the nearest live ancestor
+	 *  when that parent is deleted (ARCHITECTURE.md section 4.1), and with `include_deleted` its
+	 *  parent in the tree. `None` for a project.
+	 */
+	shown_parent?: NodeId | null,
+	/**  The project at the root of the node's tree; a project's own ID for a project. */
+	project: NodeId,
+};
+
+/**
+ *  A node of a listing with the facts a client shows it by, so that it applies no rule of its
+ *  own.
+ */
+export type ItemRow_Serialize = {
+	/**
+	 *  The node as stored: `node.status` is the status the document holds, which may be one that
+	 *  was deleted or belongs to another workflow.
+	 */
+	node: Node_Serialize,
+	/**
+	 *  The status the node is shown with, and the one a filter on a status selects it by: its
+	 *  stored status when that is a live status of its project's workflow (or the document holds
+	 *  no workflow for the project); otherwise the workflow's first live status of the category the stored one has
+	 *  where it lives, else the workflow's first live `todo` status
+	 *  ([`fallback_status_among`](keel_domain::fallback_status_among)). `None` for a node with no
+	 *  stored status (a project) and when the workflow has no live `todo` status to fall back to,
+	 *  which workflow validation refuses.
+	 */
+	shown_status: StatusId | null,
+	/**
+	 *  The node the row is shown under: its parent in the tree, or the nearest live ancestor
+	 *  when that parent is deleted (ARCHITECTURE.md section 4.1), and with `include_deleted` its
+	 *  parent in the tree. `None` for a project.
+	 */
+	shown_parent: NodeId | null,
+	/**  The project at the root of the node's tree; a project's own ID for a project. */
+	project: NodeId,
+};
+
+/**
+ *  A JSON value. `serde_json::Value` cannot be exported as it is, because its numbers include
+ *  64-bit integers; this type has the same shape with the numbers as `number`.
+ */
+export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
+
+/**
+ *  A core error as a client receives it (the `KeelError` type of the bindings): its kind, the
+ *  message to show and the values a screen can act on.
+ */
+export type KeelError = 
+/**  The command or input breaks a rule. Nothing was written. */
+{ kind: "validation"; message: string } | 
+/**  The command names something that does not exist. */
+{ kind: "not_found"; entity: string; id: string; message: string } | 
+/**  The workspace was written by a newer Keel: it can be read and not changed. */
+{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
+/**  The command no longer fits the document. */
+{ kind: "conflict"; message: string } | 
+/**  Reading or writing the workspace failed. */
+{ kind: "storage"; message: string };
+
+/**  A calendar date without a time or a zone, written `YYYY-MM-DD`. */
+export type LocalDate = string;
+
+/**  What a client shows next to an entity whose state is tolerated. */
+export type Marker = 
+/**
+ *  The node's kind does not fit the node it is shown under; the fix is to move it, and
+ *  nothing moves it.
+ */
+{ type: "misplaced"; node: NodeId } | 
+/**  The project has the prefix of an earlier project; the fix is to rename one. */
+{ type: "duplicate_prefix"; project: NodeId } | 
+/**  The status or field has the name of an earlier one; the fix is to rename one. */
+{ type: "duplicate_name"; entity: NamedEntity } | 
+/**  The item has no usable value for these required fields, in field ID order. */
+{ type: "incomplete"; item: NodeId; fields: FieldId[] };
+
+/**  What a name marker is on. */
+export type NamedEntity = { type: "status"; workflow: WorkflowId; status: StatusId } | { type: "field"; field: FieldId };
+
+/**  A status to add to a new workflow. */
+export type NewStatus = {
+	name: string,
+	category: StatusCategory,
+	/**  A display color token; the core does not interpret it. */
+	color: string,
+};
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node = Node_Serialize | Node_Deserialize;
+
+/**  A node of the work-item tree (project, epic, task, subtask). */
+export type NodeId = string;
+
+/**  The display key a node carries: a prefix on a project node, a numbered key on an item. */
+export type NodeKey = string;
+
+/**  What a node is. */
+export type NodeKind = "project" | "epic" | "task" | "subtask";
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node_Deserialize = {
+	id: NodeId,
+	kind: NodeKind,
+	title: string,
+	/**  A project's prefix, or an item's numbered key. */
+	key: NodeKey,
+	/**
+	 *  Earlier keys of an item, added by a prefix change or by a repair of a merge (a duplicate
+	 *  key, a key under a stale prefix); they still resolve to it. The item's current key can be
+	 *  among them.
+	 */
+	key_aliases: ItemKey[],
+	/**  Items only: the item's status in its project's workflow. */
+	status?: StatusId | null,
+	/**  Projects only: the workflow the project's items follow. */
+	workflow?: WorkflowId | null,
+	/**  Projects only: the custom fields enabled for the project's items, in display order. */
+	enabled_fields: FieldId[],
+	/**  Projects only: the number the next item of the project gets. */
+	next_item_number?: number | null,
+	assignees: PersonId[],
+	start_date?: LocalDate | null,
+	due_date?: LocalDate | null,
+	priority?: Priority | null,
+	rank: Rank,
+	field_values: { [key in FieldId]: JsonValue },
+	attachments: AttachmentRef[],
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**
+ *  A node of the tree.
+ * 
+ *  `field_values` holds each custom field's value as the raw JSON the document stores; the typed
+ *  value model arrives with the custom field definitions.
+ */
+export type Node_Serialize = {
+	id: NodeId,
+	kind: NodeKind,
+	title: string,
+	/**  A project's prefix, or an item's numbered key. */
+	key: NodeKey,
+	/**
+	 *  Earlier keys of an item, added by a prefix change or by a repair of a merge (a duplicate
+	 *  key, a key under a stale prefix); they still resolve to it. The item's current key can be
+	 *  among them.
+	 */
+	key_aliases: ItemKey[],
+	/**  Items only: the item's status in its project's workflow. */
+	status: StatusId | null,
+	/**  Projects only: the workflow the project's items follow. */
+	workflow: WorkflowId | null,
+	/**  Projects only: the custom fields enabled for the project's items, in display order. */
+	enabled_fields: FieldId[],
+	/**  Projects only: the number the next item of the project gets. */
+	next_item_number: number | null,
+	assignees: PersonId[],
+	start_date: LocalDate | null,
+	due_date: LocalDate | null,
+	priority: Priority | null,
+	rank: Rank,
+	field_values: { [key in FieldId]: JsonValue },
+	attachments: AttachmentRef[],
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**  An option of a select field. */
+export type OptionId = string;
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page = Page_Serialize | Page_Deserialize;
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page_Deserialize = {
+	/**  1 to [`MAX_PAGE_LIMIT`]. */
+	limit?: number,
+	offset?: number,
+};
+
+/**
+ *  A window of the sorted result. The next page of a query is the same query with `offset`
+ *  advanced by `limit`.
+ */
+export type Page_Serialize = {
+	/**  1 to [`MAX_PAGE_LIMIT`]. */
+	limit: number,
+	offset: number,
+};
+
+/**  What an update does to a field that may be empty: leaves it, sets it or clears it. */
+export type Patch<T> = { type: "keep" } | { type: "set"; value: T } | { type: "clear" };
+
+/**
+ *  The CRDT peer (actor) ID of one writing process. Allocation is the core's job (ADR-0005); the
+ *  domain only carries the value, so it needs no CRDT dependency.
+ * 
+ *  Serialized as a decimal string: a `u64` does not fit a JavaScript number.
+ */
+export type PeerId = string;
+
+/**
+ *  An entry of the document's `peers` map: the person and client behind a CRDT peer ID. A peer
+ *  belongs to one person and one client kind.
+ */
+export type PeerInfo = {
+	peer: PeerId,
+	person: PersonId,
+	client: Client,
+	device_label: string,
+	first_seen: Timestamp,
+};
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person = Person_Serialize | Person_Deserialize;
+
+/**  A person: a human or an agent identity. */
+export type PersonId = string;
+
+/**  Whether a person is a human or an agent identity. */
+export type PersonKind = "human" | "agent";
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person_Deserialize = {
+	id: PersonId,
+	kind: PersonKind,
+	display_name: string,
+	email?: string | null,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**
+ *  An entry of the document's `people` map. A tombstoned person stays in the document so old
+ *  history and assignments still resolve to a name.
+ */
+export type Person_Serialize = {
+	id: PersonId,
+	kind: PersonKind,
+	display_name: string,
+	email: string | null,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**
+ *  Where an item goes among its new siblings, deleted ones included: first, last, or right after
+ *  one of them. The sibling `After` names must be a child of the parent the item goes under, and
+ *  not the item itself.
+ */
+export type Place = 
+/**  Before every other child. */
+{ type: "first" } | 
+/**  After every other child. */
+{ type: "last" } | 
+/**  Right after this child. */
+{ type: "after"; value: NodeId };
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate = Predicate_Serialize | Predicate_Deserialize;
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate_Deserialize = 
+/**  The node's title. */
+{ type: "title"; op: TextOp; value: string } | { type: "kind"; kinds: NodeKind[] } | 
+/**  The node is the project, or is in the tree of the project. */
+{ type: "project"; projects: NodeId[] } | 
+/**
+ *  The node's direct parent; `None` is the roots. Without `include_deleted`, a node whose
+ *  tree parent is deleted is the child of its nearest live ancestor instead (see
+ *  [`ItemQuery`]).
+ */
+{ type: "parent"; parent?: NodeId | null } | 
+/**  The status the item is shown with (see the module docs). */
+{ type: "status"; statuses: StatusId[] } | 
+/**  The category of that status. */
+{ type: "status_category"; categories: StatusCategory[] } | 
+/**  At least one of the people is an assignee. */
+{ type: "assignee"; people: PersonId[] } | { type: "unassigned" } | { type: "priority"; priorities: Priority[] } | { type: "no_priority" } | { type: "start_date"; date: DateFilter } | { type: "due_date"; date: DateFilter } | 
+/**  The node's own tombstone. A query lists deleted nodes only with `include_deleted`. */
+{ type: "deleted"; deleted: boolean } | { type: "custom"; field: FieldId; op: CustomOp };
+
+/**
+ *  A condition on one built-in or custom field of a node. Every node kind is a candidate,
+ *  projects included; a node without the field (a project has no status) has no value for it.
+ */
+export type Predicate_Serialize = 
+/**  The node's title. */
+{ type: "title"; op: TextOp; value: string } | { type: "kind"; kinds: NodeKind[] } | 
+/**  The node is the project, or is in the tree of the project. */
+{ type: "project"; projects: NodeId[] } | 
+/**
+ *  The node's direct parent; `None` is the roots. Without `include_deleted`, a node whose
+ *  tree parent is deleted is the child of its nearest live ancestor instead (see
+ *  [`ItemQuery`]).
+ */
+{ type: "parent"; parent: NodeId | null } | 
+/**  The status the item is shown with (see the module docs). */
+{ type: "status"; statuses: StatusId[] } | 
+/**  The category of that status. */
+{ type: "status_category"; categories: StatusCategory[] } | 
+/**  At least one of the people is an assignee. */
+{ type: "assignee"; people: PersonId[] } | { type: "unassigned" } | { type: "priority"; priorities: Priority[] } | { type: "no_priority" } | { type: "start_date"; date: DateFilter } | { type: "due_date"; date: DateFilter } | 
+/**  The node's own tombstone. A query lists deleted nodes only with `include_deleted`. */
+{ type: "deleted"; deleted: boolean } | { type: "custom"; field: FieldId; op: CustomOp };
+
+/**  How urgent an item is. A node without one has no priority. */
+export type Priority = "low" | "medium" | "high" | "urgent";
+
+/**  A read. Every query family adds the variants it needs. */
+export type Query = Query_Serialize | Query_Deserialize;
+
+/**  What a [`Query`] returns. */
+export type QueryResult = QueryResult_Serialize | QueryResult_Deserialize;
+
+/**  What a [`Query`] returns. */
+export type QueryResult_Deserialize = 
+/**  `None` before the workspace was named. */
+{ type: "workspace"; value?: Workspace | null } | { type: "peers"; value: PeerInfo[] } | { type: "people"; value: Person_Deserialize[] } | { type: "workflows"; value: Workflow_Deserialize[] } | { type: "fields"; value: FieldDef_Deserialize[] } | { type: "projects"; value: Node_Deserialize[] } | 
+/**  `None` when there is no project with that ID. */
+{ type: "project"; value?: Node_Deserialize | null } | 
+/**  `None` when there is no such item, or it is hidden. */
+{ type: "item"; value?: ItemDetail_Deserialize | null } | 
+/**  The page [`Query::Items`], [`Query::Search`] and [`Query::ListChildren`] ask for. */
+{ type: "items"; value: ItemPage_Deserialize } | 
+/**  The page [`Query::History`] and [`Query::Activity`] ask for. */
+{ type: "history"; value: HistoryPage_Deserialize } | 
+/**  The markers [`Query::Markers`] asks for, in a fixed order. */
+{ type: "markers"; value: Marker[] } | 
+/**  The views [`Query::ListViews`] asks for. */
+{ type: "views"; value: ViewList_Deserialize } | 
+/**  `None` when there is no view with that ID. */
+{ type: "view"; value?: SavedView_Deserialize | null };
+
+/**  What a [`Query`] returns. */
+export type QueryResult_Serialize = 
+/**  `None` before the workspace was named. */
+{ type: "workspace"; value: Workspace | null } | { type: "peers"; value: PeerInfo[] } | { type: "people"; value: Person_Serialize[] } | { type: "workflows"; value: Workflow_Serialize[] } | { type: "fields"; value: FieldDef_Serialize[] } | { type: "projects"; value: Node_Serialize[] } | 
+/**  `None` when there is no project with that ID. */
+{ type: "project"; value: Node_Serialize | null } | 
+/**  `None` when there is no such item, or it is hidden. */
+{ type: "item"; value: ItemDetail_Serialize | null } | 
+/**  The page [`Query::Items`], [`Query::Search`] and [`Query::ListChildren`] ask for. */
+{ type: "items"; value: ItemPage_Serialize } | 
+/**  The page [`Query::History`] and [`Query::Activity`] ask for. */
+{ type: "history"; value: HistoryPage_Serialize } | 
+/**  The markers [`Query::Markers`] asks for, in a fixed order. */
+{ type: "markers"; value: Marker[] } | 
+/**  The views [`Query::ListViews`] asks for. */
+{ type: "views"; value: ViewList_Serialize } | 
+/**  `None` when there is no view with that ID. */
+{ type: "view"; value: SavedView_Serialize | null };
+
+/**  A read. Every query family adds the variants it needs. */
+export type Query_Deserialize = 
+/**  The workspace row. */
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**  The peers that wrote to the workspace, and the person and client behind each. */
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
+ *  (an assignee that was deleted is resolved through it).
+ */
+({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**  The projects, in list order; deleted ones only with `include_deleted`. */
+({ type: "list_projects"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The workflows, oldest first (by creation time, then ID); deleted ones only with
+ *  `include_deleted`. Each carries every status it ever had: the live ones in display order
+ *  are `Workflow::live_statuses`.
+ */
+({ type: "list_workflows"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
+ *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
+ *  for that project, in the project's order: a deleted field is left out of them unless
+ *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
+ *  filter: its `enabled_fields` still lists a deleted field.
+ */
+({ type: "list_fields"; project?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
+/**
+ *  One project, live or deleted: its key prefix and item counter stay readable after a
+ *  delete.
+ */
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One epic, task or subtask with its description. A deleted item, and one that is shown
+ *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
+ *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
+ *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
+ *  with `include_deleted` it is the parent in the tree.
+ */
+({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
+ *  the keys of two items collide and the later one was renumbered, and when the prefix of the
+ *  item's project changed), is `key`; the answer is
+ *  [`QueryResult::Item`], with the detail `GetItem` gives.
+ * 
+ *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
+ *  `KEEL-7`; whatever else is not an item key (other characters, whitespace around it, a
+ *  number with a sign, leading zeros or beyond `u32`, no number, a project prefix alone) is
+ *  `None`, not an error. A project is never found.
+ * 
+ *  The candidates are chosen first: without `include_deleted`, only live items that are shown
+ *  somewhere (the rule of `GetItem`), so a deleted item, or one below a deleted project, never
+ *  hides a live item that has the key as an alias. Among the candidates, an item whose
+ *  current key it is comes before one that has it as an alias, and ties (a key two items
+ *  share, after a merge and before the repair, or an alias two items hold) go to the earlier
+ *  by creation time, then ID. After a repair that renumbered an item, its old key is the
+ *  keeper's current key and its own alias, so it resolves to the keeper, and to the
+ *  renumbered item only when the keeper is not a candidate (deleted, without
+ *  `include_deleted`). Answered from the index when it is current and from the document
+ *  otherwise, with the same result.
+ */
+({ type: "item_by_key"; key: string; include_deleted?: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The children of a project or item. With `include_deleted` they are the tree's children in
+ *  sibling order, deleted ones included. Without it a project or item that is deleted or
+ *  shown nowhere has none, and every other has the live nodes shown under it: its live
+ *  children in sibling order, then the live nodes below its deleted children, whatever their
+ *  kind (a task that was moved under an epic deleted at the same time is listed under the
+ *  project, and a subtask below a deleted task under the epic), by rank and then ID. The
+ *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
+ *  `parent` as the `shown_parent` of every row.
+ */
+({ type: "list_children"; parent: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
+ *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
+ *  filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
+ *  [`QueryResult::Items`], an [`ItemPage`] whose rows carry what they are shown by and whose
+ *  `total` counts every match, the other pages included (a page past the last is empty with
+ *  the same total). A query beyond the limits there is refused with
+ *  [`ValidationError::Filter`].
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes
+ *  below a deleted project. A live node below a deleted node stays a candidate whatever its
+ *  kind and is the child of its nearest live ancestor for [`Predicate::Parent`], wherever the
+ *  tree keeps it: a task moved under an epic that was deleted concurrently is listed under
+ *  the project, a subtask below a deleted task under the epic (as a misplaced node, see
+ *  `Query::Markers`), and restoring the deleted node puts them under it again
+ *  (ARCHITECTURE.md section 4.1). `ListChildren`, `GetItem`, `Search` and the
+ *  commands follow the same rule, so no query lists a node that another refuses.
+ * 
+ *  Every page is its own query against the document as it is then: pages of a query are
+ *  consistent with each other only while the document does not change, and a change in
+ *  between can move a node to the other side of a page boundary (shown twice or not at
+ *  all).
+ */
+{
+	type: "items",
+} & ItemQuery_Deserialize | 
+/**
+ *  One page of the history of one entity (a workspace, person, workflow, custom field,
+ *  project or item), newest first: what each commit that changed it did, by whom, through
+ *  which client and command, field by field with old and new values. The order is the
+ *  commit time the writer recorded (`ts`), then the commit's Lamport time, then its peer and
+ *  counter, then the entity, so it is total and the same on every replica. A page size of 0
+ *  or above [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) is refused with
+ *  [`ValidationError::Filter`]. An entity the workspace has no history of (one that never
+ *  existed included) has an empty page with a total of 0. The answer is
+ *  [`QueryResult::History`]. Every page is its own query: a command in between can move
+ *  an entry across a page boundary.
+ */
+({ type: "history"; entity: HistoryEntity; page?: Page_Deserialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One page of the history of the whole workspace, newest first, in the order of
+ *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
+ *  (inclusive); `ts` is the clock of the machine that wrote the commit, which another
+ *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
+ *  the answer are those of [`Query::History`].
+ */
+({ type: "activity"; since?: Timestamp | null; page?: Page_Deserialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never } | 
+/**
+ *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
+ *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
+ *  text is read (every term must be found, a term matches the start of a word, case and
+ *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
+ *  and the limits are
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  has an empty page. A text or a query beyond the limits is refused with
+ *  [`ValidationError::Filter`].
+ * 
+ *  Deleted nodes, and nodes below a deleted one, are not candidates unless
+ *  `include_deleted`, as for [`Query::Items`], and the filter's read-time rules (the status
+ *  an item is shown with, custom values of an outdated type reading as empty) apply to the
+ *  matches as they do there. A `Deleted` predicate in the filter only picks among the
+ *  candidates: it does not make deleted nodes candidates. Every page is its own query
+ *  against the document as it is then: pages are consistent with each other only while the
+ *  document does not change, and a change in between can move a node to the other side of
+ *  a page boundary (shown twice or not at all), or change the scores that order the nodes.
+ */
+{
+	type: "search",
+} & SearchQuery_Deserialize | 
+/**
+ *  The saved views of one scope, ordered by `rank` and then by ID; deleted ones only with
+ *  `include_deleted`. Without `scope` they are the views of the whole workspace
+ *  ([`ViewScope::Workspace`]); with `scope` set to a project, the views of that project only
+ *  (the workspace's views are not among them, and neither is a view of another project). The
+ *  project is not looked up: a project that does not exist, or was deleted, has the views
+ *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
+ *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
+ *  read from the document and returned as stored: a view whose filter, sort, grouping or
+ *  columns name a deleted or missing field, status, person or project is listed unchanged,
+ *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ */
+({ type: "list_views"; scope?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  One saved view, live or deleted, as stored (see [`Query::ListViews`]); the answer is
+ *  [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
+ *  is an error, not `None`.
+ */
+({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The markers of the states merge normalization tolerates (see the
+ *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
+ *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
+ *  project whose key prefix an earlier live project has, an item without a value for a
+ *  required field, and a status or a field whose name an earlier live one has. With `nodes`
+ *  they are those of the nodes named, in that order (the nodes of the page of items a
+ *  client shows): that reads each node, its ancestors up to its project, every field
+ *  definition and, when a project is named, the root nodes of the tree, and no other node
+ *  and no workflow, so the cost follows the list, its nodes' depth and the number of
+ *  projects, not the size of the workspace. The markers on statuses and fields belong to no
+ *  node, so they are in the answer only without `nodes`, which reads the whole document. At
+ *  most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
+ *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
+ *  never from the index, so they are the same with and without a usable index. The answer
+ *  is [`QueryResult::Markers`].
+ */
+({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
+
+/**  A read. Every query family adds the variants it needs. */
+export type Query_Serialize = 
+/**  The workspace row. */
+({ type: "workspace" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**  The peers that wrote to the workspace, and the person and client behind each. */
+({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
+ *  (an assignee that was deleted is resolved through it).
+ */
+({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**  The projects, in list order; deleted ones only with `include_deleted`. */
+({ type: "list_projects"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The workflows, oldest first (by creation time, then ID); deleted ones only with
+ *  `include_deleted`. Each carries every status it ever had: the live ones in display order
+ *  are `Workflow::live_statuses`.
+ */
+({ type: "list_workflows"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The custom fields; deleted ones only with `include_deleted`. Without `project`, every
+ *  field, oldest first (by creation time, then ID). With `project`, only the fields enabled
+ *  for that project, in the project's order: a deleted field is left out of them unless
+ *  `include_deleted`, and a restored one is back in the same place. `GetProject` does not
+ *  filter: its `enabled_fields` still lists a deleted field.
+ */
+({ type: "list_fields"; project: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
+/**
+ *  One project, live or deleted: its key prefix and item counter stay readable after a
+ *  delete.
+ */
+({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One epic, task or subtask with its description. A deleted item, and one that is shown
+ *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
+ *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
+ *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
+ *  with `include_deleted` it is the parent in the tree.
+ */
+({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The item whose key, or one of whose earlier keys (`key_aliases`, kept when a merge made
+ *  the keys of two items collide and the later one was renumbered, and when the prefix of the
+ *  item's project changed), is `key`; the answer is
+ *  [`QueryResult::Item`], with the detail `GetItem` gives.
+ * 
+ *  The text is read as an item key after its ASCII letters are upper-cased, so `keel-7` is
+ *  `KEEL-7`; whatever else is not an item key (other characters, whitespace around it, a
+ *  number with a sign, leading zeros or beyond `u32`, no number, a project prefix alone) is
+ *  `None`, not an error. A project is never found.
+ * 
+ *  The candidates are chosen first: without `include_deleted`, only live items that are shown
+ *  somewhere (the rule of `GetItem`), so a deleted item, or one below a deleted project, never
+ *  hides a live item that has the key as an alias. Among the candidates, an item whose
+ *  current key it is comes before one that has it as an alias, and ties (a key two items
+ *  share, after a merge and before the repair, or an alias two items hold) go to the earlier
+ *  by creation time, then ID. After a repair that renumbered an item, its old key is the
+ *  keeper's current key and its own alias, so it resolves to the keeper, and to the
+ *  renumbered item only when the keeper is not a candidate (deleted, without
+ *  `include_deleted`). Answered from the index when it is current and from the document
+ *  otherwise, with the same result.
+ */
+({ type: "item_by_key"; key: string; include_deleted: boolean }) & { entity?: never; id?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The children of a project or item. With `include_deleted` they are the tree's children in
+ *  sibling order, deleted ones included. Without it a project or item that is deleted or
+ *  shown nowhere has none, and every other has the live nodes shown under it: its live
+ *  children in sibling order, then the live nodes below its deleted children, whatever their
+ *  kind (a task that was moved under an epic deleted at the same time is listed under the
+ *  project, and a subtask below a deleted task under the epic), by rank and then ID. The
+ *  answer is [`QueryResult::Items`] with every child on one page, `total` their number, and
+ *  `parent` as the `shown_parent` of every row.
+ */
+({ type: "list_children"; parent: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One page of the nodes (projects, epics, tasks and subtasks) that match a filter, in the
+ *  order the query's sort gives, followed by `rank` and ID so that the order is total. The
+ *  filter, the sort and the paging are documented on [`ItemQuery`]; the answer is
+ *  [`QueryResult::Items`], an [`ItemPage`] whose rows carry what they are shown by and whose
+ *  `total` counts every match, the other pages included (a page past the last is empty with
+ *  the same total). A query beyond the limits there is refused with
+ *  [`ValidationError::Filter`].
+ * 
+ *  Deleted nodes are not candidates unless `include_deleted`, and neither are the nodes
+ *  below a deleted project. A live node below a deleted node stays a candidate whatever its
+ *  kind and is the child of its nearest live ancestor for [`Predicate::Parent`], wherever the
+ *  tree keeps it: a task moved under an epic that was deleted concurrently is listed under
+ *  the project, a subtask below a deleted task under the epic (as a misplaced node, see
+ *  `Query::Markers`), and restoring the deleted node puts them under it again
+ *  (ARCHITECTURE.md section 4.1). `ListChildren`, `GetItem`, `Search` and the
+ *  commands follow the same rule, so no query lists a node that another refuses.
+ * 
+ *  Every page is its own query against the document as it is then: pages of a query are
+ *  consistent with each other only while the document does not change, and a change in
+ *  between can move a node to the other side of a page boundary (shown twice or not at
+ *  all).
+ */
+{
+	type: "items",
+} & ItemQuery_Serialize | 
+/**
+ *  One page of the history of one entity (a workspace, person, workflow, custom field,
+ *  project or item), newest first: what each commit that changed it did, by whom, through
+ *  which client and command, field by field with old and new values. The order is the
+ *  commit time the writer recorded (`ts`), then the commit's Lamport time, then its peer and
+ *  counter, then the entity, so it is total and the same on every replica. A page size of 0
+ *  or above [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) is refused with
+ *  [`ValidationError::Filter`]. An entity the workspace has no history of (one that never
+ *  existed included) has an empty page with a total of 0. The answer is
+ *  [`QueryResult::History`]. Every page is its own query: a command in between can move
+ *  an entry across a page boundary.
+ */
+({ type: "history"; entity: HistoryEntity; page: Page_Serialize }) & { id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  One page of the history of the whole workspace, newest first, in the order of
+ *  [`Query::History`]. With `since`, only the entries whose `ts` is at or after it
+ *  (inclusive); `ts` is the clock of the machine that wrote the commit, which another
+ *  replica's clock can disagree with, so the cut is by each writer's own clock. Refusals and
+ *  the answer are those of [`Query::History`].
+ */
+({ type: "activity"; since: Timestamp | null; page: Page_Serialize }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; parent?: never; project?: never; scope?: never } | 
+/**
+ *  One page of the nodes (projects, epics, tasks and subtasks) whose title or description
+ *  holds the words of a search text, best match first, then by `rank`, then by ID. How the
+ *  text is read (every term must be found, a term matches the start of a word, case and
+ *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
+ *  and the limits are
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  has an empty page. A text or a query beyond the limits is refused with
+ *  [`ValidationError::Filter`].
+ * 
+ *  Deleted nodes, and nodes below a deleted one, are not candidates unless
+ *  `include_deleted`, as for [`Query::Items`], and the filter's read-time rules (the status
+ *  an item is shown with, custom values of an outdated type reading as empty) apply to the
+ *  matches as they do there. A `Deleted` predicate in the filter only picks among the
+ *  candidates: it does not make deleted nodes candidates. Every page is its own query
+ *  against the document as it is then: pages are consistent with each other only while the
+ *  document does not change, and a change in between can move a node to the other side of
+ *  a page boundary (shown twice or not at all), or change the scores that order the nodes.
+ */
+{
+	type: "search",
+} & SearchQuery_Serialize | 
+/**
+ *  The saved views of one scope, ordered by `rank` and then by ID; deleted ones only with
+ *  `include_deleted`. Without `scope` they are the views of the whole workspace
+ *  ([`ViewScope::Workspace`]); with `scope` set to a project, the views of that project only
+ *  (the workspace's views are not among them, and neither is a view of another project). The
+ *  project is not looked up: a project that does not exist, or was deleted, has the views
+ *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
+ *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
+ *  read from the document and returned as stored: a view whose filter, sort, grouping or
+ *  columns name a deleted or missing field, status, person or project is listed unchanged,
+ *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ */
+({ type: "list_views"; scope: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
+/**
+ *  One saved view, live or deleted, as stored (see [`Query::ListViews`]); the answer is
+ *  [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
+ *  is an error, not `None`.
+ */
+({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
+/**
+ *  The markers of the states merge normalization tolerates (see the
+ *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
+ *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
+ *  project whose key prefix an earlier live project has, an item without a value for a
+ *  required field, and a status or a field whose name an earlier live one has. With `nodes`
+ *  they are those of the nodes named, in that order (the nodes of the page of items a
+ *  client shows): that reads each node, its ancestors up to its project, every field
+ *  definition and, when a project is named, the root nodes of the tree, and no other node
+ *  and no workflow, so the cost follows the list, its nodes' depth and the number of
+ *  projects, not the size of the workspace. The markers on statuses and fields belong to no
+ *  node, so they are in the answer only without `nodes`, which reads the whole document. At
+ *  most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
+ *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
+ *  never from the index, so they are the same with and without a usable index. The answer
+ *  is [`QueryResult::Markers`].
+ */
+({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
+
+/**  A position among siblings, as an order-preserving string. */
+export type Rank = string;
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView = SavedView_Serialize | SavedView_Deserialize;
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView_Deserialize = {
+	id: ViewId,
+	name: string,
+	kind: ViewKind,
+	scope: ViewScope,
+	filter: Filter_Deserialize,
+	/**  The order of the items, before the tie-breakers an item query always appends. */
+	sort: SortSpec_Deserialize[],
+	/**  What a board groups by; `None` for a view that does not group. */
+	group_by?: GroupKey | null,
+	/**  The columns of a list, in display order; empty when the client picks its own. */
+	columns: ColumnKey[],
+	/**  The view's place among the views of a list: ascending, ties by ID. */
+	rank: Rank,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  An entry of the document's `views` map. A tombstoned view stays in the document. */
+export type SavedView_Serialize = {
+	id: ViewId,
+	name: string,
+	kind: ViewKind,
+	scope: ViewScope,
+	filter: Filter_Serialize,
+	/**  The order of the items, before the tie-breakers an item query always appends. */
+	sort: SortSpec_Serialize[],
+	/**  What a board groups by; `None` for a view that does not group. */
+	group_by: GroupKey | null,
+	/**  The columns of a list, in display order; empty when the client picks its own. */
+	columns: ColumnKey[],
+	/**  The view's place among the views of a list: ascending, ties by ID. */
+	rank: Rank,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**
+ *  A full-text search over the titles and descriptions of nodes: the words typed, a filter that
+ *  narrows the matches and a page of the ranked result.
+ * 
+ *  # Meaning
+ * 
+ *  * **Terms.** The text is split into [`search_terms`]. A node matches when every term is found
+ *    in its title or its description (the terms may be found in different ones). A term is found
+ *    when the tokens it is made of (the tokenizer splits `foo-bar` into `foo` and `bar`) follow
+ *    one another in the title or in the description and the last of them begins a token
+ *    there: `grö` finds `Größe`, `foo-ba` finds `foo-bar`. Terms are not ordered with
+ *    respect to each other. A text with no term, empty or only punctuation, matches nothing and
+ *    its page is empty.
+ *  * **Case and diacritics.** Letters match whatever their case, and the accents of Latin
+ *    letters are ignored (`uber` finds `Über`, composed or decomposed), as the tokenizer folds
+ *    them. That is the tokenizer's rule and no more: `ß` is a letter of its own and is not read
+ *    as `ss`, and text in a script without spaces (Chinese, Japanese) is not split into words.
+ *  * **Order.** Best match first (the FTS5 `bm25` score), then the node's `rank`, then its ID,
+ *    so the order is total.
+ *  * **Candidates.** The filter and `include_deleted` are those of [`ItemQuery`]: a node that
+ *    is deleted, or is shown nowhere (see [`ItemQuery`]), is a candidate only with
+ *    `include_deleted`, a live node below a deleted one is a candidate and is the child of its
+ *    nearest live ancestor for the `Parent` predicate, and the filter's read-time rules apply to
+ *    the matches.
+ * 
+ *  # Limits
+ * 
+ *  At most [`MAX_SEARCH_TEXT_CHARS`] characters and [`MAX_SEARCH_TERMS`] terms, besides the
+ *  limits of the filter and the page. [`SearchQuery::validate`] refuses a query beyond them.
+ */
+export type SearchQuery = SearchQuery_Serialize | SearchQuery_Deserialize;
+
+/**
+ *  A full-text search over the titles and descriptions of nodes: the words typed, a filter that
+ *  narrows the matches and a page of the ranked result.
+ * 
+ *  # Meaning
+ * 
+ *  * **Terms.** The text is split into [`search_terms`]. A node matches when every term is found
+ *    in its title or its description (the terms may be found in different ones). A term is found
+ *    when the tokens it is made of (the tokenizer splits `foo-bar` into `foo` and `bar`) follow
+ *    one another in the title or in the description and the last of them begins a token
+ *    there: `grö` finds `Größe`, `foo-ba` finds `foo-bar`. Terms are not ordered with
+ *    respect to each other. A text with no term, empty or only punctuation, matches nothing and
+ *    its page is empty.
+ *  * **Case and diacritics.** Letters match whatever their case, and the accents of Latin
+ *    letters are ignored (`uber` finds `Über`, composed or decomposed), as the tokenizer folds
+ *    them. That is the tokenizer's rule and no more: `ß` is a letter of its own and is not read
+ *    as `ss`, and text in a script without spaces (Chinese, Japanese) is not split into words.
+ *  * **Order.** Best match first (the FTS5 `bm25` score), then the node's `rank`, then its ID,
+ *    so the order is total.
+ *  * **Candidates.** The filter and `include_deleted` are those of [`ItemQuery`]: a node that
+ *    is deleted, or is shown nowhere (see [`ItemQuery`]), is a candidate only with
+ *    `include_deleted`, a live node below a deleted one is a candidate and is the child of its
+ *    nearest live ancestor for the `Parent` predicate, and the filter's read-time rules apply to
+ *    the matches.
+ * 
+ *  # Limits
+ * 
+ *  At most [`MAX_SEARCH_TEXT_CHARS`] characters and [`MAX_SEARCH_TERMS`] terms, besides the
+ *  limits of the filter and the page. [`SearchQuery::validate`] refuses a query beyond them.
+ */
+export type SearchQuery_Deserialize = {
+	text: string,
+	filter?: Filter_Deserialize,
+	page?: Page_Deserialize,
+	include_deleted?: boolean,
+};
+
+/**
+ *  A full-text search over the titles and descriptions of nodes: the words typed, a filter that
+ *  narrows the matches and a page of the ranked result.
+ * 
+ *  # Meaning
+ * 
+ *  * **Terms.** The text is split into [`search_terms`]. A node matches when every term is found
+ *    in its title or its description (the terms may be found in different ones). A term is found
+ *    when the tokens it is made of (the tokenizer splits `foo-bar` into `foo` and `bar`) follow
+ *    one another in the title or in the description and the last of them begins a token
+ *    there: `grö` finds `Größe`, `foo-ba` finds `foo-bar`. Terms are not ordered with
+ *    respect to each other. A text with no term, empty or only punctuation, matches nothing and
+ *    its page is empty.
+ *  * **Case and diacritics.** Letters match whatever their case, and the accents of Latin
+ *    letters are ignored (`uber` finds `Über`, composed or decomposed), as the tokenizer folds
+ *    them. That is the tokenizer's rule and no more: `ß` is a letter of its own and is not read
+ *    as `ss`, and text in a script without spaces (Chinese, Japanese) is not split into words.
+ *  * **Order.** Best match first (the FTS5 `bm25` score), then the node's `rank`, then its ID,
+ *    so the order is total.
+ *  * **Candidates.** The filter and `include_deleted` are those of [`ItemQuery`]: a node that
+ *    is deleted, or is shown nowhere (see [`ItemQuery`]), is a candidate only with
+ *    `include_deleted`, a live node below a deleted one is a candidate and is the child of its
+ *    nearest live ancestor for the `Parent` predicate, and the filter's read-time rules apply to
+ *    the matches.
+ * 
+ *  # Limits
+ * 
+ *  At most [`MAX_SEARCH_TEXT_CHARS`] characters and [`MAX_SEARCH_TERMS`] terms, besides the
+ *  limits of the filter and the page. [`SearchQuery::validate`] refuses a query beyond them.
+ */
+export type SearchQuery_Serialize = {
+	text: string,
+	filter: Filter_Serialize,
+	page: Page_Serialize,
+	include_deleted: boolean,
+};
+
+/**  A SHA-256 digest in its canonical form: 64 lowercase hexadecimal characters. */
+export type Sha256Hex = string;
+
+/**  The characters or entries a text or a list gained and lost in one commit. */
+export type SizeDelta = {
+	added: number,
+	removed: number,
+};
+
+/**  What a sort orders by. */
+export type SortKey = { type: "title" } | 
+/**  The position of the status the item is shown with in its project's workflow. */
+{ type: "status" } | 
+/**  Low, medium, high, urgent. */
+{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "rank" } | 
+/**
+ *  A custom field's value by the field's current type: text and URL as text, numbers,
+ *  dates, a checkbox (unchecked first), a single select by the option's place in the
+ *  field's order. A multi select and a person field have no order; every node counts as
+ *  without a value for them, as it does for a field that does not exist or is deleted.
+ */
+{ type: "custom"; field: FieldId };
+
+/**  One key of a sort. */
+export type SortSpec = SortSpec_Serialize | SortSpec_Deserialize;
+
+/**  One key of a sort. */
+export type SortSpec_Deserialize = {
+	key: SortKey,
+	direction?: Direction,
+};
+
+/**  One key of a sort. */
+export type SortSpec_Serialize = {
+	key: SortKey,
+	direction: Direction,
+};
+
+/**  One step of a workflow. */
+export type Status = Status_Serialize | Status_Deserialize;
+
+/**  What a status means, independent of its name. Boards and reports group by category. */
+export type StatusCategory = "todo" | "in_progress" | "done";
+
+/**  A status inside a workflow. */
+export type StatusId = string;
+
+/**  One step of a workflow. */
+export type Status_Deserialize = {
+	id: StatusId,
+	name: string,
+	category: StatusCategory,
+	/**  A display color token; the domain does not interpret it. */
+	color: string,
+	rank: Rank,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  One step of a workflow. */
+export type Status_Serialize = {
+	id: StatusId,
+	name: string,
+	category: StatusCategory,
+	/**  A display color token; the domain does not interpret it. */
+	color: string,
+	rank: Rank,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**  How text is compared (ASCII-case-insensitively, see the module docs). */
+export type TextOp = 
+/**  The whole text equals the value. */
+"equals" | 
+/**  The text contains the value; the empty value is contained in every text. */
+"contains";
+
+/**  An instant as milliseconds since the Unix epoch, UTC. */
+export type Timestamp = number;
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone = Tombstone_Serialize | Tombstone_Deserialize;
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone_Deserialize = {
+	deleted_at: Timestamp,
+	deleted_by: PersonId,
+	cascaded_from?: NodeId | null,
+};
+
+/**
+ *  The deletion marker of a soft-deleted entity. An entity without one is live; restoring
+ *  removes it.
+ * 
+ *  A node can also be deleted by the deletion of an ancestor: `DeleteItem` marks every
+ *  descendant the node has at that moment, and `cascaded_from` names the node whose deletion
+ *  did. Then `deleted_at` and `deleted_by` are those of that deletion. A node that was deleted
+ *  on its own as well has the tombstone of its own deletion, with no `cascaded_from`.
+ */
+export type Tombstone_Serialize = {
+	deleted_at: Timestamp,
+	deleted_by: PersonId,
+	cascaded_from?: NodeId,
+};
+
+/**  A view the document holds that could not be read, and why. Its ID is the key of its row. */
+export type UnreadableView = {
+	id: ViewId,
+	reason: string,
+};
+
+/**
+ *  Why a type change cleared the value an item held: the reasons of the domain's conversion
+ *  table (`keel_domain::DropReason`), in a form that can be sent and compared.
+ */
+export type ValueDropReason = 
+/**  The table has no conversion between the two types. */
+"not_convertible" | 
+/**  The value is not a well-formed value of the type it was converted from. */
+"not_of_source_type" | 
+/**  The text does not parse as the new type. */
+"unparseable" | 
+/**  The text names no live option of the field. */
+"no_matching_option" | 
+/**  The value names no option the field has. */
+"unknown_option" | 
+/**  The value is empty (a multi select without options). */
+"nothing_to_keep";
+
+/**
+ *  A version of the workspace document: which changes of which peers it holds. Opaque; compare
+ *  versions for equality, or hand one to
+ *  [`Core::export_updates_since`](crate::Core::export_updates_since).
+ * 
+ *  Sent to a client as the lower-case hex of its bytes, the same for equal versions: a client
+ *  compares it for equality and does not read it.
+ */
+export type Version = string;
+
+/**  A saved view. */
+export type ViewId = string;
+
+/**  How a view shows its items. */
+export type ViewKind = "list" | "board" | "gantt" | "calendar";
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList = ViewList_Serialize | ViewList_Deserialize;
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList_Deserialize = {
+	/**  The views asked for, by `rank`, then ID. */
+	views: SavedView_Deserialize[],
+	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableView[],
+};
+
+/**  The saved views [`Query::ListViews`] answers with. */
+export type ViewList_Serialize = {
+	/**  The views asked for, by `rank`, then ID. */
+	views: SavedView_Serialize[],
+	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableView[],
+};
+
+/**  What a view belongs to: the whole workspace, or one project. */
+export type ViewScope = { type: "workspace" } | { type: "project"; project: NodeId };
+
+/**  A named, ordered set of statuses and, optionally, the moves between them that are allowed. */
+export type Workflow = Workflow_Serialize | Workflow_Deserialize;
+
+/**  A status workflow. */
+export type WorkflowId = string;
+
+/**  A named, ordered set of statuses and, optionally, the moves between them that are allowed. */
+export type Workflow_Deserialize = {
+	id: WorkflowId,
+	name: string,
+	/**
+	 *  Every status the workflow has ever had, deleted ones included; the display order is by
+	 *  `rank` (see [`Workflow::live_statuses`]), not by position in this list.
+	 */
+	statuses: Status_Deserialize[],
+	/**
+	 *  `None` allows any move between live statuses; `Some` allows exactly the listed
+	 *  `(from, to)` pairs.
+	 */
+	transitions?: ([StatusId, StatusId])[] | null,
+	audit: Audit,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  A named, ordered set of statuses and, optionally, the moves between them that are allowed. */
+export type Workflow_Serialize = {
+	id: WorkflowId,
+	name: string,
+	/**
+	 *  Every status the workflow has ever had, deleted ones included; the display order is by
+	 *  `rank` (see [`Workflow::live_statuses`]), not by position in this list.
+	 */
+	statuses: Status_Serialize[],
+	/**
+	 *  `None` allows any move between live statuses; `Some` allows exactly the listed
+	 *  `(from, to)` pairs.
+	 */
+	transitions: ([StatusId, StatusId])[] | null,
+	audit: Audit,
+	tombstone: Tombstone_Serialize | null,
+};
+
+/**
+ *  The `meta` of a workspace document. The creation fields of `audit` are the document's
+ *  `created_at` and `created_by`.
+ */
+export type Workspace = {
+	id: WorkspaceId,
+	name: string,
+	schema_version: number,
+	audit: Audit,
+};
+
+/**  A workspace. */
+export type WorkspaceId = string;
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo = WorkspaceInfo_Serialize | WorkspaceInfo_Deserialize;
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo_Deserialize = {
+	workspace: Workspace,
+	/**
+	 *  The person every change the app makes is credited to. It has a `tombstone` when it is
+	 *  deleted: either the start picked a deleted human because the workspace had no live one, or
+	 *  the person was deleted while the app was running. The app keeps this person until it
+	 *  starts again or a retry opens the workspace again (after a failed start, or when the
+	 *  open workspace was closed by a failure), and restoring the person makes it live again.
+	 */
+	person: Person_Deserialize,
+	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	read_only: boolean,
+};
+
+/**  The open workspace and who the app acts as in it. */
+export type WorkspaceInfo_Serialize = {
+	workspace: Workspace,
+	/**
+	 *  The person every change the app makes is credited to. It has a `tombstone` when it is
+	 *  deleted: either the start picked a deleted human because the workspace had no live one, or
+	 *  the person was deleted while the app was running. The app keeps this person until it
+	 *  starts again or a retry opens the workspace again (after a failed start, or when the
+	 *  open workspace was closed by a failure), and restoring the person makes it live again.
+	 */
+	person: Person_Serialize,
+	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	read_only: boolean,
+};
 
 /* Tauri Specta runtime */
+async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {
+    try {
+        return { status: "ok", data: await result };
+    } catch (e) {
+        if (e instanceof Error) throw e;
+        return { status: "error", error: e as any };
+    }
+}
+
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
 
 type EventEmitTo<T> = [T] extends [null] ? (target: __TAURI_EVENT.EventTarget | string) => Promise<void> : (target: __TAURI_EVENT.EventTarget | string, payload: T) => Promise<void>;

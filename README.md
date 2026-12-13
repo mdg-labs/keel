@@ -27,7 +27,7 @@ product features yet: no data model, storage, views, CLI or MCP server. See the
 |---|---|
 | App shell | Tauri 2 (WebView2 on Windows) |
 | Core | Rust crates: domain, CRDT store, SQLite index, command layer |
-| Source of truth | CRDT document per workspace (Loro or Automerge, decided by spike) |
+| Source of truth | CRDT document per workspace (Loro 1.20.0, [ADR-0003](docs/adr/0003-crdt-library.md)) |
 | Query index | SQLite with FTS5, rebuildable from the document |
 | Frontend | React + TypeScript, Vite, Tailwind CSS v4, coss ui on Base UI |
 | Agent access | CLI and stdio MCP server on the same core |

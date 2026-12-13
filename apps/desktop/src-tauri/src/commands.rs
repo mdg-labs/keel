@@ -1,0 +1,1273 @@
+//! The Tauri commands the UI calls, and the types they take and return.
+//!
+//! The UI reaches the core through two generic commands: [`core_execute`] runs a `keel-core`
+//! command and [`core_query`] answers a query, both as the app's author (the workspace's human
+//! person, client `app`), and both return the core's answer or its [`KeelError`]; no rule of the
+//! product lives here (ADR-0004, rule 3). [`workspace_info`] is the one command of the shell's
+//! own: it answers once the workspace is open, who the app acts as, and starts opening again after
+//! a failure, which the core does not know about. The commands are `async` so that Tauri runs them
+//! off the main thread, and the work itself, which blocks on the open workspace, runs on the
+//! blocking pool.
+
+use keel_core::{ChangeEvent, Command, Executed, KeelError, Person, Query, QueryResult, Workspace};
+use serde::Serialize;
+use specta::Type;
+use tauri::State;
+use tauri_specta::Event;
+
+use crate::state::{AppState, Session};
+
+/// Why [`workspace_info`] failed, tagged by `kind`. `message` is the text to show. The kinds the
+/// core knows have the form of the matching [`KeelError`]; `startup` and `other` are the shell's:
+/// the app could not open a workspace, or a failure none of the others describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommandError {
+    /// The command or input breaks a rule; nothing was written.
+    Validation { message: String },
+    /// The command names something that does not exist.
+    NotFound {
+        entity: String,
+        id: String,
+        message: String,
+    },
+    /// The workspace was written by a newer Keel: it can be read and not changed.
+    ReadOnly {
+        doc_version: u32,
+        supported: u32,
+        message: String,
+    },
+    /// The command no longer fits the document.
+    Conflict { message: String },
+    /// Reading or writing the workspace failed.
+    Storage { message: String },
+    /// The app could not open a workspace at start.
+    Startup { message: String },
+    /// A failure of another kind, or one the app does not know how to classify.
+    Other { message: String },
+}
+
+impl From<KeelError> for CommandError {
+    fn from(err: KeelError) -> Self {
+        let message = err.to_string();
+        match err {
+            KeelError::Validation(_) => Self::Validation { message },
+            KeelError::NotFound { entity, id } => Self::NotFound {
+                entity: entity.to_owned(),
+                id,
+                message,
+            },
+            KeelError::ReadOnly {
+                doc_version,
+                supported,
+            } => Self::ReadOnly {
+                doc_version,
+                supported,
+                message,
+            },
+            KeelError::Conflict(_) => Self::Conflict { message },
+            KeelError::Storage(_) => Self::Storage { message },
+            _ => Self::Other { message },
+        }
+    }
+}
+
+/// The open workspace and who the app acts as in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct WorkspaceInfo {
+    pub workspace: Workspace,
+    /// The person every change the app makes is credited to. It has a `tombstone` when it is
+    /// deleted: either the start picked a deleted human because the workspace had no live one, or
+    /// the person was deleted while the app was running. The app keeps this person until it
+    /// starts again or a retry opens the workspace again (after a failed start, or when the
+    /// open workspace was closed by a failure), and restoring the person makes it live again.
+    pub person: Person,
+    /// Whether the workspace was written by a newer Keel, so every change is refused.
+    pub read_only: bool,
+}
+
+/// Tells the UI that the workspace changed: one event for every change event of the core. Its
+/// `entities` are the entities written; they are empty when the change is not itemised, and then
+/// every view has to refresh.
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct CoreChanged(pub ChangeEvent);
+
+/// Runs `work` on the blocking pool, so a call that waits for the workspace or for the core
+/// never holds up the main thread or an async worker.
+async fn blocking<T: Send + 'static, E: Send + 'static>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    unfinished: impl FnOnce(String) -> E,
+) -> Result<T, E> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| unfinished(format!("the command did not finish: {err}")))?
+}
+
+/// What the pair of commands answers when the workspace is not open: the error that stopped it
+/// from opening, as the core's error of the same kind where there is one.
+fn not_open(error: CommandError) -> KeelError {
+    match error {
+        CommandError::ReadOnly {
+            doc_version,
+            supported,
+            ..
+        } => KeelError::ReadOnly {
+            doc_version,
+            supported,
+        },
+        CommandError::Validation { message }
+        | CommandError::Conflict { message }
+        | CommandError::Storage { message }
+        | CommandError::Startup { message }
+        | CommandError::Other { message }
+        | CommandError::NotFound { message, .. } => KeelError::Storage(message),
+    }
+}
+
+/// Runs `work` on the blocking pool once the workspace is open.
+async fn run<T: Send + 'static>(
+    state: State<'_, AppState>,
+    work: impl FnOnce(&Session) -> Result<T, KeelError> + Send + 'static,
+) -> Result<T, KeelError> {
+    let state = state.inner().clone();
+    blocking(
+        move || work(&*state.session().map_err(not_open)?),
+        KeelError::Storage,
+    )
+    .await
+}
+
+/// The open workspace, the person the app acts as and whether the workspace is read-only.
+/// Answers once the workspace is open, or with the error that kept it from opening.
+///
+/// An error of starting is kept and answers again and again. With `retry` set, opening runs once
+/// more when it has failed, or when the open workspace was closed by a failure, and the answer is
+/// that of the new attempt. `retry` starts no attempt while a working workspace is open or one is
+/// under way; the answer is then that of the open workspace or of the attempt under way.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn workspace_info(
+    state: State<'_, AppState>,
+    retry: bool,
+) -> Result<WorkspaceInfo, CommandError> {
+    let state = state.inner().clone();
+    blocking(
+        move || {
+            if retry {
+                state.retry();
+            }
+            state.session()?.info()
+        },
+        |message| CommandError::Other { message },
+    )
+    .await
+}
+
+/// Runs a core command as the app's author (the workspace's human person, client `app`) and
+/// answers what the core answers: the commit it made and the entities it wrote, or its error.
+/// The core checks the command; nothing is checked here.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn core_execute(
+    state: State<'_, AppState>,
+    command: Command,
+) -> Result<Executed, KeelError> {
+    run(state, move |session| session.execute(command)).await
+}
+
+/// Answers a core query.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn core_query(
+    state: State<'_, AppState>,
+    query: Query,
+) -> Result<QueryResult, KeelError> {
+    run(state, move |session| session.query(&query)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use keel_core::{
+        ChangedEntity, Direction, FieldType, Filter, HistoryEntity, ItemQuery, NewStatus, NodeId,
+        NodeKind, Page, Patch, PersonKind, Place, Predicate, Priority, SearchQuery, SortKey,
+        SortSpec, StatusCategory, ValidationError,
+    };
+    use tauri::async_runtime::JoinHandle;
+    use tauri::test::{MockRuntime, mock_app};
+    use tauri::{Listener, Manager};
+
+    use super::*;
+    use crate::bindings;
+    use crate::state::{self, Starter, testdir::Dir};
+
+    /// A mock app with a workspace of its own in a temporary folder, wired the way `run` wires
+    /// the real one: events mounted, state managed, changes forwarded.
+    struct Fixture {
+        app: tauri::App<MockRuntime>,
+        forwarders: Arc<Mutex<Vec<JoinHandle<()>>>>,
+        // Declared last, so that the folder is removed after everything that holds it.
+        data: Dir,
+    }
+
+    impl Fixture {
+        /// An app whose workspace has not been opened yet.
+        fn unstarted() -> Self {
+            let data = Dir::new();
+            let app = mock_app();
+            bindings::<MockRuntime>().mount_events(&app).unwrap();
+            let forwarders = Arc::new(Mutex::new(Vec::new()));
+            let starter: Starter = {
+                let (handle, dir, forwarders) = (
+                    app.handle().clone(),
+                    data.path().to_path_buf(),
+                    forwarders.clone(),
+                );
+                Arc::new(move || {
+                    let (session, events) = state::open_or_create(&dir)?;
+                    forwarders
+                        .lock()
+                        .unwrap()
+                        .push(crate::forward_changes(handle.clone(), events));
+                    Ok(session)
+                })
+            };
+            app.manage(AppState::new(starter));
+            Self {
+                app,
+                forwarders,
+                data,
+            }
+        }
+
+        /// An app whose workspace is open.
+        fn new() -> Self {
+            let fixture = Self::unstarted();
+            fixture.app.state::<AppState>().run_start();
+            fixture.app.state::<AppState>().session().unwrap();
+            fixture
+        }
+
+        fn state(&self) -> State<'_, AppState> {
+            self.app.state()
+        }
+    }
+
+    impl Drop for Fixture {
+        /// Lets go of the workspace and waits until the thread that forwards its changes has
+        /// ended, so that nothing holds the folder when it is removed.
+        fn drop(&mut self) {
+            self.state().close();
+            for forwarder in self.forwarders.lock().unwrap().drain(..) {
+                let (ended, ending) = mpsc::channel();
+                std::thread::spawn(move || {
+                    block_on(forwarder).ok();
+                    ended.send(()).ok();
+                });
+                let waited = ending.recv_timeout(Duration::from_secs(10));
+                if !std::thread::panicking() {
+                    waited.expect("the thread that forwards changes did not end");
+                }
+            }
+        }
+    }
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tauri::async_runtime::block_on(future)
+    }
+
+    fn execute(fixture: &Fixture, command: Command) -> Result<Executed, KeelError> {
+        block_on(core_execute(fixture.state(), command))
+    }
+
+    fn query(fixture: &Fixture, query: Query) -> Result<QueryResult, KeelError> {
+        block_on(core_query(fixture.state(), query))
+    }
+
+    /// Runs `command`, which must be accepted, and returns the first entity it created.
+    fn create(fixture: &Fixture, command: Command) -> ChangedEntity {
+        let executed = execute(fixture, command).unwrap();
+        *executed
+            .created
+            .first()
+            .unwrap_or_else(|| panic!("an entity was created: {executed:?}"))
+    }
+
+    fn create_project(fixture: &Fixture, name: &str, key: &str) -> NodeId {
+        let ChangedEntity::Project(id) = create(
+            fixture,
+            Command::CreateProject {
+                name: name.to_owned(),
+                key_prefix: key.to_owned(),
+                workflow: None,
+            },
+        ) else {
+            panic!("a project was created");
+        };
+        id
+    }
+
+    fn create_task(fixture: &Fixture, parent: NodeId, title: &str) -> NodeId {
+        let ChangedEntity::Item(id) = create(
+            fixture,
+            Command::CreateItem {
+                kind: NodeKind::Task,
+                parent,
+                title: title.to_owned(),
+                place: Place::Last,
+                status: None,
+                assignees: BTreeSet::new(),
+                start_date: None,
+                due_date: None,
+                priority: None,
+                fields: BTreeMap::new(),
+            },
+        ) else {
+            panic!("an item was created");
+        };
+        id
+    }
+
+    fn projects(fixture: &Fixture) -> Vec<keel_core::Node> {
+        match query(
+            fixture,
+            Query::ListProjects {
+                include_deleted: false,
+            },
+        )
+        .unwrap()
+        {
+            QueryResult::Projects(projects) => projects,
+            other => panic!("not projects: {other:?}"),
+        }
+    }
+
+    /// The variants of the enum `header` opens in `source`, as their serde tags (snake case).
+    fn variant_tags(source: &str, header: &str) -> BTreeSet<String> {
+        let body = source
+            .split_once(header)
+            .unwrap_or_else(|| panic!("{header} is not in the source"))
+            .1;
+        let body = body.split_once("\n}\n").expect("the enum ends").0;
+        body.lines()
+            .filter(|line| {
+                line.starts_with("    ")
+                    && line[4..].starts_with(|first: char| first.is_ascii_uppercase())
+            })
+            .map(|line| {
+                let name: String = line[4..]
+                    .chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect();
+                let mut tag = String::new();
+                for (at, c) in name.chars().enumerate() {
+                    if c.is_ascii_uppercase() && at > 0 {
+                        tag.push('_');
+                    }
+                    tag.push(c.to_ascii_lowercase());
+                }
+                tag
+            })
+            .collect()
+    }
+
+    const COMMAND_SOURCE: &str = include_str!("../../../../crates/keel-core/src/commands/mod.rs");
+    const QUERY_SOURCE: &str = include_str!("../../../../crates/keel-core/src/query.rs");
+
+    fn tag_of<T: serde::Serialize>(value: &T) -> String {
+        serde_json::to_value(value).unwrap()["type"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn workspace_info_names_the_workspace_and_the_person_the_app_acts_as() {
+        let fixture = Fixture::new();
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+        assert_eq!(info.workspace.name, "My workspace");
+        assert_eq!(info.person.display_name, "Me");
+        assert!(!info.read_only);
+    }
+
+    /// Lets go of the open workspace and starts again, as the next start of the app does, through
+    /// the retry of `workspace_info`.
+    fn restart(fixture: &Fixture) -> WorkspaceInfo {
+        fixture.state().close();
+        block_on(workspace_info(fixture.state(), true)).unwrap()
+    }
+
+    #[test]
+    fn a_workspace_whose_only_human_was_deleted_opens_again_and_the_restore_makes_it_live() {
+        let fixture = Fixture::new();
+        let me = block_on(workspace_info(fixture.state(), false))
+            .unwrap()
+            .person;
+        assert!(me.tombstone.is_none());
+        execute(&fixture, Command::DeletePerson { id: me.id }).unwrap();
+
+        let info = restart(&fixture);
+        assert_eq!(info.person.id, me.id);
+        assert!(info.person.tombstone.is_some());
+        assert!(!info.read_only);
+        // The core accepts what a deleted author sends, the restore included.
+        create_project(&fixture, "Alpha", "ALPHA");
+        execute(&fixture, Command::RestorePerson { id: me.id }).unwrap();
+
+        let info = restart(&fixture);
+        assert_eq!(info.person.id, me.id);
+        assert!(info.person.tombstone.is_none());
+        assert_eq!(projects(&fixture).len(), 1);
+    }
+
+    /// One command of every family through `core_execute`, each read back through `core_query`,
+    /// and every `Query` variant through `core_query`, against a workspace in a temporary folder.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One story that uses every query once.
+    fn a_command_of_every_family_and_every_query_round_trip_through_the_pair() {
+        let fixture = Fixture::new();
+        let mut commands = Vec::new();
+        let mut queries = Vec::new();
+
+        // workspace
+        commands.push(Command::RenameWorkspace {
+            name: "Home".to_owned(),
+        });
+        let renamed = execute(&fixture, commands[0].clone()).unwrap();
+        assert!(renamed.change.is_some());
+        assert!(matches!(renamed.changed[..], [ChangedEntity::Workspace(_)]));
+        queries.push(Query::Workspace);
+        let QueryResult::Workspace(Some(workspace)) = query(&fixture, Query::Workspace).unwrap()
+        else {
+            panic!("the workspace has a row");
+        };
+        assert_eq!(workspace.name, "Home");
+
+        // person
+        commands.push(Command::CreatePerson {
+            kind: PersonKind::Agent,
+            display_name: "Claude".to_owned(),
+            email: None,
+        });
+        let ChangedEntity::Person(agent) = create(&fixture, commands[1].clone()) else {
+            panic!("a person was created");
+        };
+        queries.push(Query::ListPeople {
+            include_deleted: false,
+        });
+        let QueryResult::People(people) = query(
+            &fixture,
+            Query::ListPeople {
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("people");
+        };
+        assert!(people.iter().any(|person| person.id == agent));
+        queries.push(Query::Peers);
+        let QueryResult::Peers(peers) = query(&fixture, Query::Peers).unwrap() else {
+            panic!("peers");
+        };
+        assert!(
+            peers
+                .iter()
+                .any(|peer| peer.client == keel_core::Client::App)
+        );
+
+        // project
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        commands.push(Command::RenameProject {
+            id: project,
+            name: "Alpha".to_owned(),
+        });
+        queries.push(Query::ListProjects {
+            include_deleted: false,
+        });
+        assert_eq!(projects(&fixture).len(), 1);
+        queries.push(Query::GetProject { id: project });
+        let QueryResult::Project(Some(found)) =
+            query(&fixture, Query::GetProject { id: project }).unwrap()
+        else {
+            panic!("the project exists");
+        };
+        assert_eq!(found.key.to_string(), "ALPHA");
+
+        // workflow
+        let ChangedEntity::Workflow(workflow) = create(
+            &fixture,
+            Command::CreateWorkflow {
+                name: "Flow".to_owned(),
+                statuses: vec![
+                    NewStatus {
+                        name: "Open".to_owned(),
+                        category: StatusCategory::Todo,
+                        color: "blue".to_owned(),
+                    },
+                    NewStatus {
+                        name: "Closed".to_owned(),
+                        category: StatusCategory::Done,
+                        color: "green".to_owned(),
+                    },
+                ],
+            },
+        ) else {
+            panic!("a workflow was created");
+        };
+        commands.push(Command::RenameWorkflow {
+            id: workflow,
+            name: "Flow".to_owned(),
+        });
+        queries.push(Query::ListWorkflows {
+            include_deleted: false,
+        });
+        let QueryResult::Workflows(workflows) = query(
+            &fixture,
+            Query::ListWorkflows {
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("workflows");
+        };
+        assert!(workflows.iter().any(|candidate| candidate.id == workflow));
+
+        // field
+        let ChangedEntity::Field(field) = create(
+            &fixture,
+            Command::CreateField {
+                name: "Estimate".to_owned(),
+                field_type: FieldType::Number,
+                options: Vec::new(),
+            },
+        ) else {
+            panic!("a field was created");
+        };
+        execute(&fixture, Command::EnableFieldForProject { field, project }).unwrap();
+        commands.push(Command::SetFieldRequired {
+            field,
+            required: false,
+        });
+        queries.push(Query::ListFields {
+            project: Some(project),
+            include_deleted: false,
+        });
+        let QueryResult::Fields(fields) = query(
+            &fixture,
+            Query::ListFields {
+                project: Some(project),
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("fields");
+        };
+        assert_eq!(fields.len(), 1);
+
+        // item, with a custom field value as JSON
+        let item = create_task(&fixture, project, "First");
+        commands.push(Command::SetFieldValue {
+            item,
+            field,
+            value: Some(serde_json::json!(3.5)),
+        });
+        execute(
+            &fixture,
+            Command::SetFieldValue {
+                item,
+                field,
+                value: Some(serde_json::json!(3.5)),
+            },
+        )
+        .unwrap();
+        queries.push(Query::GetItem {
+            id: item,
+            include_deleted: false,
+        });
+        let QueryResult::Item(Some(detail)) = query(
+            &fixture,
+            Query::GetItem {
+                id: item,
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("the item exists");
+        };
+        assert_eq!(detail.node.title, "First");
+        assert_eq!(detail.project, project);
+        assert_eq!(
+            detail.node.field_values[&field],
+            serde_json::json!({ "type": "number", "value": 3.5 })
+        );
+        let by_key = Query::ItemByKey {
+            key: detail.node.key.to_string().to_lowercase(),
+            include_deleted: false,
+        };
+        queries.push(by_key.clone());
+        let QueryResult::Item(Some(by_its_key)) = query(&fixture, by_key).unwrap() else {
+            panic!("the item has a key");
+        };
+        assert_eq!(by_its_key.node.id, item);
+        assert_eq!(by_its_key, detail);
+        queries.push(Query::ListChildren {
+            parent: project,
+            include_deleted: false,
+        });
+        let QueryResult::Items(children) = query(
+            &fixture,
+            Query::ListChildren {
+                parent: project,
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("children");
+        };
+        assert_eq!(children.rows.len(), 1);
+        assert_eq!(children.total, 1);
+        assert_eq!(children.rows[0].shown_parent, Some(project));
+        assert_eq!(children.rows[0].project, project);
+        let items = ItemQuery {
+            filter: Filter::Predicate(Predicate::Parent {
+                parent: Some(project),
+            }),
+            sort: vec![SortSpec {
+                key: SortKey::Rank,
+                direction: Direction::Ascending,
+            }],
+            page: Page::default(),
+            include_deleted: false,
+        };
+        queries.push(Query::Items(items.clone()));
+        let QueryResult::Items(listed) = query(&fixture, Query::Items(items)).unwrap() else {
+            panic!("items");
+        };
+        assert_eq!(listed.rows[0].node.id, item);
+        assert_eq!(listed.total, 1);
+
+        // batch: two commands, one commit
+        let batch = execute(
+            &fixture,
+            Command::Batch {
+                commands: vec![
+                    Command::UpdateItem {
+                        id: item,
+                        title: Some("Renamed".to_owned()),
+                        start_date: Patch::Keep,
+                        due_date: Patch::Set("2026-12-31".parse().unwrap()),
+                        priority: Patch::Set(Priority::High),
+                    },
+                    Command::SetDescription {
+                        id: item,
+                        text: "Notes".to_owned(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert!(batch.change.is_some());
+        commands.push(Command::Batch {
+            commands: Vec::new(),
+        });
+        let QueryResult::Item(Some(detail)) = query(
+            &fixture,
+            Query::GetItem {
+                id: item,
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("the item exists");
+        };
+        assert_eq!(detail.node.title, "Renamed");
+        assert_eq!(detail.description, "Notes");
+
+        // search, history, activity, markers
+        let search = SearchQuery {
+            text: "renamed".to_owned(),
+            ..SearchQuery::default()
+        };
+        queries.push(Query::Search(search.clone()));
+        let QueryResult::Items(found) = query(&fixture, Query::Search(search)).unwrap() else {
+            panic!("search answers items");
+        };
+        assert_eq!(found.rows.len(), 1);
+        assert_eq!(found.total, 1);
+        queries.push(Query::History {
+            entity: HistoryEntity::Node(item),
+            page: Page::default(),
+        });
+        let QueryResult::History(history) = query(
+            &fixture,
+            Query::History {
+                entity: HistoryEntity::Node(item),
+                page: Page::default(),
+            },
+        )
+        .unwrap() else {
+            panic!("history");
+        };
+        assert!(history.total >= 2);
+        queries.push(Query::Activity {
+            since: None,
+            page: Page::default(),
+        });
+        let QueryResult::History(activity) = query(
+            &fixture,
+            Query::Activity {
+                since: None,
+                page: Page::default(),
+            },
+        )
+        .unwrap() else {
+            panic!("activity");
+        };
+        assert!(activity.total >= history.total);
+        queries.push(Query::Markers { nodes: None });
+        let QueryResult::Markers(markers) =
+            query(&fixture, Query::Markers { nodes: None }).unwrap()
+        else {
+            panic!("markers");
+        };
+        assert_eq!(markers, []);
+        let QueryResult::Markers(of_the_page) = query(
+            &fixture,
+            Query::Markers {
+                nodes: Some(vec![item]),
+            },
+        )
+        .unwrap() else {
+            panic!("markers");
+        };
+        assert_eq!(of_the_page, []);
+
+        // saved views: one command of each kind through core_execute, read back by the queries
+        let new_view = |name: &str| Command::CreateView {
+            name: name.to_owned(),
+            kind: keel_core::ViewKind::Board,
+            scope: keel_core::ViewScope::Project { project },
+            filter: keel_core::Filter::default(),
+            sort: Vec::new(),
+            group_by: Some(keel_core::GroupKey::Status),
+            columns: Vec::new(),
+        };
+        commands.push(new_view("Open work"));
+        let ChangedEntity::View(view) = create(&fixture, new_view("Open work")) else {
+            panic!("a view was created");
+        };
+        let ChangedEntity::View(other) = create(&fixture, new_view("Other")) else {
+            panic!("a view was created");
+        };
+        for command in [
+            Command::RenameView {
+                id: view,
+                name: "Triage".to_owned(),
+            },
+            Command::UpdateView {
+                id: view,
+                filter: Patch::Set(keel_core::Filter::Predicate(Predicate::NoPriority)),
+                sort: Patch::Keep,
+                group_by: Patch::Clear,
+                columns: Patch::Set(vec![keel_core::ColumnKey::Title]),
+            },
+            Command::ReorderView {
+                id: view,
+                between: (Some(other), None),
+            },
+            Command::DeleteView { id: other },
+            Command::RestoreView { id: other },
+        ] {
+            commands.push(command.clone());
+            let done = execute(&fixture, command).unwrap();
+            assert!(matches!(done.changed[..], [ChangedEntity::View(_)]));
+        }
+        for scope in [None, Some(project)] {
+            queries.push(Query::ListViews {
+                scope,
+                include_deleted: true,
+            });
+            let QueryResult::Views(views) = query(
+                &fixture,
+                Query::ListViews {
+                    scope,
+                    include_deleted: true,
+                },
+            )
+            .unwrap() else {
+                panic!("views");
+            };
+            assert_eq!(views.unreadable.len(), 0);
+            let found: Vec<(&str, bool)> = views
+                .views
+                .iter()
+                .map(|view| (view.name.as_str(), view.is_live()))
+                .collect();
+            if scope.is_none() {
+                assert_eq!(found, []);
+            } else {
+                assert_eq!(found, [("Other", true), ("Triage", true)]);
+            }
+        }
+        let QueryResult::View(Some(found)) = query(&fixture, Query::GetView { id: view }).unwrap()
+        else {
+            panic!("the view exists");
+        };
+        assert_eq!(found.name, "Triage");
+        assert_eq!(found.group_by, None);
+        let stranger = keel_core::ViewId::generate(&keel_core::SystemIdSource::new());
+        queries.push(Query::GetView { id: stranger });
+        let QueryResult::View(absent) = query(&fixture, Query::GetView { id: stranger }).unwrap()
+        else {
+            panic!("a view answer");
+        };
+        assert_eq!(absent, None);
+
+        // The run above used every variant of `Query` the core has.
+        assert_eq!(
+            queries.iter().map(tag_of).collect::<BTreeSet<_>>(),
+            variant_tags(QUERY_SOURCE, "pub enum Query {"),
+            "a query of every variant ran through core_query"
+        );
+        // One command of each family (workspace, person, project, workflow, field, item, view,
+        // batch).
+        let families: BTreeSet<_> = commands.iter().map(tag_of).collect();
+        for family in [
+            "rename_workspace",
+            "create_person",
+            "rename_project",
+            "rename_workflow",
+            "set_field_required",
+            "set_field_value",
+            "create_view",
+            "rename_view",
+            "update_view",
+            "reorder_view",
+            "delete_view",
+            "restore_view",
+            "batch",
+        ] {
+            assert!(families.contains(family), "{family}");
+        }
+    }
+
+    #[test]
+    fn a_command_the_core_refuses_comes_back_as_a_typed_validation_error_and_writes_nothing() {
+        let fixture = Fixture::new();
+        create_project(&fixture, "Alpha", "ALPHA");
+        for (name, key) in [("", "OTHER"), ("Beta", "a"), ("Beta", "ALPHA")] {
+            let error = execute(
+                &fixture,
+                Command::CreateProject {
+                    name: name.to_owned(),
+                    key_prefix: key.to_owned(),
+                    workflow: None,
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, KeelError::Validation(_)),
+                "{name:?} {key:?}: {error:?}"
+            );
+        }
+        assert_eq!(projects(&fixture).len(), 1);
+
+        let error = execute(&fixture, Command::Batch { commands: vec![] }).unwrap_err();
+        assert_eq!(error, KeelError::from(ValidationError::EmptyBatch));
+        // The error reaches the UI in the form of the bindings: its kind, and the text to show.
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            serde_json::json!({ "kind": "validation", "message": "invalid: a batch holds no command" })
+        );
+
+        let project = projects(&fixture)[0].id;
+        let stranger = NodeId::generate(&keel_core::SystemIdSource::new());
+        let missing = execute(
+            &fixture,
+            Command::UpdateItem {
+                id: stranger,
+                title: Some("x".to_owned()),
+                start_date: Patch::Keep,
+                due_date: Patch::Keep,
+                priority: Patch::Keep,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(missing, KeelError::NotFound { .. }), "{missing:?}");
+        let blank = execute(
+            &fixture,
+            Command::CreateItem {
+                kind: NodeKind::Task,
+                parent: project,
+                title: "  ".to_owned(),
+                place: Place::Last,
+                status: None,
+                assignees: BTreeSet::new(),
+                start_date: None,
+                due_date: None,
+                priority: None,
+                fields: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(blank, KeelError::Validation(_)), "{blank:?}");
+
+        let over_the_limit = query(
+            &fixture,
+            Query::Items(ItemQuery {
+                page: Page {
+                    limit: 0,
+                    offset: 0,
+                },
+                ..ItemQuery::default()
+            }),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(over_the_limit, KeelError::Validation(_)),
+            "{over_the_limit:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_only_workspace_refuses_every_command_with_read_only_and_still_answers_queries() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let me = block_on(workspace_info(fixture.state(), false))
+            .unwrap()
+            .person
+            .id;
+
+        // Open the same workspace again after a newer build has migrated it.
+        fixture.state().close();
+        let workspaces = fixture.data.path().join("workspaces");
+        let folder = std::fs::read_dir(&workspaces)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        keel_core::test_support::make_newer_than_this_build(
+            &folder,
+            keel_core::AuthorContext::new(me, keel_core::Client::App),
+        )
+        .unwrap();
+        fixture.state().retry();
+
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+        assert!(info.read_only);
+        let refused = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Changed".to_owned(),
+            },
+        )
+        .unwrap_err();
+        let KeelError::ReadOnly {
+            doc_version,
+            supported,
+        } = refused
+        else {
+            panic!("a read-only workspace refuses with ReadOnly: {refused:?}");
+        };
+        assert_eq!(doc_version, supported + 1);
+        assert_eq!(serde_json::to_value(&refused).unwrap()["kind"], "read_only");
+        // Even a command the core would refuse for another reason is refused for this one.
+        let invalid = execute(&fixture, Command::Batch { commands: vec![] }).unwrap_err();
+        assert!(matches!(invalid, KeelError::ReadOnly { .. }), "{invalid:?}");
+        assert_eq!(projects(&fixture)[0].title, "Alpha");
+    }
+
+    #[test]
+    fn a_failed_start_answers_every_command_with_its_error_until_it_is_retried() {
+        let fixture = Fixture::unstarted();
+        // `workspaces` is a file, so the first start cannot list or create workspaces.
+        let blocker = fixture.data.path().join("workspaces");
+        std::fs::write(&blocker, b"x").unwrap();
+        fixture.state().run_start();
+
+        let failed = block_on(workspace_info(fixture.state(), false)).unwrap_err();
+        let CommandError::Startup { message } = &failed else {
+            panic!("starting failed: {failed:?}");
+        };
+        // The error is kept: asking again, by any command, gives an error, never an empty result.
+        assert_eq!(
+            block_on(workspace_info(fixture.state(), false)).unwrap_err(),
+            failed
+        );
+        let unavailable = query(&fixture, Query::Workspace).unwrap_err();
+        assert_eq!(unavailable, KeelError::Storage(message.clone()));
+        assert!(
+            execute(
+                &fixture,
+                Command::RenameWorkspace {
+                    name: "x".to_owned()
+                }
+            )
+            .is_err()
+        );
+
+        // The cause goes away; a retry opens the workspace and the commands work.
+        std::fs::remove_file(&blocker).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert_eq!(info.workspace.name, "My workspace");
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        assert_eq!(projects(&fixture).len(), 1);
+        let item = create_task(&fixture, project, "First");
+        execute(
+            &fixture,
+            Command::UpdateItem {
+                id: item,
+                title: Some("Renamed".to_owned()),
+                start_date: Patch::Keep,
+                due_date: Patch::Keep,
+                priority: Patch::Keep,
+            },
+        )
+        .unwrap();
+        let QueryResult::Items(items) =
+            query(&fixture, Query::Items(ItemQuery::default())).unwrap()
+        else {
+            panic!("items");
+        };
+        assert!(items.rows.iter().any(|row| row.node.title == "Renamed"));
+
+        // The forwarder of the new attempt works: a change sends core-changed.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fixture.app.handle().listen("core-changed", move |event| {
+            let _ = sender.send(event.payload().to_owned());
+        });
+        let beta = create_project(&fixture, "Beta", "BETA");
+        // Events of earlier changes may still be on their way: read until the one for Beta, within
+        // one deadline for all the reads.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let beta_entity = serde_json::json!({ "type": "project", "id": beta.to_string() });
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let payload = receiver
+                .recv_timeout(left)
+                .expect("core-changed was emitted for Beta");
+            let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            if event["entities"]
+                .as_array()
+                .is_some_and(|entities| entities.contains(&beta_entity))
+            {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_retry_that_fails_again_answers_with_the_new_error() {
+        let fixture = Fixture::unstarted();
+        std::fs::write(fixture.data.path().join("workspaces"), b"x").unwrap();
+        fixture.state().run_start();
+        let error = block_on(workspace_info(fixture.state(), true)).unwrap_err();
+        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn a_command_emits_core_changed_with_the_entities_it_wrote_and_the_version() {
+        let fixture = Fixture::new();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fixture.app.handle().listen("core-changed", move |event| {
+            let _ = sender.send(event.payload().to_owned());
+        });
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let payload = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("core-changed was emitted after the command");
+        let event: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            event["entities"],
+            serde_json::json!([{ "type": "project", "id": project.to_string() }])
+        );
+        assert!(event["command_id"].is_string());
+        // The event carries the version the command left, as `core_execute` reports it.
+        let executed = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Beta".to_owned(),
+            },
+        )
+        .unwrap();
+        let second: serde_json::Value = serde_json::from_str(
+            &receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a second event"),
+        )
+        .unwrap();
+        assert_eq!(
+            second["version"],
+            serde_json::to_value(&executed.version).unwrap()
+        );
+        assert_ne!(second["version"], event["version"]);
+
+        // One command, one event.
+        assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn core_errors_keep_their_kind_when_the_workspace_is_not_open() {
+        use keel_core::ValidationError;
+        let read_only = CommandError::from(KeelError::ReadOnly {
+            doc_version: 9,
+            supported: 2,
+        });
+        assert!(matches!(
+            read_only,
+            CommandError::ReadOnly {
+                doc_version: 9,
+                supported: 2,
+                ..
+            }
+        ));
+        assert_eq!(
+            not_open(read_only),
+            KeelError::ReadOnly {
+                doc_version: 9,
+                supported: 2
+            }
+        );
+        assert!(matches!(
+            CommandError::from(KeelError::from(ValidationError::EmptyBatch)),
+            CommandError::Validation { .. }
+        ));
+        assert!(matches!(
+            CommandError::from(KeelError::Conflict("x".to_owned())),
+            CommandError::Conflict { .. }
+        ));
+        assert!(matches!(
+            CommandError::from(KeelError::Storage("x".to_owned())),
+            CommandError::Storage { .. }
+        ));
+        assert_eq!(
+            not_open(CommandError::Startup {
+                message: "nope".to_owned()
+            }),
+            KeelError::Storage("nope".to_owned())
+        );
+    }
+
+    /// The TypeScript the shell's builder exports, as the bindings file holds it.
+    fn exported() -> String {
+        use specta_typescript::Typescript;
+        let dir = Dir::new();
+        let file = dir.path().join("bindings.ts");
+        bindings::<MockRuntime>()
+            .export(Typescript::default(), &file)
+            .unwrap();
+        std::fs::read_to_string(file).unwrap()
+    }
+
+    /// The text of the exported declaration of the type `name`.
+    fn declaration<'a>(exported: &'a str, name: &str) -> &'a str {
+        let start = exported
+            .find(&format!("export type {name} ="))
+            .unwrap_or_else(|| panic!("the export has no type {name}"));
+        let rest = &exported[start..];
+        let end = rest.find("\nexport ").unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    /// The words of TypeScript `text` outside comments and string literals.
+    fn code_words(text: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '/' && chars.peek() == Some(&'*') {
+                let mut previous = ' ';
+                for inner in chars.by_ref() {
+                    if previous == '*' && inner == '/' {
+                        break;
+                    }
+                    previous = inner;
+                }
+            } else if c == '/' && chars.peek() == Some(&'/') {
+                for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        break;
+                    }
+                }
+            } else if c == '"' {
+                for inner in chars.by_ref() {
+                    if inner == '"' {
+                        break;
+                    }
+                }
+            } else if c.is_ascii_alphanumeric() || c == '_' {
+                word.push(c);
+                continue;
+            }
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn the_export_has_every_command_query_and_result_variant_and_no_any() {
+        let exported = exported();
+        for (header, types) in [
+            (
+                "pub enum Command {",
+                ["Command_Deserialize", "Command_Serialize"],
+            ),
+            ("pub enum Query {", ["Query_Deserialize", "Query_Serialize"]),
+        ] {
+            let source = if header.contains("Command") {
+                COMMAND_SOURCE
+            } else {
+                QUERY_SOURCE
+            };
+            let tags = variant_tags(source, header);
+            assert!(tags.len() > 10, "{header} lists its variants");
+            for name in types {
+                let text = declaration(&exported, name);
+                for tag in &tags {
+                    assert!(
+                        text.contains(&format!("type: \"{tag}\"")),
+                        "{name} has no variant {tag}"
+                    );
+                }
+            }
+        }
+        let results = variant_tags(QUERY_SOURCE, "pub enum QueryResult {");
+        assert!(results.len() > 8);
+        for tag in &results {
+            assert!(
+                declaration(&exported, "QueryResult_Serialize")
+                    .contains(&format!("type: \"{tag}\"")),
+                "QueryResult has no variant {tag}"
+            );
+        }
+
+        // The generated types hold no `any` and no `unknown`; the runtime helpers after them do.
+        let types = &exported[..exported
+            .find("/* Tauri Specta runtime */")
+            .expect("the export ends in the runtime helpers")];
+        let words = code_words(types);
+        for word in ["any", "unknown"] {
+            assert!(
+                !words.iter().any(|found| found == word),
+                "the generated types contain `{word}`"
+            );
+        }
+        assert!(
+            words.iter().any(|found| found == "string"),
+            "the words were read"
+        );
+        // The pair and the event are on the builder.
+        assert!(exported.contains("coreExecute: (command: Command_Deserialize"));
+        assert!(exported.contains("coreQuery: (query: Query_Deserialize"));
+        assert!(exported.contains("coreChanged"));
+        assert!(!exported.contains("projectsList"));
+    }
+}

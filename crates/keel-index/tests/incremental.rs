@@ -1,0 +1,504 @@
+//! The incremental update at the index level: the rows it writes again equal a rebuild, also for
+//! the dependencies between rows that a list of changed entities does not name, and a failing
+//! update changes nothing.
+
+#![allow(clippy::too_many_lines)]
+
+mod common;
+
+mod incremental {
+    use keel_domain::{
+        FieldDef, FieldId, FieldOption, FieldType, FieldValue, Node, NodeEntry, NodeId, Person,
+        PersonId, Rank, ReadError, StatusCategory, TreeView, Workflow, WorkflowId, Workspace,
+        WorkspaceRead,
+    };
+    use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
+    use keel_store::{Position, StoreError, WorkspaceDoc};
+    use rusqlite::Connection;
+
+    use crate::common::{TempDir, commit, generate, id, ids, latest_commit_history, token};
+
+    /// The document as the index reads it, with an optional node whose read fails.
+    struct Src<'a> {
+        doc: &'a WorkspaceDoc,
+        broken: Option<NodeId>,
+    }
+
+    fn unreadable(err: &StoreError) -> ReadError {
+        ReadError::new(err.to_string())
+    }
+
+    impl WorkspaceRead for Src<'_> {
+        fn workspace(&self) -> Result<Option<Workspace>, ReadError> {
+            self.doc.workspace()
+        }
+        fn people(&self) -> Result<Vec<Person>, ReadError> {
+            self.doc.people()
+        }
+        fn peers(&self) -> Result<Vec<keel_domain::PeerInfo>, ReadError> {
+            self.doc.peers()
+        }
+        fn workflows(&self) -> Result<Vec<Workflow>, ReadError> {
+            self.doc.workflows()
+        }
+        fn fields(&self) -> Result<Vec<FieldDef>, ReadError> {
+            self.doc.fields()
+        }
+        fn nodes(&self) -> Result<Vec<NodeEntry>, ReadError> {
+            self.doc.nodes()
+        }
+        fn description(&self, node: NodeId) -> Result<Option<String>, ReadError> {
+            self.doc.description(node)
+        }
+        fn history(&self) -> Result<keel_domain::HistoryRecords<'_>, ReadError> {
+            self.doc.history()
+        }
+    }
+
+    impl IndexSource for Src<'_> {
+        fn person(&self, id: PersonId) -> Result<Option<Person>, ReadError> {
+            self.doc.get_person(id).map_err(|err| unreadable(&err))
+        }
+        fn workflow(&self, id: WorkflowId) -> Result<Option<Workflow>, ReadError> {
+            self.doc.get_workflow(id).map_err(|err| unreadable(&err))
+        }
+        fn field(&self, id: FieldId) -> Result<Option<FieldDef>, ReadError> {
+            self.doc.get_field(id).map_err(|err| unreadable(&err))
+        }
+        fn node(&self, id: NodeId) -> Result<Option<(Node, Option<NodeId>)>, ReadError> {
+            if self.broken == Some(id) {
+                return Err(ReadError::new("this node cannot be read"));
+            }
+            Ok(self
+                .doc
+                .get_node(id)
+                .map_err(|err| unreadable(&err))?
+                .map(|node| (node, self.doc.parent(id))))
+        }
+        fn children(&self, parent: Option<NodeId>) -> Result<Vec<NodeId>, ReadError> {
+            self.doc.children(parent).map_err(|err| unreadable(&err))
+        }
+    }
+
+    fn src(doc: &WorkspaceDoc) -> Src<'_> {
+        Src { doc, broken: None }
+    }
+
+    /// An index built from `doc`, stored in `dir`.
+    fn built(doc: &WorkspaceDoc, dir: &TempDir) -> Index {
+        let (mut index, state) = Index::open(&dir.path("index.sqlite"), &token(doc)).unwrap();
+        assert!(matches!(state, IndexState::NeedsRebuild(_)));
+        index.rebuild_from(doc, &token(doc)).unwrap();
+        index
+    }
+
+    fn assert_equals_rebuild(index: &Index, doc: &WorkspaceDoc) {
+        let held = index.canonical_dump().unwrap();
+        let fresh = dump_of_rebuild(doc).unwrap();
+        for (table, rows) in &fresh {
+            assert_eq!(held.get(table), Some(rows), "table {table} differs");
+        }
+    }
+
+    fn project(n: u32) -> NodeId {
+        id(ids::NODE + n)
+    }
+
+    /// The item of the generated workspace that is item number `i`.
+    fn item(i: u32) -> NodeId {
+        id(ids::NODE + 3 + i)
+    }
+
+    /// Writes the changes of `doc` (already committed) to `index`, which holds the document as
+    /// of `before`, and returns how.
+    fn apply(
+        index: &mut Index,
+        doc: &WorkspaceDoc,
+        changes: &[IndexChange],
+        before: &[u8],
+    ) -> Applied {
+        index
+            .apply_changes(
+                &src(doc),
+                changes,
+                &latest_commit_history(doc),
+                before,
+                &token(doc),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_created_node_shifts_the_positions_after_it() {
+        let mut generated = generate(60);
+        let dir = TempDir::new();
+        let mut index = built(&generated.doc, &dir);
+        let before = token(&generated.doc);
+        let doc = &mut generated.doc;
+
+        // A new task goes right after the first child of the first project: every later child
+        // moves down one place, and only the new node is named.
+        let first = doc.children(Some(project(0))).unwrap()[0];
+        let mut added = doc.get_node(item(12)).unwrap().unwrap();
+        added.id = id(0x7_0001);
+        added.key = "AAA-900".parse().unwrap();
+        added.title = "Added".to_owned();
+        doc.create_node(&added, Some(project(0)), Position::After(first))
+            .unwrap();
+        commit(doc, 2);
+
+        let rows_before = index.canonical_dump().unwrap()["nodes"].clone();
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(added.id)], &before),
+            Applied::Incremental
+        );
+        assert_ne!(index.canonical_dump().unwrap()["nodes"], rows_before);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(index.doc_version().unwrap(), Some(token(doc)));
+    }
+
+    #[test]
+    fn a_moved_subtree_follows_its_new_project_and_both_parents_are_renumbered() {
+        let mut generated = generate(60);
+        let dir = TempDir::new();
+        let mut index = built(&generated.doc, &dir);
+        let before = token(&generated.doc);
+        let doc = &mut generated.doc;
+
+        // Item 0 is an epic of the first project with tasks below it. Moving it to the second
+        // project names only the epic: its tasks' project, and the positions in both parents,
+        // follow from it.
+        let epic = item(0);
+        assert_ne!(doc.children(Some(epic)).unwrap().len(), 0);
+        doc.move_node(epic, Some(project(1)), Position::Last)
+            .unwrap();
+        commit(doc, 2);
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(epic)], &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+        let nodes = &index.canonical_dump().unwrap()["nodes"];
+        let second = format!("'{}'", project(1));
+        let below_epic = doc.children(Some(epic)).unwrap()[0];
+        let row = nodes
+            .iter()
+            .find(|row| row.starts_with(&format!("'{below_epic}'")))
+            .unwrap();
+        assert!(row.contains(&second), "{row}");
+    }
+
+    #[test]
+    fn a_project_that_follows_another_workflow_takes_its_items_with_it() {
+        let mut generated = generate(30);
+        let doc = &mut generated.doc;
+        // A merged document can hold one status in two workflows (a status moved by one side
+        // while the other added it elsewhere); the project's own workflow decides its category.
+        let mut other = doc.get_workflow(id(ids::OTHER_WORKFLOW)).unwrap().unwrap();
+        let mut shared = doc
+            .get_workflow(id(ids::WORKFLOW))
+            .unwrap()
+            .unwrap()
+            .status(id(ids::TODO))
+            .unwrap()
+            .clone();
+        shared.category = StatusCategory::Done;
+        other.statuses.push(shared);
+        doc.put_workflow(&other).unwrap();
+        commit(doc, 2);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+        assert!(
+            index.canonical_dump().unwrap()["nodes"]
+                .iter()
+                .any(|row| row.contains("'todo'"))
+        );
+
+        // The project switches workflow; only the project is named, and the category of the
+        // items on the shared status is read from the new workflow.
+        let mut first = doc.get_node(project(0)).unwrap().unwrap();
+        first.workflow = Some(id(ids::OTHER_WORKFLOW));
+        doc.put_node_fields(&first).unwrap();
+        commit(doc, 3);
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(first.id)], &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn a_field_type_change_rebuilds_because_values_that_did_not_read_now_do() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        // An item holds a number under the text field: it does not read as text, so it has no
+        // row, and it will read as a number.
+        let mut holder = doc
+            .nodes()
+            .unwrap()
+            .into_iter()
+            .find(|entry| !entry.node.field_values.contains_key(&id(ids::TEXT)))
+            .unwrap()
+            .node;
+        holder
+            .field_values
+            .insert(id(ids::TEXT), FieldValue::Number(42.0).to_json());
+        doc.put_node_fields(&holder).unwrap();
+        commit(doc, 1);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let mut before = token(doc);
+        let text_rows = || {
+            let conn = Connection::open(dir.path("index.sqlite")).unwrap();
+            conn.query_row(
+                "SELECT count(*) FROM field_values WHERE node_id = ?1 AND field_id = ?2",
+                [holder.id.to_string(), id::<FieldId>(ids::TEXT).to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(text_rows(), 0);
+
+        // Renaming a field is an incremental update.
+        let mut text = doc.get_field(id(ids::TEXT)).unwrap().unwrap();
+        text.name = "Renamed".to_owned();
+        doc.put_field(&text).unwrap();
+        commit(doc, 2);
+        let changes = [IndexChange::Field(text.id)];
+        assert_eq!(
+            apply(&mut index, doc, &changes, &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+        before = token(doc);
+
+        // Giving it another type changes how the values of every item read, including values
+        // that were stored as that type and had no row until now, and none of the items is
+        // named.
+        let rows_before = index.canonical_dump().unwrap()["field_values"].clone();
+        text.field_type = FieldType::Number;
+        doc.put_field(&text).unwrap();
+        commit(doc, 3);
+        assert_eq!(apply(&mut index, doc, &changes, &before), Applied::Rebuilt);
+        assert_equals_rebuild(&index, doc);
+        assert_ne!(index.canonical_dump().unwrap()["field_values"], rows_before);
+        assert_eq!(text_rows(), 1);
+    }
+
+    #[test]
+    fn a_new_option_of_a_field_rebuilds_because_values_naming_it_now_read() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        // Some items hold a value naming an option the field does not define: no row.
+        let unknown = id(ids::SINGLE_OPTION + 9);
+        let holders = doc
+            .nodes()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                entry.node.field_values.get(&id(ids::SINGLE))
+                    == Some(&keel_domain::FieldValue::SingleSelect(unknown).to_json())
+            })
+            .count();
+        assert!(holders > 0);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+        let rows_before = index.canonical_dump().unwrap()["field_values"].clone();
+
+        // The field gains that option; only the field is named, and the items holding a value
+        // of it now read as having one.
+        let mut single = doc.get_field(id(ids::SINGLE)).unwrap().unwrap();
+        let last = single.options.last().unwrap().rank.clone();
+        single.options.push(FieldOption {
+            id: unknown,
+            name: "Late".to_owned(),
+            rank: Rank::after(&last),
+            tombstone: None,
+        });
+        doc.put_field(&single).unwrap();
+        commit(doc, 2);
+        let changes = [IndexChange::Field(single.id)];
+        assert_eq!(apply(&mut index, doc, &changes, &before), Applied::Rebuilt);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(
+            index.canonical_dump().unwrap()["field_values"].len(),
+            rows_before.len() + holders
+        );
+    }
+
+    #[test]
+    fn renaming_moving_or_deleting_the_options_a_field_has_is_incremental() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+
+        let mut single = doc.get_field(id(ids::SINGLE)).unwrap().unwrap();
+        single.options[0].name = "Renamed".to_owned();
+        single.options[1].rank = Rank::after(&single.options[3].rank);
+        single.options[2].tombstone = single.options[3].tombstone;
+        doc.put_field(&single).unwrap();
+        commit(doc, 2);
+        let changes = [IndexChange::Field(single.id)];
+        assert_eq!(
+            apply(&mut index, doc, &changes, &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    /// The nodes whose search entry is stored under the rowid its `search_rows` row names, and
+    /// the number of search entries.
+    fn search_entries(path: &std::path::Path) -> (i64, i64) {
+        let conn = Connection::open(path).unwrap();
+        let count = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        (
+            count(
+                "SELECT count(*) FROM nodes_fts f JOIN search_rows s ON s.rowid = f.rowid \
+                 WHERE s.node_id = f.node_id",
+            ),
+            count("SELECT count(*) FROM nodes_fts"),
+        )
+    }
+
+    fn found(path: &std::path::Path, word: &str) -> Vec<String> {
+        let conn = Connection::open(path).unwrap();
+        conn.prepare("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?1")
+            .unwrap()
+            .query_map([word], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn a_rewritten_node_keeps_one_search_entry_that_is_stored_by_rowid() {
+        let mut generated = generate(60);
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let mut index = built(&generated.doc, &dir);
+        let (stored_by_rowid, entries) = search_entries(&path);
+        assert_eq!(entries, 63);
+        assert_eq!(stored_by_rowid, entries, "after a rebuild");
+        let before = token(&generated.doc);
+        let doc = &mut generated.doc;
+
+        let mut changed = doc.get_node(item(1)).unwrap().unwrap();
+        let old_title = std::mem::replace(&mut changed.title, "Zebrafish".to_owned());
+        doc.put_node_fields(&changed).unwrap();
+        commit(doc, 2);
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(changed.id)], &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(search_entries(&path), (entries, entries), "after an update");
+        assert_eq!(found(&path, "zebrafish"), vec![changed.id.to_string()]);
+        let old = found(&path, &format!("title:\"{old_title}\""));
+        assert!(!old.contains(&changed.id.to_string()), "{old:?}");
+    }
+
+    #[test]
+    fn an_index_recorded_at_another_version_is_rebuilt_not_patched() {
+        let mut generated = generate(30);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+
+        let mut changed = doc.get_node(item(1)).unwrap().unwrap();
+        changed.title = "Changed".to_owned();
+        doc.put_node_fields(&changed).unwrap();
+        // A second, unnamed change: patching would miss it.
+        let mut other = doc.get_node(item(2)).unwrap().unwrap();
+        other.title = "Unnamed".to_owned();
+        doc.put_node_fields(&other).unwrap();
+        commit(doc, 2);
+        let applied = apply(
+            &mut index,
+            doc,
+            &[IndexChange::Node(changed.id)],
+            b"a version the index does not record",
+        );
+        assert_eq!(applied, Applied::Rebuilt);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(index.doc_version().unwrap(), Some(token(doc)));
+    }
+
+    #[test]
+    fn a_failed_update_changes_nothing() {
+        let mut generated = generate(30);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+        let rows = index.canonical_dump().unwrap();
+
+        let mut first = doc.get_node(item(1)).unwrap().unwrap();
+        first.title = "Changed".to_owned();
+        doc.put_node_fields(&first).unwrap();
+        let mut second = doc.get_node(item(2)).unwrap().unwrap();
+        second.title = "Unreadable".to_owned();
+        doc.put_node_fields(&second).unwrap();
+        commit(doc, 2);
+
+        // The first node is written, then the second cannot be read: nothing stays.
+        let broken = Src {
+            doc,
+            broken: Some(second.id),
+        };
+        let changes = [IndexChange::Node(first.id), IndexChange::Node(second.id)];
+        let error = index
+            .apply_changes(
+                &broken,
+                &changes,
+                &latest_commit_history(doc),
+                &before,
+                &token(doc),
+            )
+            .unwrap_err();
+        assert!(matches!(error, keel_index::IndexError::Read(_)), "{error}");
+        assert_eq!(index.canonical_dump().unwrap(), rows);
+        assert_eq!(index.doc_version().unwrap(), Some(before.clone()));
+
+        // The same update with a readable document goes through.
+        assert_eq!(
+            apply(&mut index, doc, &changes, &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn people_and_workflows_are_written_again_with_their_dependents() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+
+        let mut ada = doc.get_person(id(0x100)).unwrap().unwrap();
+        ada.display_name = "Ada Lovelace".to_owned();
+        doc.put_person(&ada).unwrap();
+        // A status changes category: the items on it, which are not named, follow.
+        let mut workflow = doc.get_workflow(id(ids::WORKFLOW)).unwrap().unwrap();
+        for status in &mut workflow.statuses {
+            if status.id == id(ids::TODO) {
+                status.category = StatusCategory::Done;
+            }
+        }
+        doc.put_workflow(&workflow).unwrap();
+        commit(doc, 2);
+        let changes = [
+            IndexChange::Person(ada.id),
+            IndexChange::Workflow(workflow.id),
+        ];
+        assert_eq!(
+            apply(&mut index, doc, &changes, &before),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+}

@@ -22,6 +22,9 @@ allow = [
     # target-lexicon, pulled in by the Tauri build tooling. The exception only adds
     # permissions on top of Apache-2.0.
     "Apache-2.0 WITH LLVM-exception",
+    # xxhash-rust, which Loro uses to checksum its update and snapshot blobs. Permissive, no
+    # copyleft: it only asks that source redistributions keep the notice.
+    "BSL-1.0",
 ]
 # Keep the allow-list entries above that no current crate uses (BSD-2-Clause, ISC): they are
 # policy, not an inventory.

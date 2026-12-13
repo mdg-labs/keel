@@ -1,0 +1,122 @@
+[
+  {
+    "id": "01900000-0000-7000-8000-000000000001",
+    "kind": "project",
+    "title": "Keel",
+    "key": "KEEL",
+    "key_aliases": [],
+    "status": null,
+    "workflow": "01900000-0000-7000-8000-000000000020",
+    "enabled_fields": [
+      "01900000-0000-7000-8000-000000000030"
+    ],
+    "next_item_number": 4,
+    "assignees": [],
+    "start_date": null,
+    "due_date": null,
+    "priority": null,
+    "rank": "80",
+    "field_values": {},
+    "attachments": [],
+    "audit": {
+      "created_at": 1000,
+      "created_by": "01900000-0000-7000-8000-000000000010",
+      "updated_at": 1000,
+      "updated_by": "01900000-0000-7000-8000-000000000010"
+    },
+    "tombstone": null
+  },
+  {
+    "id": "01900000-0000-7000-8000-000000000002",
+    "kind": "epic",
+    "title": "Core model",
+    "key": "KEEL-1",
+    "key_aliases": [],
+    "status": "01900000-0000-7000-8000-000000000040",
+    "workflow": null,
+    "enabled_fields": [],
+    "next_item_number": null,
+    "assignees": [
+      "01900000-0000-7000-8000-000000000011"
+    ],
+    "start_date": "2026-03-01",
+    "due_date": "2026-03-31",
+    "priority": "high",
+    "rank": "80",
+    "field_values": {},
+    "attachments": [],
+    "audit": {
+      "created_at": 1000,
+      "created_by": "01900000-0000-7000-8000-000000000010",
+      "updated_at": 1000,
+      "updated_by": "01900000-0000-7000-8000-000000000010"
+    },
+    "tombstone": null
+  },
+  {
+    "id": "01900000-0000-7000-8000-000000000003",
+    "kind": "task",
+    "title": "Item 2",
+    "key": "KEEL-2",
+    "key_aliases": [
+      "KEEL-9"
+    ],
+    "status": "01900000-0000-7000-8000-000000000040",
+    "workflow": null,
+    "enabled_fields": [],
+    "next_item_number": null,
+    "assignees": [],
+    "start_date": null,
+    "due_date": null,
+    "priority": null,
+    "rank": "80",
+    "field_values": {
+      "01900000-0000-7000-8000-000000000030": "v1"
+    },
+    "attachments": [
+      {
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "file_name": "spec.pdf",
+        "size": 12,
+        "media_type": "application/pdf",
+        "added_by": "01900000-0000-7000-8000-000000000010",
+        "added_at": 2000
+      }
+    ],
+    "audit": {
+      "created_at": 1000,
+      "created_by": "01900000-0000-7000-8000-000000000010",
+      "updated_at": 1000,
+      "updated_by": "01900000-0000-7000-8000-000000000010"
+    },
+    "tombstone": null
+  },
+  {
+    "id": "01900000-0000-7000-8000-000000000004",
+    "kind": "subtask",
+    "title": "Item 3",
+    "key": "KEEL-3",
+    "key_aliases": [],
+    "status": "01900000-0000-7000-8000-000000000040",
+    "workflow": null,
+    "enabled_fields": [],
+    "next_item_number": null,
+    "assignees": [],
+    "start_date": null,
+    "due_date": null,
+    "priority": "low",
+    "rank": "80",
+    "field_values": {},
+    "attachments": [],
+    "audit": {
+      "created_at": 1000,
+      "created_by": "01900000-0000-7000-8000-000000000010",
+      "updated_at": 1000,
+      "updated_by": "01900000-0000-7000-8000-000000000010"
+    },
+    "tombstone": {
+      "deleted_at": 3000,
+      "deleted_by": "01900000-0000-7000-8000-000000000010"
+    }
+  }
+]

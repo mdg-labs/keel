@@ -123,7 +123,10 @@ for p in (cfg.get('reviews') or {}).get('path_filters') or []:
     fi
     # glob magic: CodeRabbit's patterns are globs where "**/" also matches
     # no directory at all; a plain ":!**/x/**" would miss a top-level x/.
+    # Python on Windows writes CRLF; a trailing CR would make every pattern
+    # match nothing and the count silently include the excluded paths.
     while IFS= read -r pattern; do
+        pattern=${pattern%$'\r'}
         [[ -n "$pattern" ]] && exclude_specs+=(":(glob,exclude)$pattern")
     done <<<"$patterns_output"
 fi

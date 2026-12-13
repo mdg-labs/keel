@@ -58,7 +58,7 @@ update is M1-13. The commands the tests use come from M1-10 and M1-19, which M1-
       and setting a custom field produce three entries with the right old and new values, author,
       client and command name.
 - [ ] Failure scenario reproduced: `cargo test -p keel-core history::consecutive_commits_keep_authors`
-      — on one peer, a human (client `ui`) and then an agent person (client `mcp`) edit the same
+      — on one peer, a human (client `app`) and then an agent person (client `mcp`) edit the same
       task within one second; history shows two entries with the correct, different authors (no
       merged change blurs them).
 - [ ] `cargo test -p keel-core history::remote_changes_attributed` passes: changes imported from

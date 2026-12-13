@@ -13,6 +13,12 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const appBinary = path.join(repoRoot, "target/debug/keel-desktop.exe");
 // A WebView2 profile of the test run's own, so the run never shares one with an installed Keel.
 const webviewDataDir = path.join(repoRoot, "target/e2e/webview2");
+// The data directory of the app under test, fresh for every run. The app is always started with
+// this as KEEL_DATA_DIR (below), whatever the caller's environment holds, so no run of the suite
+// can open or create a workspace in the real data folder. The specs read the path from
+// KEEL_E2E_DATA_DIR to check that the variable arrived.
+const appDataDir = path.join(repoRoot, "target/e2e/data");
+process.env.KEEL_E2E_DATA_DIR = appDataDir;
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -44,7 +50,7 @@ const tauriService: TauriServiceOptions = {
   startTimeout: 120_000,
   statusPollTimeout: 5_000,
   captureBackendLogs: true,
-  env: { WEBVIEW2_USER_DATA_FOLDER: webviewDataDir },
+  env: { WEBVIEW2_USER_DATA_FOLDER: webviewDataDir, KEEL_DATA_DIR: appDataDir },
 };
 
 export const config: WebdriverIO.Config = {
@@ -66,8 +72,10 @@ export const config: WebdriverIO.Config = {
     try {
       rmSync(webviewDataDir, { recursive: true, force: true });
       mkdirSync(webviewDataDir, { recursive: true });
+      rmSync(appDataDir, { recursive: true, force: true });
+      mkdirSync(appDataDir, { recursive: true });
     } catch (error) {
-      throw new SevereServiceError(`could not reset the E2E WebView2 profile: ${String(error)}`);
+      throw new SevereServiceError(`could not reset the E2E profile and data folder: ${String(error)}`);
     }
   },
 };

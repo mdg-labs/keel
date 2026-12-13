@@ -1,6 +1,6 @@
 # ADR-0009: UI stack: Tailwind v4 and coss ui on Base UI
 
-- Status: accepted (setup and design tokens recorded under "Implementation notes")
+- Status: accepted (setup, design tokens and the description editor recorded under "Implementation notes")
 - Date: 2026-12-09
 
 ## Context
@@ -81,6 +81,25 @@ Set up by the M0 coss setup spike ([report](../spikes/coss-setup.md)); the decis
   commit.
 - **Verified in WebView2** (Edge 158) with the sample screen: sidebar, button, dialog, menu, toast
   and command palette in both themes, screenshots in `docs/spikes/coss-setup/`.
+- **Description editor** (Q9, [report](../spikes/description-editor.md), decided 2026-12-12):
+  **CodeMirror 6** as a Markdown source editor (`@codemirror/view` 6.44.3, `@codemirror/state`
+  6.7.6, `@codemirror/lang-markdown` 6.5.3, `@codemirror/commands` 6.11.2,
+  `@codemirror/language` 6.13.1, `@lezer/highlight` 1.2.5; MIT; 22 packages, 172.8 KB gzipped
+  added to a React 19 page). The deciding property is that Markdown that was not edited is saved
+  back byte for byte, so `SetDescription`'s text difference touches only text the user changed. In
+  WebView2 (Edge 158) load then save returned all 12 fixture files unchanged for CodeMirror and for
+  a plain `<textarea>`, and changed all 12 for Tiptap with `@tiptap/markdown` 3.35.2, which is
+  ruled out (it also loses meaning: reference links, ordered task items, character references, raw
+  HTML). CodeMirror is chosen over the textarea with a preview because it kept both the caret and
+  the undo history when the text changed underneath the user (a minimal-diff change kept out of the
+  undo history); the textarea lost the undo history. The editor is an editing engine, not a
+  component library: coss ui has no editor primitive, and the editor sits in the same frame as the
+  coss `Textarea` (border, ring, tokens), with its colours taken from the theme tokens so `.dark`
+  restyles it without a remount. Conditions for the description section (#77): save with
+  `state.sliceDoc()` and set `EditorState.lineSeparator` for a text whose line breaks are all CRLF
+  (`doc.toString()` turns CRLF into LF), or normalise line endings in the command layer; apply
+  external changes as a minimal change outside the undo history; give `.cm-content` an accessible
+  name; load the editor as a lazy chunk.
 
 ## Alternatives considered
 

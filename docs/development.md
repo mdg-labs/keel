@@ -76,6 +76,71 @@ cargo --version; rustc --version; node --version; pnpm --version
 jq --version; actionlint -version; shellcheck --version | head -2; cargo deny --version
 ```
 
+### Chromium for the component tests
+
+The frontend component tests (`*.test.tsx`) run in headless Chromium through Vitest browser mode and
+Playwright ([ADR-0013](adr/0013-testing-and-ci.md)); the pure unit tests (`*.test.ts`) run in
+node. Install the Chromium build once after the frontend dependencies, and again after a change of
+the `playwright` version in `apps/desktop/package.json`:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+pnpm --dir apps/desktop exec playwright install chromium
+```
+
+The download goes to `%LOCALAPPDATA%\ms-playwright` (Playwright's default; set
+`PLAYWRIGHT_BROWSERS_PATH` to use another folder, for every run). Without it,
+`pnpm --dir apps/desktop run check` and `run test` fail at once with a message that names this
+command. An agent never installs the browser on its own; it reports the missing build.
+
+### Screenshot tests
+
+Screenshot tests (`*.screenshot.test.tsx`, Vitest's `toMatchScreenshot`) compare a rendered
+component with a baseline PNG in `__screenshots__/` next to the test. Baselines depend on the
+operating system's font and image rendering, so they are recorded on the Linux CI image and
+compared there only ([ADR-0013](adr/0013-testing-and-ci.md)); the file names carry the platform
+(`…-chromium-linux.png`). On Windows the tests are reported as skipped, with the reason, so
+`pnpm --dir apps/desktop run check` stays green without baselines for Windows.
+
+Every normal run, in the `linux` CI job and in `vitest run` anywhere, fails a screenshot test
+whose baseline is missing and writes nothing into the tree (`update: "none"` in
+`apps/desktop/vite.config.ts`). Only the recording job writes baselines. Animations are disabled,
+the viewport is fixed (`browser.viewport` in `apps/desktop/vite.config.ts`) and the fonts are
+bundled, so a run reproduces the same pixels.
+
+**Record or update baselines** when you add a screenshot test or change what one shows on purpose:
+
+1. Push your branch (a short-lived one such as `screenshots/<issue>`; never `main`) and dispatch
+   the recording job on it. The workflow file must already be known to GitHub for the dispatch, so
+   it must exist on the default branch:
+
+   ```bash
+   gh workflow run ci.yml -R mdg-labs/keel --ref <branch> -f record_screenshots=true
+   gh run list -R mdg-labs/keel --workflow ci.yml --branch <branch> --limit 1
+   gh run watch -R mdg-labs/keel <run-id>
+   ```
+
+   With `record_screenshots` set, only the `record-screenshots` job runs on `ubuntu-latest`
+   (not the Windows job). A dispatch without the input starts the Windows job, as before. The job
+   runs `pnpm --dir apps/desktop run screenshots:record` (the screenshot tests in update mode)
+   and uploads every baseline PNG as the `screenshot-baselines` artifact.
+
+2. Download the artifact of that run into the tree:
+
+   ```bash
+   bash scripts/fetch-screenshots.sh <run-id>
+   ```
+
+   It needs `gh` signed in with access to `mdg-labs/keel`, and copies the PNGs to
+   `apps/desktop/src/**/__screenshots__/`. It refuses an artifact that holds anything else.
+
+3. Open each PNG and check that it shows what the test is meant to show, then commit the PNGs
+   with the change that needs them and put the run URL in the commit body. The `linux` job of
+   the next push compares against them.
+
+A new Chromium build can shift pixels: after a change of the `playwright` version in
+`apps/desktop/package.json`, record again and review the differences before committing them.
+
 ### WebView2
 
 Windows 11 ships the WebView2 runtime. To check it, read its version from the registry (in Git
@@ -162,13 +227,16 @@ pnpm --dir apps/desktop install --frozen-lockfile
 | Rust tests | `cargo test --workspace` |
 | Rust format check | `cargo fmt --all --check` |
 | Rust lint | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Frontend typecheck, lint, tests | `pnpm --dir apps/desktop run check` |
+| Frontend typecheck, lint, tests | `pnpm --dir apps/desktop run check` (needs [Chromium](#chromium-for-the-component-tests)) |
+| Frontend tests only | `pnpm --dir apps/desktop run test` |
+| Fetch recorded screenshot baselines | `bash scripts/fetch-screenshots.sh <run-id>` (see [Screenshot tests](#screenshot-tests)) |
 
 The gate runs, in order and stopping at the first failure: the frontend dependency install
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
 `scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
 `keel-store` or `keel-index`), `cargo fmt`,
-`cargo clippy`, `cargo test`, the frontend check, `cargo deny check licenses` and
+`cargo clippy`, `cargo test`, the frontend check (typecheck, ESLint and both Vitest projects: the
+component tests in Chromium and the unit tests in node), `cargo deny check licenses` and
 `scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
 `PATH`. The first run compiles the whole dependency tree, which takes several minutes.
 
@@ -177,13 +245,27 @@ Vite uses `strictPort`, so the command fails when something else already holds p
 first build compiles the Tauri shell and its dependencies; later runs rebuild only what changed.
 Stop it with Ctrl+C.
 
+Like every other run of the app, it opens the first workspace in the data directory when it starts
+and creates one there when there is none (see [Workspace data](#workspace-data)). To run it
+against a throwaway workspace, set `KEEL_DATA_DIR` to a temporary folder:
+
+```bash
+KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev
+```
+
+An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` sets its own data
+directory, `target/e2e/data` (`apps/desktop/wdio.conf.ts`), whatever the environment holds.
+
 ## Workspace data
 
 Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by `keel-core` (not
 Tauri's identifier-based app data directory), and `KEEL_DATA_DIR` overrides the location for tests
 and development runs ([ADR-0014](adr/0014-persistence-on-disk.md), `docs/open-questions.md` Q22).
-The app does not read or write this folder yet: persistence arrives with the M1 milestone. Keep it
-out of OneDrive for the reason given [above](#where-the-repository-lives).
+The override is used when the variable is set and not empty; the data directory is then the value
+itself, not a `Keel` folder inside it. When the app starts it opens the first workspace folder
+under `workspaces/` and, when there is none, creates a workspace named "My workspace" with one
+person, "Me" (`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
+the reason given [above](#where-the-repository-lives).
 
 While you develop, never point a test, a spike or an agent at the folder you use for real
 projects. Tests and spikes use temporary directories only.

@@ -1,0 +1,136 @@
+//! Why a document operation failed.
+
+use keel_domain::{NodeId, ReadError};
+
+/// Why a document operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    /// The CRDT library refused an operation on a document it holds.
+    #[error("the CRDT library refused the operation: {0}")]
+    Crdt(String),
+    /// Bytes handed to [`import`](crate::WorkspaceDoc::import) or
+    /// [`from_snapshot`](crate::WorkspaceDoc::from_snapshot) are damaged or not a Keel blob.
+    #[error("not a valid update or snapshot: {0}")]
+    InvalidBlob(String),
+    /// Stored data is not of the shape the document is documented to hold.
+    #[error("{entity} {id} is malformed: {reason}")]
+    Malformed {
+        entity: &'static str,
+        id: String,
+        reason: String,
+    },
+    #[error("node {0} does not exist")]
+    UnknownNode(NodeId),
+    #[error("node {0} already exists")]
+    NodeExists(NodeId),
+    /// A move that would put a node inside its own subtree.
+    #[error("moving node {node} under {parent} would put it inside its own subtree")]
+    WouldCreateCycle { node: NodeId, parent: NodeId },
+    /// The sibling a position is relative to is the moved node itself or is not a child of the
+    /// target parent.
+    #[error("node {anchor} is not a sibling the position can be relative to")]
+    BadAnchor { anchor: NodeId },
+    /// A text edit reaches past the end of the description.
+    #[error("the edit reaches past the end of the {len}-character description")]
+    OutOfRange { len: usize },
+    /// The document holds writes no commit has recorded yet.
+    #[error("the document has uncommitted writes; commit them before {0}")]
+    UncommittedWrites(&'static str),
+    /// A row was written to a workspace it does not belong to.
+    #[error("the row belongs to workspace {found}, the document to {expected}")]
+    WrongWorkspace { expected: String, found: String },
+    /// A file operation on the workspace folder failed.
+    #[error("{path}: {message}")]
+    Io { path: String, message: String },
+    /// The folder has no `workspace.json`: it is not a workspace folder.
+    #[error("{0} is not a workspace folder")]
+    NotAWorkspace(String),
+    /// [`create`](crate::Store::create) found a workspace in the folder already.
+    #[error("{0} already holds a workspace")]
+    AlreadyExists(String),
+    /// [`create`](crate::Store::create) found files in the folder that are neither a workspace
+    /// nor the leftovers of an unfinished creation, so nothing was changed.
+    #[error("{0} holds files that are not a workspace; nothing was changed")]
+    UnrecognisedFolder(String),
+    /// Another process holds the workspace folder: it is creating the workspace, has it open or
+    /// compacts it. Retry once that process is done.
+    #[error("{0} is held by another process that is creating, opening or compacting it")]
+    CreationBusy(String),
+    /// `workspace.json` is not a workspace file of any format version.
+    #[error("{path} is not a valid workspace file: {reason}")]
+    BadWorkspaceFile { path: String, reason: String },
+    /// The folder was written by a newer Keel. It is refused before anything in it is touched.
+    #[error("the workspace folder has format version {found}; this Keel reads up to {supported}")]
+    NewerFormat { found: u32, supported: u32 },
+    /// A compaction holds the workspace exclusively; opening works again once it is done.
+    #[error("the workspace is locked by a compaction in another process")]
+    WorkspaceLocked,
+    /// Other processes have the workspace open, so it cannot be compacted now.
+    #[error("other processes have the workspace open; compaction needs it to itself")]
+    CompactionBusy,
+    /// The folder holds no snapshot that loads and belongs to the workspace.
+    #[error("{0}: no snapshot loads")]
+    NoSnapshot(String),
+    /// A freshly written snapshot did not load back to the document it was written from.
+    #[error("the new snapshot {0} does not load back to the document; the old files are kept")]
+    SnapshotVerify(String),
+    /// An update does not fit the record format.
+    #[error("an update of {0} bytes does not fit one log record")]
+    RecordTooLarge(usize),
+    /// An import made changes effective that the checks before it could not see. The document
+    /// in memory is dropped with the store; nothing of it reached the log.
+    #[error(
+        "the import was rejected after it was applied ({0}); the store is unusable, open the workspace again"
+    )]
+    ImportRejected(String),
+    /// The document is newer than this client understands, so the store is read-only.
+    #[error(
+        "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
+    )]
+    ReadOnly { doc_version: u32, supported: u32 },
+    /// A migration failed. Steps before it are kept. The document on disk is as it was before
+    /// the failed step unless the step's record reached the log whole before a flush failed: the
+    /// next open then finds the document at that step's version.
+    #[error("migration {name} (schema version {from} to {to}) failed: {reason}")]
+    Migration {
+        name: &'static str,
+        from: u32,
+        to: u32,
+        reason: String,
+    },
+    /// The document is at a schema version no migration starts from.
+    #[error("no migration starts at schema version {from}")]
+    NoMigration { from: u32 },
+    /// The list of migrations has a gap, a duplicate or does not end at the current version.
+    #[error("the migration registry is not contiguous: {0}")]
+    BadRegistry(String),
+    /// An earlier write did not reach the log, or the workspace lock was lost. The document in
+    /// memory may hold changes the log does not, so nothing more is accepted until the
+    /// workspace is opened again.
+    #[error("the store is unusable after a failed write; open the workspace again")]
+    Unusable,
+}
+
+impl StoreError {
+    pub(crate) fn crdt(err: impl std::fmt::Display) -> Self {
+        Self::Crdt(err.to_string())
+    }
+
+    pub(crate) fn malformed(
+        entity: &'static str,
+        id: impl std::fmt::Display,
+        reason: impl std::fmt::Display,
+    ) -> Self {
+        Self::Malformed {
+            entity,
+            id: id.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl From<StoreError> for ReadError {
+    fn from(err: StoreError) -> Self {
+        Self::new(err.to_string())
+    }
+}

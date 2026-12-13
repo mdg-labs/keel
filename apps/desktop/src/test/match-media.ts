@@ -3,8 +3,8 @@ import { vi } from "vitest";
 const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
 
 /**
- * jsdom has no `matchMedia`. Installs a fake whose `prefers-color-scheme: dark`
- * result the test controls; every other query does not match.
+ * Replaces `matchMedia` with a fake whose `prefers-color-scheme: dark` result the test controls
+ * and can change while the page is mounted; every other query does not match.
  */
 export function installMatchMedia(prefersDark: boolean) {
   let dark = prefersDark;

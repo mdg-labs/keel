@@ -1,0 +1,15 @@
+[package]
+name = "keel-description-editor-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike: Tauri shell that hosts the description editor comparison (Q9). Not part of the Keel workspace build."
+
+# Standalone project: an empty [workspace] table keeps cargo from attaching it to a parent workspace.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }

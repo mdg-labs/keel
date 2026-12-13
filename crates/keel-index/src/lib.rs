@@ -1,10 +1,53 @@
 //! The rebuildable SQLite index: schema, rebuild, incremental update, queries and full-text
 //! search. Depends on `keel-domain` only.
+//!
+//! The index holds nothing the document does not hold (ADR-0002). It reads the document through
+//! [`keel_domain::WorkspaceRead`] and records the opaque document version it reflects; the caller
+//! encodes and compares that version, because this crate never sees the document type.
+//!
+//! * [`Index::open`] opens or creates the index file and reports what state it is in
+//!   ([`IndexState`]): a missing, corrupt, outdated or half-built file is replaced and reported as
+//!   needing a rebuild, never as an error.
+//! * [`Index::rebuild_from`] replaces the whole content from a document in one transaction and
+//!   records the document version last.
+//! * [`Index::apply_changes`] writes again the rows of the entities a command changed, and what
+//!   depends on them, in one transaction that records the new document version (see the
+//!   `incremental` module docs for which rows depend on which). It reads the document through
+//!   [`IndexSource`], the per-entity reads next to [`keel_domain::WorkspaceRead`].
+//! * [`Index::visible_children`] answers the children a default (non-deleted) listing shows, which
+//!   needs the visibility of the whole ancestor chain, and [`Index::root_projects`] the projects.
+//! * [`Index::item_by_key`] resolves an item key, current or earlier, to the item that holds it.
+//! * [`Index::query_items`] answers an item query (filter, sort, page) compiled to SQL with bound
+//!   parameters only; [`query_items_in_document`] answers one from a document alone, through a
+//!   temporary index in memory.
+//! * [`Index::search_items`] answers a full-text search over titles and descriptions, narrowed by
+//!   a filter, best match first (see the `query::fts` module docs for how text becomes a match);
+//!   [`search_items_in_document`] answers one from a document alone, through a temporary index in
+//!   memory.
+//! * [`Index::query_history`] answers the history of one entity or the activity of the workspace,
+//!   newest first; [`history_in_document`] answers one from a document alone, through a temporary
+//!   index of its people and history in memory. Both are documented in the `history` module.
+//!
+//! An index schema change bumps [`INDEX_SCHEMA_VERSION`]; the next open discards the old file and
+//! reports [`RebuildReason::SchemaVersion`]. There are no index migrations.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn crate_is_named_as_documented() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "keel-index");
-    }
-}
+mod dump;
+mod error;
+mod fts;
+mod history;
+mod incremental;
+mod open;
+mod query;
+mod read;
+mod rebuild;
+mod schema;
+
+#[doc(hidden)]
+pub use dump::{Dump, dump_of_rebuild};
+pub use error::IndexError;
+pub use history::{HistoryList, HistoryScope, history_in_document};
+pub use incremental::{Applied, IndexChange, IndexSource};
+pub use open::{Index, IndexState, RebuildReason};
+pub use query::{ItemFacts, ItemList, ItemRows, query_items_in_document, search_items_in_document};
+pub use read::{KeyLookup, Listing};
+pub use schema::INDEX_SCHEMA_VERSION;

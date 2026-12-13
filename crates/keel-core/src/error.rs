@@ -1,0 +1,213 @@
+//! Why a command, query or import failed.
+
+use keel_domain::{
+    AuthorContext, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError, NodeId,
+    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, ViewError, ViewId,
+    WorkflowError, WorkflowId, WorkspaceError,
+};
+use keel_store::StoreError;
+use serde::{Serialize, Serializer};
+
+/// Why a command or an import is not valid. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ValidationError {
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    #[error(transparent)]
+    Person(#[from] PersonError),
+    #[error(transparent)]
+    Node(#[from] NodeError),
+    #[error(transparent)]
+    Key(#[from] KeyError),
+    #[error(transparent)]
+    Workflow(#[from] WorkflowError),
+    #[error(transparent)]
+    Field(#[from] FieldError),
+    #[error(transparent)]
+    Rank(#[from] RankError),
+    #[error(transparent)]
+    View(#[from] ViewError),
+    /// An item query beyond the limits of the filter.
+    #[error(transparent)]
+    Filter(#[from] FilterError),
+    /// The command runs as an author this handle does not write as. A peer belongs to one person
+    /// and one client for its whole life, so another author needs a core opened as that author.
+    #[error("the command runs as {given:?}, but this core writes as {expected:?}")]
+    ForeignAuthor {
+        expected: AuthorContext,
+        given: AuthorContext,
+    },
+    /// `SYSTEM_PERSON` owns changes the system makes and is not managed by commands.
+    #[error("the system person cannot be changed")]
+    SystemPerson,
+    #[error("the key prefix {0} is already used by a project")]
+    KeyPrefixTaken(ProjectKey),
+    #[error("workflow {0} does not exist or is deleted")]
+    UnknownWorkflow(WorkflowId),
+    #[error("the workspace has no live workflow to give the project")]
+    NoDefaultWorkflow,
+    /// An edit of something that is deleted; it has to be restored first.
+    #[error("{entity} {id} is deleted")]
+    EntityDeleted { entity: &'static str, id: String },
+    #[error("{entity} {id} is already deleted")]
+    AlreadyDeleted { entity: &'static str, id: String },
+    #[error("{entity} {id} is not deleted")]
+    NotDeleted { entity: &'static str, id: String },
+    /// An edit of an item whose ancestor is deleted: the item is hidden with it, and the
+    /// ancestor has to be restored first.
+    #[error("{id} is hidden: its ancestor {ancestor} is deleted")]
+    AncestorDeleted { id: String, ancestor: NodeId },
+    #[error("a {kind:?} cannot be placed under a {parent:?}")]
+    ParentKind { kind: NodeKind, parent: NodeKind },
+    #[error("moving {id} under {parent} would put it inside its own subtree")]
+    MoveIntoOwnSubtree { id: NodeId, parent: NodeId },
+    /// Items stay in the project they were created in: their key and status belong to it.
+    #[error("{node} is not in the same project as {other}")]
+    OtherProject { node: NodeId, other: NodeId },
+    /// The sibling a position is relative to is not a child of the parent.
+    #[error("{anchor} is not a child of {parent}")]
+    NotASibling { anchor: NodeId, parent: NodeId },
+    /// A reorder is relative to other items of the item's own project.
+    #[error("{0} is not another item of the same project")]
+    NotANeighbour(NodeId),
+    #[error("field {0} is not enabled for the project")]
+    FieldNotEnabled(FieldId),
+    #[error("a {0:?} field has no options")]
+    FieldHasNoOptions(FieldType),
+    #[error("an option name is empty")]
+    EmptyOptionName,
+    /// A reorder is relative to other live options of the option's own field.
+    #[error("{0} is not another live option of the same field")]
+    OptionNotANeighbour(OptionId),
+    /// A status that is deleted cannot take over the items of the status being deleted.
+    #[error("the items of status {0} cannot move to the status being deleted")]
+    MoveToDeletedStatus(StatusId),
+    /// A view reorder is relative to other live views of the view's own scope.
+    #[error("{0} is not another live view of the same scope")]
+    ViewNotANeighbour(ViewId),
+    /// A status reorder is relative to other live statuses of the status's own workflow.
+    #[error("{0} is not another live status of the same workflow")]
+    StatusNotANeighbour(StatusId),
+    #[error("project {0} has no workflow")]
+    ProjectWithoutWorkflow(NodeId),
+    #[error("the project has used up its item numbers")]
+    ItemNumbersExhausted,
+    #[error("a batch holds no command")]
+    EmptyBatch,
+    #[error("a batch holds another batch")]
+    NestedBatch,
+    /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
+    /// workspace.
+    #[error("not an update of this workspace: {0}")]
+    InvalidUpdates(String),
+}
+
+/// Why a command, query or import failed.
+///
+/// A client receives it as `{ "kind": ..., "message": ... }`, with the fields of the kind that a
+/// screen can act on (see `KeelErrorWire`): the error types of the domain nested in it are not
+/// part of the wire form. Its TypeScript type is that wire form, exported under the name
+/// `KeelError`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum KeelError {
+    /// The command or input breaks a rule. The document and the logs are as they were.
+    #[error("invalid: {0}")]
+    Validation(#[from] ValidationError),
+    #[error("{entity} {id} does not exist")]
+    NotFound { entity: &'static str, id: String },
+    /// The workspace was written by a newer Keel: it can be read, and nothing is written.
+    #[error(
+        "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
+    )]
+    ReadOnly { doc_version: u32, supported: u32 },
+    /// The command's input no longer fits the document, for example after a merge.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// Reading or writing the workspace failed.
+    #[error("storage: {0}")]
+    Storage(String),
+}
+
+impl From<StoreError> for KeelError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::ReadOnly {
+                doc_version,
+                supported,
+            } => Self::ReadOnly {
+                doc_version,
+                supported,
+            },
+            StoreError::InvalidBlob(reason) | StoreError::ImportRejected(reason) => {
+                ValidationError::InvalidUpdates(reason).into()
+            }
+            other => Self::Storage(other.to_string()),
+        }
+    }
+}
+
+impl From<ReadError> for KeelError {
+    fn from(err: ReadError) -> Self {
+        Self::Storage(err.to_string())
+    }
+}
+
+/// A core error as a client receives it (the `KeelError` type of the bindings): its kind, the
+/// message to show and the values a screen can act on.
+#[derive(Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "kind", rename = "KeelError", rename_all = "snake_case")]
+enum KeelErrorWire {
+    /// The command or input breaks a rule. Nothing was written.
+    Validation { message: String },
+    /// The command names something that does not exist.
+    NotFound {
+        entity: String,
+        id: String,
+        message: String,
+    },
+    /// The workspace was written by a newer Keel: it can be read and not changed.
+    ReadOnly {
+        doc_version: u32,
+        supported: u32,
+        message: String,
+    },
+    /// The command no longer fits the document.
+    Conflict { message: String },
+    /// Reading or writing the workspace failed.
+    Storage { message: String },
+}
+
+impl Serialize for KeelError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let message = self.to_string();
+        match self {
+            Self::Validation(_) => KeelErrorWire::Validation { message },
+            Self::NotFound { entity, id } => KeelErrorWire::NotFound {
+                entity: (*entity).to_owned(),
+                id: id.clone(),
+                message,
+            },
+            Self::ReadOnly {
+                doc_version,
+                supported,
+            } => KeelErrorWire::ReadOnly {
+                doc_version: *doc_version,
+                supported: *supported,
+                message,
+            },
+            Self::Conflict(_) => KeelErrorWire::Conflict { message },
+            Self::Storage(_) => KeelErrorWire::Storage { message },
+        }
+        .serialize(serializer)
+    }
+}
+
+#[cfg(feature = "specta")]
+impl specta::Type for KeelError {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        KeelErrorWire::definition(types)
+    }
+}

@@ -73,6 +73,45 @@ Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta =
 - Generation is proven on Windows; the first `linux` CI run proves the same bytes come out on
   Linux.
 
+## Implementation notes
+
+- **2026-12-11:** mappings the bindings use that the decision above does not list. They add no
+  rule.
+  - **`FiniteNumber`.** `keel_domain::wire::FiniteNumber` is a stand-in named in
+    `#[specta(type = ...)]`; the exporter writes `number` for it, and no value of it is built.
+    Three places use it: `Timestamp` (an `i64` of milliseconds), `AttachmentRef.size` (a `u64` of
+    bytes) and `HistoryPage.total` (a `u64` count). They serialize as JSON numbers, which
+    JavaScript reads as doubles, so a value past 2^53 − 1 would round. This is the form the code
+    uses for a wide integer that crosses as a number. The comments on `Timestamp` (exact until the
+    year 287396) and `AttachmentRef.size` (exact up to 8 PiB) give the range in which the number
+    is exact; as of this note, the comment on `HistoryPage.total` does not. `PeerId` (a `u64`)
+    and `Version` do not use it: both are `#[specta(type = String)]`.
+  - **`JsonValue`.** `keel_domain::wire::JsonValue` stands in for `serde_json::Value`, which the
+    core keeps in Rust. It has the same variants with numbers as `f64`, and is generated as
+    `null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue }`.
+    Custom field values use it: `CreateItem.fields`, `SetFieldValue.value`, `Node.field_values`
+    and `FieldChange.old` / `new`.
+  - **`KeelError`.** Its `Serialize` and `specta::Type` are written by hand in
+    `crates/keel-core/src/error.rs` through a private enum, tagged `kind` in snake case, that is
+    exported under the name `KeelError`. Every kind carries `message`; `not_found` adds `entity`
+    and `id`, and `read_only` adds `doc_version` and `supported`. The error types of the domain
+    nested in a `KeelError` are not part of the wire form.
+  - **`Version` and `PeerId`.** Both are strings: a `Version` is the lower-case hex of its bytes,
+    a `PeerId` its decimal digits.
+  - **Commands.** The shell registers `app_info`, `workspace_info`, `core_execute` and
+    `core_query`, and the `CoreChanged` event. `core_execute` takes a `Command` and `core_query` a
+    `Query`, so a core command or query does not get a Tauri command of its own; both return
+    `KeelError` as their error. `workspace_info` returns a `WorkspaceInfo` and, as its error, the
+    shell's `CommandError`, which has the forms of `KeelError` and two more kinds, `startup` and
+    `other`.
+  - **What `FiniteNumber` depends on.** It is an untagged enum with the attribute
+    `specta:finite_number`, which `specta-typescript` 0.0.16 reads when it writes an enum and
+    answers with `number`. `specta` rc.29 sets the same attribute on its own `serde_json::Number`.
+    The name belongs to the pinned versions, and the pins are exact. Nothing else in the
+    workspace's crates names the attribute. A release that stopped reading it would change the
+    generated file, and the step "bindings are current" of the gate (`scripts/check-bindings.sh`)
+    fails on that difference.
+
 ## References
 
 - tauri-specta: <https://github.com/specta-rs/tauri-specta>, <https://crates.io/crates/tauri-specta>

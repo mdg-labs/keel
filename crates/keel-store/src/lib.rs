@@ -1,5 +1,51 @@
 //! The CRDT document and its persistence: schema version, migrations and content-addressed
 //! attachments. Depends on `keel-domain` only.
+//!
+//! [`WorkspaceDoc`] is one workspace's document in memory: typed writers and readers for every
+//! entity, the movable tree of nodes, Markdown descriptions, commits that carry the command's
+//! [`CommitMeta`](keel_domain::CommitMeta), and incremental update export and import. It
+//! implements [`WorkspaceRead`](keel_domain::WorkspaceRead), the only way `keel-index` and the
+//! domain validators read it.
+//!
+//! [`Store`] is the workspace folder on disk: it creates and opens it, loads the document from
+//! the newest snapshot and the per-peer update logs, runs the document migrations that are
+//! pending (the `migrate` module docs have the rules), appends each command's update to the log
+//! before the command is acknowledged, and compacts the logs into a new snapshot. A document
+//! newer than this client understands opens read-only. It also takes in updates another replica
+//! exported and logs them durably. The commands that write the document are another layer's work.
+//! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
+
+mod codec;
+mod doc;
+mod entities;
+mod error;
+mod export;
+mod history;
+mod migrate;
+mod persist;
+mod read;
+mod text;
+mod tree;
+
+pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
+pub use entities::StoredViews;
+pub use error::StoreError;
+pub use history::HistoryWalk;
+pub use migrate::AppliedMigration;
+pub use persist::{
+    CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
+    SkipKind, Skipped, Source, Store, WorkspacePeek, peek_workspace,
+};
+pub use tree::Position;
+
+/// What a test needs to run a migration the shipped registry does not hold. Not part of the
+/// API: nothing outside tests should open a workspace with another registry.
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::history::{ForeignEdit, foreign_update};
+    pub use crate::migrate::{Migration, MigrationContext, Registry};
+    pub use crate::persist::{BusyHook, LockWaits, on_lock_busy};
+}
 
 #[cfg(test)]
 mod tests {

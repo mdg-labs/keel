@@ -1,13 +1,15 @@
 # ADR-0014: Persistence on disk: workspace folder, update log, snapshots
 
-- Status: proposed (layout confirmed for the chosen library, Loro, by the CRDT library spike;
-  per-peer logs, locks and record format confirmed by the process-model spike; dropping history is
-  open for remote peers; telling a torn append from later damage is open for the M1 persistence
-  item, which settles the rest)
+- Status: accepted, decided by the maintainer on 2026-12-11 (layout confirmed for the chosen
+  library, Loro, by the CRDT library spike; per-peer logs, locks and record format confirmed by the
+  process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
+  persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
+  creation and the bounded lock waits implemented and verified against it; dropping history is
+  open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
-  process-model spike (M0, done: [report](../spikes/agent-process-model.md)); confirmed when the M1
-  persistence item lands
+  process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
+  persistence item (#25)
 
 ## Context
 
@@ -17,7 +19,7 @@ history grows, and updates remain discrete units that a future relay can carry
 ([ADR-0007](0007-sync-via-dumb-relay.md)). Several processes on one machine may write
 ([ADR-0012](0012-agent-access-process-model.md)).
 
-## Decision (proposed)
+## Decision
 
 1. **One CRDT document per workspace.** The workspace is the unit of storage, sharing and sync.
 2. **One folder per workspace** under the app's data directory (on Windows
@@ -27,26 +29,80 @@ history grows, and updates remain discrete units that a future relay can carry
 
    ```text
    <workspace-id>/
-     workspace.json          # format version, workspace id, created_at (no business data)
+     workspace.json          # format version, workspace id, created_at (no business data);
+                             # the folder is a workspace once it exists (point 8)
+     workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
      workspace.lock          # held shared by every open process, exclusively by a compactor
+                             # and by a creation until it has committed (point 8)
      doc/
-       snapshot-<n>.bin      # latest full snapshot (older ones kept until the next succeeds)
+       snapshot-<n>.bin      # whole-document snapshots; the newest that loads is the base of a load
        updates/
          <peer-id>/          # one append-only log per writing peer
            peer.lock         # OS file lock held by the one process writing as <peer-id>
-           owner             # client kind (app, cli or mcp) and person owning this peer id
-           <n>.seg           # segment files of update records (see "Loro 1.20.0 notes")
+           owner             # client kind (app, cli, mcp or system) and person owning this peer id
+           retired           # present when nobody may write as <peer-id> again (point 5)
+           <n>.seg           # segments: 56-byte header, then update records (see "Loro notes")
      attachments/
        sha256/ab/cdef…       # content-addressed blobs
      index.sqlite            # rebuildable index (ADR-0002); safe to delete
      index.sqlite-wal
    ```
 
-3. **Durability:** a command is acknowledged only after its update is written and flushed
-   (`fsync`) to the peer's log. Snapshots are written to a temp file and renamed atomically.
-4. **Compaction:** when the update log passes a size or count threshold, the core writes a new
-   snapshot and removes updates the snapshot contains. History is kept in the snapshot unless the
-   user explicitly compacts history.
+3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
+   the segment is flushed (`sync_all`). A snapshot is written to a temporary file, flushed and
+   renamed, so a file named `snapshot-<n>.bin` is whole or absent; the temporary files an
+   interrupted write left in `doc/` are removed when the workspace is opened. After a file is
+   created or renamed, Unix flushes the directory. Windows has no directory flush through the
+   standard library, so there the file system's own journal orders the directory entries and
+   nothing relies on more than that, with one exception: the rename that finishes a creation
+   (point 8) is acknowledged right after it, with no later flush to carry it, so the renamed
+   `workspace.json` is itself flushed (`sync_all` on a handle opened for writing, which on
+   Windows is `FlushFileBuffers`) before the creation returns. That relies on the file system
+   honouring `FlushFileBuffers`; a power loss cannot be simulated here, so no test shows the
+   durability itself. A test shows that a flush that fails after the rename is returned as an
+   error, with the workspace whole on disk
+   (`a_flush_that_fails_after_the_rename_is_returned_and_leaves_a_whole_workspace`, a unit test in
+   `crates/keel-store/src/persist/create.rs`). When a write fails after the document in memory
+   changed, the store refuses every further command with `StoreError::Unusable`; opening the
+   workspace again rebuilds the document from what is on disk.
+4. **Compaction:** `Store::compact()` writes the whole document, history included, as the next
+   snapshot and removes the log segments and older snapshots that snapshot makes redundant. It is
+   explicit: `keel-store` has no size or count threshold. The automatic trigger lives in
+   `keel-core`, which executes the commands: after an acknowledged command or import it compacts
+   once the log holds `CompactionPolicy::max_records` records (1,000 by default) or `max_bytes`
+   bytes of updates (8 MiB by default), as far as the process knows. A compaction that cannot run
+   (another process has the workspace open) or fails never fails the command that triggered it;
+   it is tried again after the log has grown by a quarter of the record threshold. History is kept
+   in the snapshot unless the user explicitly compacts history. The order is what keeps a crash
+   harmless:
+   - It takes `workspace.lock` exclusively. It lets go of its own shared hold first, then waits up
+     to `EXCLUSIVE_WAIT` (250 ms) for the other shares to go (point 9). A process that has the
+     workspace open holds a share for as long as it is open, so with another process running the
+     usual outcome is `StoreError::CompactionBusy`, and a later attempt can succeed. It takes its
+     own share back afterwards, waiting up to `RETAKE_WAIT` (5 s); if that fails the store is
+     `Unusable` and the workspace has to be opened again.
+   - It first imports every record of every log and every valid snapshot of this workspace that is
+     newer than the one it loaded from (for example one written by a compaction that ran while
+     this process had let go of the lock), because a snapshot written without their changes would
+     shadow them. A newer snapshot that cannot be read, or is damaged, fails the compaction,
+     since it may hold changes this process lacks: another process's compaction wrote it and
+     removed the segments it holds. A newer snapshot of another workspace is passed over.
+   - It writes the next snapshot (the number above every snapshot file in the folder), reads it
+     back and compares its version with the document's. Only then does it delete the segments
+     whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
+     ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
+     the failed compaction, and one of another workspace survives a successful one
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`).
+   - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
+     anything but a clean end or an interrupted append with no record inside.
+   - A crash at any point leaves either the previous snapshot with every segment, or the new
+     snapshot with some segments that the next compaction removes
+     (`crash_during_compaction` in `crates/keel-store/tests/persist.rs`).
+   - Compaction is the only path that removes the segments and older snapshots of a workspace.
+     Clearing an unfinished creation (point 8) removes files only from a folder that is not a
+     workspace yet. A store that is an unfinished creation does not compact: `Store::compact`
+     returns `StoreError::CompactionBusy` for it
+     (`a_finished_creation_has_what_its_command_wrote`).
 5. **Per-peer logs** mean two processes never append to the same file. Under the process model of
    ADR-0012 (independent peers) the app, the CLI and the MCP server write at the same time, each to
    its own log, and each reads the others' logs. A process writes as a peer id only while it holds
@@ -56,9 +112,121 @@ history grows, and updates remain discrete units that a future relay can carry
    The process-model spike tested this with real processes: a second process with a held id refuses
    to write, a killed holder frees the id, a reused id continues its counters, and a free id is
    reused by a process of its own person and client kind but not by another person's.
+   A process takes the first slot (`doc/updates/<peer-id>/`) of its own person and client kind
+   whose lock is free, whose log ends cleanly and that has no `retired` file, and otherwise creates
+   a slot with a random peer id. A slot whose log does not end cleanly is not taken for as long as
+   that log is there, and a slot with a `retired` file is never taken again, not even after a
+   compaction removed its segments. A slot is retired after the logs are read when a record that
+   waits for missing predecessors (point 7) holds operations of its peer id or depends on
+   operations of it beyond what the document holds: its owner would reuse operation IDs of that
+   record and could never write again. Its owner continues under a fresh peer id.
 6. The data folder must not be inside a OneDrive- or Dropbox-synced folder by default, because file
    sync tools can produce conflicting copies of log files. The app warns when the folder is moved
    into one.
+7. **Loading and damage.** A load starts from the newest snapshot that loads and belongs to this
+   workspace, then imports every record of every peer's log. Importing is idempotent and
+   order-independent, so records a snapshot already holds do no harm. Damage never stops the open,
+   except where noted: everything a load does not accept is named in the `OpenReport`, with the
+   peer, segment and byte offset for a log.
+   - **Snapshots.** A snapshot that is damaged, or belongs to another workspace, is passed over for
+     an older one and reported. A snapshot that exists but cannot be read (an I/O error) fails the
+     open with `StoreError::Io`: a compaction deletes the segments a snapshot holds before the older
+     snapshots, so opening from an older one could open the workspace without acknowledged
+     changes (`an_unreadable_newest_snapshot_fails_the_open_and_loses_nothing`). When no snapshot
+     loads, the open fails with `StoreError::NoSnapshot` instead of starting from an empty
+     document.
+   - **A newer schema opens read-only and writes nothing.** The schema version in the document
+     decides what the rest of the open does: a document newer than this client understands is
+     opened read-only, without a peer slot, a log segment, a removed temporary file or a
+     compaction. That is why the logs are read once before a slot is taken. The workspace lock is
+     shared, so another process can migrate the document between that read and the second read a
+     writing open makes with its slot held; the open checks the version again after the second
+     read and opens read-only, creating no segment and running no migration, but the temporary
+     file removal and the slot allocation it did before are not undone: the slot is a peer
+     directory with no segment, and its lock is let go
+     (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
+     `crates/keel-store/src/persist/mod.rs`).
+   - **A log is read up to its first record that does not check out.** Nothing after it is read,
+     because no trusted length says where the next record starts. A file that merely ends inside a
+     record is an `IncompleteTail`; anything else, including damage in the middle of the log, is
+     `Damaged` (`damaged_foreign_log_is_reported`).
+   - **Other workspaces.** A segment or snapshot whose workspace id differs is reported as
+     `WrongWorkspace` and never merged, because the library cannot undo an import
+     (`another_workspaces_files_are_never_merged`).
+   - **Orphaned records.** A record whose predecessors are in no log and no snapshot stays pending
+     in the library and is not part of the document. The load reports it as orphaned, the
+     workspace opens without it, and compaction keeps its segment, so the only copy is not
+     destroyed (`dependent_update_without_prerequisite`).
+8. **Creating a workspace is all or nothing across a crash (#45).** `workspace.json` is what makes
+   a folder a workspace, and a creation brings it into being last. Until then the folder holds
+   `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
+   module docs of `crates/keel-store/src/persist/create.rs`:
+   - **Lock.** The creation makes the folder, and any ancestors that are missing, and on Unix
+     flushes the parent of each directory it made, so that the folder is found again after a
+     power loss (no test can observe the flush; `the_directories_a_creation_makes_are_the_missing_ones_deepest_first` tests which
+     directories are made). It takes `workspace.lock` exclusively, waiting up
+     to `EXCLUSIVE_WAIT` (250 ms) for a hold that is let go late (point 9), and holds it until it
+     has committed. Another process that creates the folder meanwhile is refused with
+     `StoreError::CreationBusy` once its own wait has passed, and one that opens it is refused
+     with `StoreError::NotAWorkspace`, because the folder has no `workspace.json` until the
+     commit point and an open reads that before it takes the lock
+     (`a_creation_holds_the_folder_until_it_is_over`).
+   - **Check.** A folder with `workspace.json` is refused with `StoreError::AlreadyExists` and
+     left as it is, before anything is written or locked. The check is repeated under the lock,
+     because another creation may have finished in between. A folder with no marker that holds
+     anything but `workspace.lock` and `workspace.creating.tmp`, the two files a creation writes
+     before its marker, is refused with `StoreError::UnrecognisedFolder`, also before the lock
+     file is made and again under the lock. Otherwise the leftovers of an unfinished creation
+     are cleared (below).
+   - **Write.** `workspace.creating` is written through a temporary file
+     (`workspace.creating.tmp`, flushed and renamed), then `doc/`, `doc/updates/`, `attachments/`
+     and the first snapshot. The caller runs the creation command against the store opened on
+     that folder (`Store::begin_create`), and the command is flushed like any other.
+     `Core::create` does this, so one commit names the workspace and writes its first person and
+     default workflow; `Store::create` is the same sequence without a command.
+   - **Commit point.** `Store::finish_create` renames `workspace.creating` to `workspace.json`
+     and flushes the renamed file (point 3), and the creation is acknowledged only then. A folder
+     with `workspace.json` has everything the creation command wrote. If the flush fails after
+     the rename, the error is returned although the folder is a whole workspace that opens and
+     that creating again refuses with `AlreadyExists`.
+   - **Before the commit point** the folder is not a workspace: `Store::open` refuses it with
+     `StoreError::NotAWorkspace`, whether the creating process was killed or the creation failed
+     without a crash, and creating again at the same place makes it whole
+     (`an_unfinished_creation_is_not_a_workspace_and_is_created_again` in
+     `crates/keel-store/tests/persist.rs`; `killed_during_creation` and
+     `an_acknowledged_creation_survives_a_kill` in `crates/keel-core/tests/workspace.rs`, which
+     kill a real process at each stage).
+   - **Clearing an unfinished creation** removes only what is positively recognised as the
+     leftovers of one: it runs only when `workspace.creating` is present and reads as a marker of
+     a format this Keel understands, and `workspace.json` is absent. It then removes `doc/`
+     (the snapshot, the logs and the peer slots the creation made), an empty `attachments/`, the
+     marker's temporary file and, last, the marker, so that a clearing that is interrupted is
+     recognised again. What the creation command wrote goes with it, because a creation is
+     acknowledged only after the rename. Everything else is refused, and neither `doc/`,
+     `attachments/` nor the marker is removed: a folder without a marker that holds anything
+     beyond the files a creation writes before it (`doc/`, `attachments/` or any other entry;
+     `StoreError::UnrecognisedFolder`), a marker that is unreadable
+     (`StoreError::BadWorkspaceFile`) or of a newer format (`StoreError::NewerFormat`), and a
+     non-empty `attachments/` (`StoreError::Io`). Files this code does not know are not touched,
+     and neither is anything outside the folder
+     (`creating_removes_only_what_it_recognises_as_its_own`). `workspace.creating.tmp` lies in
+     the folder's root, not in `doc/`, so opening a workspace does not remove it; the next
+     creation does.
+9. **Waiting for `workspace.lock`.** A lock that is released a moment late is waited for, within a
+   bound, and refused after it: on Unix a child process forked while a lock is held keeps it
+   until it execs, so the lock can outlive the handle that took it by a few milliseconds. The
+   waits are in `crates/keel-store/src/persist/peer_lock.rs`:
+   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation or compaction in another
+     process to end, then returns `StoreError::WorkspaceLocked`.
+   - **A compaction and a creation** (exclusive) wait up to `EXCLUSIVE_WAIT` (250 ms) for the
+     other holds to go, then return `StoreError::CompactionBusy` / `StoreError::CreationBusy`. The
+     wait is short because the usual holder is a process that has the workspace open for as long
+     as it runs, so a refusal is the common answer, and the wait is spent inside the command that
+     triggered the compaction.
+   - **The share a compaction or a finished creation takes back** waits up to `RETAKE_WAIT` (5 s).
+   - Every wait makes at least one attempt. Peer slots (`peer.lock`) are never waited for: a busy
+     slot is skipped, as one held by a live process is, and the next is tried. Nothing is written
+     before a refusal, and no wait changes which lock is taken when.
 
 ## Consequences
 
@@ -107,33 +275,57 @@ Adjusted:
 
 - **Update log records, not one file per command.** A command's update is about 240 bytes, so one
   file per command wastes a directory entry and an `fsync` target per record. Each peer's log is an
-  append-only segment file of records (length, update blob, checksum over the whole blob); a record
-  is acknowledged after `fsync` of its segment, and a torn last record is dropped on load. The
-  record checksum is Keel's own because Loro's leaves 12 header bytes unchecked (above). The
-  per-peer separation, the snapshot-plus-updates load and the atomic snapshot rename are unchanged.
-- **Record format and readers (process-model spike).** A record is
+  append-only sequence of segment files of records (length, checksum over the length and the update
+  blob, update blob); a record is acknowledged after `fsync` of its segment, and a torn last record
+  is not loaded: the records before it are, and the tail is reported (point 7). The record checksum
+  is Keel's own because Loro's leaves 12 header bytes unchecked (above). The per-peer separation,
+  the snapshot-plus-updates load and the atomic snapshot rename are unchanged.
+- **Segment header and record format (process-model spike, implemented in `persist/log.rs`).** A
+  segment starts with a 56-byte header: `KEELSEG1`, the workspace id (36 ASCII bytes), the peer id
+  (`u64 LE`) and a crc32 of those 52 bytes (`u32 LE`). It ties the file to its workspace and its
+  peer, so a segment copied in from another workspace, or moved into another peer's directory, is
+  recognised before any record is read. A record is
   `len u32 LE | crc32(len bytes + blob) u32 LE | blob` with `len > 0`, so neither a torn tail nor a
   file extended with zeros parses as a record. A reader imports only records that are complete and
-  check out, moves its offset only past records it imported, and never skips one; it treats an
-  incomplete or invalid last record as an append in flight and looks again at the next scan; this
-  is tested with real processes, including a reader stopped at five points inside one record. The
-  owner, on taking a peer id, cuts the end of its log only when it is a strict prefix of one record
-  with no complete, valid record inside it, which is what a writer that died mid-append leaves; no
-  reader imported those bytes, because readers import only complete records. It refuses to write as
-  that peer when any record fails its length or checksum check, the last one included, and when an
-  incomplete record has a complete one inside it (unit tests in the spike, among them a bit flipped
-  in a middle record's length field and in the last record's checksum).
-  **Open for the M1 persistence item (#25):** with this framing the owner cannot tell a torn append
-  from later damage that leaves the same bytes: bytes lost from the end of the file, or a bit flip
-  that raises the last record's length past the end. It cuts both, and the cut can remove records
-  other peers already imported; the owner then reuses their op ids, and a peer holding the old
-  changes rejects the new ones with `UsedOpID`. A loss that ends at a record boundary is not
-  visible at all. #25 decides how Keel tells them apart or avoids the cut: for example a durable
-  committed length kept apart from the log, refusing instead of cutting (the process then takes a
-  new peer id), or another mechanism.
-- **Compaction:** the core writes a full snapshot and removes the updates it contains; history is
-  kept, and dropping it stays an explicit user action, because dropping it is safe only under a
-  precondition Keel cannot establish yet. It is not because history is small: at
+  check out and never skips one; the spike tested this with real processes, including a reader
+  stopped at five points inside one record.
+- **A log is never cut (decided by #25).** When a log ends in anything but a clean end, the bytes
+  after its last record are either an append that never finished or damage to records other
+  processes may already have imported, and the log cannot tell which: bytes lost from the end of
+  the file and a bit flip that raises the last record's length past the end leave exactly the bytes
+  of a torn append, and a loss that ends at a record boundary is not visible at all. Cutting those
+  bytes could remove records another process imported; the owner would then reuse their operation
+  ids, and a process holding the old changes would reject the new ones with `UsedOpID`. So no code
+  cuts a log. The owner of a slot whose log does not end cleanly writes under a fresh peer id
+  instead (point 5), at the cost of one slot per writer that died mid-append
+  (`truncated_update_file`, `torn_own_log_is_retired_and_later_removed_by_compaction`). At open time
+  a reader does not treat an invalid record as an append in flight: it classifies the tail
+  (`IncompleteTail` when the file only ends inside a record with no complete record inside it,
+  `Damaged` for an invalid record, a record that fails its checksum, or an incomplete record that
+  has a complete one inside it) and reports it. The search for a complete record inside an
+  incomplete tail checksums at most 64 MiB in all; a tail that uses it up without a verdict is
+  classified like one that has a record inside, so the segment is kept. A segment whose only
+  unread bytes are an interrupted append can be removed by a compaction once its records are in a
+  snapshot, because no record is lost with those bytes.
+- **Foreign segments are flushed before the own append (decided by #25).** A record that is
+  complete and passes its checksum is not necessarily durable: its writer's flush may not have
+  returned, and a power loss could remove it while a record of the importer that depends on it
+  survives. So a store that imported records from another peer's segment, at open or in a
+  compaction, flushes that segment before it appends a record of its own, and a command whose flush
+  fails is refused before it writes anything (`foreign_records_are_flushed_before_an_append`). The
+  same holds for the segments of a retired slot, whose records are another peer's from then on.
+  Importing another process's new records while the workspace is open is not implemented here
+  (M3); whatever does it keeps this order.
+- **Orphaned updates are reported and kept (decided by #25).** Damage, a deleted file or a lost
+  record can leave a record whose predecessors are in no log and no snapshot. The library keeps it
+  pending; the load compares every record's end version with the document's, reports each record
+  that did not apply and keeps its segment through compaction, because dropping it would destroy
+  the only copy. The peers whose operations such a record holds, or depends on beyond what the
+  document holds, lose their slots (point 5), so their owners never reuse an operation id of it
+  (`an_orphan_does_not_stop_the_owners_of_its_peers_from_writing`).
+- **Compaction:** `Store::compact` writes a full snapshot and removes the updates it contains
+  (point 4); history is kept, and dropping it stays an explicit user action, because dropping it is
+  safe only under a precondition Keel cannot establish yet. It is not because history is small: at
   10,000 tasks it is about 59 % of the snapshot (18,818,621 B with all 54,020 changes, 7,627,567 B
   for a shallow snapshot that keeps one). A shallow snapshot (`ExportMode::shallow_snapshot`) drops
   history only up to the latest version that every change in the document precedes or follows
@@ -147,14 +339,21 @@ Adjusted:
   **Local peers (process-model spike):** every process that has the workspace open holds
   `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
   process is running and that every local change that was acknowledged is in a log on disk (it
-  was flushed before it was acknowledged). Holding it, the compactor imports every log, commits
-  once (a single head) and only then takes a shallow snapshot; no local peer can hold an
-  undelivered concurrent change, and none can open the workspace until the lock is released. The spike tested the lock and that a
-  shallow snapshot rejects a change concurrent with its start (`ImportUpdatesThatDependsOnOutdatedVersion`)
-  but accepts it when it was imported before the commit; it did not prototype compaction itself.
-  The app holds the shared lock while it runs, so it compacts only after releasing it and getting
-  the exclusive lock, which another process opening in between makes fail until a later attempt.
+  was flushed before it was acknowledged). A creation also holds it exclusively, from taking it
+  until it has committed (point 8), so another process that creates the folder meanwhile is
+  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). Holding it, a
+  compactor that dropped history would import every log, commit once (a single head) and only then
+  take a shallow snapshot; no local
+  peer could hold an undelivered concurrent change, and none could open the workspace until the
+  lock is released. The spike tested the lock and that a shallow snapshot rejects a change
+  concurrent with its start (`ImportUpdatesThatDependsOnOutdatedVersion`) but accepts it when it
+  was imported before the commit; it did not prototype compaction itself. `Store::compact` takes
+  the same lock and imports every log, but writes the full history: it does not commit or take a
+  shallow snapshot. The app holds the shared lock while it runs, so it compacts only after
+  releasing it and getting the exclusive lock, which another process that still has the workspace
+  open after `EXCLUSIVE_WAIT` (point 9) makes fail with `StoreError::CompactionBusy` until a later
+  attempt.
   **Open:** remote peers. Once sync lands (M6), an offline device can hold a change concurrent with
   any local commit and no local lock covers it, so whether Keel ever drops history without the user
   asking, and what it must know about remote peers first, belongs to the sync design. Full-history
-  compaction (point 4) has no such precondition; its crash safety is the M1 persistence item's.
+  compaction (point 4) has no such precondition; its crash safety is the order described there.

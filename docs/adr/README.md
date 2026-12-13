@@ -17,7 +17,7 @@ Statuses:
 |-----|----------|--------|
 | [0001](0001-app-shell-tauri.md) | App shell: Tauri 2, Rust core, React + TypeScript | accepted |
 | [0002](0002-local-first-crdt-source-of-truth.md) | CRDT document is the source of truth, SQLite is a rebuildable index | accepted |
-| [0003](0003-crdt-library.md) | CRDT library: Loro or Automerge | accepted |
+| [0003](0003-crdt-library.md) | CRDT library: Loro | accepted |
 | [0004](0004-single-write-path.md) | Every change goes through the core command layer | accepted |
 | [0005](0005-sync-ready-data-model.md) | Sync-ready data model from day one | accepted |
 | [0006](0006-convergence-tests.md) | Property-based convergence tests from M1 | accepted |
@@ -28,7 +28,7 @@ Statuses:
 | [0011](0011-kaneo-visual-reference.md) | Kaneo as visual reference, provenance for borrowed code | accepted |
 | [0012](0012-agent-access-process-model.md) | Agent access: CLI and stdio MCP server, process model | accepted |
 | [0013](0013-testing-and-ci.md) | Testing and CI strategy | accepted |
-| [0014](0014-persistence-on-disk.md) | Persistence on disk: workspace folder, update log, snapshots | proposed |
+| [0014](0014-persistence-on-disk.md) | Persistence on disk: workspace folder, update log, snapshots | accepted |
 
 ## Template
 
