@@ -161,7 +161,10 @@ history grows, and updates remain discrete units that a future relay can carry
    a folder a workspace, and a creation brings it into being last. Until then the folder holds
    `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
    module docs of `crates/keel-store/src/persist/create.rs`:
-   - **Lock.** The creation makes the folder and takes `workspace.lock` exclusively, waiting up
+   - **Lock.** The creation makes the folder, and any ancestors that are missing, and on Unix
+     flushes the parent of each directory it made, so that the folder is found again after a
+     power loss (no test can observe the flush; `the_directories_a_creation_makes_are_the_missing_ones_deepest_first` tests which
+     directories are made). It takes `workspace.lock` exclusively, waiting up
      to `EXCLUSIVE_WAIT` (250 ms) for a hold that is let go late (point 9), and holds it until it
      has committed. Another process that creates the folder meanwhile is refused with
      `StoreError::CreationBusy` once its own wait has passed, and one that opens it is refused

@@ -5,7 +5,10 @@
 //! brings into being. Until then the folder holds `workspace.creating`, which has the content
 //! `workspace.json` will have, and the creation is made under it:
 //!
-//! 1. The folder is made and `workspace.lock` is taken exclusively, waiting up to
+//! 1. The folder is made, with any ancestors that are missing, and on Unix the parent of each
+//!    directory made is flushed, so that the folder can be found again after a power loss. No
+//!    test can observe a flush; one shows which directories are made and so which parents are
+//!    flushed. `workspace.lock` is taken exclusively, waiting up to
 //!    [`EXCLUSIVE_WAIT`](super::peer_lock::EXCLUSIVE_WAIT) for a hold that is let go late. The
 //!    process holds it until the creation is over, so no other process creates, opens or
 //!    compacts the folder meanwhile, and one that tries is refused with
@@ -41,7 +44,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use keel_domain::{Clock, IdSource, WorkspaceId};
@@ -106,7 +109,10 @@ pub(super) fn prepare(
     let marker =
         serde_json::to_vec_pretty(&file).map_err(|err| StoreError::Crdt(err.to_string()))?;
 
+    let made = missing_directories(dir)?;
     fs::create_dir_all(dir).map_err(|err| io_err(dir, &err))?;
+    // The creation is acknowledged only when the folder can be found again after a power loss.
+    sync_parents(&made)?;
     let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), lock_wait)?
         .ok_or_else(|| StoreError::CreationBusy(dir.display().to_string()))?;
     // Another creation may have finished between the first check and the lock.
@@ -183,6 +189,35 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
         Err(err) => return Err(io_err(&layout.doc_dir(), &err)),
     }
     remove_file_if_present(&layout.creating_file())
+}
+
+/// The directories `create_dir_all(dir)` would make, deepest first: `dir` and each ancestor of
+/// it up to, not including, the first one that exists.
+fn missing_directories(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut missing = Vec::new();
+    let mut at = Some(dir);
+    while let Some(path) = at.filter(|path| !path.as_os_str().is_empty()) {
+        match fs::symlink_metadata(path) {
+            Ok(_) => break,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => missing.push(path.to_path_buf()),
+            Err(err) => return Err(io_err(path, &err)),
+        }
+        at = path.parent();
+    }
+    Ok(missing)
+}
+
+/// Makes the entry of each directory in `made` durable by flushing its parent. A relative path
+/// with no parent part sits in the current directory.
+fn sync_parents(made: &[PathBuf]) -> Result<()> {
+    for path in made {
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent)?,
+            Some(_) => sync_dir(Path::new("."))?,
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 /// [`StoreError::UnrecognisedFolder`] when the folder, which has no marker, holds an entry that
@@ -284,6 +319,38 @@ mod tests {
             Err(StoreError::UnrecognisedFolder(_))
         ));
         assert_eq!(names_in(scratch.path()), ["notes.txt", "workspace.lock"]);
+    }
+
+    #[test]
+    fn the_directories_a_creation_makes_are_the_missing_ones_deepest_first() {
+        let scratch = ScratchDir::new("create-missing");
+        let root = scratch.path();
+        let (a, b, c) = (root.join("a"), root.join("a").join("b"), root.join("a/b/c"));
+
+        assert_eq!(
+            missing_directories(&c).unwrap(),
+            [c.clone(), b.clone(), a.clone()]
+        );
+        fs::create_dir(&a).unwrap();
+        assert_eq!(missing_directories(&c).unwrap(), [c.clone(), b.clone()]);
+        fs::create_dir_all(&c).unwrap();
+        assert_eq!(missing_directories(&c).unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(missing_directories(root).unwrap(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_relative_folder_in_the_current_directory_is_one_missing_directory() {
+        let name = Path::new("keel-create-relative-never-made");
+        assert_eq!(missing_directories(name).unwrap(), [name.to_path_buf()]);
+        sync_parents(&[name.to_path_buf()]).unwrap();
+    }
+
+    #[test]
+    fn a_creation_makes_the_missing_ancestors_of_the_folder() {
+        let scratch = ScratchDir::new("create-nested");
+        let dir = scratch.path().join("one").join("two").join("workspace");
+        create_in(&dir).unwrap();
+        assert!(dir.join("workspace.json").is_file());
     }
 
     #[test]
