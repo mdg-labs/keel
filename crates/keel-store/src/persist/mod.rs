@@ -502,7 +502,9 @@ impl Store {
     /// folder is then a whole workspace that opens, and that creating again refuses),
     /// [`StoreError::WorkspaceLocked`] when another
     /// process compacted the new workspace before this one could take the shared lock back (the
-    /// workspace exists; open it).
+    /// workspace exists; open it). When the shared lock cannot be taken back, or the peer's
+    /// log cannot be made writable again after a compaction by another process removed its
+    /// segments, the store is [`Unusable`](StoreError::Unusable) from then on.
     pub fn finish_create(&mut self) -> Result<()> {
         if !self.usable {
             return Err(StoreError::Unusable);
@@ -514,9 +516,12 @@ impl Store {
         self.doc.require_committed("finishing the creation")?;
         create::commit(&self.layout)?;
         self.creating = false;
-        // The exclusive hold is let go before the shared one is taken, as a compaction does.
+        // The exclusive hold is let go before the shared one is taken, as a compaction does,
+        // and in that gap another process may compact and remove this peer's segments.
         self.shared = None;
-        if let Err(err) = self.retake_shared() {
+        #[cfg(test)]
+        tests::between_release_and_retake();
+        if let Err(err) = self.retake_shared().and_then(|()| self.ensure_writer()) {
             self.usable = false;
             return Err(err);
         }
@@ -1448,17 +1453,29 @@ mod tests {
         }
     }
 
+    type Hook = std::cell::RefCell<Option<Box<dyn FnOnce()>>>;
+
     thread_local! {
-        static HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-            const { std::cell::RefCell::new(None) };
+        static HOOK: Hook = const { std::cell::RefCell::new(None) };
+        static RELEASED: Hook = const { std::cell::RefCell::new(None) };
+    }
+
+    fn run_hook(slot: &'static std::thread::LocalKey<Hook>) {
+        if let Some(hook) = slot.with(|hook| hook.borrow_mut().take()) {
+            hook();
+        }
     }
 
     /// Runs the hook a test set, once: what another process does after `open` read the logs and
     /// before it takes its peer slot.
     pub(super) fn between_read_and_slot() {
-        if let Some(hook) = HOOK.with(|hook| hook.borrow_mut().take()) {
-            hook();
-        }
+        run_hook(&HOOK);
+    }
+
+    /// Runs the hook a test set, once: what another process does after a creation let go of
+    /// its exclusive hold on the workspace and before it takes the shared one.
+    pub(super) fn between_release_and_retake() {
+        run_hook(&RELEASED);
     }
 
     #[test]
@@ -1505,6 +1522,63 @@ mod tests {
 
         let (store, again) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
         assert!(again.is_clean(), "{:?}", again.skipped);
+        for expected in &people {
+            assert!(store.doc().get_person(expected.id).unwrap().is_some());
+        }
+        drop(store);
+    }
+
+    #[test]
+    fn a_compaction_while_a_creation_lets_go_of_the_lock_leaves_the_creator_a_segment() {
+        let scratch = ScratchDir::new("create-gap");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(11);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let creator = AuthorContext::new(ids.next_id(), Client::App);
+        let other = AuthorContext::new(ids.next_id(), Client::Cli);
+        let meta = |author: AuthorContext| {
+            CommitMeta::new(
+                ids.next_id(),
+                author,
+                "add_person",
+                Timestamp::from_millis(1_760_000_000_000),
+            )
+        };
+        let people = [person(&ids), person(&ids), person(&ids)];
+
+        let mut store =
+            Store::begin_create(&dir, ids.next_id(), &ids, &clock, &PeerPolicy::new(creator))
+                .unwrap();
+        store
+            .command(&meta(creator), |doc| doc.put_person(&people[0]))
+            .unwrap();
+        // The creation lets go of the folder; another process opens the workspace, writes and
+        // compacts, which removes the creator's segment: its record is in the new snapshot.
+        let (remote_dir, remote_person, remote_meta) =
+            (dir.clone(), people[1].clone(), meta(other));
+        RELEASED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let (mut remote, _) = Store::open(&remote_dir, &PeerPolicy::new(other)).unwrap();
+                remote
+                    .command(&remote_meta, |doc| doc.put_person(&remote_person))
+                    .unwrap();
+                remote.compact().unwrap();
+            }));
+        });
+        store.finish_create().unwrap();
+
+        let segment = store.writing().unwrap().writer.path().to_path_buf();
+        assert!(
+            segment.is_file(),
+            "the creator writes to a segment that exists"
+        );
+        store
+            .command(&meta(creator), |doc| doc.put_person(&people[2]))
+            .unwrap();
+        drop(store);
+
+        let (store, report) = Store::open(&dir, &PeerPolicy::new(creator)).unwrap();
+        assert!(report.is_clean(), "{:?}", report.skipped);
         for expected in &people {
             assert!(store.doc().get_person(expected.id).unwrap().is_some());
         }
