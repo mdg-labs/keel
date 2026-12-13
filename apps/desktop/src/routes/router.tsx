@@ -8,6 +8,8 @@ import {
   trashRoute,
 } from "./placeholders";
 import { settingsIndexRoute } from "./settings";
+import { settingsFieldRoute, settingsFieldsRoute } from "./settings/fields";
+import { projectSettingsRoute } from "./settings/project";
 import { settingsWorkflowRoute, settingsWorkflowsRoute } from "./settings/workflows";
 import { projectBoardRoute, projectListRoute } from "./project";
 import { RootError, rootRoute } from "./root";
@@ -16,6 +18,7 @@ export const routeTree = rootRoute.addChildren([
   homeRoute,
   projectListRoute,
   projectBoardRoute,
+  projectSettingsRoute,
   searchRoute,
   activityRoute,
   trashRoute,
@@ -23,6 +26,8 @@ export const routeTree = rootRoute.addChildren([
     settingsIndexRoute,
     settingsWorkflowsRoute,
     settingsWorkflowRoute,
+    settingsFieldsRoute,
+    settingsFieldRoute,
     settingsPageRoute,
   ]),
 ]);

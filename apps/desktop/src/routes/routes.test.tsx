@@ -12,7 +12,7 @@ import App from "@/App";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, workflow } from "@/test/mock-core";
+import { field, installMockCore, node, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { routerOptions } from "./router";
 import { rootRouteOptions } from "./root";
@@ -119,6 +119,25 @@ describe("the project routes", () => {
     await expect.element(page.getByText("No workflow", { exact: true })).toBeInTheDocument();
   });
 
+  it("reaches the settings of the project from its header, and the project from there", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    shell.state.fields.push(field("f1", "Severity", "text"));
+    const { router } = await renderApp("/projects/p1/board");
+    await page.getByRole("link", { name: "Project settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Keel settings", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p1/settings");
+    await expect.element(page.getByRole("switch", { name: "Enable Severity", exact: true })).toBeInTheDocument();
+
+    await page.getByRole("link", { name: "Keel", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Keel", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p1/list");
+  });
+
   it("says when the project does not exist", async () => {
     withProjects(installMockCore());
     await renderApp("/projects/nope/list");
@@ -180,6 +199,24 @@ describe("the settings routes", () => {
       .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
       .toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings/workflows/w1");
+  });
+
+  it("reaches the custom fields and a field from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    shell.state.fields.push(field("f1", "Severity", "single_select", ["Low", "High"]));
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Custom fields", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Custom fields", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/fields");
+
+    await page.getByRole("link", { name: "Severity", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Severity", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/fields/f1");
   });
 });
 

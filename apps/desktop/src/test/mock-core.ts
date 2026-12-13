@@ -8,6 +8,7 @@ import type {
   DateFilter,
   Executed_Serialize,
   FieldDef_Serialize,
+  FieldType,
   Filter_Serialize,
   NodeKind,
   Node_Serialize,
@@ -76,6 +77,29 @@ export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "na
       tombstone: null,
     })),
     transitions: null,
+    audit,
+    tombstone: null,
+  };
+}
+
+/** A live custom field with the given options (names, in order), as the core answers it. */
+export function field(
+  id: string,
+  name: string,
+  fieldType: FieldType,
+  options: string[] = [],
+): FieldDef_Serialize {
+  return {
+    id,
+    name,
+    field_type: fieldType,
+    options: options.map((optionName, index) => ({
+      id: `${id}-o${index + 1}`,
+      name: optionName,
+      rank: String(index + 1),
+      tombstone: null,
+    })),
+    required: false,
     audit,
     tombstone: null,
   };
@@ -209,7 +233,18 @@ const COMMAND_FIELDS: {
     | "rename_status"
     | "reorder_status"
     | "set_status_category"
-    | "delete_status"]: Variant<Command_Serialize, T>;
+    | "delete_status"
+    | "create_field"
+    | "rename_field"
+    | "set_field_required"
+    | "add_field_option"
+    | "rename_field_option"
+    | "reorder_field_option"
+    | "delete_field_option"
+    | "delete_field"
+    | "restore_field"
+    | "enable_field_for_project"
+    | "disable_field_for_project"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -246,6 +281,17 @@ const COMMAND_FIELDS: {
   reorder_status: { type: true, status: true, between: { each: true } },
   set_status_category: { type: true, status: true, category: true },
   delete_status: { type: true, status: true, move_items_to: true },
+  create_field: { type: true, name: true, field_type: true, options: { each: true } },
+  rename_field: { type: true, field: true, name: true },
+  set_field_required: { type: true, field: true, required: true },
+  add_field_option: { type: true, field: true, name: true, after: true },
+  rename_field_option: { type: true, field: true, option: true, name: true },
+  reorder_field_option: { type: true, field: true, option: true, between: { each: true } },
+  delete_field_option: { type: true, field: true, option: true },
+  delete_field: { type: true, field: true },
+  restore_field: { type: true, field: true },
+  enable_field_for_project: { type: true, field: true, project: true },
+  disable_field_for_project: { type: true, field: true, project: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -284,6 +330,17 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     reorder_status: ["status", "between"],
     set_status_category: ["status", "category"],
     delete_status: ["status", "move_items_to"],
+    create_field: ["name", "field_type"],
+    rename_field: ["field", "name"],
+    set_field_required: ["field", "required"],
+    add_field_option: ["field", "name"],
+    rename_field_option: ["field", "option", "name"],
+    reorder_field_option: ["field", "option", "between"],
+    delete_field_option: ["field", "option"],
+    delete_field: ["field"],
+    restore_field: ["field"],
+    enable_field_for_project: ["field", "project"],
+    disable_field_for_project: ["field", "project"],
   },
   query: {
     list_projects: [],
@@ -543,8 +600,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           value: state.projects.find((project) => project.id === id) ?? null,
         } satisfies QueryResult_Serialize;
       }
-      case "core_query:list_fields":
-        return { type: "fields", value: state.fields } satisfies QueryResult_Serialize;
+      case "core_query:list_fields": {
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "fields",
+          value: state.fields.filter((candidate) => include_deleted || !candidate.tombstone),
+        } satisfies QueryResult_Serialize;
+      }
       case "core_query:list_people":
         return { type: "people", value: state.people } satisfies QueryResult_Serialize;
       case "core_query:list_workflows":
@@ -706,6 +768,94 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           { type: "workflow", id: owner?.id ?? "" },
           { type: "status", id: edit.status },
         ]);
+      }
+      case "core_execute:create_field": {
+        const created = tagged as unknown as {
+          name: string;
+          field_type: FieldType;
+          options?: string[];
+        };
+        const id = `f${state.fields.length + 1}`;
+        const added = field(id, created.name, created.field_type, created.options ?? []);
+        state.fields.push(added);
+        return await sendChange([
+          { type: "field", id },
+          ...added.options.map((option): ChangedEntity => ({ type: "field_option", id: option.id })),
+        ]);
+      }
+      case "core_execute:rename_field":
+      case "core_execute:set_field_required":
+      case "core_execute:delete_field":
+      case "core_execute:restore_field": {
+        const edit = tagged as unknown as {
+          type: string;
+          field: string;
+          name?: string;
+          required?: boolean;
+        };
+        const target = state.fields.find((candidate) => candidate.id === edit.field);
+        if (target) {
+          if (edit.type === "rename_field" && edit.name) target.name = edit.name;
+          if (edit.type === "set_field_required") target.required = edit.required ?? false;
+          if (edit.type === "delete_field") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_field") target.tombstone = null;
+        }
+        return await sendChange([{ type: "field", id: edit.field }]);
+      }
+      case "core_execute:add_field_option":
+      case "core_execute:rename_field_option":
+      case "core_execute:reorder_field_option":
+      case "core_execute:delete_field_option": {
+        const edit = tagged as unknown as {
+          type: string;
+          field: string;
+          option?: string;
+          name?: string;
+          between?: (string | null)[];
+        };
+        const owner = state.fields.find((candidate) => candidate.id === edit.field);
+        let optionId = edit.option ?? "";
+        if (owner && edit.type === "add_field_option") {
+          optionId = `${owner.id}-o${owner.options.length + 1}`;
+          const ranks = owner.options.map((option) => Number(option.rank));
+          owner.options.push({
+            id: optionId,
+            name: edit.name?.trim() ?? "",
+            rank: String(Math.max(0, ...ranks) + 1),
+            tombstone: null,
+          });
+        }
+        const target = owner?.options.find((option) => option.id === edit.option);
+        if (owner && target) {
+          if (edit.type === "rename_field_option" && edit.name) target.name = edit.name;
+          if (edit.type === "delete_field_option") {
+            target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          }
+          if (edit.type === "reorder_field_option" && edit.between) {
+            // The rank halfway between the neighbours' (an end of the list is one step past the last).
+            const rankOf = (id: string | null | undefined, fallback: number) =>
+              owner.options.find((option) => option.id === id)?.rank ?? String(fallback);
+            const ranks = owner.options.map((option) => Number(option.rank));
+            const low = Number(rankOf(edit.between[0], Math.min(...ranks) - 1));
+            const high = Number(rankOf(edit.between[1], Math.max(...ranks) + 1));
+            target.rank = String((low + high) / 2);
+          }
+        }
+        return await sendChange([
+          { type: "field", id: edit.field },
+          { type: "field_option", id: optionId },
+        ]);
+      }
+      case "core_execute:enable_field_for_project":
+      case "core_execute:disable_field_for_project": {
+        const edit = tagged as unknown as { type: string; field: string; project: string };
+        const owner = state.projects.find((candidate) => candidate.id === edit.project);
+        if (owner) {
+          const others = owner.enabled_fields.filter((id) => id !== edit.field);
+          owner.enabled_fields =
+            edit.type === "enable_field_for_project" ? [...others, edit.field] : others;
+        }
+        return await sendChange([{ type: "project", id: edit.project }]);
       }
       default:
         throw new Error(`unexpected command ${key}`);

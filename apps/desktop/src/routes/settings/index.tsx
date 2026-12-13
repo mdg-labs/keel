@@ -13,6 +13,14 @@ function SettingsIndex() {
           </Link>
           <p className="text-muted-foreground">Statuses and the workflows projects follow.</p>
         </li>
+        <li>
+          <Link className="font-medium underline-offset-4 hover:underline" to="/settings/fields">
+            Custom fields
+          </Link>
+          <p className="text-muted-foreground">
+            The fields items can hold, and which projects have them.
+          </p>
+        </li>
       </ul>
     </section>
   );

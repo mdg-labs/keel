@@ -1,4 +1,5 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
+import { SettingsIcon } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
@@ -87,7 +88,17 @@ function ProjectPage({
     <section className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-3">
         <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
-        <ViewSwitch projectId={project.id} view={view} />
+        <div className="flex items-center gap-2">
+          <ViewSwitch projectId={project.id} view={view} />
+          <Button
+            aria-label="Project settings"
+            render={<Link params={{ projectId: project.id }} to="/projects/$projectId/settings" />}
+            size="icon-sm"
+            variant="ghost"
+          >
+            <SettingsIcon />
+          </Button>
+        </div>
       </div>
       {children(project)}
     </section>
