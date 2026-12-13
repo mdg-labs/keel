@@ -306,16 +306,35 @@ pub(crate) fn sync_dir(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The most names [`ScratchDir`] tries for one directory.
+#[cfg(test)]
+const SCRATCH_ATTEMPTS: u32 = 100;
+
 /// A temporary directory for the unit tests, removed when it drops, also on a failed assertion.
 #[cfg(test)]
 pub(crate) struct ScratchDir(PathBuf);
 
 #[cfg(test)]
 impl ScratchDir {
+    /// The directory is made new: a name that is taken, such as one a crashed run left, is never
+    /// reused, and the next suffix is tried instead.
     pub(crate) fn new(tag: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("keel-{tag}-{}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let parent = std::env::temp_dir();
+        Self(make_new_dir(&parent, |_| {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            format!(
+                "keel-{tag}-{}-{}-{nanos}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )
+        }))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -329,6 +348,25 @@ impl Drop for ScratchDir {
         // Made by `new`, named for this test and process.
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Makes a directory in `parent` under the first of up to [`SCRATCH_ATTEMPTS`] names from
+/// `name_for` (given the attempt number) that is not taken, with `create_dir`, which fails on
+/// an existing entry. What is already there is never entered or reused.
+#[cfg(test)]
+fn make_new_dir(parent: &Path, mut name_for: impl FnMut(u32) -> String) -> PathBuf {
+    for attempt in 0..SCRATCH_ATTEMPTS {
+        let path = parent.join(name_for(attempt));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => panic!("cannot make {}: {err}", path.display()),
+        }
+    }
+    panic!(
+        "no unused name for a scratch directory in {}",
+        parent.display()
+    );
 }
 
 #[cfg(test)]
@@ -348,6 +386,33 @@ mod tests {
         assert!(bytes.len() < len);
         bytes.resize(len, b' ');
         bytes
+    }
+
+    #[test]
+    fn a_scratch_directory_is_never_one_that_was_there_before() {
+        let scratch = ScratchDir::new("scratch-fresh");
+        let stale = scratch.path().join("stale");
+        fs::create_dir(&stale).unwrap();
+        fs::write(stale.join("workspace.json"), b"left by a crashed run").unwrap();
+
+        let made = make_new_dir(scratch.path(), |attempt| {
+            if attempt < 2 { "stale" } else { "fresh" }.to_owned()
+        });
+
+        assert_eq!(made, scratch.path().join("fresh"));
+        assert_eq!(fs::read_dir(&made).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(stale.join("workspace.json")).unwrap(),
+            b"left by a crashed run"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no unused name")]
+    fn a_scratch_directory_name_that_stays_taken_is_given_up_on() {
+        let scratch = ScratchDir::new("scratch-taken");
+        fs::create_dir(scratch.path().join("taken")).unwrap();
+        make_new_dir(scratch.path(), |_| "taken".to_owned());
     }
 
     #[test]
