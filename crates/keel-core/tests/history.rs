@@ -757,13 +757,22 @@ mod history {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         drop(create(&dir));
+        // The default policy leaves the log of this workspace alone, so a known item has its
+        // history before any command can compact it.
+        let mut core = Core::open(&dir, config(1, 800)).unwrap();
+        let keel = busy_workspace(&mut core);
+        let known = make(&mut core, NodeKind::Task, keel, "Known");
+        run(&mut core, retitle(known, "Known, renamed"));
+        let known_history = history(&core, node(known));
+        assert_eq!(known_history.total, 2, "{known_history:?}");
+        drop(core);
+
         let policy = CompactionPolicy {
             max_records: 4,
             max_bytes: u64::MAX,
         };
-        let mut core = Core::open(&dir, config(1, 800).with_compaction(policy)).unwrap();
+        let mut core = Core::open(&dir, config(1, 802).with_compaction(policy)).unwrap();
         let snapshot = newest_snapshot(&dir);
-        let keel = busy_workspace(&mut core);
         for n in 0..10 {
             make(&mut core, NodeKind::Task, keel, &format!("Task {n}"));
         }
@@ -771,12 +780,14 @@ mod history {
             newest_snapshot(&dir) > snapshot,
             "the log passed its threshold and was compacted"
         );
+        assert_eq!(history(&core, node(known)), known_history);
         let before = activity(&core, None);
         let rows = history_rows(&core);
         assert_eq!(local_rebuilt_rows(&core), rows);
         drop(core);
 
         let core = Core::open(&dir, config(1, 801)).unwrap();
+        assert_eq!(history(&core, node(known)), known_history);
         assert_eq!(activity(&core, None), before);
         assert_eq!(history_rows(&core), rows);
     }
