@@ -1081,7 +1081,8 @@ impl Store {
     /// snapshots it makes redundant. Needs the workspace to itself: it releases this process's
     /// share of `workspace.lock` and takes it exclusively, and the other processes' shares
     /// make it fail with [`StoreError::CompactionBusy`]. The store is usable after a failure
-    /// of any kind except a lost lock, which makes it [`Unusable`](StoreError::Unusable).
+    /// of any kind except a lost lock and a failure while it takes in what other processes
+    /// wrote after that changed the document, which make it [`Unusable`](StoreError::Unusable).
     ///
     /// # Errors
     ///
@@ -1165,12 +1166,21 @@ impl Store {
         Ok(())
     }
 
-    fn compact_exclusive(&mut self) -> Result<CompactReport> {
-        // A process that compacted while this one had let go of the lock wrote a newer snapshot
-        // and removed the segments it holds; this document may lack its changes, and a snapshot
-        // written from it would shadow that one. Their changes are taken in first. The workspace
-        // of each was checked when it was loaded, so the import cannot merge another document.
-        let mut merged = Vec::new();
+    /// Takes in what other processes wrote since this one loaded: the snapshots newer than
+    /// the one the document is based on, then every log. The library cannot undo an import, so
+    /// a failure after the document changed leaves it ahead of what `logged`,
+    /// `unflushed_foreign` and the schema check account for, and the store is unusable. A
+    /// failure before the document changed leaves everything as it was.
+    fn merge_from_disk(&mut self, merged: &mut Vec<u64>) -> Result<(LoadedLogs, u32)> {
+        let before = self.doc.doc.oplog_vv();
+        let result = self.import_from_disk(merged);
+        if result.is_err() && self.doc.doc.oplog_vv() != before {
+            self.usable = false;
+        }
+        result
+    }
+
+    fn import_from_disk(&mut self, merged: &mut Vec<u64>) -> Result<(LoadedLogs, u32)> {
         for (number, mut newer) in
             snapshot::load_newer(&self.layout, self.workspace, self.snapshot)?
         {
@@ -1187,12 +1197,21 @@ impl Store {
             &known,
             &mut skipped,
         )?;
+        Ok((loaded, self.doc.schema_version()?))
+    }
+
+    fn compact_exclusive(&mut self) -> Result<CompactReport> {
+        // A process that compacted while this one had let go of the lock wrote a newer snapshot
+        // and removed the segments it holds; this document may lack its changes, and a snapshot
+        // written from it would shadow that one. Their changes are taken in first. The workspace
+        // of each was checked when it was loaded, so the import cannot merge another document.
+        let mut merged = Vec::new();
+        let (loaded, doc_version) = self.merge_from_disk(&mut merged)?;
         // What was just imported may be a newer schema than this process understands: a newer
         // client migrated while this one had the workspace open. This store then stops writing,
         // before it writes anything. A snapshot of that document would be written by a client
         // that does not understand it, and a snapshot of the older document would drop the newer
         // client's changes; the next open of a newer client compacts.
-        let doc_version = self.doc.schema_version()?;
         if doc_version > self.supported {
             self.mode = Mode::ReadOnly {
                 doc_version,

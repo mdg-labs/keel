@@ -25,7 +25,7 @@ mod persist {
         CURRENT_SCHEMA_VERSION, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
         PeerPolicy, SkipKind, Source, Store, StoreError, Version, WorkspaceDoc,
     };
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
@@ -1137,6 +1137,42 @@ mod persist {
         drop(store);
         let (store, _) = open(&dir, 1);
         assert_eq!(store.doc().canonical_export(), expected);
+    }
+
+    #[test]
+    fn a_replay_that_fails_after_the_document_changed_makes_the_store_unusable() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        let (mut remote, remote_report) = open(&dir, 2);
+        let remote_segment = peer_dir(&dir, remote_report.peer).join("1.seg");
+
+        // Another process holds a share while this one compacts; it lets go of it from inside
+        // the wait, after it compacted itself: a newer snapshot this store lacks, and a log
+        // this store then cannot read.
+        let guard = Rc::new(RefCell::new(None));
+        let hooked = guard.clone();
+        let _hook = on_lock_busy(move || {
+            add(&mut remote, 1);
+            remote.compact().unwrap();
+            drop(remote);
+            *hooked.borrow_mut() = Some(Unreadable::new(&remote_segment));
+        });
+        let failed = store.compact();
+        assert!(matches!(failed, Err(StoreError::Io { .. })), "{failed:?}");
+        assert!(
+            has(&store, 1),
+            "the newer snapshot was merged before the failure"
+        );
+
+        let refused = store.command(&meta(9), |doc| doc.put_person(&person(9)));
+        assert_eq!(refused, Err(StoreError::Unusable));
+        drop(store);
+        drop(guard.borrow_mut().take());
+
+        let (store, _) = open(&dir, 1);
+        assert!(has(&store, 0) && has(&store, 1) && !has(&store, 9));
     }
 
     #[test]
