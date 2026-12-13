@@ -389,9 +389,10 @@ mod history {
         let from_a = records(&a);
         let from_b = records(&b);
         assert_eq!(from_a, from_b, "both replicas derive the same history");
-        for command in ["command_10", "command_11"] {
+        for (command, new_title) in [("command_10", "From A"), ("command_11", "From B")] {
             let record = &of_command(&from_a, command)[0];
             assert_eq!(field(record, "title").old, json!("A task"), "{command}");
+            assert_eq!(field(record, "title").new, json!(new_title), "{command}");
         }
 
         // A change made after the merge sees the merged state.
