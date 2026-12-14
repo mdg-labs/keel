@@ -39,6 +39,12 @@ export function liveStatuses(workflow: Workflow_Serialize): Status_Serialize[] {
     .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
 }
 
+/** The one line that says which projects follow a workflow. */
+export function usedByLine(projects: readonly Node_Serialize[]): string {
+  if (projects.length === 0) return "No project follows this workflow";
+  return `Used by ${projects.map((project) => `${project.key} ${project.title}`).join(", ")}`;
+}
+
 /** The live workflows, and for each the projects that follow it. */
 export function useWorkflowData(): {
   isPending: boolean;

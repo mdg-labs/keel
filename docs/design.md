@@ -247,7 +247,8 @@ Settings have their own navigation (a list of sections beside the page) and read
 page is a Title and one sentence, then **settings sections**: a section title, a one-line
 description, and a bordered group of **settings rows** (name and description on the left, the
 control or a "…" menu on the right). Lists of workflows, statuses, fields, options and people are
-settings rows, reordered by a drag handle where order matters.
+settings rows, reordered by move controls where order matters; a drag handle is added when the list
+gets drag and drop.
 
 ### 6.7 Dialogs, menus, toasts
 

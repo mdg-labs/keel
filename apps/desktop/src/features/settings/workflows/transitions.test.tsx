@@ -83,6 +83,51 @@ describe("the Transitions section of the workflow page", () => {
     expect(page.getByRole("checkbox").elements()).toHaveLength(6);
   });
 
+  it("draws the matrix's headers with the status mark and name, and its cells 32 px high", async () => {
+    const shell = seed();
+    const [flow] = shell.state.workflows;
+    if (flow) flow.transitions = [[TODO, DOING]];
+    await renderApp("/settings/workflows/w1");
+    await expect.element(checkedMoves()).toBeChecked();
+    const table = page.getByRole("table", { name: "Allowed moves between statuses", exact: true });
+    await expect.element(table).toBeInTheDocument();
+    const heads = [...document.querySelectorAll("table thead th")];
+    expect(heads.map((head) => head.textContent)).toEqual(["From \\ To", "To do", "In progress", "Done"]);
+    for (const head of heads.slice(1)) {
+      expect(head.querySelector("[data-slot=status-mark]")).not.toBeNull();
+      expect(head.querySelector("[aria-hidden=true] [data-slot=status-mark]")).not.toBeNull();
+    }
+    const cells = [...document.querySelectorAll("table tbody td")];
+    expect(cells).toHaveLength(9);
+    for (const cellElement of cells) expect(cellElement.getBoundingClientRect().height).toBe(32);
+    expect(cell("To do", "In progress").element()).toBeInTheDocument();
+  });
+
+  it("scrolls the matrix inside its section when the statuses do not fit", async () => {
+    const shell = seed();
+    const [flow] = shell.state.workflows;
+    if (flow) {
+      const template = flow.statuses[0];
+      if (!template) throw new Error("the seed has statuses");
+      for (let index = 0; index < 10; index += 1) {
+        flow.statuses.push({
+          ...template,
+          id: `s-extra-${index}`,
+          name: `A status with a long name ${index}`,
+          rank: `z${index}`,
+        });
+      }
+      flow.transitions = [[TODO, DOING]];
+    }
+    void shell;
+    await renderApp("/settings/workflows/w1");
+    await expect.element(checkedMoves()).toBeChecked();
+    const container = document.querySelector("[data-slot=table-container]") as HTMLElement;
+    expect(container.scrollWidth).toBeGreaterThan(container.clientWidth);
+    expect(getComputedStyle(container).overflowX).toBe("auto");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+  });
+
   it("starts the matrix from every move checked, and sends the pairs only on Save", async () => {
     const shell = seed();
     await renderApp("/settings/workflows/w1");

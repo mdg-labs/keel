@@ -70,7 +70,8 @@ const nameBadges = () => page.getByText("Duplicate name", { exact: true });
 const hint = () => page.getByText("Duplicates could not be checked.", { exact: false });
 /** The hint on the page itself: the sidebar is in the DOM, hidden by the stylesheet, and has its own. */
 const pageHint = () => page.getByRole("main").getByText("Duplicates could not be checked.", { exact: false });
-const toDo = () => page.getByRole("button", { name: "Rename To do", exact: true });
+/** The "…" menu of the To do row, where its Rename now is: the row is on the page once it shows. */
+const toDo = () => page.getByRole("button", { name: "To do actions", exact: true });
 
 const commandsOf = (shell: Shell, key: string) =>
   shell.callsOf(key).map((call) => (call.payload as { command: unknown }).command);

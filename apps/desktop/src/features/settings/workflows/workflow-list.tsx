@@ -1,23 +1,64 @@
 import { Link } from "@tanstack/react-router";
-import { PencilIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { ChevronRightIcon, PencilIcon, PlusIcon, WorkflowIcon } from "lucide-react";
+import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { ErrorState } from "@/features/shell/states";
-import type { Workflow_Serialize } from "@/lib/bindings.gen";
+import { MenuItem } from "@/components/ui/menu";
+import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
+import { HeaderActions } from "@/features/shell/header-bar";
+import { EmptyState, ErrorState } from "@/features/shell/states";
+import type { Node_Serialize, Workflow_Serialize } from "@/lib/bindings.gen";
 import { CreateWorkflowDialog } from "./create-workflow-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
-import { liveStatuses, useWorkflowData } from "./workflow-data";
+import { usedByLine, useWorkflowData } from "./workflow-data";
+import { ActionsMenu, LoadingRows } from "./workflow-parts";
+
+/**
+ * One workflow as a settings row: the whole row but its menu opens the workflow, and the line under
+ * the name says which projects follow it.
+ */
+function WorkflowRow({
+  workflow,
+  projects,
+  onRename,
+}: {
+  workflow: Workflow_Serialize;
+  projects: readonly Node_Serialize[];
+  onRename: (workflow: Workflow_Serialize) => void;
+}) {
+  const nameId = useId();
+  const usedById = useId();
+  return (
+    <li
+      className="flex items-center pr-4 transition-colors hover:bg-accent"
+      data-slot="settings-row"
+    >
+      <Link
+        aria-describedby={usedById}
+        aria-labelledby={nameId}
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2 pl-4 outline-hidden focus-visible:ring-2 focus-visible:ring-brand-ring focus-visible:ring-inset"
+        params={{ workflowId: workflow.id }}
+        to="/settings/workflows/$workflowId"
+      >
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate font-medium text-foreground text-ui" id={nameId}>
+            {workflow.name}
+          </span>
+          <span className="truncate text-muted-foreground text-xs" id={usedById}>
+            {usedByLine(projects)}
+          </span>
+        </span>
+        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+      </Link>
+      <ActionsMenu name={workflow.name}>
+        <MenuItem onClick={() => onRename(workflow)}>
+          <PencilIcon />
+          Rename
+        </MenuItem>
+      </ActionsMenu>
+    </li>
+  );
+}
 
 /** The workflows of the workspace, each with the projects that follow it. */
 export function WorkflowList() {
@@ -27,13 +68,7 @@ export function WorkflowList() {
 
   let body;
   if (data.isPending) {
-    body = (
-      <div aria-label="Loading workflows" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
-    );
+    body = <LoadingRows label="Loading workflows" />;
   } else if (data.error) {
     body = (
       <ErrorState
@@ -44,88 +79,49 @@ export function WorkflowList() {
     );
   } else if (data.workflows.length === 0) {
     body = (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>No workflows</EmptyTitle>
-          <EmptyDescription>This workspace has no workflow yet.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <EmptyState
+        description="This workspace has no workflow yet. Use New workflow to add one."
+        icon={WorkflowIcon}
+        size="compact"
+        title="No workflows"
+      />
     );
   } else {
     body = (
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Workflow</TableHead>
-            <TableHead>Statuses</TableHead>
-            <TableHead>Projects</TableHead>
-            <TableHead className="w-12">
-              <span className="sr-only">Actions</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {data.workflows.map((workflow) => {
-            const projects = data.followers.get(workflow.id) ?? [];
-            return (
-              <TableRow key={workflow.id}>
-                <TableCell>
-                  <Link
-                    className="font-medium underline-offset-4 hover:underline"
-                    params={{ workflowId: workflow.id }}
-                    to="/settings/workflows/$workflowId"
-                  >
-                    {workflow.name}
-                  </Link>
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {liveStatuses(workflow).length}
-                </TableCell>
-                <TableCell>
-                  {projects.length === 0 ? (
-                    <span className="text-muted-foreground">No project follows this workflow</span>
-                  ) : (
-                    <div className="flex flex-wrap gap-1">
-                      {projects.map((project) => (
-                        <Badge key={project.id} variant="outline">
-                          {project.key} {project.title}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                </TableCell>
-                <TableCell>
-                  <Button
-                    aria-label={`Rename ${workflow.name}`}
-                    onClick={() => setRenaming(workflow)}
-                    size="icon-sm"
-                    variant="ghost"
-                  >
-                    <PencilIcon />
-                  </Button>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+      <SettingsSection
+        description="Open a workflow to change its statuses and the moves between them."
+        title="All workflows"
+      >
+        {data.workflows.map((workflow) => (
+          <WorkflowRow
+            key={workflow.id}
+            onRename={setRenaming}
+            projects={data.followers.get(workflow.id) ?? []}
+            workflow={workflow}
+          />
+        ))}
+      </SettingsSection>
     );
   }
 
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-heading font-semibold text-xl">Workflows</h1>
+    <>
+      <HeaderActions>
         <Button onClick={() => setCreating(true)} size="sm">
           <PlusIcon />
           New workflow
         </Button>
-      </div>
-      {body}
+      </HeaderActions>
+      <SettingsPage
+        description="The statuses items move through. Each project follows one workflow."
+        title="Workflows"
+      >
+        {body}
+      </SettingsPage>
       <CreateWorkflowDialog onOpenChange={setCreating} open={creating} />
       {renaming ? (
         <RenameWorkflowDialog onClose={() => setRenaming(null)} workflow={renaming} />
       ) : null}
-    </section>
+    </>
   );
 }

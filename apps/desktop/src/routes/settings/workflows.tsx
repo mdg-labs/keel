@@ -1,6 +1,7 @@
 import { createRoute } from "@tanstack/react-router";
 import { WorkflowList } from "@/features/settings/workflows/workflow-list";
 import { WorkflowPage } from "@/features/settings/workflows/workflow-page";
+import { useWorkflowData } from "@/features/settings/workflows/workflow-data";
 import { PageHeader } from "@/features/shell/header-bar";
 import { settingsRoute } from "../placeholders";
 
@@ -9,19 +10,27 @@ export const settingsWorkflowsRoute = createRoute({
   path: "workflows",
   component: () => (
     <>
-      <PageHeader heading={false} name="Workflows" parent={{ name: "Settings", to: "/settings" }} />
+      <PageHeader name="Workflows" parent={{ name: "Settings", to: "/settings" }} />
       <WorkflowList />
     </>
   ),
 });
 
+/** The page of one workflow, named by the workflow in the header bar once the list has loaded. */
+function WorkflowRoute() {
+  const { workflowId } = settingsWorkflowRoute.useParams();
+  const { workflows } = useWorkflowData();
+  const name = workflows.find((workflow) => workflow.id === workflowId)?.name ?? "Workflows";
+  return (
+    <>
+      <PageHeader name={name} parent={{ name: "Settings", to: "/settings" }} />
+      <WorkflowPage workflowId={workflowId} />
+    </>
+  );
+}
+
 export const settingsWorkflowRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "workflows/$workflowId",
-  component: () => (
-    <>
-      <PageHeader heading={false} name="Workflows" parent={{ name: "Settings", to: "/settings" }} />
-      <WorkflowPage workflowId={settingsWorkflowRoute.useParams().workflowId} />
-    </>
-  ),
+  component: WorkflowRoute,
 });

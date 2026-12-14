@@ -1,19 +1,18 @@
-import { Link } from "@tanstack/react-router";
-import { ArrowLeftIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { PencilIcon, PlusIcon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
+import { SettingsPage } from "@/features/settings/layout/settings-page";
 import { MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
-import { ErrorState } from "@/features/shell/states";
+import { HeaderActions } from "@/features/shell/header-bar";
+import { EmptyState, ErrorState } from "@/features/shell/states";
 import type { Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
 import { DeleteStatusDialog } from "./delete-status-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
 import { StatusDialog } from "./status-dialog";
 import { StatusRow } from "./status-row";
 import { TransitionsSection } from "./transitions";
-import { liveStatuses, useWorkflowData } from "./workflow-data";
+import { liveStatuses, usedByLine, useWorkflowData } from "./workflow-data";
+import { LoadingRows, ROW_GROUP, SectionWithAction } from "./workflow-parts";
 
 type Dialog =
   | { kind: "add" }
@@ -21,18 +20,10 @@ type Dialog =
   | { kind: "delete-status"; status: Status_Serialize }
   | { kind: "rename-workflow" };
 
-function BackLink() {
-  return (
-    <Button render={<Link to="/settings/workflows" />} size="sm" variant="ghost">
-      <ArrowLeftIcon />
-      Workflows
-    </Button>
-  );
-}
-
 /**
  * The page of one workflow: its name, the projects that follow it and its live statuses in order,
- * with the controls to add, rename, recategorize, reorder and delete them.
+ * with the controls to add, rename, recategorize, reorder and delete them, then the moves allowed
+ * between them.
  */
 export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   const data = useWorkflowData();
@@ -40,14 +31,7 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
   if (data.isPending) {
-    return (
-      <div aria-label="Loading the workflow" className="flex flex-col gap-3" role="status">
-        <Skeleton className="h-8 w-64" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
-    );
+    return <LoadingRows label="Loading the workflow" />;
   }
   if (data.error) {
     return (
@@ -61,66 +45,56 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   const workflow = data.workflows.find((candidate) => candidate.id === workflowId);
   if (!workflow) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Workflow not found</EmptyTitle>
-          <EmptyDescription>This workspace has no such workflow.</EmptyDescription>
-        </EmptyHeader>
-        <BackLink />
-      </Empty>
+      <EmptyState
+        description="This workspace has no such workflow."
+        icon={WorkflowIcon}
+        title="Workflow not found"
+      />
     );
   }
 
   const statuses = liveStatuses(workflow);
-  const projects = data.followers.get(workflow.id) ?? [];
 
   return (
-    <section className="flex flex-col gap-4">
-      <div>
-        <BackLink />
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-heading font-semibold text-xl">{workflow.name}</h1>
+    <>
+      <HeaderActions>
         <Button onClick={() => setDialog({ kind: "rename-workflow" })} size="sm" variant="outline">
           <PencilIcon />
           Rename workflow
         </Button>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-muted-foreground">Followed by</span>
-        {projects.length === 0 ? (
-          <span className="text-muted-foreground">No project follows this workflow</span>
-        ) : (
-          projects.map((project) => (
-            <Badge key={project.id} variant="outline">
-              {project.key} {project.title}
-            </Badge>
-          ))
-        )}
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="font-medium text-base">Statuses</h2>
-        <Button onClick={() => setDialog({ kind: "add" })} size="sm">
-          <PlusIcon />
-          Add status
-        </Button>
-      </div>
-      {duplicates.error ? (
-        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
-      ) : null}
-      <ul className="rounded-lg border">
-        {statuses.map((status, index) => (
-          <StatusRow
-            duplicate={duplicates.statuses.has(status.id)}
-            index={index}
-            key={status.id}
-            onDelete={(target) => setDialog({ kind: "delete-status", status: target })}
-            onRename={(target) => setDialog({ kind: "rename-status", status: target })}
-            statuses={statuses}
-          />
-        ))}
-      </ul>
-      <TransitionsSection statuses={statuses} workflow={workflow} />
+      </HeaderActions>
+      <SettingsPage
+        description={usedByLine(data.followers.get(workflow.id) ?? [])}
+        title={workflow.name}
+      >
+        <SectionWithAction
+          action={
+            <Button onClick={() => setDialog({ kind: "add" })} size="sm" variant="outline">
+              <PlusIcon />
+              Add status
+            </Button>
+          }
+          description="An item has one of these statuses; move them to change their order."
+          title="Statuses"
+        >
+          {duplicates.error ? (
+            <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+          ) : null}
+          <ul className={ROW_GROUP}>
+            {statuses.map((status, index) => (
+              <StatusRow
+                duplicate={duplicates.statuses.has(status.id)}
+                index={index}
+                key={status.id}
+                onDelete={(target) => setDialog({ kind: "delete-status", status: target })}
+                onRename={(target) => setDialog({ kind: "rename-status", status: target })}
+                statuses={statuses}
+              />
+            ))}
+          </ul>
+        </SectionWithAction>
+        <TransitionsSection statuses={statuses} workflow={workflow} />
+      </SettingsPage>
       {dialog?.kind === "add" ? (
         <StatusDialog onClose={() => setDialog(null)} workflowId={workflow.id} />
       ) : null}
@@ -141,6 +115,6 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
       {dialog?.kind === "rename-workflow" ? (
         <RenameWorkflowDialog onClose={() => setDialog(null)} workflow={workflow} />
       ) : null}
-    </section>
+    </>
   );
 }

@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -11,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import type { Status_Serialize, Workflow_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
 import {
@@ -25,6 +27,18 @@ import {
 import { refusalOf } from "./workflow-data";
 
 type Mode = "any" | "matrix";
+
+/** A status's mark and name, for the headers of the matrix; the mark is decorative beside the name. */
+function MarkedName({ status }: { status: Status_Serialize }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span aria-hidden="true" className="inline-flex">
+        <StatusMark category={status.category} color={status.color} label={status.name} />
+      </span>
+      {status.name}
+    </span>
+  );
+}
 
 /**
  * The "Transitions" section of a workflow page: whether an item may move between any two statuses
@@ -75,79 +89,95 @@ export function TransitionsSection({
   }
 
   return (
-    <section aria-labelledby="workflow-transitions" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="font-medium text-base" id="workflow-transitions">
-          Transitions
-        </h2>
-        <p className="text-muted-foreground text-sm">
-          Which statuses an item may move to from each status. Leaving an item where it is is always
-          allowed.
-        </p>
-      </div>
-      <RadioGroup
-        aria-label="Allowed moves"
-        onValueChange={(next) => setDraft({ base, mode: next as Mode, matrix })}
-        value={mode}
-      >
-        <Label>
-          <Radio value="any" />
-          Any move allowed
-        </Label>
-        <Label>
-          <Radio value="matrix" />
-          Only the moves checked below
-        </Label>
-      </RadioGroup>
-      {mode === "matrix" ? (
-        <Table aria-label="Allowed moves between statuses" className="w-auto">
-          <TableHeader>
-            <TableRow>
-              <TableHead>From \ To</TableHead>
-              {statuses.map((to) => (
-                <TableHead key={to.id}>{to.name}</TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {statuses.map((from) => (
-              <TableRow key={from.id}>
-                <TableHead scope="row">{from.name}</TableHead>
-                {statuses.map((to) => (
-                  <TableCell key={to.id}>
-                    {from.id === to.id ? (
-                      <span aria-hidden className="text-muted-foreground">
-                        –
-                      </span>
-                    ) : (
-                      <Checkbox
-                        aria-label={`Allow moving from ${from.name} to ${to.name}`}
-                        checked={matrix.has(cellKey(from.id, to.id))}
-                        onCheckedChange={(checked) =>
-                          setDraft({ base, mode, matrix: withCell(matrix, from.id, to.id, checked) })
-                        }
-                      />
-                    )}
-                  </TableCell>
+    <SettingsSection
+      description="Which statuses an item may move to from each status. Leaving an item where it is is always allowed."
+      title="Transitions"
+    >
+      <li className="flex flex-col gap-4 p-4">
+        <RadioGroup
+          aria-label="Allowed moves"
+          onValueChange={(next) => setDraft({ base, mode: next as Mode, matrix })}
+          value={mode}
+        >
+          <Label>
+            <Radio value="any" />
+            Any move allowed
+          </Label>
+          <Label>
+            <Radio value="matrix" />
+            Only the moves checked below
+          </Label>
+        </RadioGroup>
+        {mode === "matrix" ? (
+          <div className="w-0 min-w-full">
+            {/* Zero intrinsic width: a wide matrix scrolls here instead of widening the page. */}
+            <Table aria-label="Allowed moves between statuses" className="w-auto text-ui">
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="h-8 text-xs">From \ To</TableHead>
+                  {statuses.map((to) => (
+                    <TableHead className="h-8 text-xs" key={to.id}>
+                      <MarkedName status={to} />
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {statuses.map((from) => (
+                  <TableRow key={from.id}>
+                    <TableHead className="h-8 text-foreground text-ui" scope="row">
+                      <MarkedName status={from} />
+                    </TableHead>
+                    {statuses.map((to) => (
+                      <TableCell className="h-8 p-0 text-center" key={to.id}>
+                        {from.id === to.id ? (
+                          <span aria-hidden className="text-muted-foreground">
+                            –
+                          </span>
+                        ) : (
+                          <Checkbox
+                            aria-label={`Allow moving from ${from.name} to ${to.name}`}
+                            checked={matrix.has(cellKey(from.id, to.id))}
+                            onCheckedChange={(checked) =>
+                              setDraft({
+                                base,
+                                mode,
+                                matrix: withCell(matrix, from.id, to.id, checked),
+                              })
+                            }
+                          />
+                        )}
+                      </TableCell>
+                    ))}
+                  </TableRow>
                 ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-      {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
-      <div className="flex items-center gap-2">
-        <Button disabled={!dirty || command.isPending} onClick={() => void save()} size="sm">
-          Save transitions
-        </Button>
-        <Button disabled={active === null || command.isPending} onClick={discard} size="sm" variant="outline">
-          Discard changes
-        </Button>
-      </div>
-    </section>
+              </TableBody>
+            </Table>
+          </div>
+        ) : null}
+        {error ? (
+          <p className="text-destructive-foreground text-xs" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="flex items-center gap-2">
+          <Button
+            disabled={!dirty || command.isPending}
+            onClick={() => void save()}
+            size="sm"
+          >
+            Save transitions
+          </Button>
+          <Button
+            disabled={active === null || command.isPending}
+            onClick={discard}
+            size="sm"
+            variant="outline"
+          >
+            Discard changes
+          </Button>
+        </div>
+      </li>
+    </SettingsSection>
   );
 }

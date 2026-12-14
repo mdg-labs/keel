@@ -44,15 +44,21 @@ function lastCommand(shell: Shell, type: string): unknown {
 
 /** The names of the statuses on the workflow page, in the order shown. */
 function statusNames(): string[] {
-  return [...document.querySelectorAll("li [data-slot=status-color] + span")].map(
-    (name) => name.textContent ?? "",
-  );
+  return [
+    ...document.querySelectorAll("li[data-slot=settings-row] [data-slot=status-mark]"),
+  ].map((mark) => mark.getAttribute("aria-label") ?? "");
 }
 
 const DUPLICATE_DONE =
   'invalid: more than one live status is named "Done" (names compare case-insensitively)';
 const DELETED_WORKFLOW = "invalid: workflow w2 is deleted";
 const LAST_DONE = `invalid: status ${DONE} is the last live Done status`;
+
+/** Opens the "…" menu of a row and picks one of its items. */
+async function pickFromMenu(row: string, item: string) {
+  await page.getByRole("button", { name: `${row} actions`, exact: true }).click();
+  await page.getByRole("menuitem", { name: item, exact: true }).click();
+}
 
 async function choose(trigger: string, option: string) {
   await page.getByRole("combobox", { name: trigger, exact: true }).click();
@@ -73,15 +79,41 @@ afterEach(async () => {
 });
 
 describe("the workflow list", () => {
-  it("shows the projects that follow each workflow, and says when none does", async () => {
+  it("shows the projects that follow each workflow as one line, and says when none does", async () => {
     seed();
     await renderApp("/settings/workflows");
-    const followed = page.getByRole("row", { name: /Default/ });
-    await expect.element(followed.getByText("KEEL Keel", { exact: true })).toBeInTheDocument();
-    const unfollowed = page.getByRole("row", { name: /Bugs/ });
     await expect
-      .element(unfollowed.getByText("No project follows this workflow", { exact: true }))
+      .element(page.getByRole("link", { name: "Default", exact: true }))
+      .toHaveAccessibleDescription("Used by KEEL Keel");
+    await expect
+      .element(page.getByRole("link", { name: "Bugs", exact: true }))
+      .toHaveAccessibleDescription("No project follows this workflow");
+  });
+
+  it("is a settings page whose one heading is in the header bar, with a row per workflow", async () => {
+    seed();
+    const { router } = await renderApp("/settings/workflows");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Workflows", exact: true }))
       .toBeInTheDocument();
+    expect(page.getByRole("heading", { level: 1 }).elements()).toHaveLength(1);
+    expect(document.querySelectorAll("[data-slot=settings-page]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-slot=settings-row]")).toHaveLength(2);
+    expect(document.querySelector("table")).toBeNull();
+
+    await page.getByRole("link", { name: "Bugs", exact: true }).click();
+    expect(router.state.location.pathname).toBe("/settings/workflows/w2");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Bugs", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("offers Rename in the menu of a row and has no other button per row", async () => {
+    seed();
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "Bugs actions", exact: true }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("menuitem").elements()).toHaveLength(1);
   });
 
   it("shows a skeleton while the workflows load", async () => {
@@ -220,7 +252,7 @@ describe("the workflow list", () => {
   it("renames a workflow and shows the new name after the refetch", async () => {
     const shell = seed();
     await renderApp("/settings/workflows");
-    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    await pickFromMenu("Bugs", "Rename");
     const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
     await expect.element(name).toHaveValue("Bugs");
     await name.fill("Defects");
@@ -242,7 +274,7 @@ describe("the workflow list", () => {
       refuse({ kind: "validation", message: DELETED_WORKFLOW }),
     );
     await renderApp("/settings/workflows");
-    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    await pickFromMenu("Bugs", "Rename");
     const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
     await name.fill("Defects");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
@@ -266,7 +298,7 @@ describe("the workflow list", () => {
     const refusal = refuse({ kind: "validation", message: DELETED_WORKFLOW });
     shell.state.failNext.set("core_execute:rename_workflow", refusal);
     await renderApp("/settings/workflows");
-    await page.getByRole("button", { name: "Rename Bugs", exact: true }).click();
+    await pickFromMenu("Bugs", "Rename");
     const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
     await name.fill("Defects");
     await page.getByRole("button", { name: "Rename", exact: true }).click();
@@ -291,8 +323,48 @@ describe("the workflow page", () => {
       .toBeInTheDocument();
     await expect.poll(statusNames).toEqual(["To do", "Done"]);
     await expect
-      .element(page.getByRole("main").getByText("KEEL Keel", { exact: true }))
+      .element(page.getByRole("main").getByText("Used by KEEL Keel", { exact: true }))
       .toBeInTheDocument();
+  });
+
+  it("is a settings page with a Statuses and a Transitions section and one heading", async () => {
+    seed();
+    await renderApp("/settings/workflows/w1");
+    await expect
+      .element(page.getByRole("heading", { level: 2, name: "Statuses", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("heading", { level: 2, name: "Transitions", exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByRole("heading", { level: 1 }).elements()).toHaveLength(1);
+    expect(page.getByRole("link", { name: "Workflows", exact: true }).elements().length).toBe(1);
+    expect(document.querySelector("main table")).toBeNull();
+  });
+
+  it("shows each status with its mark, its category and the controls of its row", async () => {
+    seed();
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+    const marks = [...document.querySelectorAll("li[data-slot=settings-row] [data-slot=status-mark]")];
+    expect(marks.map((mark) => mark.getAttribute("data-category"))).toEqual([
+      "todo",
+      "in_progress",
+      "done",
+    ]);
+    expect(document.querySelector("[data-slot=status-color]")).toBeNull();
+    await expect
+      .element(page.getByRole("combobox", { name: "Category of In progress", exact: true }))
+      .toHaveTextContent("In progress");
+    await page.getByRole("button", { name: "In progress actions", exact: true }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("menuitem", { name: "Delete", exact: true })).toBeInTheDocument();
+  });
+
+  it("shows a tooltip for the move buttons", async () => {
+    seed();
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Move In progress up", exact: true }).hover();
+    await expect.element(page.getByText("Move In progress up", { exact: true })).toBeVisible();
   });
 
   it("says when no project follows the workflow", async () => {
@@ -405,7 +477,7 @@ describe("the workflow page", () => {
   it("renames a status", async () => {
     const shell = seed();
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Rename");
     const name = page.getByRole("textbox", { name: "Status name", exact: true });
     await expect.element(name).toHaveValue("In progress");
     await name.fill("Doing");
@@ -429,7 +501,7 @@ describe("the workflow page", () => {
       }),
     );
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Rename");
     await page.getByRole("textbox", { name: "Status name", exact: true }).fill("done");
     await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
     const message = page.getByText(
@@ -488,7 +560,7 @@ describe("the workflow page", () => {
       refuse({ kind: "validation", message: DUPLICATE_DONE }),
     );
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Rename");
     const name = page.getByRole("textbox", { name: "Status name", exact: true });
     await name.fill("Done");
     await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
@@ -512,7 +584,7 @@ describe("the workflow page", () => {
     const refusal = refuse({ kind: "validation", message: DUPLICATE_DONE });
     shell.state.failNext.set("core_execute:rename_status", refusal);
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Rename In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Rename");
     const name = page.getByRole("textbox", { name: "Status name", exact: true });
     await name.fill("Done");
     await page.getByRole("dialog").getByRole("button", { name: "Rename", exact: true }).click();
@@ -601,7 +673,7 @@ describe("the workflow page", () => {
     item.status = DOING;
     shell.state.items.push(item);
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Delete In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Delete");
 
     const confirm = page.getByRole("button", { name: "Delete status", exact: true });
     await expect.element(confirm).toBeDisabled();
@@ -628,7 +700,7 @@ describe("the workflow page", () => {
     const message = `status ${DONE} is the last live Done status`;
     shell.state.failNext.set("core_execute:delete_status", refuse({ kind: "validation", message }));
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await pickFromMenu("Done", "Delete");
     await choose("Move items to", "To do");
     await page.getByRole("button", { name: "Delete status", exact: true }).click();
 
@@ -644,7 +716,7 @@ describe("the workflow page", () => {
       refuse({ kind: "validation", message: LAST_DONE }),
     );
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await pickFromMenu("Done", "Delete");
     await choose("Move items to", "To do");
     await page.getByRole("button", { name: "Delete status", exact: true }).click();
     await expect.element(page.getByRole("alertdialog").getByText(LAST_DONE)).toBeInTheDocument();
@@ -666,7 +738,7 @@ describe("the workflow page", () => {
     const refusal = refuse({ kind: "validation", message: LAST_DONE });
     shell.state.failNext.set("core_execute:delete_status", refusal);
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Delete Done", exact: true }).click();
+    await pickFromMenu("Done", "Delete");
     await choose("Move items to", "To do");
     await page.getByRole("button", { name: "Delete status", exact: true }).click();
     await expect.element(page.getByRole("alertdialog").getByText(LAST_DONE)).toBeInTheDocument();
@@ -685,7 +757,7 @@ describe("the workflow page", () => {
     const message = `the items of status ${DOING} cannot move to the status being deleted`;
     shell.state.failNext.set("core_execute:delete_status", refuse({ kind: "validation", message }));
     await renderApp("/settings/workflows/w1");
-    await page.getByRole("button", { name: "Delete In progress", exact: true }).click();
+    await pickFromMenu("In progress", "Delete");
     await choose("Move items to", "Done");
     await page.getByRole("button", { name: "Delete status", exact: true }).click();
 

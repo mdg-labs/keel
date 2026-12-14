@@ -215,7 +215,7 @@ describe("the settings layout", () => {
     await router.navigate({ to: "/settings/workflows/$workflowId", params: { workflowId: "w1" } });
     await expect.element(page.getByRole("heading", { level: 1, name: "Default" })).toBeInTheDocument();
     expect(page.getByRole("heading", { level: 1 }).elements()).toHaveLength(1);
-    expect(crumbs()).toEqual(["My workspace", "Settings", "Workflows"]);
+    expect(crumbs()).toEqual(["My workspace", "Settings", "Default"]);
 
     const header = document.querySelector("[data-slot=header-bar]") as HTMLElement;
     await page.elementLocator(header).getByRole("link", { name: "Settings", exact: true }).click();
@@ -267,12 +267,17 @@ describe("the settings layout", () => {
     await expect.element(page.getByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
-  it("renders the workflow list in the layout with the page's own single h1", async () => {
+  it("renders the workflow list in the layout with its single h1 in the header bar", async () => {
     installMockCore();
     await renderApp("/settings/workflows");
     await expect.element(page.getByRole("heading", { level: 1, name: "Workflows", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(layoutParts().column.contains(page.getByRole("heading", { level: 1 }).element())).toBe(true);
+    const header = document.querySelector("[data-slot=header-bar]") as HTMLElement;
+    expect(header.contains(page.getByRole("heading", { level: 1 }).element())).toBe(true);
+    expect(
+      [...header.querySelectorAll("[data-slot=breadcrumb-item]")].map((item) => item.textContent),
+    ).toEqual(["My workspace", "Settings", "Workflows"]);
+    expect(layoutParts().column.querySelector("h1")).toBeNull();
   });
 });
 
