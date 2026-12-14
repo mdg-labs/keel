@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
+import { applyBrand, BRANDS } from "@/lib/brand";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
 import { clipSearchText, MAX_SEARCH_TEXT_CHARS } from "./search-params";
@@ -64,7 +65,7 @@ function scroller() {
   return element;
 }
 
-const bodyRows = () => document.querySelectorAll("tbody tr");
+const bodyRows = () => document.querySelectorAll("[data-testid=search-scroller] [role=row]");
 
 const KIND_ONLY = {
   type: "and",
@@ -79,6 +80,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await cleanup();
+  document.documentElement.classList.remove("dark");
+  document.documentElement.removeAttribute("data-brand");
+  document.documentElement.removeAttribute("style");
   clearMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -294,11 +298,11 @@ describe("the results", () => {
     await expect.element(first.getByText("KEEL-1", { exact: true })).toBeInTheDocument();
     await expect.element(first.getByRole("button", { name: "Storage layer" })).toBeInTheDocument();
     await expect.element(first.getByText("Keel", { exact: true })).toBeInTheDocument();
-    await expect.element(first.getByText("To do", { exact: true })).toBeInTheDocument();
+    await expect.element(first.getByRole("img", { name: "To do", exact: true })).toBeInTheDocument();
 
     const second = rowOf("WEB-1");
     await expect.element(second.getByText("Website", { exact: true })).toBeInTheDocument();
-    await expect.element(second.getByText("In progress", { exact: true })).toBeInTheDocument();
+    await expect.element(second.getByRole("img", { name: "In progress", exact: true })).toBeInTheDocument();
     expect(bodyRows()).toHaveLength(2);
   });
 
@@ -341,6 +345,150 @@ describe("the results", () => {
     await shell.emitChange([{ type: "item", id: "i1" }]);
     await expect.element(page.getByRole("button", { name: "Storage engine" })).toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Storage layer" })).not.toBeInTheDocument();
+  });
+});
+
+const rect = (element: Element) => element.getBoundingClientRect();
+
+/** The computed colour a token resolves to, read off a probe so that colour spaces compare equal. */
+function tokenColor(token: string): string {
+  const probe = document.createElement("div");
+  probe.style.backgroundColor = `var(--${token})`;
+  document.body.append(probe);
+  const color = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return color;
+}
+
+/** Any CSS colour the browser can compute, as opaque sRGB. */
+function toRgb(css: string): number[] {
+  const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!ctx) throw new Error("no canvas");
+  ctx.fillStyle = css;
+  ctx.fillRect(0, 0, 1, 1);
+  return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+}
+
+function contrast(a: string, b: string): number {
+  const luminance = (rgb: number[]) => {
+    const [r = 0, g = 0, bl = 0] = rgb.map((channel) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [light = 0, dark = 0] = [luminance(toRgb(a)), luminance(toRgb(b))].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+describe("the row pattern", () => {
+  it("lists the matches as 32 px rows with a hairline, under a 40 px toolbar that holds the controls and the count", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Storage page"));
+    await renderApp("/search?q=storage");
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    expect(document.querySelector("table")).toBeNull();
+    const rows = [...bodyRows()];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(rect(row).height).toBe(32);
+      expect(getComputedStyle(row).borderBottomWidth).toBe("1px");
+    }
+
+    const toolbar = document.querySelector("[data-slot=toolbar]");
+    if (!toolbar) throw new Error("no toolbar");
+    expect(rect(toolbar).height).toBe(40);
+    expect(toolbar.contains(box().element())).toBe(true);
+    expect(toolbar.contains(page.getByRole("combobox", { name: "Project" }).element())).toBe(true);
+    await expect.element(page.getByText("2 of 2", { exact: true })).toBeInTheDocument();
+    expect(toolbar.contains(page.getByText("2 of 2", { exact: true }).element())).toBe(true);
+    // The results fill the pane below the toolbar, without a height of their own.
+    expect(rect(scroller()).top).toBeGreaterThanOrEqual(rect(toolbar).bottom);
+    expect(rect(scroller()).bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(scroller().style.maxHeight).toBe("");
+  });
+
+  it("shows the status as a mark that carries its name, the kind as an icon and the key, with no badge", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    await renderApp("/search?q=storage");
+    const row = rowOf("KEEL-1");
+    await expect.element(row.getByRole("img", { name: "To do", exact: true })).toBeInTheDocument();
+    await expect.element(row.getByRole("img", { name: "Task", exact: true })).toBeInTheDocument();
+    expect(row.element().querySelector("[data-slot=status-mark]")).not.toBeNull();
+    expect(row.element().querySelector("[data-slot=item-key]")?.textContent).toBe("KEEL-1");
+    expect(row.element().querySelector("[data-slot=badge]")).toBeNull();
+  });
+
+  it("names the project of a match only while the search spans projects", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "WEB-1", "Storage page"));
+    shell.state.itemProjects.set("i2", "p2");
+    await renderApp("/search?q=storage");
+    await expect.element(rowOf("WEB-1").getByText("Website", { exact: true })).toBeInTheDocument();
+
+    await page.getByRole("combobox", { name: "Project", exact: true }).click();
+    await page.getByRole("option", { name: "Website", exact: true }).click();
+    await expect.element(rowOf("KEEL-1")).not.toBeInTheDocument();
+    await expect.element(rowOf("WEB-1")).toBeInTheDocument();
+    expect(rowOf("WEB-1").getByText("Website", { exact: true }).elements()).toEqual([]);
+  });
+
+  it("marks the matched words in the title with --brand-subtle behind them, and the button keeps the whole title as its name", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer and the stor engine"));
+    await renderApp("/search?q=stor+LAY");
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    const marks = [...document.querySelectorAll("[data-testid=search-scroller] mark")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["Stor", "lay", "stor"]);
+    expect(getComputedStyle(marks[0] as Element).backgroundColor).toBe(tokenColor("brand-subtle"));
+    await expect
+      .element(page.getByRole("button", { name: "Storage layer and the stor engine", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("keeps the marked text at 4.5:1 in light and dark, in every brand colour", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    await renderApp("/search?q=stor");
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    const mark = document.querySelector("[data-testid=search-scroller] mark");
+    if (!mark) throw new Error("nothing is marked");
+    const failures: string[] = [];
+    for (const theme of ["light", "dark"]) {
+      document.documentElement.classList.toggle("dark", theme === "dark");
+      for (const brand of BRANDS) {
+        applyBrand(brand);
+        const style = getComputedStyle(mark);
+        const ratio = contrast(style.color, style.backgroundColor);
+        if (ratio < 4.5) failures.push(`${theme} ${brand}: ${ratio.toFixed(2)}:1`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("shows the row whose item is open as selected, with --brand-subtle behind it", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Storage page"));
+    await renderApp("/search?q=storage&item=i2");
+    // The open panel makes the page behind it inert, so the rows are found in the document.
+    await expect.poll(() => bodyRows().length).toBe(2);
+    const rowWith = (key: string) =>
+      [...bodyRows()].find((row) => row.textContent?.includes(key)) as HTMLElement;
+    const first = rowWith("KEEL-1");
+    const second = rowWith("KEEL-2");
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(first.getAttribute("aria-selected")).toBeNull();
+    expect(getComputedStyle(second).backgroundColor).toBe(tokenColor("brand-subtle"));
+    expect(getComputedStyle(first).backgroundColor).not.toBe(tokenColor("brand-subtle"));
+  });
+
+  it("shows the keyboard focus of a row's title as an inset brand ring on the row", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    await renderApp("/search?q=storage");
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    const row = rowOf("KEEL-1").element() as HTMLElement;
+    expect(getComputedStyle(row).boxShadow).toBe("none");
+    // The page is last used from the keyboard, so the focus that follows is a visible one.
+    await userEvent.keyboard("{Tab}");
+    (row.querySelector("button") as HTMLElement).focus();
+    const ring = getComputedStyle(row).boxShadow;
+    expect(ring).toContain("inset");
+    expect(ring).toContain("2px");
   });
 });
 

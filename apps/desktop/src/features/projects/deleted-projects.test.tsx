@@ -164,3 +164,21 @@ describe("the states of the deleted projects", () => {
     expect(page.getByText("The projects could not be read.").elements()).toEqual([]);
   });
 });
+
+describe("the rows of the deleted projects", () => {
+  it("are 32 px rows with the key and the name, under a 28 px header with the count, and no table", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Website")).toBeInTheDocument();
+    expect(document.querySelector("table")).toBeNull();
+    const rows = [...document.querySelectorAll("[aria-label='Deleted projects'] [role=row]")];
+    expect(rows.map((row) => row.querySelector("[data-slot=item-key]")?.textContent)).toEqual([
+      "WEB",
+      "OLD",
+    ]);
+    for (const row of rows) expect(row.getBoundingClientRect().height).toBe(32);
+    const header = document.querySelector("[data-slot=section-header]");
+    expect(header?.textContent).toBe("Projects2");
+    expect(header?.getBoundingClientRect().height).toBe(28);
+  });
+});

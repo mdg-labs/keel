@@ -1,9 +1,9 @@
 import { useState } from "react";
+import { ItemRow } from "@/components/item-row/item-row";
 import { ErrorSlot } from "./cells/error-slot";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
-import { cn } from "@/lib/utils";
 import { COLUMNS, type CellContext, type EditableField } from "./columns";
-import { ROW, ROW_FOCUS } from "./row-layout";
+import { ROW_TEMPLATE } from "./row-layout";
 import { RowMenu } from "./row-menu";
 
 /**
@@ -34,18 +34,12 @@ export function ListRow({
       item={row.node}
       onEdit={setEditing}
       row={
-        <div
-          aria-selected={selected || undefined}
-          className={cn(
-            ROW,
-            ROW_FOCUS,
-            // 36 px, plus the error slot's line while a refusal shows.
-            "h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer text-ui hover:bg-accent",
-            selected && "bg-brand-subtle hover:bg-brand-subtle",
-          )}
-          data-selected={selected || undefined}
+        <ItemRow
+          // 36 px, plus the error slot's line while a refusal shows.
+          className="h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer"
           onClick={() => onOpenItem(row.node.id)}
-          role="row"
+          selected={selected}
+          template={ROW_TEMPLATE}
         >
           <ErrorSlot value={slot}>
             {COLUMNS.map((column) => (
@@ -55,7 +49,7 @@ export function ListRow({
             ))}
           </ErrorSlot>
           <div className="col-span-full flex justify-end empty:hidden" ref={setSlot} />
-        </div>
+        </ItemRow>
       }
     />
   );

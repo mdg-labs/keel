@@ -1,11 +1,17 @@
 import { Undo2Icon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { ItemRow, SkeletonRow, ZONE } from "@/components/item-row/item-row";
+import { SectionHeader } from "@/components/item-row/section-header";
+import { ItemKey } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { useProjectCommand } from "./project-data";
+
+/** The zones of a deleted project: key, name (the rest) and the action. */
+const TEMPLATE = "grid-cols-[80px_minmax(0,1fr)_5.5rem]";
 
 function DeletedProject({
   project,
@@ -30,40 +36,67 @@ function DeletedProject({
   }
 
   return (
-    <li className="flex items-center justify-between gap-3 py-2">
-      <span className="min-w-0 truncate">
-        <span className="font-mono text-muted-foreground text-xs">{project.key}</span>{" "}
-        {project.title}
-      </span>
-      <Button
-        aria-label={`Restore ${project.title}`}
-        disabled={restoring}
-        onClick={() => void restore()}
-        size="sm"
-        variant="outline"
-      >
-        <Undo2Icon />
-        Restore
-      </Button>
-    </li>
+    <ItemRow template={TEMPLATE}>
+      <div className={ZONE} role="cell">
+        <ItemKey>{project.key}</ItemKey>
+      </div>
+      <div className={ZONE} role="cell">
+        <span className="truncate font-medium text-ui">{project.title}</span>
+      </div>
+      <div className={`${ZONE} justify-end`} role="cell">
+        <Button
+          aria-label={`Restore ${project.title}`}
+          className="text-ui sm:text-ui"
+          disabled={restoring}
+          onClick={() => void restore()}
+          size="sm"
+          variant="ghost"
+        >
+          <Undo2Icon />
+          Restore
+        </Button>
+      </div>
+    </ItemRow>
   );
 }
 
 /**
  * The deleted projects of the workspace, each with a restore action. A restored project leaves
- * the list once the core reports the change; a refused restore is shown under the list.
+ * the list once the core reports the change; a refused restore is shown under the list. The
+ * section tells `onEmpty` whether it has nothing to show (`null` while that is not known, and
+ * when its read failed), and draws nothing while `hidden` (the trash page says so when it shows
+ * its own empty state), without ending its query.
  */
-export function DeletedProjects() {
+export function DeletedProjects({
+  onEmpty,
+  hidden = false,
+}: {
+  onEmpty?: (empty: boolean | null) => void;
+  hidden?: boolean;
+}) {
   const projects = useCoreQuery({ type: "list_projects", include_deleted: true }, "projects");
   const [failure, setFailure] = useState<string | null>(null);
+
+  const deleted = projects.data?.filter((project) => project.tombstone !== null);
+  const empty = projects.isError || deleted === undefined ? null : deleted.length === 0;
+  useEffect(() => {
+    onEmpty?.(empty);
+  }, [onEmpty, empty]);
 
   let body;
   if (projects.isPending) {
     body = (
-      <div aria-label="Loading deleted projects" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
-      </div>
+      <Delayed>
+        <div aria-label="Loading deleted projects" role="status">
+          {[0, 1].map((row) => (
+            <SkeletonRow key={row} template={TEMPLATE}>
+              <Skeleton className="h-3 w-14" />
+              <Skeleton className="h-3.5 w-2/5" />
+              <span />
+            </SkeletonRow>
+          ))}
+        </div>
+      </Delayed>
     );
   } else if (projects.isError) {
     body = (
@@ -73,28 +106,25 @@ export function DeletedProjects() {
         title="The deleted projects could not be loaded"
       />
     );
+  } else if (deleted === undefined || deleted.length === 0) {
+    body = <p className="px-3 py-2 text-muted-foreground text-xs">No deleted projects</p>;
   } else {
-    const deleted = projects.data.filter((project) => project.tombstone !== null);
-    body =
-      deleted.length === 0 ? (
-        <p className="text-muted-foreground text-sm">No deleted projects</p>
-      ) : (
-        <ul className="divide-y rounded-lg border px-3">
-          {deleted.map((project) => (
-            <DeletedProject key={project.id} onFailed={setFailure} project={project} />
-          ))}
-        </ul>
-      );
+    body = (
+      <div aria-label="Deleted projects" role="table">
+        {deleted.map((project) => (
+          <DeletedProject key={project.id} onFailed={setFailure} project={project} />
+        ))}
+      </div>
+    );
   }
 
+  if (hidden) return null;
   return (
-    <section aria-labelledby="deleted-projects-heading" className="flex flex-col gap-3">
-      <h2 className="font-heading font-semibold text-lg" id="deleted-projects-heading">
-        Projects
-      </h2>
+    <section aria-labelledby="deleted-projects-heading" className="flex flex-col">
+      <SectionHeader count={deleted?.length} id="deleted-projects-heading" title="Projects" />
       {body}
       {failure ? (
-        <p className="text-destructive-foreground text-sm" role="alert">
+        <p className="px-3 py-1.5 text-destructive-foreground text-ui" role="alert">
           {failure}
         </p>
       ) : null}

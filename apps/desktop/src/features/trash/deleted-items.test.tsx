@@ -3,7 +3,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
-import { formatTimestamp } from "@/features/history/format-time";
+import { formatRelative, formatTimestamp } from "@/features/history/format-time";
 import { renderApp } from "@/features/shell/render-app";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
@@ -69,11 +69,11 @@ const restoreButton = (title: string) =>
 const commandsOf = (shell: Shell, key: string) =>
   shell.callsOf(key).map((call) => (call.payload as { command: unknown }).command);
 
-/** The titles of the rows of the table, in order. */
+const itemRows = () => [...document.querySelectorAll("[aria-label=\"Deleted items\"] [role=row]")];
+
+/** The titles of the rows of the trash, in order. */
 const rowTitles = () =>
-  [...document.querySelectorAll("tbody tr")].map(
-    (row) => row.querySelector("td")?.textContent?.replace(/^KEEL-\d+\s*/, "") ?? "",
-  );
+  itemRows().map((row) => row.querySelectorAll("[role=cell]")[2]?.textContent ?? "");
 
 function hold(shell: Shell, key: string) {
   let release = () => {};
@@ -138,12 +138,12 @@ describe("the items section of the trash", () => {
     expect(rowTitles()).toEqual(["Latest removal", "Child of the old epic", "Stale task", "Old epic"]);
     expect(page.getByText("Still here").elements()).toEqual([]);
 
-    const rows = [...document.querySelectorAll("tbody tr")].map((row) => row.textContent ?? "");
-    expect(rows[0]).toContain(`Gone Person · ${formatTimestamp(T0 + 12 * DAY)}`);
+    const rows = itemRows().map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain(`Deleted by Gone Person, ${formatRelative(T0 + 12 * DAY)}`);
     expect(rows[0]).toContain("Keel");
     expect(rows[0]).toContain("KEEL-5");
-    expect(rows[2]).toContain(`Me · ${formatTimestamp(T0 + 11 * DAY)}`);
-    expect(rows[3]).toContain(`Ada Lovelace · ${formatTimestamp(T0 + 10 * DAY)}`);
+    expect(rows[2]).toContain(`Deleted by Me, ${formatRelative(T0 + 11 * DAY)}`);
+    expect(rows[3]).toContain(`Deleted by Ada Lovelace, ${formatRelative(T0 + 10 * DAY)}`);
     await expect.element(page.getByText("4 of 4", { exact: true })).toBeInTheDocument();
   });
 
@@ -341,5 +341,73 @@ describe("the paging of the deleted items", () => {
     expect(page.getByRole("button", { name: "Load more", exact: true }).elements()).toEqual([]);
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+  });
+});
+
+describe("the rows of the trash", () => {
+  const rect = (element: Element) => element.getBoundingClientRect();
+
+  it("are 32 px rows with the key, the kind, the title, the project and who deleted it, and no table", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    expect(document.querySelector("table")).toBeNull();
+    const rows = itemRows();
+    expect(rows).toHaveLength(4);
+    // The row of an item that was hidden by its parent's deletion also carries a note line.
+    const plain = rows.filter((row) => !row.textContent?.includes("Deleted with"));
+    expect(plain).toHaveLength(3);
+    for (const row of plain) {
+      expect(rect(row).height).toBe(32);
+      expect(getComputedStyle(row).borderBottomWidth).toBe("1px");
+    }
+    const first = rows[0] as Element;
+    expect(first.querySelector("[data-slot=item-key]")?.textContent).toBe("KEEL-5");
+    expect(first.querySelector("[data-slot=kind-icon]")?.getAttribute("aria-label")).toBe("Task");
+    expect(first.querySelectorAll("[role=cell]")[3]?.textContent).toBe("Keel");
+    expect(first.querySelector("[data-slot=badge]")).toBeNull();
+    expect(rect(first.querySelector("button") as Element).height).toBeLessThanOrEqual(28);
+  });
+
+  it("show the deletion time exactly on hover", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    const when = itemRows()[2]?.querySelector("[title]");
+    expect(when?.getAttribute("title")).toBe(formatTimestamp(T0 + 11 * DAY));
+  });
+
+  it("have a 28 px section header with a count, and a section with nothing in it says so in one line", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    const headers = [...document.querySelectorAll("[data-slot=section-header]")];
+    expect(headers.map((header) => header.textContent)).toEqual(["Projects0", "Items4"]);
+    for (const header of headers) expect(rect(header).height).toBe(28);
+    await expect.element(page.getByText("No deleted projects", { exact: true })).toBeInTheDocument();
+  });
+
+  it("show the shared empty state, once, when nothing at all is deleted", async () => {
+    const shell = seed();
+    shell.state.items = [node("i0", "task", "KEEL-1", "Still here")];
+    await renderApp("/trash");
+    await expect.element(page.getByText("Nothing deleted", { exact: true })).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=empty-state]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-slot=section-header]")).toHaveLength(0);
+  });
+
+  it("keep their sections while one of them cannot be read, instead of an empty state", async () => {
+    const shell = seed();
+    shell.state.items = [node("i0", "task", "KEEL-1", "Still here")];
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "storage: the index is not readable" }),
+    );
+    await renderApp("/trash");
+    await expect
+      .element(page.getByText("The deleted items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("Nothing deleted", { exact: true }).elements()).toEqual([]);
+    await expect.element(page.getByText("No deleted projects", { exact: true })).toBeInTheDocument();
   });
 });

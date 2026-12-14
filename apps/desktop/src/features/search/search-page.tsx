@@ -1,9 +1,10 @@
-import { SearchIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { SearchIcon, SearchXIcon } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Count } from "@/components/marks";
 import { Input } from "@/components/ui/input";
 import { useItemLookups } from "@/features/items/lookups";
-import { ErrorState, Loading } from "@/features/shell/states";
+import { EmptyState, ErrorState } from "@/features/shell/states";
+import { Toolbar } from "@/features/shell/toolbar";
 import { useCoreQuery } from "@/lib/use-core";
 import { ProjectScope } from "./project-scope";
 import { LoadingResults, SearchResults } from "./search-results";
@@ -16,15 +17,17 @@ export const SEARCH_DEBOUNCE_MS = 300;
 const HINT = "Every word must match, and words match by prefix: “sto” finds “storage”.";
 
 /**
- * The search page: a text box, an optional project, and the matches in the order the core ranks
- * them. The text and the project are the caller's (the route keeps them in the URL); `onQueryChange`
- * is called once the typing has rested, with the text as typed.
+ * The search page: a toolbar with a text box, an optional project and the count of matches, and
+ * below it the matches as rows in the order the core ranks them, filling the pane. The text and
+ * the project are the caller's (the route keeps them in the URL); `onQueryChange` is called once
+ * the typing has rested, with the text as typed. `openItem` is the item whose panel is open.
  */
 export function SearchPage({
   text,
   projectId,
   onQueryChange,
   onProjectChange,
+  openItem,
   onOpenItem,
   pageSize,
 }: {
@@ -32,6 +35,7 @@ export function SearchPage({
   projectId: string | undefined;
   onQueryChange: (text: string) => void;
   onProjectChange: (projectId: string | undefined) => void;
+  openItem?: string;
   onOpenItem: (id: string) => void;
   pageSize?: number;
 }) {
@@ -73,21 +77,22 @@ export function SearchPage({
     [projects.data],
   );
 
-  let results;
+  let results: ReactNode;
+  let count: ReactNode = null;
   if (!searching) {
     results = (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Search the workspace</EmptyTitle>
-          <EmptyDescription>Type to find items by their title or description.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <EmptyState
+        description={<span id="search-hint">{HINT}</span>}
+        icon={SearchIcon}
+        title="Search the workspace"
+      />
     );
   } else if (projects.isError) {
     results = (
       <ErrorState
         error={projects.error}
         onRetry={() => void projects.refetch()}
+        size="view"
         title="The projects could not be loaded"
       />
     );
@@ -96,6 +101,7 @@ export function SearchPage({
       <ErrorState
         error={lookups.error}
         onRetry={lookups.refetch}
+        size="view"
         title="The statuses could not be loaded"
       />
     );
@@ -104,70 +110,83 @@ export function SearchPage({
       <ErrorState
         error={search.error}
         onRetry={() => void search.refetch()}
+        size="view"
         title="The search failed"
       />
     );
   } else if (search.data === undefined || lookups.isPending) {
-    results = projects.isPending ? <Loading label="Searching" /> : <LoadingResults />;
+    results = <LoadingResults />;
   } else if (search.rows.length === 0 && search.total === 0) {
     results = (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Nothing found</EmptyTitle>
-          <EmptyDescription>No item has a word that begins with each of your words.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <EmptyState
+        description="No item has a word that begins with each of your words."
+        icon={SearchXIcon}
+        title="Nothing found"
+      />
     );
   } else {
+    count = (
+      <Count aria-live="polite" className="whitespace-nowrap">
+        {search.rows.length.toLocaleString()} of {search.total.toLocaleString()}
+      </Count>
+    );
     results = (
       <SearchResults
         onOpenItem={onOpenItem}
+        openItem={openItem}
         projectNames={projectNames}
         search={search}
+        showProject={scope === undefined}
         statuses={lookups.statuses}
+        text={text}
       />
     );
   }
 
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <div className="relative flex-1">
-            <SearchIcon
-              aria-hidden
-              className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+    <section className="flex min-h-0 flex-1 flex-col">
+      <Toolbar
+        aria-label="Search"
+        end={count}
+        start={
+          <>
+            <div className="relative w-72">
+              <SearchIcon
+                aria-hidden
+                className="pointer-events-none absolute start-2.5 top-1/2 z-10 size-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                aria-describedby={searching ? undefined : "search-hint"}
+                aria-label="Search items"
+                autoFocus
+                className="[&_input]:ps-7"
+                onChange={(event) => {
+                  const next = clipSearchText(event.target.value);
+                  setCut(next !== event.target.value);
+                  setDraft(next);
+                }}
+                placeholder="Search items"
+                size="sm"
+                type="search"
+                value={draft}
+              />
+            </div>
+            <ProjectScope
+              onChange={onProjectChange}
+              projects={projects.data ?? []}
+              value={scope}
             />
-            <Input
-              aria-describedby="search-hint"
-              aria-label="Search items"
-              autoFocus
-              className="[&_input]:ps-8"
-              onChange={(event) => {
-                const next = clipSearchText(event.target.value);
-                setCut(next !== event.target.value);
-                setDraft(next);
-              }}
-              placeholder="Search items"
-              type="search"
-              value={draft}
-            />
-          </div>
-          <ProjectScope
-            onChange={onProjectChange}
-            projects={projects.data ?? []}
-            value={scope}
-          />
-        </div>
-        <p className="text-muted-foreground text-sm" id="search-hint">
-          {HINT}
+          </>
+        }
+      />
+      {cut ? (
+        <p
+          className="border-b px-3 py-1.5 text-ui text-warning-foreground"
+          role="status"
+        >
+          The search is limited to {MAX_SEARCH_TEXT_CHARS} characters; the rest was cut.
         </p>
-        {cut ? (
-          <p className="text-sm text-warning-foreground" role="status">
-            The search is limited to {MAX_SEARCH_TEXT_CHARS} characters; the rest was cut.
-          </p>
-        ) : null}
-      </div>
+      ) : null}
       {results}
     </section>
   );

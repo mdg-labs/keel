@@ -1,24 +1,21 @@
 import { Undo2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ItemRow, SkeletonRow, ZONE } from "@/components/item-row/item-row";
+import { SectionHeader } from "@/components/item-row/section-header";
+import { ItemKey, KindIcon } from "@/components/marks";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { formatTimestamp } from "@/features/history/format-time";
+import { formatRelative, formatTimestamp } from "@/features/history/format-time";
 import { NAME_PLACEHOLDER } from "@/features/history/use-history-names";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { ItemRow_Serialize, NodeId } from "@/lib/bindings.gen";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 import { TRASH_PAGE_SIZE, useDeletedPages } from "./use-deleted-pages";
 
 const rowId = (id: NodeId) => `deleted-item-${id}`;
+
+/** The zones of a deleted item: key, kind, title (the rest), project, who and when, and the action. */
+const TEMPLATE = "grid-cols-[80px_14px_minmax(0,1fr)_minmax(0,8rem)_minmax(0,15rem)_5.5rem]";
 
 /** A name from a list of entities that is read for the page: a placeholder while it loads. */
 type Names = (id: string) => string;
@@ -67,48 +64,75 @@ function DeletedItem({
   const tombstone = node.tombstone;
   const hiddenBy = tombstone?.cascaded_from;
   return (
-    <TableRow id={rowId(node.id)} tabIndex={-1}>
-      <TableCell className="max-w-72 truncate">
-        <span className="font-mono text-muted-foreground text-xs">{node.key}</span> {node.title}
-      </TableCell>
-      <TableCell>{project}</TableCell>
-      <TableCell className="whitespace-normal">
+    <ItemRow
+      className={hiddenBy ? "h-auto min-h-8 py-1" : undefined}
+      id={rowId(node.id)}
+      tabIndex={-1}
+      template={TEMPLATE}
+    >
+      <div className={ZONE} role="cell">
+        <ItemKey>{node.key}</ItemKey>
+      </div>
+      <div className={ZONE} role="cell">
+        {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+      </div>
+      <div className={ZONE} role="cell">
+        <span className="truncate font-medium text-ui">{node.title}</span>
+      </div>
+      <div className={ZONE} role="cell">
+        <span className="truncate text-muted-foreground text-xs">{project}</span>
+      </div>
+      <div className={ZONE} role="cell">
         {tombstone ? (
-          <p>
-            {person} · {formatTimestamp(tombstone.deleted_at)}
-          </p>
+          <span
+            className="truncate text-muted-foreground text-xs"
+            title={formatTimestamp(tombstone.deleted_at)}
+          >
+            Deleted by {person}, {formatRelative(tombstone.deleted_at)}
+          </span>
         ) : null}
-        {hiddenBy ? (
-          <p className="text-muted-foreground text-xs">
-            Deleted with <Ancestor id={hiddenBy} onReveal={onReveal} />. Restore that item to
-            restore this one.
-          </p>
-        ) : null}
-      </TableCell>
-      <TableCell className="text-end">
+      </div>
+      <div className={`${ZONE} justify-end`} role="cell">
         {hiddenBy ? null : (
           <Button
             aria-label={`Restore ${node.title}`}
+            className="text-ui sm:text-ui"
             disabled={restoring}
             onClick={onRestore}
             size="sm"
-            variant="outline"
+            variant="ghost"
           >
             <Undo2Icon />
             Restore
           </Button>
         )}
-      </TableCell>
-    </TableRow>
+      </div>
+      {hiddenBy ? (
+        <p className="col-[3/-1] whitespace-normal text-muted-foreground text-xs">
+          Deleted with <Ancestor id={hiddenBy} onReveal={onReveal} />. Restore that item to
+          restore this one.
+        </p>
+      ) : null}
+    </ItemRow>
   );
 }
 
 function LoadingItems() {
   return (
-    <div aria-label="Loading deleted items" className="flex flex-col gap-2" role="status">
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-9 w-full" />
-    </div>
+    <Delayed>
+      <div aria-label="Loading deleted items" role="status">
+        {[0, 1, 2].map((row) => (
+          <SkeletonRow key={row} template={TEMPLATE}>
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="size-3.5" />
+            <Skeleton className="h-3.5 w-3/5" />
+            <Skeleton className="h-3 w-16" />
+            <Skeleton className="h-3 w-32" />
+            <span />
+          </SkeletonRow>
+        ))}
+      </div>
+    </Delayed>
   );
 }
 
@@ -117,9 +141,19 @@ function LoadingItems() {
  * and when. An item that was deleted on its own has a restore action; one that is hidden only
  * because an item above it was deleted is restored by restoring that item, and its row says so and
  * links to it. A restored item leaves the list once the core reports the change; a refused
- * restore is shown under the list.
+ * restore is shown under the list. The section tells `onEmpty` whether it has nothing to show
+ * (`null` while that is not known, and when its read failed), and draws nothing while `hidden`
+ * (the trash page says so when it shows its own empty state), without ending its queries.
  */
-export function DeletedItems({ pageSize = TRASH_PAGE_SIZE }: { pageSize?: number }) {
+export function DeletedItems({
+  pageSize = TRASH_PAGE_SIZE,
+  onEmpty,
+  hidden = false,
+}: {
+  pageSize?: number;
+  onEmpty?: (empty: boolean | null) => void;
+  hidden?: boolean;
+}) {
   const items = useDeletedPages(pageSize);
   const people = useNames(
     useCoreQuery({ type: "list_people", include_deleted: true }, "people"),
@@ -138,6 +172,11 @@ export function DeletedItems({ pageSize = TRASH_PAGE_SIZE }: { pageSize?: number
   const revealing = useRef<NodeId | null>(null);
   const [requests, setRequests] = useState(0);
   const { rows, total, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = items;
+  const known = !items.isPending && items.data !== undefined;
+  const empty = known ? total === 0 && rows.length === 0 : null;
+  useEffect(() => {
+    onEmpty?.(empty);
+  }, [onEmpty, empty]);
 
   useEffect(() => {
     const id = revealing.current;
@@ -175,49 +214,28 @@ export function DeletedItems({ pageSize = TRASH_PAGE_SIZE }: { pageSize?: number
         title="The deleted items could not be loaded"
       />
     );
-  } else if (total === 0 && rows.length === 0) {
-    body = (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Nothing deleted</EmptyTitle>
-          <EmptyDescription>Items you delete are listed here until you restore them.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
-    );
+  } else if (empty) {
+    body = <p className="px-3 py-2 text-muted-foreground text-xs">No deleted items</p>;
   } else {
     body = (
       <>
-        <div className="rounded-lg border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Item</TableHead>
-                <TableHead>Project</TableHead>
-                <TableHead>Deleted by</TableHead>
-                <TableHead>
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <DeletedItem
-                  key={row.node.id}
-                  onRestore={() => void restore(row)}
-                  onReveal={(id) => {
-                    revealing.current = id;
-                    setRequests((count) => count + 1);
-                  }}
-                  person={people(row.node.tombstone?.deleted_by ?? "")}
-                  project={projects(row.project)}
-                  restoring={command.isPending}
-                  row={row}
-                />
-              ))}
-            </TableBody>
-          </Table>
+        <div aria-label="Deleted items" role="table">
+          {rows.map((row) => (
+            <DeletedItem
+              key={row.node.id}
+              onRestore={() => void restore(row)}
+              onReveal={(id) => {
+                revealing.current = id;
+                setRequests((count) => count + 1);
+              }}
+              person={people(row.node.tombstone?.deleted_by ?? "")}
+              project={projects(row.project)}
+              restoring={command.isPending}
+              row={row}
+            />
+          ))}
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-muted-foreground text-sm">
+        <div className="flex flex-wrap items-center gap-3 px-3 py-1.5 text-muted-foreground text-xs">
           <p aria-live="polite">
             {rows.length.toLocaleString()} of {total.toLocaleString()}
           </p>
@@ -249,14 +267,13 @@ export function DeletedItems({ pageSize = TRASH_PAGE_SIZE }: { pageSize?: number
     );
   }
 
+  if (hidden) return null;
   return (
-    <section aria-labelledby="deleted-items-heading" className="flex flex-col gap-3">
-      <h2 className="font-heading font-semibold text-lg" id="deleted-items-heading">
-        Items
-      </h2>
+    <section aria-labelledby="deleted-items-heading" className="flex flex-col">
+      <SectionHeader count={known ? total : undefined} id="deleted-items-heading" title="Items" />
       {body}
       {failure ? (
-        <p className="text-destructive-foreground text-sm" role="alert">
+        <p className="px-3 py-1.5 text-destructive-foreground text-ui" role="alert">
           {failure}
         </p>
       ) : null}

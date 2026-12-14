@@ -27,7 +27,7 @@ export function ProjectScope({
       onValueChange={(next) => onChange(next === ALL_PROJECTS ? undefined : (next ?? undefined))}
       value={value ?? ALL_PROJECTS}
     >
-      <SelectTrigger aria-label="Project" className="sm:w-56">
+      <SelectTrigger aria-label="Project" className="w-48 text-ui sm:text-ui" size="sm">
         <SelectValue />
       </SelectTrigger>
       <SelectPopup>

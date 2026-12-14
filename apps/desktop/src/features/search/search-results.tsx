@@ -1,78 +1,75 @@
 import { useEffect, useRef } from "react";
+import { ItemKey, KindIcon, StatusMark } from "@/components/marks";
+import { ItemRow, SkeletonRow, ZONE } from "@/components/item-row/item-row";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { StatusBadge } from "@/features/items/status-badge";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type {
   ItemRow_Serialize,
   NodeId,
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { MarkedText } from "./marked-text";
 import type { useSearchPages } from "./use-search";
 
-const SKELETON_ROWS = 6;
-const COLUMNS = ["Key", "Title", "Project", "Status"] as const;
+const SKELETON_ROWS = 8;
 
+/**
+ * The zones of a result row: status mark, key, kind, title (the rest) and, when the search spans
+ * projects, the project's name. The title shrinks first.
+ */
+const WITH_PROJECT = "grid-cols-[14px_80px_14px_minmax(0,1fr)_minmax(0,10rem)]";
+const WITHOUT_PROJECT = "grid-cols-[14px_80px_14px_minmax(0,1fr)]";
+
+/** What stands in for the results while the core searches: skeleton rows, after 200 ms. */
 export function LoadingResults() {
   return (
-    <div aria-label="Searching" role="status">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {COLUMNS.map((column) => (
-              <TableHead key={column}>{column}</TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
+    <div className="min-h-0 flex-1 overflow-hidden">
+      <Delayed>
+        <div aria-label="Searching" role="status">
           {Array.from({ length: SKELETON_ROWS }, (_, row) => (
-            <TableRow key={row}>
-              {COLUMNS.map((column) => (
-                <TableCell key={column}>
-                  <Skeleton className="h-4 w-full min-w-12" />
-                </TableCell>
-              ))}
-            </TableRow>
+            <SkeletonRow key={row} template={WITH_PROJECT}>
+              <Skeleton className="size-3.5 rounded-full" />
+              <Skeleton className="h-3 w-14" />
+              <Skeleton className="size-3.5" />
+              <Skeleton className="h-3.5 w-3/5" />
+              <Skeleton className="h-3 w-20" />
+            </SkeletonRow>
           ))}
-        </TableBody>
-      </Table>
+        </div>
+      </Delayed>
     </div>
   );
 }
 
 /**
- * The matches of a search in the order the core ranks them, each with its key, title, project and
- * the status it is shown with. The next page is asked for when the end of the loaded rows comes
- * into view, as in the list; the footer says how many are loaded of how many match.
+ * The matches of a search in the order the core ranks them, as rows (docs/design.md section 6.3)
+ * that fill the pane and scroll inside it, each with its status mark, key, kind, its title with
+ * the matched words marked and, when the search spans projects, its project. The next page is
+ * asked for when the end of the loaded rows comes into view, as in the list.
  */
 export function SearchResults({
   search,
+  text,
   projectNames,
   statuses,
+  showProject,
+  openItem,
   onOpenItem,
 }: {
   search: ReturnType<typeof useSearchPages>;
+  /** The text that was searched for, whose words are marked in the titles. */
+  text: string;
   projectNames: ReadonlyMap<NodeId, string>;
   statuses: ReadonlyMap<StatusId, Status_Serialize>;
+  /** Whether the rows name their project: when the search is not limited to one. */
+  showProject: boolean;
+  /** The item whose detail panel is open: its row is shown as selected. */
+  openItem?: NodeId;
   onOpenItem: (id: NodeId) => void;
 }) {
-  const {
-    rows,
-    total,
-    hasNextPage,
-    isFetching,
-    isFetchingNextPage,
-    isFetchNextPageError,
-    fetchNextPage,
-  } = search;
+  const { rows, hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage } =
+    search;
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -105,42 +102,32 @@ export function SearchResults({
   ]);
 
   return (
-    <div className="flex min-h-0 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div
-        className="rounded-lg border"
+        className="min-h-0 flex-1"
         data-testid="search-scroller"
         ref={scroller}
-        // The results scroll inside the page, and the scrolling is what loads the next page, so
-        // it does not wait for a stylesheet.
-        style={{ maxHeight: "calc(100svh - 16rem)", overflow: "auto" }}
+        // The results fill the pane and scroll inside it, and the scrolling is what loads the next
+        // page, so it does not wait for a stylesheet.
+        style={{ overflow: "auto" }}
       >
-        <Table>
-          <TableHeader>
-            <TableRow>
-              {COLUMNS.map((column) => (
-                <TableHead key={column}>{column}</TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <ResultRow
-                key={row.node.id}
-                onOpenItem={onOpenItem}
-                project={projectNames.get(row.project)}
-                row={row}
-                status={row.shown_status === null ? undefined : statuses.get(row.shown_status)}
-              />
-            ))}
-          </TableBody>
-        </Table>
+        <div aria-label="Search results" role="table">
+          {rows.map((row) => (
+            <ResultRow
+              key={row.node.id}
+              onOpenItem={onOpenItem}
+              project={showProject ? (projectNames.get(row.project) ?? null) : undefined}
+              row={row}
+              selected={row.node.id === openItem}
+              status={row.shown_status === null ? undefined : statuses.get(row.shown_status)}
+              text={text}
+            />
+          ))}
+        </div>
         <div aria-hidden className="h-px" ref={sentinel} />
       </div>
-      <div className="flex items-center gap-3 text-muted-foreground text-sm">
-        <p aria-live="polite">
-          {rows.length.toLocaleString()} of {total.toLocaleString()}
-        </p>
-        {isFetchingNextPage ? <span>Loading more&hellip;</span> : null}
+      <div className="flex flex-col px-3 text-muted-foreground text-xs empty:hidden">
+        {isFetchingNextPage ? <span className="py-1.5">Loading more&hellip;</span> : null}
         {search.isError ? (
           <ErrorState
             error={search.error}
@@ -157,35 +144,59 @@ export function SearchResults({
   );
 }
 
-/** One match. A click on the row opens the item; the title is the button a keyboard reaches. */
+/**
+ * One match. A click on the row opens the item; the title is the button a keyboard reaches.
+ * `project` is `undefined` when the rows do not name their project, `null` when the project is
+ * not known.
+ */
 function ResultRow({
   row,
+  text,
   project,
   status,
+  selected,
   onOpenItem,
 }: {
   row: ItemRow_Serialize;
-  project: string | undefined;
+  text: string;
+  project: string | null | undefined;
   status: Status_Serialize | undefined;
+  selected: boolean;
   onOpenItem: (id: NodeId) => void;
 }) {
+  const { node } = row;
   return (
-    <TableRow className="cursor-pointer" onClick={() => onOpenItem(row.node.id)}>
-      <TableCell>
-        <span className="font-mono text-muted-foreground text-xs">{row.node.key}</span>
-      </TableCell>
-      <TableCell>
+    <ItemRow
+      className="cursor-pointer"
+      onClick={() => onOpenItem(node.id)}
+      selected={selected}
+      template={project === undefined ? WITHOUT_PROJECT : WITH_PROJECT}
+    >
+      <div className={ZONE} role="cell">
+        {status ? (
+          <StatusMark category={status.category} color={status.color} label={status.name} />
+        ) : null}
+      </div>
+      <div className={ZONE} role="cell">
+        <ItemKey>{node.key}</ItemKey>
+      </div>
+      <div className={ZONE} role="cell">
+        {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+      </div>
+      <div className={ZONE} role="cell">
         <button
-          className="max-w-md truncate rounded-sm text-left font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="block min-w-0 max-w-full cursor-pointer truncate rounded-sm text-left font-medium text-ui outline-none"
+          data-row-focus
           type="button"
         >
-          {row.node.title}
+          <MarkedText query={text} selected={selected} text={node.title} />
         </button>
-      </TableCell>
-      <TableCell>{project ?? <span className="text-muted-foreground">Unknown project</span>}</TableCell>
-      <TableCell>
-        <StatusBadge status={status} />
-      </TableCell>
-    </TableRow>
+      </div>
+      {project === undefined ? null : (
+        <div className={ZONE} role="cell">
+          <span className="truncate text-muted-foreground text-xs">{project ?? "Unknown project"}</span>
+        </div>
+      )}
+    </ItemRow>
   );
 }
