@@ -707,6 +707,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   const openWorkspace = () =>
     state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
 
+  /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
+  const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
+
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
@@ -736,7 +739,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         message: "the workspace was closed after a failed write and could not be opened again",
       } satisfies CommandError;
     }
-    if (command === "core_execute" && (options.readOnly || openWorkspace().read_only)) {
+    if (command === "core_execute" && isReadOnly(openWorkspace())) {
       throw {
         kind: "read_only",
         doc_version: 9,
@@ -760,7 +763,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.closed = false;
         }
         const open = openWorkspace();
-        return workspaceInfo(options.readOnly || open.read_only, {
+        return workspaceInfo(isReadOnly(open), {
           id: state.openWorkspaceId,
           name: open.name ?? "",
         });
@@ -783,7 +786,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const target = state.workspaces.find((workspace) => workspace.id === id);
         if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
         state.openWorkspaceId = id;
-        return workspaceInfo(target.read_only, { id, name: target.name ?? "" });
+        return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };

@@ -1,7 +1,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Command_Deserialize, Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError, execute as run, query as ask } from "@/lib/core";
+import { CoreError, execute as run, openWorkspace, query as ask, workspaceInfo } from "@/lib/core";
 import { installMockCore, node } from "./mock-core";
 
 let core: ReturnType<typeof installMockCore>;
@@ -138,5 +138,35 @@ describe("the mock core reads a command or query like the core", () => {
     expect(await refusal(execute({ type: "update_item", id: "i1", priority: { type: "bump" } }))).toBe(
       "invalid args `command` for command: unknown variant `bump`",
     );
+  });
+});
+
+describe("the mock core installed as read-only", () => {
+  it("reports every workspace as read-only the same way when it opens one and when it is asked", async () => {
+    core = installMockCore({ readOnly: true });
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    expect((await workspaceInfo(false)).read_only).toBe(true);
+    const opened = await openWorkspace("w2");
+    expect(opened.read_only).toBe(true);
+    expect((await workspaceInfo(false)).read_only).toBe(true);
+  });
+
+  it("reports a workspace that is read-only itself as read-only when it opens it, and a writable one as writable", async () => {
+    core = installMockCore();
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: true,
+      problem: null,
+    });
+    expect((await openWorkspace("w2")).read_only).toBe(true);
+    expect((await openWorkspace("w1")).read_only).toBe(false);
   });
 });
