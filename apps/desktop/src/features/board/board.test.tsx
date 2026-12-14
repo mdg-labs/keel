@@ -754,3 +754,33 @@ describe("the board route", () => {
     expect(router.state.location.pathname).toBe("/projects/p1/board");
   });
 });
+
+describe("the hidden-item notice", () => {
+  it("spans the pane from edge to edge, with no padding around it", async () => {
+    const shell = seed();
+    task(shell, "1", "Existing", TODO);
+    await renderWithCore(
+      <div className="flex h-svh flex-col" data-testid="pane">
+        <Board
+          conditions={[{ field: "status", is: [TODO] }]}
+          onOpenItem={vi.fn()}
+          projectId="p1"
+        />
+      </div>,
+    );
+    await column("In progress").getByRole("button", { name: "Add task to In progress" }).click();
+    await page.getByRole("textbox", { name: "New task title in In progress" }).fill("Elsewhere");
+    await userEvent.keyboard("{Enter}");
+    const notice = page.getByRole("alert");
+    await expect.element(notice).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The item you added does not match the active filters, so it is not shown."))
+      .toBeInTheDocument();
+    await expect.element(notice.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+
+    const pane = page.getByTestId("pane").element().getBoundingClientRect();
+    const strip = notice.element().getBoundingClientRect();
+    expect(strip.left).toBe(pane.left);
+    expect(strip.right).toBe(pane.right);
+  });
+});

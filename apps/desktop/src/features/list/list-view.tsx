@@ -466,7 +466,7 @@ export function ListView({
         </div>
         <div aria-hidden className="h-px shrink-0" ref={sentinel} />
       </div>
-      {hidden.notice ? <div className="px-3 py-2">{hidden.notice}</div> : null}
+      {hidden.notice}
       <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
         {isFetchingNextPage && !empty ? <span>Loading more&hellip;</span> : null}
         {items.isError ? (

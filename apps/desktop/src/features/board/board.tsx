@@ -116,7 +116,7 @@ export function Board({
           />
         </div>
       ) : null}
-      <div className="shrink-0 px-3 empty:hidden">{hidden.notice}</div>
+      {hidden.notice}
       <BoardDnd
         columns={board.columns}
         // The new status may make the filter bar's conditions hide the card, as for one just added.
