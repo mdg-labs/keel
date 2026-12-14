@@ -1,29 +1,73 @@
-import { createRoute, redirect } from "@tanstack/react-router";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { createRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { FolderOpenIcon, FolderPlusIcon, PlusIcon } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { readLastOpen } from "@/features/shell/device-state";
+import { PageHeader } from "@/features/shell/header-bar";
+import { ReadingPage } from "@/features/shell/reading-page";
+import { Delayed, EmptyState } from "@/features/shell/states";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
-function HomePage() {
+function EmptyWorkspace() {
+  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
+  return (
+    <>
+      <EmptyState
+        action={
+          <Button onClick={() => setCreating(true)}>
+            <PlusIcon />
+            New project
+          </Button>
+        }
+        description="Create a project to start planning."
+        icon={FolderPlusIcon}
+        title="This workspace is empty"
+      />
+      <CreateProjectDialog
+        onCreated={(projectId) => {
+          if (projectId === null) return;
+          void navigate({ to: "/projects/$projectId/list", params: { projectId } });
+        }}
+        onOpenChange={setCreating}
+        open={creating}
+      />
+    </>
+  );
+}
+
+function HomeContent() {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
 
   if (projects.isPending) {
-    return <Skeleton aria-label="Loading projects" className="h-4 w-48" role="status" />;
+    return (
+      <Delayed>
+        <Skeleton aria-label="Loading projects" className="h-4 w-48" role="status" />
+      </Delayed>
+    );
   }
   // The sidebar reports the failed read and offers the retry; this page says nothing of an
   // empty workspace it does not know to be empty.
   if (projects.isError) return null;
-  const empty = projects.data.length === 0;
+  if (projects.data.length === 0) return <EmptyWorkspace />;
   return (
-    <Empty>
-      <EmptyHeader>
-        <EmptyTitle>{empty ? "This workspace is empty" : "No project open"}</EmptyTitle>
-        <EmptyDescription>
-          {empty ? "It has no projects yet." : "Choose a project in the sidebar."}
-        </EmptyDescription>
-      </EmptyHeader>
-    </Empty>
+    <EmptyState
+      description="Choose a project in the sidebar."
+      icon={FolderOpenIcon}
+      title="No project open"
+    />
+  );
+}
+
+function HomePage() {
+  return (
+    <ReadingPage>
+      <PageHeader name="Home" />
+      <HomeContent />
+    </ReadingPage>
   );
 }
 

@@ -1,18 +1,25 @@
 import { Outlet } from "@tanstack/react-router";
 import { useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
+import { useUndo } from "@/features/undo/use-undo";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
+import { HeaderBarFrame } from "./header-bar";
+import { ReadOnlyBanner } from "./read-only-banner";
 import { AppSidebar } from "./sidebar";
 import { ErrorState, Loading } from "./states";
+import { SyncedFolderBanner } from "./synced-folder-banner";
 
 function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
   const [open, setOpen] = useState(readSidebarOpen);
+  useUndo();
 
+  // The window is the one bounded height: a view below fills the pane and scrolls inside it, and a
+  // reading page that is taller than the pane scrolls the pane.
   return (
     <SidebarProvider
+      className="h-svh min-h-0"
       onOpenChange={(next) => {
         setOpen(next);
         storeSidebarOpen(next);
@@ -20,47 +27,41 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
       open={open}
     >
       <AppSidebar workspaceName={info.workspace.name} />
-      <SidebarInset>
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-          <SidebarTrigger />
-        </header>
-        <div className="flex flex-1 flex-col gap-4 p-6">
-          {info.read_only ? (
-            <Alert variant="warning">
-              <AlertTitle>This workspace is read-only</AlertTitle>
-              <AlertDescription>
-                It was written by a newer version of Keel. You can read it here; changes are
-                refused.
-              </AlertDescription>
-            </Alert>
-          ) : null}
+      <SidebarInset className="min-h-0 overflow-y-auto">
+        <HeaderBarFrame workspaceName={info.workspace.name}>
+          <SyncedFolderBanner />
+          <ReadOnlyBanner />
           <Outlet />
-        </div>
+        </HeaderBarFrame>
       </SidebarInset>
     </SidebarProvider>
   );
 }
 
 /**
- * The frame of every route: the sidebar around the page. Nothing renders until the workspace is
- * open, and a workspace that cannot be opened is the whole window's error.
+ * The frame of every route: the sidebar, the header bar and the notices around the page. Nothing
+ * renders until the workspace is open, and a workspace that cannot be opened is the whole window's
+ * error.
  */
 export function Shell() {
   const workspace = useWorkspaceInfo();
 
-  if (workspace.isPending) {
+  // A workspace that failed after it had opened keeps its last answer while a retry runs, and
+  // still shows the loading state until the retry ends.
+  if (workspace.isPending || (workspace.isError && workspace.isFetching)) {
     return (
-      <main className="p-6">
+      <main className="flex min-h-svh items-center justify-center p-8">
         <Loading label="Opening your workspace" />
       </main>
     );
   }
   if (workspace.isError) {
     return (
-      <main className="p-6">
+      <main className="flex min-h-svh flex-col p-8">
         <ErrorState
           error={workspace.error}
           onRetry={() => void workspace.refetch()}
+          size="view"
           title="The workspace could not be opened"
         />
       </main>

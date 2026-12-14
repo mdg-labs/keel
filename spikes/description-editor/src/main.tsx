@@ -69,7 +69,8 @@ function Harness({ candidate, initial, s }: { candidate: Candidate; initial: str
 }
 
 async function load(name: string): Promise<Candidate> {
-  const loader = loaders[name];
+  // Own keys only: an inherited name such as "constructor" must not be called (CodeQL js/unvalidated-dynamic-method-call).
+  const loader = Object.hasOwn(loaders, name) ? loaders[name] : undefined;
   if (!loader) throw new Error(`candidate ${name} is not in this build`);
   return loader();
 }

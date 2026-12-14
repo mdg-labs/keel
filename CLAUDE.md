@@ -81,7 +81,8 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Workflow lint | `actionlint` |
 
 Every run of the desktop app (`pnpm --dir apps/desktop tauri dev` and the built executable alike)
-opens the first workspace under `workspaces/` in the data directory when it starts, and creates one
+opens the workspace remembered in `last-workspace.json` in the data directory when it starts, else
+the first one under `workspaces/` by folder name, and creates one
 ("My workspace") when there is none. The data directory is `KEEL_DATA_DIR` when that is set and not
 empty, `%APPDATA%\Keel` otherwise. An agent sets `KEEL_DATA_DIR` to a temporary folder for every run
 it starts, for example `KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev` in Git Bash.
@@ -135,6 +136,8 @@ UI components without data logic are verified by Sonnet.
 - Theme tokens are CSS variables in the coss naming scheme, with light and dark sets, in
   `apps/desktop/src/styles/globals.css`; dark mode is class-based (`.dark` on `<html>`, set by
   `ThemeProvider` in `apps/desktop/src/components/theme-provider.tsx`).
+- Every UI change follows [`docs/design.md`](docs/design.md). A surface that cannot follow it says
+  so in its item, and the guide is changed first, not worked around.
 - Every view handles its loading, empty and error states.
 
 ## Commits and branches
@@ -169,6 +172,7 @@ server give agents the same commands. Development is native on Windows; scripts 
 - `docs/open-questions.md`: open questions numbered `Q1…`, each with a recommended default that
   applies until the maintainer decides.
 - `docs/roadmap.md`: milestones M0–M7.
+- `docs/design.md`: the design guide for every UI surface (colour, type, size, marks, patterns).
 - `docs/spikes/<name>.md`: spike reports (measurements, commands, verdict).
 - `CLAUDE.md` (this file): invariants that bind every change.
 

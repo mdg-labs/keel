@@ -18,7 +18,7 @@ describe("App", () => {
     installMatchMedia(false);
     installMockCore();
     await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("group", { name: "Theme" })).toBeInTheDocument();
     await expect.element(page.getByText("Keel 0.0.0")).toBeInTheDocument();
     await expect.element(page.getByText("No projects yet")).toBeInTheDocument();

@@ -1,0 +1,580 @@
+import { useQuery } from "@tanstack/react-query";
+import { CalendarCheck, CalendarPlus } from "lucide-react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { Chip, KindIcon, PriorityMark, StatusMark } from "@/components/marks";
+import { usePendingDialog } from "@/components/pending-dialog";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Form } from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
+import { ErrorState } from "@/features/shell/states";
+import type {
+  Command_Deserialize,
+  FieldDef_Serialize,
+  JsonValue,
+  Node_Serialize,
+  NodeId,
+  PersonId,
+  Priority,
+  Query_Deserialize,
+  StatusId,
+  Status_Serialize,
+} from "@/lib/bindings.gen";
+import { ask, CoreError } from "@/lib/core";
+import { coreQueryKey } from "@/lib/query-client";
+import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
+import { cn } from "@/lib/utils";
+import {
+  allowedParents,
+  defaultParent,
+  ITEM_KINDS,
+  type ItemKind,
+  noParentMessage,
+  parentKindsToRead,
+} from "./allowed-parents";
+import { AssigneesChip, type Choice, ChoiceChip, DateChip } from "./create-item-chips";
+import { RequiredFieldInput } from "./required-field-input";
+import {
+  type FieldInput,
+  isMissing,
+  refusedField,
+  requiredOf,
+  startingInput,
+} from "./required-fields";
+
+/** The most parents the dialog lists; the core's largest page. */
+const PARENT_LIMIT = 1000;
+
+/** The status a new item starts in, as the core picks it: the first live `todo` status. */
+function initialStatus(statuses: readonly Status_Serialize[]): StatusId | null {
+  return statuses.find((status) => status.category === "todo")?.id ?? null;
+}
+
+/** The epics or tasks of a project that an item of `kind` can go under. */
+function useParentCandidates(projectId: NodeId, kind: ItemKind) {
+  const kinds = parentKindsToRead(kind);
+  const question: Query_Deserialize = {
+    type: "items",
+    filter: {
+      type: "and",
+      value: [
+        { type: "predicate", value: { type: "project", projects: [projectId] } },
+        { type: "predicate", value: { type: "kind", kinds } },
+      ],
+    },
+    page: { limit: PARENT_LIMIT, offset: 0 },
+  };
+  const candidates = useQuery({
+    queryKey: coreQueryKey(question),
+    queryFn: () => ask(question, "items"),
+    enabled: kinds.length > 0,
+  });
+  return {
+    isPending: kinds.length > 0 && candidates.isPending,
+    error: candidates.error as CoreError | null,
+    refetch: () => void candidates.refetch(),
+    nodes: candidates.data?.rows.map((row) => row.node) ?? [],
+    truncated: (candidates.data?.total ?? 0) > (candidates.data?.rows.length ?? 0),
+  };
+}
+
+function FormField({
+  label,
+  error,
+  labelClassName,
+  children,
+}: {
+  label: string;
+  error?: string | undefined;
+  labelClassName?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Field>
+      <FieldLabel className={labelClassName}>{label}</FieldLabel>
+      {children}
+      <FieldError match={error !== undefined}>{error}</FieldError>
+    </Field>
+  );
+}
+
+/** The chips of the row, as placeholders of about their width. */
+const CHIP_SKELETONS = [
+  { name: "kind", width: "w-16" },
+  { name: "parent", width: "w-28" },
+  { name: "status", width: "w-20" },
+  { name: "priority", width: "w-20" },
+  { name: "assignees", width: "w-24" },
+  { name: "start", width: "w-24" },
+  { name: "due", width: "w-24" },
+];
+
+/** The shape of the form while it loads: the title, then the row of chips. */
+function LoadingForm() {
+  return (
+    <DialogPanel>
+      <div aria-label="Loading the form" className="flex flex-col gap-4" role="status">
+        <Skeleton className="h-7 w-2/3" />
+        <div className="flex flex-wrap gap-x-1.5 gap-y-2">
+          {CHIP_SKELETONS.map((chip) => (
+            <Skeleton className={cn("h-5.5 rounded-control", chip.width)} key={chip.name} />
+          ))}
+        </div>
+      </div>
+    </DialogPanel>
+  );
+}
+
+const KIND_CHOICES: Choice[] = ITEM_KINDS.map((item) => ({
+  value: item.value,
+  label: item.label,
+  mark: <KindIcon kind={item.value} />,
+}));
+
+const NO_PRIORITY = "none";
+
+const PRIORITY_CHOICES: Choice[] = [
+  { value: NO_PRIORITY, label: "No priority", mark: <PriorityMark priority={null} /> },
+  { value: "low", label: "Low", mark: <PriorityMark priority="low" /> },
+  { value: "medium", label: "Medium", mark: <PriorityMark priority="medium" /> },
+  { value: "high", label: "High", mark: <PriorityMark priority="high" /> },
+  { value: "urgent", label: "Urgent", mark: <PriorityMark priority="urgent" /> },
+];
+
+/** The chip of the parent, while the candidates load or once they are there; none otherwise. */
+function ParentChip({
+  candidates,
+  parents,
+  value,
+  invalid,
+  describedBy,
+  onChange,
+}: {
+  candidates: ReturnType<typeof useParentCandidates>;
+  parents: readonly Node_Serialize[];
+  value: string | null;
+  invalid: boolean;
+  describedBy: string | undefined;
+  onChange: (parent: string) => void;
+}) {
+  if (candidates.isPending) {
+    return (
+      <Chip icon={<Spinner aria-label="Loading parents" />}>Loading parents&hellip;</Chip>
+    );
+  }
+  if (candidates.error || parents.length === 0) return null;
+  return (
+    <ChoiceChip
+      choices={parents.map((parent) => ({
+        value: parent.id,
+        label: `${parent.key} ${parent.title}`,
+      }))}
+      describedBy={describedBy}
+      invalid={invalid}
+      onChange={onChange}
+      property="Parent"
+      value={value}
+    />
+  );
+}
+
+/** What the parent chip cannot say: why the parents could not be read, or why there is none. */
+function ParentNotice({
+  kind,
+  candidates,
+  parents,
+}: {
+  kind: ItemKind;
+  candidates: ReturnType<typeof useParentCandidates>;
+  parents: readonly Node_Serialize[];
+}) {
+  if (candidates.isPending) return null;
+  if (candidates.error) {
+    return (
+      <ErrorState
+        error={candidates.error}
+        onRetry={candidates.refetch}
+        title="The parents could not be loaded"
+      />
+    );
+  }
+  if (parents.length === 0) {
+    return <p className="text-muted-foreground text-sm">{noParentMessage(kind)}</p>;
+  }
+  if (candidates.truncated) {
+    return (
+      <p className="text-muted-foreground text-xs">
+        Only the first {PARENT_LIMIT.toLocaleString()} are listed.
+      </p>
+    );
+  }
+  return null;
+}
+
+function CreateItemForm({
+  project,
+  required,
+  lookups,
+  initialTitle,
+  presetStatus,
+  presetKind,
+  presetParent,
+  refreshError,
+  onRetry,
+  pending,
+  setPending,
+  onCreated,
+}: {
+  project: Node_Serialize;
+  required: FieldDef_Serialize[];
+  lookups: ReturnType<typeof useDetailLookups>;
+  initialTitle: string;
+  presetStatus: StatusId | undefined;
+  presetKind: ItemKind | undefined;
+  presetParent: NodeId | undefined;
+  refreshError: CoreError | null;
+  onRetry: () => void;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onCreated: () => void;
+}) {
+  const command = useCoreCommand();
+  const [kind, setKind] = useState<ItemKind>(presetKind ?? "task");
+  const [chosenParent, setChosenParent] = useState<string | null>(presetParent ?? null);
+  const [title, setTitle] = useState(initialTitle);
+  const [status, setStatus] = useState<StatusId | null>(
+    () =>
+      lookups.statuses.find((candidate) => candidate.id === presetStatus)?.id ??
+      initialStatus(lookups.statuses),
+  );
+  const [priority, setPriority] = useState<Priority | null>(null);
+  const [assignees, setAssignees] = useState<PersonId[]>([]);
+  const [startDate, setStartDate] = useState<string | null>(null);
+  const [dueDate, setDueDate] = useState<string | null>(null);
+  const [values, setValues] = useState<Record<string, FieldInput>>(() =>
+    Object.fromEntries(required.map((field) => [field.id, startingInput(field)])),
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const candidates = useParentCandidates(project.id, kind);
+  const parents = allowedParents(kind, project, candidates.nodes);
+  // The default parent applies only while nothing is chosen. A chosen or preset parent that is not
+  // offered (still loading, beyond the listed ones, or gone since it was picked) is no parent: the
+  // form asks for one rather than creating the item somewhere else.
+  const parent =
+    chosenParent === null
+      ? defaultParent(kind, project, parents)
+      : parents.some((candidate) => candidate.id === chosenParent)
+        ? chosenParent
+        : null;
+  // The chooser puts its first value back (here, the project) when the item it shows disappears
+  // from its list and reports that as a choice. A parent that is gone starts its chooser over
+  // instead, so that nothing is chosen for the user.
+  const [goneParents, setGoneParents] = useState<string[]>([]);
+  if (
+    chosenParent !== null &&
+    parent === null &&
+    !candidates.isPending &&
+    !goneParents.includes(chosenParent)
+  ) {
+    setGoneParents([...goneParents, chosenParent]);
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const missing: Record<string, string> = {};
+    if (title.trim() === "") missing.title = "Enter a title.";
+    if (parent === null) missing.parent = "Choose a parent.";
+    for (const field of required) {
+      if (isMissing(values[field.id])) missing[field.id] = `${field.name} is required.`;
+    }
+    setErrors(missing);
+    setFormError(null);
+    if (Object.keys(missing).length > 0 || parent === null) return;
+
+    const fields: Record<string, JsonValue> = {};
+    for (const field of required) fields[field.id] = values[field.id] ?? null;
+    const create: Command_Deserialize = {
+      type: "create_item",
+      kind,
+      parent,
+      title: title.trim(),
+      ...(status !== null ? { status } : {}),
+      ...(priority !== null ? { priority } : {}),
+      ...(assignees.length > 0 ? { assignees } : {}),
+      ...(startDate !== null ? { start_date: startDate } : {}),
+      ...(dueDate !== null ? { due_date: dueDate } : {}),
+      ...(required.length > 0 ? { fields } : {}),
+    };
+    setPending(true);
+    try {
+      await command.mutateAsync(create);
+      onCreated();
+    } catch (failure) {
+      const message = failure instanceof CoreError ? failure.message : String(failure);
+      const at =
+        failure instanceof CoreError && failure.error?.kind === "validation"
+          ? refusedField(
+              message,
+              required.map((field) => field.id),
+            )
+          : null;
+      if (at) setErrors({ [at]: message });
+      else setFormError(message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const statusChoices: Choice[] = lookups.statuses.map((candidate) => ({
+    value: candidate.id,
+    label: candidate.name,
+    mark: <StatusMark category={candidate.category} color={candidate.color} label={candidate.name} />,
+  }));
+  const parentError = useId();
+
+  return (
+    <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
+      <DialogPanel>
+        <div className="flex flex-col gap-4">
+          <FormField error={errors.title} label="Title" labelClassName="sr-only">
+            <Input
+              aria-invalid={errors.title !== undefined || undefined}
+              aria-label="Title"
+              autoFocus
+              className="-mx-2 flex w-[calc(100%+--spacing(4))] rounded-control font-semibold text-item-title has-focus-visible:ring-2 has-focus-visible:ring-ring **:data-[slot=input]:px-2"
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="Item title"
+              unstyled
+              value={title}
+            />
+          </FormField>
+          <div className="flex flex-col gap-2">
+            <div aria-label="Properties" className="flex flex-wrap items-center gap-x-1.5 gap-y-2" role="group">
+              <ChoiceChip
+                choices={KIND_CHOICES}
+                onChange={(next) => {
+                  setKind(next as ItemKind);
+                  setChosenParent(null);
+                }}
+                property="Kind"
+                value={kind}
+              />
+              <ParentChip
+                candidates={candidates}
+                key={goneParents.length}
+                describedBy={errors.parent !== undefined ? parentError : undefined}
+                invalid={errors.parent !== undefined}
+                onChange={setChosenParent}
+                parents={parents}
+                value={parent}
+              />
+              <ChoiceChip
+                choices={statusChoices}
+                onChange={setStatus}
+                property="Status"
+                value={status}
+              />
+              <ChoiceChip
+                choices={PRIORITY_CHOICES}
+                emptyMark={<PriorityMark priority={null} />}
+                emptyValue={NO_PRIORITY}
+                onChange={(next) => setPriority(next === NO_PRIORITY ? null : (next as Priority))}
+                property="Priority"
+                value={priority ?? NO_PRIORITY}
+              />
+              <AssigneesChip onChange={setAssignees} people={lookups.people} value={assignees} />
+              <DateChip
+                icon={<CalendarPlus />}
+                onChange={setStartDate}
+                property="Start date"
+                value={startDate}
+              />
+              <DateChip
+                icon={<CalendarCheck />}
+                onChange={setDueDate}
+                property="Due date"
+                value={dueDate}
+              />
+            </div>
+            {errors.parent !== undefined ? (
+              <p className="text-destructive-foreground text-xs" id={parentError} role="alert">
+                {errors.parent}
+              </p>
+            ) : null}
+            <ParentNotice candidates={candidates} kind={kind} parents={parents} />
+          </div>
+          {required.map((field) => (
+            <FormField error={errors[field.id]} key={field.id} label={field.name}>
+              <RequiredFieldInput
+                field={field}
+                invalid={errors[field.id] !== undefined}
+                onChange={(next) => setValues((previous) => ({ ...previous, [field.id]: next }))}
+                people={lookups.people}
+                value={values[field.id] ?? null}
+              />
+            </FormField>
+          ))}
+          {formError ? (
+            <p className="text-destructive-foreground text-sm" role="alert">
+              {formError}
+            </p>
+          ) : null}
+          {refreshError ? (
+            <ErrorState
+              error={refreshError}
+              onRetry={onRetry}
+              title="The form could not be refreshed"
+            />
+          ) : null}
+        </div>
+      </DialogPanel>
+      <DialogFooter>
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button aria-busy={command.isPending} loading={command.isPending} type="submit">
+          Create item
+        </Button>
+      </DialogFooter>
+    </Form>
+  );
+}
+
+/**
+ * The form, once what it is built from is loaded. A refresh of that which failed keeps the form
+ * and what was typed in it, with the error beside it; only a first load that failed replaces the
+ * form. The workflows and the people are asked here as `useDetailLookups` asks them, to know
+ * whether they hold data.
+ */
+function DialogBody({
+  projectId,
+  initialTitle,
+  presetStatus,
+  presetKind,
+  presetParent,
+  pending,
+  setPending,
+  onCreated,
+}: {
+  projectId: NodeId;
+  initialTitle: string;
+  presetStatus: StatusId | undefined;
+  presetKind: ItemKind | undefined;
+  presetParent: NodeId | undefined;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onCreated: () => void;
+}) {
+  const lookups = useDetailLookups(projectId);
+  const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
+  const fields = useCoreQuery({ type: "list_fields", project: projectId }, "fields");
+  const workflows = useCoreQuery({ type: "list_workflows", include_deleted: true }, "workflows");
+  const people = useCoreQuery({ type: "list_people", include_deleted: true }, "people");
+
+  const error = lookups.error ?? project.error ?? fields.error;
+  const retry = () => {
+    lookups.refetch();
+    if (project.isError) void project.refetch();
+    if (fields.isError) void fields.refetch();
+  };
+  const loaded =
+    project.data !== undefined &&
+    fields.data !== undefined &&
+    workflows.data !== undefined &&
+    people.data !== undefined;
+  if (error && !loaded) {
+    return (
+      <DialogPanel>
+        <ErrorState error={error} onRetry={retry} title="The form could not be loaded" />
+      </DialogPanel>
+    );
+  }
+  if (!loaded) return <LoadingForm />;
+  if (!project.data) {
+    return (
+      <DialogPanel>
+        <ErrorState error={{ message: "This project no longer exists." }} title="The form could not be loaded" />
+      </DialogPanel>
+    );
+  }
+  return (
+    <CreateItemForm
+      initialTitle={initialTitle}
+      lookups={lookups}
+      onCreated={onCreated}
+      onRetry={retry}
+      pending={pending}
+      presetKind={presetKind}
+      presetParent={presetParent}
+      presetStatus={presetStatus}
+      project={project.data}
+      refreshError={error}
+      required={requiredOf(fields.data)}
+      setPending={setPending}
+    />
+  );
+}
+
+/**
+ * The "New item" dialog of a project: kind, parent (only those the hierarchy allows for the kind),
+ * title, status, priority, assignees, dates and an input for each required custom field. A
+ * required field left empty blocks the submit; a refusal of the core is shown at the field it is
+ * about. `initialTitle` is what a quick add carried over, and `initialStatus` the status it starts
+ * in instead of the workflow's initial one (ignored when the project's workflow has no such live
+ * status). `initialKind` and `initialParent` start the form on that kind and parent, as "Add child"
+ * of an item does. The dialog cannot be dismissed while the item is being created.
+ */
+export function CreateItemDialog({
+  projectId,
+  open,
+  onOpenChange,
+  initialTitle = "",
+  initialStatus: presetStatus,
+  initialKind,
+  initialParent,
+}: {
+  projectId: NodeId;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  initialTitle?: string;
+  initialStatus?: StatusId;
+  initialKind?: ItemKind;
+  initialParent?: NodeId;
+}) {
+  const dialog = usePendingDialog(onOpenChange);
+  return (
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
+        <DialogHeader>
+          <DialogTitle className="font-semibold text-title">New item</DialogTitle>
+          <DialogDescription>Add an epic, task or subtask to this project.</DialogDescription>
+        </DialogHeader>
+        <DialogBody
+          initialTitle={initialTitle}
+          onCreated={() => onOpenChange(false)}
+          pending={dialog.pending}
+          presetKind={initialKind}
+          presetParent={initialParent}
+          presetStatus={presetStatus}
+          projectId={projectId}
+          setPending={dialog.setPending}
+        />
+      </DialogPopup>
+    </Dialog>
+  );
+}

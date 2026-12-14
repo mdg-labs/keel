@@ -23,10 +23,10 @@
 //! Details: a text becomes a number, date or checkbox only when its trimmed form parses as one
 //! (`"42"` is `42`, `"abc"` is dropped; a checkbox reads `true` or `false`, any case); a text
 //! becomes a select value when it names a live option, compared case-insensitively. A select
-//! becomes text through its option names, joined with `", "` in option order; a multi select
-//! whose joined names are longer than [`MAX_TEXT_CHARS`] characters is dropped, as a text of that
-//! length cannot be stored. A multi select becomes a single select by keeping its first option by
-//! option rank (ties by option ID, the order
+//! becomes text through its option names, joined with `", "` in option order; a single select
+//! whose option name, or a multi select whose joined names, are longer than [`MAX_TEXT_CHARS`]
+//! characters is dropped, as a text of that length cannot be stored. A multi select becomes a
+//! single select by keeping its first option by option rank (ties by option ID, the order
 //! [`FieldDef::live_options`](super::FieldDef::live_options) uses); deleted options still have a
 //! rank and a name here, because the value being converted may name one. Numbers format
 //! without a trailing `.0`.
@@ -168,7 +168,11 @@ fn from_single(to: FieldType, option: OptionId, options: &[FieldOption]) -> Conv
             .iter()
             .find(|candidate| candidate.id == option)
             .map_or(Dropped(DropReason::UnknownOption), |found| {
-                Converted(FieldValue::Text(found.name.clone()))
+                if found.name.chars().count() > MAX_TEXT_CHARS {
+                    Dropped(DropReason::Unparseable)
+                } else {
+                    Converted(FieldValue::Text(found.name.clone()))
+                }
             }),
         FieldType::SingleSelect => Kept(FieldValue::SingleSelect(option)),
         FieldType::MultiSelect => Kept(FieldValue::MultiSelect(vec![option])),
@@ -564,6 +568,27 @@ mod tests {
                 T::Text,
                 &chosen,
                 &named(5_000, MAX_TEXT_CHARS - 5_000 - 1),
+            ),
+            Dropped(DropReason::Unparseable)
+        );
+    }
+
+    #[test]
+    fn single_select_to_text_keeps_text_the_write_path_accepts_and_drops_longer_text() {
+        // Characters are counted, not bytes: two bytes each here.
+        let named = |chars: usize| vec![option(1, &"\u{e9}".repeat(chars), false)];
+        let chosen = FieldValue::SingleSelect(id(1));
+        assert_eq!(
+            convert_value(T::SingleSelect, T::Text, &chosen, &named(MAX_TEXT_CHARS)),
+            Converted(text(&"\u{e9}".repeat(MAX_TEXT_CHARS)))
+        );
+        // One character more is text that `validate` refuses, so the value is dropped.
+        assert_eq!(
+            convert_value(
+                T::SingleSelect,
+                T::Text,
+                &chosen,
+                &named(MAX_TEXT_CHARS + 1)
             ),
             Dropped(DropReason::Unparseable)
         );

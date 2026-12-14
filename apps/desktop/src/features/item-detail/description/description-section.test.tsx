@@ -1,0 +1,726 @@
+// The frame, the placeholder and the alert are laid out by the stylesheet, and the editor takes its
+// colours from the theme tokens it defines.
+import "@/styles/globals.css";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { StrictMode, useEffect, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { query } from "@/lib/core";
+import { installMatchMedia } from "@/test/match-media";
+import { renderWithCore } from "@/test/render-core";
+import { seed } from "../hierarchy/test-harness";
+import { ItemDetailPanel } from "../panel";
+import { descriptionSlot, type LoadEditor } from "./description-section";
+import { SAVE_DELAY_MS } from "./use-save";
+
+type Core = ReturnType<typeof seed>;
+
+/** Never fires in a test: a save in these tests comes from losing focus, or from the panel going away. */
+const NEVER = 3_600_000;
+
+type HarnessProps = {
+  itemId: string;
+  load?: LoadEditor;
+  delay?: number;
+  /** Receives a function that closes the panel the way a parent does, without any input that moves focus. */
+  onCloser?: (close: () => void) => void;
+};
+
+function Harness({ itemId, load, delay, onCloser }: HarnessProps) {
+  const [open, setOpen] = useState<string | undefined>(itemId);
+  useEffect(() => onCloser?.(() => setOpen(undefined)), [onCloser]);
+  return (
+    <ItemDetailPanel
+      itemId={open}
+      onClose={() => setOpen(undefined)}
+      slots={{ description: descriptionSlot({ load, delay }) }}
+    />
+  );
+}
+
+async function open(options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean } = {}) {
+  const { itemId = "t1", strict = false, ...rest } = options;
+  const panel = <Harness itemId={itemId} {...rest} />;
+  await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
+}
+
+const editor = () => page.getByRole("textbox", { name: "Description" });
+const editorElement = () => document.querySelector<HTMLElement>('[aria-label="Description"][role="textbox"]');
+const shownText = () =>
+  Array.from(editorElement()?.querySelectorAll(".cm-line") ?? [], (line) => line.textContent).join("\n");
+
+/** Waits until every request made so far has been answered, so a command that was sent has been recorded. */
+const settled = () => query({ type: "list_people" });
+
+const described = (core: Core) => core.commandsOf("set_description");
+const blur = () => (document.activeElement as HTMLElement).blur();
+
+async function openEditing(text: string, delay = NEVER) {
+  const core = seed();
+  core.state.descriptions.set("t1", text);
+  await open({ delay });
+  await expect.element(editor()).toBeVisible();
+  return core;
+}
+
+async function typeAtEnd(text: string) {
+  await userEvent.click(editor());
+  await userEvent.keyboard("{Control>}{End}{/Control}");
+  await userEvent.keyboard(text);
+}
+
+beforeEach(() => {
+  installMatchMedia(false);
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the description section", () => {
+  it("shows the description as Markdown text under the name Description", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "# Plan\n\nSome **bold** text.\n");
+    await open();
+    await expect.element(editor()).toBeVisible();
+    expect(shownText()).toBe("# Plan\n\nSome **bold** text.\n");
+    expect(page.getByRole("heading", { name: "Description" }).elements()).toHaveLength(1);
+  });
+
+  it("starts with a 28 px section header with the name in weight 600 and no action", async () => {
+    seed();
+    await open();
+    await expect.element(editor()).toBeVisible();
+    const header = document.querySelector("[data-slot=item-detail-description] [data-slot=panel-section-header]");
+    expect(header?.getBoundingClientRect().height).toBe(28);
+    const heading = page.getByRole("heading", { name: "Description" }).element();
+    expect(getComputedStyle(heading).fontWeight).toBe("600");
+    expect(getComputedStyle(heading).fontSize).toBe("13px");
+    expect(header?.querySelector("button")).toBeNull();
+  });
+
+  it("has no box until it is focused, and sets its text in Body size", async () => {
+    seed();
+    await open();
+    await expect.element(editor()).toBeVisible();
+    const frame = () => document.querySelector("[data-slot=description-frame]") as HTMLElement;
+    expect(getComputedStyle(frame()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    const scroller = document.querySelector(".cm-scroller") as HTMLElement;
+    expect(getComputedStyle(scroller).fontSize).toBe("14px");
+    expect(getComputedStyle(scroller).lineHeight).toBe("22px");
+    await userEvent.click(editor());
+    await expect.poll(() => getComputedStyle(frame()).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  it("invites a description when there is none", async () => {
+    seed();
+    await open();
+    await expect.element(editor()).toBeVisible();
+    await expect.element(page.getByText("Add a description. Markdown is supported.")).toBeVisible();
+  });
+
+  it("shows a loading state until the editor is loaded", async () => {
+    seed();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await open({ load: () => gate.then(() => import("./editor")) });
+    await expect.element(page.getByRole("status", { name: "Loading description" })).toBeVisible();
+    expect(editorElement()).toBeNull();
+    release();
+    await expect.element(editor()).toBeVisible();
+    await expect.element(page.getByRole("status", { name: "Loading description" })).not.toBeInTheDocument();
+  });
+
+  it("shows an error with a retry when the editor cannot be loaded", async () => {
+    seed();
+    let attempts = 0;
+    await open({
+      load: () => {
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(new Error("chunk failed")) : import("./editor");
+      },
+    });
+    await expect.element(page.getByText("The description editor could not be loaded")).toBeVisible();
+    await expect.element(page.getByText("chunk failed")).toBeVisible();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(editor()).toBeVisible();
+    expect(attempts).toBe(2);
+  });
+});
+
+describe("saving", () => {
+  it("sends nothing when the section is opened and closed without an edit", async () => {
+    const core = await openEditing("Some text\n");
+    await userEvent.click(editor());
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("sends exactly one SetDescription with the full text when the editor loses focus", async () => {
+    const core = await openEditing("First line\n\nSecond line\n");
+    await typeAtEnd("Third");
+    expect(described(core)).toEqual([]);
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "First line\n\nSecond line\nThird" },
+    ]);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("sends nothing when the typed text is typed away again", async () => {
+    const core = await openEditing("Same\n");
+    await typeAtEnd("x");
+    await userEvent.keyboard("{Backspace}");
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("sends one command for text typed in several strokes once typing pauses, and not before", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Start");
+    await open();
+    await expect.element(editor()).toBeVisible();
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await userEvent.keyboard("abc");
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS - 100);
+    await settled();
+    expect(described(core)).toEqual([]);
+    await userEvent.keyboard("d");
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS - 100);
+    await settled();
+    expect(described(core)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    vi.useRealTimers();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Startabcd" }]);
+  });
+
+  it("sends the text of the editor once more when it was typed while a save was running", async () => {
+    const core = await openEditing("Start");
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "set_description",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await typeAtEnd("1");
+    blur();
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await userEvent.click(editor());
+    await userEvent.keyboard("2");
+    blur();
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    core.state.commandGates.delete("set_description");
+    release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+  });
+
+  it("sends the text typed while a save was running when that save fails", async () => {
+    const core = await openEditing("Start");
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "set_description",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+    await typeAtEnd("1");
+    blur();
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await userEvent.click(editor());
+    await userEvent.keyboard("2");
+    blur();
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    core.state.commandGates.delete("set_description");
+    release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(shownText()).toBe("Start12");
+  });
+
+  it("sends the pending text when the panel is closed, for the item it belongs to", async () => {
+    const core = await openEditing("Text");
+    await typeAtEnd(" more");
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text more" }]);
+  });
+
+  it("sends the pending text for its item when the section goes away without the editor being blurred", async () => {
+    let close = () => {};
+    const core = seed();
+    core.state.descriptions.set("t1", "Text");
+    await open({
+      delay: NEVER,
+      onCloser: (closer) => {
+        close = closer;
+      },
+    });
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" more");
+    // Removing a focused element blurs it before the section's cleanup runs, which would send the
+    // text by the blur path. The blur is held back from the editor, so only the cleanup can send.
+    const blurred = vi.fn();
+    const frame = document.querySelector("[data-slot=description-editor]") as HTMLElement;
+    frame.addEventListener("blur", (event) => event.stopPropagation(), true);
+    editorElement()?.addEventListener("blur", blurred);
+    expect(document.activeElement).toBe(editorElement());
+    close();
+    await expect.element(page.getByRole("textbox", { name: "Description" })).not.toBeInTheDocument();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text more" }]);
+    expect(blurred).not.toHaveBeenCalled();
+  });
+
+  it("sends the pending text when the window is hidden for good", async () => {
+    const core = await openEditing("Text");
+    await typeAtEnd("!");
+    window.dispatchEvent(new Event("pagehide"));
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text!" }]);
+  });
+
+  it("keeps the typed text and shows the refusal with a retry when a save fails", async () => {
+    const core = await openEditing("Text");
+    core.state.refuseNext.set("set_description", {
+      kind: "validation",
+      message: "invalid: item t1 is deleted",
+    });
+    await typeAtEnd(" typed");
+    blur();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(page.getByText("invalid: item t1 is deleted")).toBeVisible();
+    expect(shownText()).toBe("Text typed");
+    await expect.poll(() => editorElement()?.getAttribute("aria-invalid")).toBe("true");
+    expect(described(core)).toHaveLength(1);
+
+    // Nothing is sent again by itself: not when focus leaves again, not when time passes.
+    await userEvent.click(editor());
+    blur();
+    await settled();
+    expect(described(core)).toHaveLength(1);
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "Text typed" });
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(shownText()).toBe("Text typed");
+    await expect.poll(() => editorElement()?.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("sends again when the text of a failed save is edited", async () => {
+    const core = await openEditing("Text");
+    core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+    await typeAtEnd("1");
+    blur();
+    await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+    await typeAtEnd("2");
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "Text12" });
+  });
+});
+
+describe("a change of the core while the text is edited", () => {
+  const BASE = "Alpha\n\nBeta\n\nGamma";
+
+  it("shows the change at once when nothing is being typed and sends nothing", async () => {
+    const core = await openEditing(BASE);
+    await core.changeDescription("t1", "ALPHA\n\nBeta\n\nGamma");
+    await expect.poll(shownText).toBe("ALPHA\n\nBeta\n\nGamma");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("keeps the typed text and the caret in the middle of the text when a line above it changes length", async () => {
+    const core = await openEditing(BASE);
+    await userEvent.click(editor());
+    // The caret goes to the end of "Beta", the third line, and "!" is typed there.
+    await userEvent.keyboard("{Control>}{Home}{/Control}{ArrowDown}{ArrowDown}{End}");
+    await userEvent.keyboard("!");
+    await core.changeDescription("t1", "ALPHA, LONGER\n\nBeta\n\nGamma");
+    await expect.poll(shownText).toBe("ALPHA, LONGER\n\nBeta!\n\nGamma");
+    expect(document.activeElement).toBe(editorElement());
+    // The caret is still after the typed "!", not at the start, the end or the old offset.
+    await userEvent.keyboard("?");
+    expect(shownText()).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
+    expect(described(core)).toEqual([]);
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "ALPHA, LONGER\n\nBeta!?\n\nGamma" },
+    ]);
+    await settled();
+    expect(core.state.descriptions.get("t1")).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
+    expect(shownText()).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
+  });
+
+  it("keeps a remote change in a line next to the typed one, and saves both", async () => {
+    const core = await openEditing("Alpha\nBeta\nGamma");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{Home}{/Control}{ArrowDown}{End}");
+    await userEvent.keyboard("!");
+    await core.changeDescription("t1", "ALPHA\nBeta (r)\nGamma");
+    await expect.poll(shownText).toBe("ALPHA\nBeta!\nGamma");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "ALPHA\nBeta!\nGamma" }]);
+    await settled();
+    expect(core.state.descriptions.get("t1")).toBe("ALPHA\nBeta!\nGamma");
+  });
+
+  it("keeps a line that someone appended while the last line was edited, and saves both", async () => {
+    const core = await openEditing("Alpha\nBeta");
+    await typeAtEnd("!");
+    await core.changeDescription("t1", "Alpha\nBeta\nRemote line");
+    await expect.poll(shownText).toBe("Alpha\nBeta!\nRemote line");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Alpha\nBeta!\nRemote line" }]);
+  });
+
+  it("saves the merged text once typing pauses, without the editor losing focus", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", BASE);
+    await open();
+    await expect.element(editor()).toBeVisible();
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await userEvent.keyboard("!");
+    await core.changeDescription("t1", "ALPHA\n\nBeta\n\nGamma");
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(20);
+      expect(shownText()).toBe("ALPHA\n\nBeta\n\nGamma!");
+    });
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+    vi.useRealTimers();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "ALPHA\n\nBeta\n\nGamma!" },
+    ]);
+    expect(document.activeElement).toBe(editorElement());
+  });
+
+  it("keeps what was typed when the change is in the same line, and saves it", async () => {
+    const core = await openEditing(BASE);
+    await typeAtEnd("!");
+    await core.changeDescription("t1", "Alpha\n\nBeta\n\nGamma, remote");
+    // The refresh is answered once the section has been asked again.
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    await settled();
+    await frames();
+    expect(shownText()).toBe("Alpha\n\nBeta\n\nGamma!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Alpha\n\nBeta\n\nGamma!" }]);
+  });
+
+  it("keeps the undo history of the editor across a change of the core", async () => {
+    const core = await openEditing(BASE);
+    await typeAtEnd("!");
+    await core.changeDescription("t1", "ALPHA\n\nBeta\n\nGamma");
+    await expect.poll(shownText).toBe("ALPHA\n\nBeta\n\nGamma!");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(shownText()).toBe("ALPHA\n\nBeta\n\nGamma");
+  });
+
+  it("shows the old text when the core goes back to it after the text was saved", async () => {
+    const core = await openEditing("Old");
+    await typeAtEnd(" new");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    await core.changeDescription("t1", "Old");
+    await expect.poll(shownText).toBe("Old");
+    await settled();
+    expect(described(core)).toHaveLength(1);
+  });
+});
+
+/** Lets the queue of the page run: what a finished read set going has been shown by the time this resolves. */
+const frames = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+function gate(): { held: Promise<void>; release: () => void } {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
+describe("reads of the core while a save runs", () => {
+  it("does not bring back text that was typed away while its save was still running", async () => {
+    const core = await openEditing("abc", 150);
+    const read = gate();
+    const ack = gate();
+    core.state.lateGates.set("get_item", read.held);
+    core.state.ackGates.set("set_description", ack.held);
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    // The save's own read has been asked for and is not shown yet; the answer to the save is not there either.
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}{Backspace}");
+    expect(shownText()).toBe("abc");
+    core.state.lateGates.delete("get_item");
+    read.release();
+    await settled();
+    await frames();
+    expect(shownText()).toBe("abc");
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "abc" });
+    await settled();
+    await frames();
+    expect(core.state.descriptions.get("t1")).toBe("abc");
+    expect(shownText()).toBe("abc");
+  });
+
+  it("does not take a read that shows the state from before an acknowledged save for a change by someone else", async () => {
+    const core = await openEditing("abc");
+    const stale = gate();
+    // A read that is answered with the text of now and delivered late.
+    core.state.lateGates.set("get_item", stale.held);
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    core.state.suppressEvents = true;
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await settled();
+    core.state.lateGates.delete("get_item");
+    stale.release();
+    await settled();
+    await frames();
+    expect(shownText()).toBe("abcx");
+    core.state.suppressEvents = false;
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await frames();
+    expect(shownText()).toBe("abcx");
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    expect(core.state.descriptions.get("t1")).toBe("abcx");
+  });
+
+  it.each([
+    ["the same updated_at as the text just saved", 1_000],
+    ["a lower updated_at than the text just saved", 995],
+  ])("shows a change by someone else with %s", async (_name, updatedAt) => {
+    const core = await openEditing("abc");
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    await settled();
+    await frames();
+    core.state.updatedAt = updatedAt;
+    await core.changeDescription("t1", "abcx\nsomeone else");
+    await expect.poll(shownText).toBe("abcx\nsomeone else");
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    // Typing goes on from the text that is shown, and is saved with the change kept.
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "abcx\nsomeone else!" });
+  });
+
+  it("merges a change by someone else that arrives while a save runs, and saves the merged text", async () => {
+    const core = await openEditing("Alpha\n\nBeta", 150);
+    const applied = gate();
+    core.state.commandGates.set("set_description", applied.held);
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await core.changeDescription("t1", "ALPHA\n\nBeta");
+    await expect.poll(shownText).toBe("ALPHA\n\nBeta!");
+    core.state.commandGates.delete("set_description");
+    applied.release();
+    // The first save made the core hold the text it was made from; the merged text is saved after it.
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Alpha\n\nBeta!" },
+      { type: "set_description", id: "t1", text: "ALPHA\n\nBeta!" },
+    ]);
+    await settled();
+    await frames();
+    expect(core.state.descriptions.get("t1")).toBe("ALPHA\n\nBeta!");
+    expect(shownText()).toBe("ALPHA\n\nBeta!");
+  });
+});
+
+describe("the editor", () => {
+  it("works under React StrictMode: one command per change, nothing for an untouched text", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Text");
+    await open({ delay: NEVER, strict: true });
+    await expect.element(editor()).toBeVisible();
+    expect(page.getByRole("textbox", { name: "Description" }).elements()).toHaveLength(1);
+    await userEvent.click(editor());
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text!" }]);
+  });
+
+  it("takes its colours from the theme, so the dark theme restyles it without a remount", async () => {
+    await openEditing("Some text");
+    const element = editorElement() as HTMLElement;
+    const light = getComputedStyle(element).color;
+    document.documentElement.classList.add("dark");
+    try {
+      expect(editorElement()).toBe(element);
+      expect(getComputedStyle(element).color).not.toBe(light);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+  });
+});
+
+describe("what the description may contain", () => {
+  const HOSTILE =
+    '<script>window.__pwned = 1</script>\n<img src="x" onerror="window.__pwned = 1">\n<a href="https://example.com/x">link</a>\n';
+
+  it("renders HTML in the text inert: it is shown as text and nothing is created from it", async () => {
+    const core = await openEditing(HOSTILE);
+    await settled();
+    const section = document.querySelector('[data-slot="item-detail-description"]') as HTMLElement;
+    expect(section.textContent).toContain("<script>window.__pwned = 1</script>");
+    expect(section.textContent).toContain('<img src="x" onerror="window.__pwned = 1">');
+    expect(section.querySelector("script, img, iframe, object, embed, style[nonce], a")).toBeNull();
+    expect(section.querySelector("[onerror], [onclick]")).toBeNull();
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("does not follow a link on a click, a Ctrl+click or a middle click", async () => {
+    const core = await openEditing(
+      "See [the docs](https://example.com/docs) and https://example.com/bare for more.\n",
+    );
+    const before = window.location.href;
+    const section = document.querySelector('[data-slot="item-detail-description"]') as HTMLElement;
+    expect(section.querySelector("a[href]")).toBeNull();
+    for (const options of [
+      {},
+      { modifiers: ["Control"] as const },
+      { button: "middle" as const },
+    ]) {
+      await editor().click({ position: { x: 60, y: 12 }, ...options });
+    }
+    expect(window.location.href).toBe(before);
+    expect(section.querySelector("a[href]")).toBeNull();
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+});
+
+describe("line endings", () => {
+  it("shows a CRLF text and sends nothing when it is not edited", async () => {
+    const core = await openEditing("one\r\ntwo\r\nthree\r\n");
+    await userEvent.click(editor());
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("keeps the CRLF of the lines that were not edited", async () => {
+    const core = await openEditing("one\r\ntwo\r\nthree\r\n");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{Home}{/Control}{End}");
+    await userEvent.keyboard("X");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "oneX\r\ntwo\r\nthree\r\n" }]);
+  });
+
+  it("writes CRLF for a line that is added to a CRLF text", async () => {
+    const core = await openEditing("one\r\ntwo");
+    await typeAtEnd("{Enter}three");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\r\ntwo\r\nthree" }]);
+  });
+
+  it("takes a change of the core over into a CRLF text with CRLF", async () => {
+    const core = await openEditing("one\r\ntwo\r\nthree\r\n");
+    await typeAtEnd("!");
+    await core.changeDescription("t1", "ONE\r\ntwo\r\nthree\r\n");
+    await expect.poll(shownText).toBe("ONE\ntwo\nthree\n!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "ONE\r\ntwo\r\nthree\r\n!" },
+    ]);
+  });
+
+  it("reads every break of pasted text as CRLF in a CRLF text", async () => {
+    const core = await openEditing("one\r\ntwo");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    const data = new DataTransfer();
+    data.setData("text/plain", "x\ny\rz\r\nw");
+    editorElement()?.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+    await expect.poll(shownText).toBe("one\ntwox\ny\nz\nw");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\r\ntwox\r\ny\r\nz\r\nw" }]);
+  });
+
+  it("pastes text with LF breaks as lines in a text that is not CRLF-only", async () => {
+    const core = await openEditing("one\ntwo");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    const data = new DataTransfer();
+    data.setData("text/plain", "x\ny");
+    editorElement()?.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+    await expect.poll(shownText).toBe("one\ntwox\ny");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\ntwox\ny" }]);
+  });
+
+  it("sends nothing for a text with mixed line breaks until it is edited, and then writes LF", async () => {
+    const core = await openEditing("one\r\ntwo\nthree\r\n");
+    await userEvent.click(editor());
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+    await typeAtEnd("X");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\ntwo\nthree\nX" }]);
+  });
+});

@@ -25,8 +25,13 @@ allowed_licenses=(
   # SIL Open Font License, for the bundled fonts (@fontsource-variable/*). It allows bundling and
   # redistributing the fonts with any software; its conditions bind only the fonts themselves.
   OFL-1.1
+  # BSD Zero Clause: a permissive license with no conditions, compatible with MIT distribution.
+  # tslib carries it (a dependency of @dnd-kit/utilities and @dnd-kit/accessibility).
+  0BSD
   # @tauri-apps/api: an SPDX choice of two licenses that are both on this list.
   "Apache-2.0 OR MIT"
+  # @tauri-apps/plugin-opener: the same choice of two licenses, written in the other order.
+  "MIT OR Apache-2.0"
 )
 
 # Packages exempt from the check, each with the reason it is acceptable, as a JSON array of

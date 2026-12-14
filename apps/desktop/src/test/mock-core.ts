@@ -6,9 +6,12 @@ import type {
   Command_Serialize,
   CustomOp,
   DateFilter,
+  DroppedValue,
   Executed_Serialize,
+  FieldDef_Serialize,
+  FieldType,
   Filter_Serialize,
-  KeelError,
+  Marker,
   NodeKind,
   Node_Serialize,
   Patch,
@@ -18,10 +21,14 @@ import type {
   QueryResult_Serialize,
   Query_Serialize,
   SortKey,
+  StatusCategory,
   Status_Serialize,
+  SyncedFolder,
   WorkspaceInfo_Serialize,
+  WorkspaceSummary_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
+import { resetWorkspaceReadOnly } from "@/lib/core";
 
 export const PERSON = "018f0000-0000-7000-8000-000000000001";
 const audit = { created_at: 0, created_by: PERSON, updated_at: 0, updated_by: PERSON };
@@ -78,10 +85,36 @@ export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "na
   };
 }
 
-/** The answer of `workspace_info`. */
-export function workspaceInfo(readOnly = false): WorkspaceInfo_Serialize {
+/** A live custom field with the given options (names, in order), as the core answers it. */
+export function field(
+  id: string,
+  name: string,
+  fieldType: FieldType,
+  options: string[] = [],
+): FieldDef_Serialize {
   return {
-    workspace: { id: "w1", name: "My workspace", schema_version: 2, audit },
+    id,
+    name,
+    field_type: fieldType,
+    options: options.map((optionName, index) => ({
+      id: `${id}-o${index + 1}`,
+      name: optionName,
+      rank: String(index + 1),
+      tombstone: null,
+    })),
+    required: false,
+    audit,
+    tombstone: null,
+  };
+}
+
+/** The answer of `workspace_info`. */
+export function workspaceInfo(
+  readOnly = false,
+  workspace: { id: string; name: string } = { id: "w1", name: "My workspace" },
+): WorkspaceInfo_Serialize {
+  return {
+    workspace: { ...workspace, schema_version: 2, audit },
     person: {
       id: PERSON,
       kind: "human",
@@ -191,9 +224,54 @@ const PATCH: Shape<Patch<string>> = {
 
 /** The commands the mock reads; a variant that is not here is one it does not answer. */
 const COMMAND_FIELDS: {
-  [T in "create_project" | "create_item" | "update_item" | "move_item"]: Variant<Command_Serialize, T>;
+  [T in
+    | "create_project"
+    | "rename_project"
+    | "delete_project"
+    | "restore_project"
+    | "set_project_key_prefix"
+    | "create_item"
+    | "update_item"
+    | "delete_item"
+    | "restore_item"
+    | "set_status"
+    | "set_assignees"
+    | "move_item"
+    | "reorder_item"
+    | "batch"
+    | "rename_workspace"
+    | "create_workflow"
+    | "rename_workflow"
+    | "add_status"
+    | "rename_status"
+    | "reorder_status"
+    | "set_status_category"
+    | "delete_status"
+    | "set_transitions"
+    | "set_project_workflow"
+    | "create_field"
+    | "rename_field"
+    | "set_field_required"
+    | "add_field_option"
+    | "rename_field_option"
+    | "reorder_field_option"
+    | "delete_field_option"
+    | "delete_field"
+    | "restore_field"
+    | "change_field_type"
+    | "enable_field_for_project"
+    | "disable_field_for_project"
+    | "create_person"
+    | "update_person"
+    | "delete_person"
+    | "restore_person"]: Variant<Command_Serialize, T>;
 } = {
+  rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
+  rename_project: { type: true, id: true, name: true },
+  delete_project: { type: true, id: true },
+  restore_project: { type: true, id: true },
+  set_project_key_prefix: { type: true, project: true, key_prefix: true },
   create_item: {
     type: true,
     kind: true,
@@ -215,14 +293,66 @@ const COMMAND_FIELDS: {
     due_date: PATCH,
     priority: PATCH,
   },
+  delete_item: { type: true, id: true },
+  restore_item: { type: true, id: true },
+  set_status: { type: true, id: true, status: true },
+  set_assignees: { type: true, id: true, persons: { each: true } },
   move_item: { type: true, id: true, new_parent: true, place: PLACE },
+  reorder_item: { type: true, id: true, between: { each: true } },
+  // The commands inside are read one by one against this table (`read`).
+  batch: { type: true, commands: { each: true } as unknown as Shape<Command_Serialize[]> },
+  create_workflow: {
+    type: true,
+    name: true,
+    statuses: { each: { fields: { name: true, category: true, color: true } } },
+  },
+  rename_workflow: { type: true, id: true, name: true },
+  add_status: { type: true, workflow: true, name: true, category: true, color: true, after: true },
+  rename_status: { type: true, status: true, name: true },
+  reorder_status: { type: true, status: true, between: { each: true } },
+  set_status_category: { type: true, status: true, category: true },
+  delete_status: { type: true, status: true, move_items_to: true },
+  set_transitions: { type: true, workflow: true, transitions: { each: { each: true } } },
+  set_project_workflow: { type: true, project: true, workflow: true, mapping: true },
+  create_field: { type: true, name: true, field_type: true, options: { each: true } },
+  rename_field: { type: true, field: true, name: true },
+  set_field_required: { type: true, field: true, required: true },
+  add_field_option: { type: true, field: true, name: true, after: true },
+  rename_field_option: { type: true, field: true, option: true, name: true },
+  reorder_field_option: { type: true, field: true, option: true, between: { each: true } },
+  delete_field_option: { type: true, field: true, option: true },
+  delete_field: { type: true, field: true },
+  restore_field: { type: true, field: true },
+  change_field_type: { type: true, field: true, new_type: true },
+  enable_field_for_project: { type: true, field: true, project: true },
+  disable_field_for_project: { type: true, field: true, project: true },
+  create_person: { type: true, kind: true, display_name: true, email: true },
+  update_person: { type: true, id: true, display_name: true, email: true },
+  delete_person: { type: true, id: true },
+  restore_person: { type: true, id: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
 const QUERY_FIELDS: {
-  [T in "list_projects" | "list_people" | "list_workflows" | "items"]: Variant<Query_Serialize, T>;
+  [T in
+    | "list_projects"
+    | "get_project"
+    | "get_item"
+    | "list_people"
+    | "list_workflows"
+    | "list_fields"
+    | "items"
+    | "search"
+    | "markers"
+    | "list_children"]: Variant<
+    Query_Serialize,
+    T
+  >;
 } = {
   list_projects: { type: true, include_deleted: true },
+  get_project: { type: true, id: true },
+  get_item: { type: true, id: true, include_deleted: true },
+  list_fields: { type: true, project: true, include_deleted: true },
   list_people: { type: true, include_deleted: true },
   list_workflows: { type: true, include_deleted: true },
   items: {
@@ -232,17 +362,73 @@ const QUERY_FIELDS: {
     page: { fields: { limit: true, offset: true } },
     include_deleted: true,
   },
+  search: {
+    type: true,
+    text: true,
+    filter: FILTER,
+    page: { fields: { limit: true, offset: true } },
+    include_deleted: true,
+  },
+  markers: { type: true, nodes: { each: true } },
+  list_children: { type: true, parent: true, include_deleted: true },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
 const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
   command: {
+    rename_workspace: ["name"],
     create_project: ["name", "key_prefix"],
+    rename_project: ["id", "name"],
+    delete_project: ["id"],
+    restore_project: ["id"],
+    set_project_key_prefix: ["project", "key_prefix"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
+    delete_item: ["id"],
+    restore_item: ["id"],
+    set_status: ["id", "status"],
+    set_assignees: ["id", "persons"],
     move_item: ["id", "new_parent"],
+    reorder_item: ["id", "between"],
+    batch: ["commands"],
+    create_workflow: ["name", "statuses"],
+    rename_workflow: ["id", "name"],
+    add_status: ["workflow", "name", "category", "color"],
+    rename_status: ["status", "name"],
+    reorder_status: ["status", "between"],
+    set_status_category: ["status", "category"],
+    delete_status: ["status", "move_items_to"],
+    set_transitions: ["workflow"],
+    set_project_workflow: ["project", "workflow", "mapping"],
+    create_field: ["name", "field_type"],
+    rename_field: ["field", "name"],
+    set_field_required: ["field", "required"],
+    add_field_option: ["field", "name"],
+    rename_field_option: ["field", "option", "name"],
+    reorder_field_option: ["field", "option", "between"],
+    delete_field_option: ["field", "option"],
+    delete_field: ["field"],
+    restore_field: ["field"],
+    change_field_type: ["field", "new_type"],
+    enable_field_for_project: ["field", "project"],
+    disable_field_for_project: ["field", "project"],
+    create_person: ["kind", "display_name"],
+    update_person: ["id", "display_name"],
+    delete_person: ["id"],
+    restore_person: ["id"],
   },
-  query: { list_projects: [], list_people: [], list_workflows: [], items: [] },
+  query: {
+    list_projects: [],
+    get_project: ["id"],
+    get_item: ["id"],
+    list_people: [],
+    list_workflows: [],
+    list_fields: [],
+    items: [],
+    search: ["text"],
+    markers: [],
+    list_children: ["parent"],
+  },
 };
 
 const has = (object: object, key: string) => Object.hasOwn(object, key);
@@ -303,25 +489,108 @@ function read(argument: unknown, name: "command" | "query"): Tagged {
   }
   const unknown = unknownField(value, { fields: known[value.type] }, "");
   if (unknown) throw `invalid args \`${name}\` for command: ${unknown}`;
+  if (value.type === "batch" && Array.isArray(value.commands)) {
+    for (const inner of value.commands) read({ command: inner }, "command");
+  }
   return value;
 }
 
+/** The statuses a filter asks for through a `status` predicate, or `null` when it has none. */
+function statusesOf(filter: Filter_Serialize | undefined): string[] | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "status" ? filter.value.statuses : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = statusesOf(inner);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The projects a filter asks for through a `project` predicate, or `null` when it has none. */
+function projectsOf(filter: Filter_Serialize | undefined): string[] | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "project" ? filter.value.projects : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = projectsOf(inner);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** What a filter asks for through a `deleted` predicate, or `null` when it has none. */
+function deletedOf(filter: Filter_Serialize | undefined): boolean | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "deleted" ? filter.value.deleted : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = deletedOf(inner);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** The limits of a search text, as the core words their refusals (`crates/keel-domain/src/filter.rs`). */
+const MAX_SEARCH_TEXT_CHARS = 256;
+const MAX_SEARCH_TERMS = 16;
+
+/** The terms of a search text: the pieces between whitespace that hold a letter or a digit. */
+function searchTerms(text: string): string[] {
+  return text.split(/[\s\p{Cc}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
+}
+
+/** The statuses a filter leaves out through a `not` of a `status` predicate (a group of "no status"). */
+function excludedStatusesOf(filter: Filter_Serialize | undefined): string[] {
+  if (!filter || filter.type === "predicate") return [];
+  if (filter.type === "not") {
+    return filter.value.type === "predicate" && filter.value.value.type === "status"
+      ? filter.value.value.statuses
+      : [];
+  }
+  return filter.value.flatMap((inner) => excludedStatusesOf(inner));
+}
+
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
-export function refuse(error: CommandError | KeelError) {
+export function refuse(error: CommandError) {
   return () => {
     throw error;
   };
 }
 
-/** What the core answers after a command that wrote `changed`. */
-function executed(version: number, changed: ChangedEntity[]): Executed_Serialize {
+/** The refusal of a command that breaks a rule, with the core's text (it starts with `invalid: `). */
+function refusal(message: string): CommandError {
+  return { kind: "validation", message };
+}
+
+function notFound(entity: string, id: string): CommandError {
+  return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
+}
+
+/** The core's order of two entities created at the same time or not: by creation time, then by ID. */
+function byCreation(a: { id: string; audit: { created_at: number } }, b: { id: string; audit: { created_at: number } }) {
+  return a.audit.created_at - b.audit.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** What the core answers after a command that wrote `changed`, with the command that undoes it, if any. */
+function executed(
+  version: number,
+  changed: ChangedEntity[],
+  inverse: Command_Serialize | null = null,
+): Executed_Serialize {
   return {
     command_id: `c${version}`,
     change: changed.length > 0 ? { peer: "1", counter: version } : null,
     version: version.toString(16).padStart(2, "0"),
     created: changed,
     changed,
-    inverse: null,
+    inverse,
   };
 }
 
@@ -329,9 +598,11 @@ function executed(version: number, changed: ChangedEntity[]): Executed_Serialize
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
  * answer from `projects` and `items`, and a command that wrote something sends `core-changed`
  * with the entities it wrote, as the shell does. Install it after `clearMocks()` of the previous
- * test and before rendering.
+ * test and before rendering. With `readOnly` the workspace is read-only as the shell's is when a
+ * newer Keel wrote it: `workspace_info` says so and every `core_execute` is refused as `read_only`.
  */
 export function installMockCore(options: { readOnly?: boolean } = {}) {
+  resetWorkspaceReadOnly();
   const calls: Call[] = [];
   let version = 0;
   const state = {
@@ -343,10 +614,26 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     people: [] as Person_Serialize[],
     /** The fixtures `list_workflows` answers from. */
     workflows: [] as Workflow_Serialize[],
+    /** The fixtures `list_fields` answers from, whatever project it asks about. */
+    fields: [] as FieldDef_Serialize[],
+    /** The values the next `change_field_type` that changes the type reports as cleared. */
+    droppedValues: [] as DroppedValue[],
+    /** The project `get_item` answers an item with, by item ID; the first project when not set. */
+    itemProjects: new Map<string, string>(),
     /** The status an item is shown with when that is not its stored one, by item ID. */
     shownStatus: new Map<string, string | null>(),
+    /**
+     * The node an item is under, by item ID. `list_children` and `delete_item` read the tree from
+     * it, and `create_item` and `move_item` write it; `get_item` answers the item's project for
+     * an item that is not here.
+     */
+    parents: new Map<string, string>(),
+    /** The time `delete_item` stamps its tombstones with. */
+    now: 1_700_000_000_000,
     /** The match count the `items` answers report instead of the number of rows. */
     itemsTotal: null as number | null,
+    /** The match count the `search` answers report instead of the number of rows. */
+    searchTotal: null as number | null,
     /**
      * What the next call answers instead, once, by command name; `core_query` and `core_execute`
      * are told apart by the type of the query or command (`core_query:items`).
@@ -362,7 +649,78 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      */
     startupError: null as CommandError | null,
     startupFixed: false,
+    /**
+     * The open workspace was closed by a failure. As in the shell, every `core_query` and
+     * `core_execute` answers `workspace_closed` and `workspace_info` answers a storage error,
+     * until one asks to retry: that opens the workspace again, or fails with `reopenError`.
+     */
+    closed: false,
+    reopenError: null as CommandError | null,
+    /** The workspaces of the data folder, as `workspaces_list` answers them. */
+    workspaces: [
+      {
+        id: "w1",
+        dir: "C:\\data\\workspaces\\w1",
+        name: "My workspace",
+        read_only: false,
+        problem: null,
+      },
+    ] as WorkspaceSummary_Serialize[],
+    /** The ID of the workspace that is open: `workspace_info` and `workspace_current` answer for it. */
+    openWorkspaceId: "w1",
+    /** The synced folder `data_dir_hazard` reports, or `null` for none. */
+    dataDirHazard: null as SyncedFolder | null,
   };
+
+  /**
+   * The duplicate markers of the fixtures, as the core derives them (`crates/keel-domain/src/normalize.rs`):
+   * of two live projects with a prefix, the later by creation is marked; of two live statuses of a
+   * workflow or two live fields whose names are equal ignoring case and surrounding spaces, the later one
+   * (by rank for statuses, by creation for fields). The earlier one is not marked.
+   */
+  function duplicateMarkers(): Marker[] {
+    const found: Marker[] = [];
+    const prefixes = new Set<string>();
+    for (const project of state.projects.filter((candidate) => !candidate.tombstone).sort(byCreation)) {
+      if (prefixes.has(project.key)) found.push({ type: "duplicate_prefix", project: project.id });
+      prefixes.add(project.key);
+    }
+    const nameKey = (name: string) => name.trim().toLowerCase();
+    for (const owner of state.workflows.filter((candidate) => !candidate.tombstone)) {
+      const names = new Set<string>();
+      const live = owner.statuses
+        .filter((status) => !status.tombstone)
+        .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : 1));
+      for (const status of live) {
+        if (names.has(nameKey(status.name))) {
+          found.push({ type: "duplicate_name", entity: { type: "status", workflow: owner.id, status: status.id } });
+        }
+        names.add(nameKey(status.name));
+      }
+    }
+    const fieldNames = new Set<string>();
+    for (const candidate of state.fields.filter((entry) => !entry.tombstone).sort(byCreation)) {
+      if (fieldNames.has(nameKey(candidate.name))) {
+        found.push({ type: "duplicate_name", entity: { type: "field", field: candidate.id } });
+      }
+      fieldNames.add(nameKey(candidate.name));
+    }
+    return found;
+  }
+
+  const openWorkspace = () =>
+    state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
+
+  /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
+  const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
+
+  /** The project an item is in: the one set in `itemProjects`, else the first project. */
+  const projectOf = (id: string) => state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+  /** The project of a node: a project is its own. */
+  const projectOfNode = (id: string) =>
+    state.projects.some((project) => project.id === id) ? id : projectOf(id);
+  /** The node an item is under: the one set in `parents`, else its project. */
+  const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
 
   mockIPC(
     async (command, payload) => {
@@ -387,6 +745,21 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       state.failNext.delete(key);
       failure();
     }
+    if (state.closed && tagged) {
+      throw {
+        kind: "workspace_closed",
+        message: "the workspace was closed after a failed write and could not be opened again",
+      } satisfies CommandError;
+    }
+    if (command === "core_execute" && isReadOnly(openWorkspace())) {
+      throw {
+        kind: "read_only",
+        doc_version: 9,
+        supported: 2,
+        message:
+          "the document has schema version 9; this Keel supports up to 2 and opens it read-only",
+      } satisfies CommandError;
+    }
     switch (key) {
       case "app_info":
         return { name: "Keel", version: "0.0.0" };
@@ -396,7 +769,46 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (retry && state.startupFixed) state.startupError = null;
           else throw state.startupError;
         }
-        return workspaceInfo(options.readOnly);
+        if (state.closed) {
+          if (!retry) throw { kind: "storage", message: "the workspace is closed" } satisfies CommandError;
+          if (state.reopenError) throw state.reopenError;
+          state.closed = false;
+        }
+        const open = openWorkspace();
+        return workspaceInfo(isReadOnly(open), {
+          id: state.openWorkspaceId,
+          name: open.name ?? "",
+        });
+      }
+      case "workspaces_list":
+        return state.workspaces;
+      case "workspace_current":
+        return openWorkspace();
+      case "data_dir_hazard":
+        return state.dataDirHazard;
+      case "workspace_create": {
+        const { name } = payload as { name: string };
+        const id = `w${state.workspaces.length + 1}`;
+        const created = { id, dir: `C:\\data\\workspaces\\${id}`, name, read_only: false, problem: null };
+        state.workspaces.push(created);
+        return created;
+      }
+      case "workspace_open": {
+        const { id } = payload as { id: string };
+        const target = state.workspaces.find((workspace) => workspace.id === id);
+        if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
+        state.openWorkspaceId = id;
+        return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
+      }
+      case "core_execute:rename_workspace": {
+        const { name } = tagged as unknown as { name: string };
+        const was = openWorkspace().name;
+        openWorkspace().name = name;
+        return await sendChange(
+          [{ type: "workspace", id: state.openWorkspaceId }],
+          // The core's inverse of a rename gives the name it replaced back; the first naming has none.
+          was ? { type: "rename_workspace", name: was } : null,
+        );
       }
       case "core_query:list_projects": {
         if (state.wrongAnswer) {
@@ -404,30 +816,163 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.wrongAnswer = null;
           return answer;
         }
-        return { type: "projects", value: state.projects } satisfies QueryResult_Serialize;
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "projects",
+          value: state.projects.filter((project) => include_deleted || !project.tombstone),
+        } satisfies QueryResult_Serialize;
       }
-      case "core_query:list_people":
-        return { type: "people", value: state.people } satisfies QueryResult_Serialize;
+      case "core_query:get_project": {
+        const { id } = tagged as unknown as { id: string };
+        return {
+          type: "project",
+          value: state.projects.find((project) => project.id === id) ?? null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:get_item": {
+        const { id, include_deleted } = tagged as unknown as { id: string; include_deleted?: boolean };
+        const found = state.items.find((candidate) => candidate.id === id);
+        const project = projectOf(id);
+        return {
+          type: "item",
+          value:
+            found && (include_deleted || !found.tombstone)
+              ? { node: found, parent: parentOf(id), shown_status: found.status, project, description: "" }
+              : null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:list_fields": {
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "fields",
+          value: state.fields.filter((candidate) => include_deleted || !candidate.tombstone),
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:list_people": {
+        const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
+        return {
+          type: "people",
+          value: state.people.filter((candidate) => include_deleted || !candidate.tombstone),
+        } satisfies QueryResult_Serialize;
+      }
       case "core_query:list_workflows":
         return { type: "workflows", value: state.workflows } satisfies QueryResult_Serialize;
       case "core_query:items": {
-        const { page } = tagged as unknown as { page?: { limit?: number; offset?: number } };
+        const { page, filter, sort, include_deleted } = tagged as unknown as {
+          page?: { limit?: number; offset?: number };
+          filter?: Filter_Serialize;
+          sort?: { key: SortKey; direction?: "ascending" | "descending" }[];
+          include_deleted?: boolean;
+        };
         const offset = page?.offset ?? 0;
-        const limit = page?.limit ?? state.items.length;
+        // Only the `status`, `project` and `deleted` predicates are read, the first on the shown status, as the core does.
+        const statuses = statusesOf(filter);
+        const excluded = excludedStatusesOf(filter);
+        const deleted = deletedOf(filter);
+        const projects = projectsOf(filter);
+        const shownStatus = (item: Node_Serialize) =>
+          (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
+        const matching = state.items.filter(
+          (item) =>
+            (include_deleted || !item.tombstone) &&
+            (deleted === null || (item.tombstone !== null) === deleted) &&
+            (projects === null || projects.includes(projectOf(item.id))) &&
+            (statuses === null || statuses.includes(shownStatus(item))) &&
+            !excluded.includes(shownStatus(item)),
+        );
+        // Only an order by the last change is read; any other keeps the order of the fixtures.
+        if (sort?.[0]?.key.type === "updated_at") {
+          const sign = sort[0].direction === "descending" ? -1 : 1;
+          matching.sort((a, b) => sign * (a.audit.updated_at - b.audit.updated_at));
+        }
+        const limit = page?.limit ?? matching.length;
         return {
           type: "items",
           value: {
-            rows: state.items.slice(offset, offset + limit).map((item) => ({
+            rows: matching.slice(offset, offset + limit).map((item) => ({
               node: item,
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
               shown_parent: "p1",
-              project: "p1",
+              project: projectOf(item.id),
             })),
-            total: state.itemsTotal ?? state.items.length,
+            total: state.itemsTotal ?? matching.length,
           },
         } satisfies QueryResult_Serialize;
+      }
+      case "core_query:search": {
+        const { text, page, filter, include_deleted } = tagged as unknown as {
+          text: string;
+          page?: { limit?: number; offset?: number };
+          filter?: Filter_Serialize;
+          include_deleted?: boolean;
+        };
+        if (Array.from(text).length > MAX_SEARCH_TEXT_CHARS) {
+          throw refusal(`invalid: the search text is longer than ${MAX_SEARCH_TEXT_CHARS} characters`);
+        }
+        const terms = searchTerms(text).map((term) => term.toLowerCase());
+        if (terms.length > MAX_SEARCH_TERMS) {
+          throw refusal(`invalid: the search text has more than ${MAX_SEARCH_TERMS} terms`);
+        }
+        // Every term has to begin a word of the title; the order is the order of `items`. As in the core, a
+        // deleted item is a candidate only with `include_deleted`, and a `deleted` predicate only picks among
+        // the candidates.
+        const projects = projectsOf(filter);
+        const deleted = deletedOf(filter);
+        const matching = state.items.filter((item) => {
+          const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
+          return (
+            terms.length > 0 &&
+            (include_deleted || !item.tombstone) &&
+            (deleted === null || (item.tombstone !== null) === deleted) &&
+            terms.every((term) => words.some((word) => word.startsWith(term))) &&
+            (projects === null || projects.includes(projectOf(item.id)))
+          );
+        });
+        const offset = page?.offset ?? 0;
+        const limit = page?.limit ?? matching.length;
+        return {
+          type: "items",
+          value: {
+            rows: matching.slice(offset, offset + limit).map((item) => ({
+              node: item,
+              shown_status: state.shownStatus.has(item.id)
+                ? (state.shownStatus.get(item.id) ?? null)
+                : item.status,
+              shown_parent: projectOf(item.id),
+              project: projectOf(item.id),
+            })),
+            total: state.searchTotal ?? matching.length,
+          },
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:markers": {
+        // As in the core, the markers of statuses and fields and of projects are in the answer
+        // without `nodes`; with `nodes` they are those of the items named, and the mock has none.
+        const { nodes } = tagged as unknown as { nodes?: string[] | null };
+        return {
+          type: "markers",
+          value: nodes ? [] : duplicateMarkers(),
+        } satisfies QueryResult_Serialize;
+      }
+      // The tree is `state.parents`: an item that is not in it is under nothing.
+      case "core_query:list_children": {
+        const { parent, include_deleted } = tagged as unknown as {
+          parent: string;
+          include_deleted?: boolean;
+        };
+        const rows = state.items
+          .filter(
+            (item) => state.parents.get(item.id) === parent && (include_deleted || !item.tombstone),
+          )
+          .map((item) => ({
+            node: item,
+            shown_status: item.status,
+            shown_parent: parent,
+            project: projectOf(item.id),
+          }));
+        return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
       }
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
@@ -435,27 +980,598 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         state.projects.push(node(id, "project", key_prefix, name));
         return await sendChange([{ type: "project", id }]);
       }
+      case "core_execute:rename_project":
+      case "core_execute:delete_project":
+      case "core_execute:restore_project": {
+        const edit = tagged as unknown as { type: string; id: string; name?: string };
+        const target = state.projects.find((candidate) => candidate.id === edit.id);
+        const was = target?.title;
+        if (target) {
+          if (edit.type === "rename_project" && edit.name !== undefined) target.title = edit.name;
+          if (edit.type === "delete_project") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_project") target.tombstone = null;
+        }
+        // The inverses of the core: a delete and a restore undo each other, a rename goes back to the old name.
+        const inverse: Command_Serialize | null =
+          edit.type === "delete_project"
+            ? { type: "restore_project", id: edit.id }
+            : edit.type === "restore_project"
+              ? { type: "delete_project", id: edit.id }
+              : was === undefined
+                ? null
+                : { type: "rename_project", id: edit.id, name: was };
+        return await sendChange([{ type: "project", id: edit.id }], inverse);
+      }
+      case "core_execute:set_project_key_prefix": {
+        // The core's checks, in its order and with its texts (`crates/keel-core/src/commands/project.rs`).
+        const { project: id, key_prefix } = tagged as unknown as { project: string; key_prefix: string };
+        const target = state.projects.find((candidate) => candidate.id === id);
+        if (!target) throw notFound("project", id);
+        if (target.tombstone) throw refusal(`invalid: project ${id} is deleted`);
+        const wanted = key_prefix.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        if (!/^[A-Z]{2,10}$/.test(wanted)) {
+          throw refusal(`invalid: not a project key (2 to 10 uppercase ASCII letters): ${JSON.stringify(wanted)}`);
+        }
+        // The prefix the project has changes nothing. A prefix of another project, live or deleted, is taken.
+        if (target.key === wanted) return executed(version, []);
+        if (state.projects.some((candidate) => candidate.id !== id && candidate.key === wanted)) {
+          throw refusal(`invalid: the key prefix ${wanted} is already used by a project`);
+        }
+        // The core also rewrites the key of every item of the project; the mock does not model that.
+        target.key = wanted;
+        // No inverse: the command rewrites the key of every item and adds aliases that nothing removes.
+        return await sendChange([{ type: "project", id }]);
+      }
       case "core_execute:create_item": {
-        const { title, parent } = tagged as unknown as { title: string; parent: string };
+        const created = tagged as unknown as {
+          kind: NodeKind;
+          parent: string;
+          title: string;
+          status?: string | null;
+          priority?: Node_Serialize["priority"];
+          assignees?: string[];
+          start_date?: string | null;
+          due_date?: string | null;
+          fields?: Node_Serialize["field_values"];
+        };
         const id = `i${state.items.length + 1}`;
-        state.items.push(node(id, "task", `${parent}-${state.items.length + 1}`, title));
+        const item = node(
+          id,
+          created.kind,
+          `${created.parent}-${state.items.length + 1}`,
+          created.title,
+        );
+        item.status = created.status ?? null;
+        item.priority = created.priority ?? null;
+        item.assignees = created.assignees ?? [];
+        item.start_date = created.start_date ?? null;
+        item.due_date = created.due_date ?? null;
+        item.field_values = created.fields ?? {};
+        state.items.push(item);
+        state.parents.set(id, created.parent);
+        state.itemProjects.set(id, projectOfNode(created.parent));
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:update_item": {
-        const { id, title } = tagged as unknown as { id: string; title?: string };
+        const { id, title, ...patches } = tagged as unknown as {
+          id: string;
+          title?: string;
+          start_date?: Patch<string>;
+          due_date?: Patch<string>;
+          priority?: Patch<string>;
+        };
         const item = state.items.find((candidate) => candidate.id === id);
+        // As the core does, the inverse of a title edit is an `update_item` with the old title.
+        const oldTitle = item && title && title !== item.title ? item.title : null;
         if (item && title) item.title = title;
+        for (const field of ["start_date", "due_date", "priority"] as const) {
+          const patch = patches[field];
+          if (item && patch?.type === "set") Object.assign(item, { [field]: patch.value });
+          if (item && patch?.type === "clear") Object.assign(item, { [field]: null });
+        }
+        // The core stamps an edit, and a view that waits for the stamp to move shows the stored title.
+        if (item && oldTitle !== null) item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+        return await sendChange(
+          [{ type: "item", id }],
+          oldTitle === null
+            ? null
+            : {
+                type: "update_item",
+                id,
+                title: oldTitle,
+                start_date: { type: "keep" },
+                due_date: { type: "keep" },
+                priority: { type: "keep" },
+              },
+        );
+      }
+      case "core_execute:delete_item":
+      case "core_execute:restore_item": {
+        const { type, id } = tagged as unknown as { type: string; id: string };
+        const { changed, inverse } = deleteOrRestore(type, id);
+        return await sendChange(changed, inverse);
+      }
+      case "core_execute:move_item": {
+        // The core's checks that the mock models, in its order and with its texts
+        // (`crates/keel-core/src/commands/item.rs`); which kind may go under which is not one.
+        const { id, new_parent, place } = tagged as unknown as {
+          id: string;
+          new_parent: string;
+          place: Place;
+        };
+        const item = state.items.find((candidate) => candidate.id === id && !candidate.tombstone);
+        if (!item) throw notFound("item", id);
+        const isNode = (candidate: string) =>
+          state.projects.some((project) => project.id === candidate) ||
+          state.items.some((entry) => entry.id === candidate);
+        if (!isNode(new_parent)) throw notFound("parent", new_parent);
+        for (let above: string | undefined = new_parent; above !== undefined; above = state.parents.get(above)) {
+          if (above === id) {
+            throw refusal(`invalid: moving ${id} under ${new_parent} would put it inside its own subtree`);
+          }
+        }
+        if (projectOf(id) !== projectOfNode(new_parent)) {
+          throw refusal(`invalid: ${id} is not in the same project as ${new_parent}`);
+        }
+        if (place.type === "after" && (place.value === id || parentOf(place.value) !== new_parent)) {
+          throw refusal(`invalid: ${place.value} is not a child of ${new_parent}`);
+        }
+        const siblingsOf = (parent: string) => state.items.filter((entry) => parentOf(entry.id) === parent);
+        // The inverse moves the item back under its parent, after the sibling before it or first.
+        const oldParent = parentOf(id);
+        const before = siblingsOf(oldParent);
+        const at = before.indexOf(item);
+        const others = siblingsOf(new_parent).filter((entry) => entry !== item);
+        const index =
+          place.type === "first"
+            ? 0
+            : place.type === "last"
+              ? others.length
+              : others.findIndex((entry) => entry.id === place.value) + 1;
+        const inverse: Command_Serialize | null =
+          oldParent === new_parent && index === at
+            ? null
+            : {
+                type: "move_item",
+                id,
+                new_parent: oldParent,
+                place: at > 0 ? { type: "after", value: before[at - 1].id } : { type: "first" },
+              };
+        // The order of the fixtures is the order of the siblings: the item takes its place among them.
+        state.items.splice(state.items.indexOf(item), 1);
+        const previous = others[index - 1];
+        const following = others[index];
+        if (previous) state.items.splice(state.items.indexOf(previous) + 1, 0, item);
+        else if (following) state.items.splice(state.items.indexOf(following), 0, item);
+        else state.items.push(item);
+        state.parents.set(id, new_parent);
+        state.itemProjects.set(id, projectOfNode(new_parent));
+        return await sendChange([{ type: "item", id }], inverse);
+      }
+      case "core_execute:set_status":
+      case "core_execute:reorder_item":
+        return await sendChange(applyItemCommand(tagged as Tagged));
+      case "core_execute:batch": {
+        // All or nothing: the items are as they were when a command of the batch is refused.
+        const { commands } = tagged as unknown as { commands: Tagged[] };
+        const before = {
+          items: [...state.items],
+          statuses: state.items.map((item) => [item, item.status] as const),
+          tombstones: state.items.map((item) => [item, item.tombstone] as const),
+          shown: new Map(state.shownStatus),
+        };
+        const changed: ChangedEntity[] = [];
+        try {
+          for (const inner of commands) changed.push(...applyItemCommand(inner));
+        } catch (failure) {
+          state.items.splice(0, state.items.length, ...before.items);
+          for (const [item, status] of before.statuses) item.status = status;
+          for (const [item, tombstone] of before.tombstones) item.tombstone = tombstone;
+          state.shownStatus.clear();
+          for (const [id, status] of before.shown) state.shownStatus.set(id, status);
+          throw failure;
+        }
+        return await sendChange(changed);
+      }
+      case "core_execute:set_assignees": {
+        const { id, persons } = tagged as unknown as { id: string; persons: string[] };
+        const item = state.items.find((candidate) => candidate.id === id);
+        if (item) item.assignees = persons;
         return await sendChange([{ type: "item", id }]);
+      }
+      case "core_execute:create_workflow": {
+        const { name, statuses } = tagged as unknown as {
+          name: string;
+          statuses: { name: string; category: StatusCategory; color: string }[];
+        };
+        const id = `w${state.workflows.length + 1}`;
+        const created = workflow(
+          id,
+          statuses.map((status, index) => ({ ...status, id: `${id}-s${index + 1}` })),
+        );
+        created.name = name;
+        state.workflows.push(created);
+        return await sendChange([
+          { type: "workflow", id },
+          ...created.statuses.map((status): ChangedEntity => ({ type: "status", id: status.id })),
+        ]);
+      }
+      case "core_execute:rename_workflow": {
+        const { id, name } = tagged as unknown as { id: string; name: string };
+        const found = state.workflows.find((candidate) => candidate.id === id);
+        if (found) found.name = name;
+        return await sendChange([{ type: "workflow", id }]);
+      }
+      case "core_execute:add_status": {
+        const added = tagged as unknown as {
+          workflow: string;
+          name: string;
+          category: StatusCategory;
+          color: string;
+          after?: string | null;
+        };
+        const found = state.workflows.find((candidate) => candidate.id === added.workflow);
+        const id = `${added.workflow}-s${(found?.statuses.length ?? 0) + 1}`;
+        const ranks = (found?.statuses ?? []).map((status) => Number(status.rank));
+        found?.statuses.push({
+          id,
+          name: added.name,
+          category: added.category,
+          color: added.color,
+          rank: String(Math.max(0, ...ranks) + 1),
+          tombstone: null,
+        });
+        return await sendChange([
+          { type: "workflow", id: added.workflow },
+          { type: "status", id },
+        ]);
+      }
+      case "core_execute:rename_status":
+      case "core_execute:set_status_category":
+      case "core_execute:reorder_status":
+      case "core_execute:delete_status": {
+        const edit = tagged as unknown as {
+          type: string;
+          status: string;
+          name?: string;
+          category?: StatusCategory;
+          between?: (string | null)[];
+          move_items_to?: string;
+        };
+        const owner = state.workflows.find((candidate) =>
+          candidate.statuses.some((status) => status.id === edit.status),
+        );
+        const target = owner?.statuses.find((status) => status.id === edit.status);
+        if (owner && target) {
+          if (edit.type === "rename_status" && edit.name) target.name = edit.name;
+          if (edit.type === "set_status_category" && edit.category) target.category = edit.category;
+          if (edit.type === "reorder_status" && edit.between) {
+            // The rank halfway between the neighbours' (an end of the list is one step past the last).
+            const rankOf = (id: string | null | undefined, fallback: number) =>
+              owner.statuses.find((status) => status.id === id)?.rank ?? String(fallback);
+            const ranks = owner.statuses.map((status) => Number(status.rank));
+            const low = Number(rankOf(edit.between[0], Math.min(...ranks) - 1));
+            const high = Number(rankOf(edit.between[1], Math.max(...ranks) + 1));
+            target.rank = String((low + high) / 2);
+          }
+          if (edit.type === "delete_status") {
+            target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+            for (const item of state.items) {
+              if (item.status === edit.status) item.status = edit.move_items_to ?? null;
+            }
+          }
+        }
+        return await sendChange([
+          { type: "workflow", id: owner?.id ?? "" },
+          { type: "status", id: edit.status },
+        ]);
+      }
+      case "core_execute:set_transitions": {
+        const { workflow: id, transitions } = tagged as unknown as {
+          workflow: string;
+          transitions?: [string, string][] | null;
+        };
+        const found = state.workflows.find((candidate) => candidate.id === id);
+        if (!found) throw notFound("workflow", id);
+        const live = new Set(found.statuses.filter((status) => !status.tombstone).map((status) => status.id));
+        for (const end of (transitions ?? []).flat()) {
+          if (!live.has(end)) throw refusal(`invalid: status ${end} is not in the workflow`);
+        }
+        found.transitions = transitions ?? null;
+        return await sendChange([{ type: "workflow", id }]);
+      }
+      case "core_execute:set_project_workflow": {
+        // Every item of the fixtures belongs to the project, and the core checks as below.
+        const { project: projectId, workflow: id, mapping } = tagged as unknown as {
+          project: string;
+          workflow: string;
+          mapping: Record<string, string>;
+        };
+        const project = state.projects.find((candidate) => candidate.id === projectId);
+        if (!project) throw notFound("project", projectId);
+        const target = state.workflows.find((candidate) => candidate.id === id && !candidate.tombstone);
+        if (!target) throw refusal(`invalid: unknown workflow ${id}`);
+        if (project.workflow === id) throw refusal("invalid: the project already follows this workflow");
+        const shown = (item: Node_Serialize) =>
+          (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
+        const unmapped = state.items.map(shown).find((status) => !has(mapping, status));
+        if (unmapped !== undefined) throw refusal(`invalid: status ${unmapped} is in use and has no mapping`);
+        const available = new Set(target.statuses.filter((status) => !status.tombstone).map((status) => status.id));
+        for (const [from, to] of Object.entries(mapping)) {
+          if (!available.has(to)) {
+            throw refusal(`invalid: status ${from} maps to ${to}, which is not a live status of the new workflow`);
+          }
+        }
+        for (const item of state.items) {
+          item.status = mapping[shown(item)] ?? item.status;
+          state.shownStatus.delete(item.id);
+        }
+        project.workflow = id;
+        return await sendChange([
+          { type: "project", id: projectId },
+          ...state.items.map((item): ChangedEntity => ({ type: "item", id: item.id })),
+        ]);
+      }
+      case "core_execute:create_field": {
+        const created = tagged as unknown as {
+          name: string;
+          field_type: FieldType;
+          options?: string[];
+        };
+        const id = `f${state.fields.length + 1}`;
+        const added = field(id, created.name, created.field_type, created.options ?? []);
+        state.fields.push(added);
+        return await sendChange([
+          { type: "field", id },
+          ...added.options.map((option): ChangedEntity => ({ type: "field_option", id: option.id })),
+        ]);
+      }
+      case "core_execute:rename_field":
+      case "core_execute:set_field_required":
+      case "core_execute:delete_field":
+      case "core_execute:restore_field": {
+        const edit = tagged as unknown as {
+          type: string;
+          field: string;
+          name?: string;
+          required?: boolean;
+        };
+        const target = state.fields.find((candidate) => candidate.id === edit.field);
+        if (target) {
+          if (edit.type === "rename_field" && edit.name) target.name = edit.name;
+          if (edit.type === "set_field_required") target.required = edit.required ?? false;
+          if (edit.type === "delete_field") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_field") target.tombstone = null;
+        }
+        return await sendChange([{ type: "field", id: edit.field }]);
+      }
+      case "core_execute:change_field_type": {
+        const edit = tagged as unknown as { field: string; new_type: FieldType };
+        const target = state.fields.find((candidate) => candidate.id === edit.field);
+        if (!target) {
+          throw {
+            kind: "not_found",
+            entity: "field",
+            id: edit.field,
+            message: `field ${edit.field} not found`,
+          } satisfies CommandError;
+        }
+        target.field_type = edit.new_type;
+        const dropped = state.droppedValues;
+        return await sendChange([
+          { type: "field", id: edit.field },
+          ...dropped.map((value): ChangedEntity => ({ type: "item", id: value.item })),
+          ...dropped.map((value): ChangedEntity => ({ type: "dropped_value", id: value })),
+        ]);
+      }
+      case "core_execute:create_person": {
+        const created = tagged as unknown as {
+          kind: Person_Serialize["kind"];
+          display_name: string;
+          email?: string | null;
+        };
+        const id = `u${state.people.length + 1}`;
+        const added = person(id, created.display_name);
+        added.kind = created.kind;
+        added.email = created.email ?? null;
+        state.people.push(added);
+        return await sendChange([{ type: "person", id }]);
+      }
+      case "core_execute:update_person":
+      case "core_execute:delete_person":
+      case "core_execute:restore_person": {
+        const edit = tagged as unknown as {
+          type: string;
+          id: string;
+          display_name?: string;
+          email?: string | null;
+        };
+        const target = state.people.find((candidate) => candidate.id === edit.id);
+        if (target) {
+          if (edit.type === "update_person") {
+            target.display_name = edit.display_name ?? target.display_name;
+            target.email = edit.email ?? null;
+          }
+          if (edit.type === "delete_person") target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          if (edit.type === "restore_person") target.tombstone = null;
+        }
+        return await sendChange([{ type: "person", id: edit.id }]);
+      }
+      case "core_execute:add_field_option":
+      case "core_execute:rename_field_option":
+      case "core_execute:reorder_field_option":
+      case "core_execute:delete_field_option": {
+        const edit = tagged as unknown as {
+          type: string;
+          field: string;
+          option?: string;
+          name?: string;
+          between?: (string | null)[];
+        };
+        const owner = state.fields.find((candidate) => candidate.id === edit.field);
+        let optionId = edit.option ?? "";
+        if (owner && edit.type === "add_field_option") {
+          optionId = `${owner.id}-o${owner.options.length + 1}`;
+          const ranks = owner.options.map((option) => Number(option.rank));
+          owner.options.push({
+            id: optionId,
+            name: edit.name?.trim() ?? "",
+            rank: String(Math.max(0, ...ranks) + 1),
+            tombstone: null,
+          });
+        }
+        const target = owner?.options.find((option) => option.id === edit.option);
+        if (owner && target) {
+          if (edit.type === "rename_field_option" && edit.name) target.name = edit.name;
+          if (edit.type === "delete_field_option") {
+            target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+          }
+          if (edit.type === "reorder_field_option" && edit.between) {
+            // The rank halfway between the neighbours' (an end of the list is one step past the last).
+            const rankOf = (id: string | null | undefined, fallback: number) =>
+              owner.options.find((option) => option.id === id)?.rank ?? String(fallback);
+            const ranks = owner.options.map((option) => Number(option.rank));
+            const low = Number(rankOf(edit.between[0], Math.min(...ranks) - 1));
+            const high = Number(rankOf(edit.between[1], Math.max(...ranks) + 1));
+            target.rank = String((low + high) / 2);
+          }
+        }
+        return await sendChange([
+          { type: "field", id: edit.field },
+          { type: "field_option", id: optionId },
+        ]);
+      }
+      case "core_execute:enable_field_for_project":
+      case "core_execute:disable_field_for_project": {
+        const edit = tagged as unknown as { type: string; field: string; project: string };
+        const owner = state.projects.find((candidate) => candidate.id === edit.project);
+        if (owner) {
+          const others = owner.enabled_fields.filter((id) => id !== edit.field);
+          owner.enabled_fields =
+            edit.type === "enable_field_for_project" ? [...others, edit.field] : others;
+        }
+        return await sendChange([{ type: "project", id: edit.project }]);
       }
       default:
         throw new Error(`unexpected command ${key}`);
     }
   }
 
+  /** The nodes below an item in the tree, at any depth, deleted or not. */
+  const below = (root: string): Node_Serialize[] =>
+    state.items
+      .filter((item) => state.parents.get(item.id) === root)
+      .flatMap((item) => [item, ...below(item.id)]);
+
+  /** `delete_item` and `restore_item`: what they changed, and the command the core answers to undo them. */
+  function deleteOrRestore(type: string, id: string): { changed: ChangedEntity[]; inverse: Command_Serialize | null } {
+    const target = state.items.find((candidate) => candidate.id === id);
+    if (!target) throw notFound("item", id);
+    if (type === "delete_item") {
+      // What the core's deletion marks: every live node below the item, with the item as the root.
+      if (target.tombstone) throw refusal(`invalid: item ${id} is already deleted`);
+      const marked = below(id).filter((item) => !item.tombstone);
+      target.tombstone = { deleted_at: state.now, deleted_by: PERSON };
+      for (const item of marked) {
+        item.tombstone = { deleted_at: state.now, deleted_by: PERSON, cascaded_from: id };
+      }
+      // The core's inverse of a deletion is the restore of the item.
+      return {
+        changed: [{ type: "item", id }, ...marked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+        inverse: { type: "restore_item", id },
+      };
+    }
+    if (!target.tombstone) throw refusal(`invalid: item ${id} is not deleted`);
+    // A restore brings back the item and exactly the nodes its deletion marked.
+    const subtree = below(id);
+    const liveBelow = subtree.filter((item) => !item.tombstone);
+    const unmarked = state.items.filter((item) => item.tombstone?.cascaded_from === id);
+    target.tombstone = null;
+    for (const item of unmarked) item.tombstone = null;
+    // The core's inverse deletes the item again, and restores the nodes that were live below it
+    // before, since that deletion marks them. It has none when a node the restore unmarked is not
+    // below the item, as a deletion would not mark it again.
+    const allBelow = unmarked.every((item) => subtree.includes(item));
+    const inverse: Command_Serialize | null = !allBelow
+      ? null
+      : liveBelow.length === 0
+        ? { type: "delete_item", id }
+        : {
+            type: "batch",
+            commands: [
+              { type: "delete_item", id },
+              ...liveBelow.map((item): Command_Serialize => ({ type: "restore_item", id: item.id })),
+            ],
+          };
+    return {
+      changed: [{ type: "item", id }, ...unmarked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+      inverse,
+    };
+  }
+
+  /**
+   * Applies a `set_status`, `reorder_item`, `delete_item` or `restore_item`, as the core does inside
+   * a batch too, and tells what it changed. A status change is checked against the allow-list of the
+   * project's workflow from the status the item is shown with; a reorder puts the item right before
+   * the neighbour above it, or right after the one below, and refuses a neighbour that is not
+   * another item of the same project.
+   */
+  function applyItemCommand(command: Tagged): ChangedEntity[] {
+    if (command.type === "delete_item" || command.type === "restore_item") {
+      return deleteOrRestore(command.type, (command as unknown as { id: string }).id).changed;
+    }
+    if (command.type === "set_status") {
+      const { id, status } = command as unknown as { id: string; status: string };
+      const item = state.items.find((candidate) => candidate.id === id);
+      const from = state.shownStatus.has(id) ? state.shownStatus.get(id) : item?.status;
+      const project = state.projects.find(
+        (candidate) => candidate.id === (state.itemProjects.get(id) ?? state.projects[0]?.id),
+      );
+      const transitions = state.workflows.find((candidate) => candidate.id === project?.workflow)?.transitions;
+      if (
+        transitions &&
+        from &&
+        from !== status &&
+        !transitions.some(([source, target]) => source === from && target === status)
+      ) {
+        throw refusal(`invalid: the workflow does not allow moving from ${from} to ${status}`);
+      }
+      if (item) item.status = status;
+      state.shownStatus.delete(id);
+      return [{ type: "item", id }];
+    }
+    if (command.type === "reorder_item") {
+      const { id, between } = command as unknown as { id: string; between: (string | null)[] };
+      const at = state.items.findIndex((candidate) => candidate.id === id);
+      if (at < 0) throw notFound("item", id);
+      for (const other of between) {
+        if (
+          other !== null &&
+          (other === id ||
+            !state.items.some((item) => item.id === other) ||
+            projectOf(other) !== projectOf(id))
+        ) {
+          throw refusal(`invalid: ${other} is not another item of the same project`);
+        }
+      }
+      const [lower, upper] = between;
+      const [item] = state.items.splice(at, 1);
+      let to = at;
+      if (upper) to = state.items.findIndex((candidate) => candidate.id === upper);
+      else if (lower) to = state.items.findIndex((candidate) => candidate.id === lower) + 1;
+      state.items.splice(to, 0, item);
+      return [{ type: "item", id }];
+    }
+    throw new Error(`unexpected command ${command.type} in a batch`);
+  }
+
   /** Sends `core-changed` for a change the core made, and answers what `core_execute` answers. */
-  async function sendChange(entities: ChangedEntity[]): Promise<Executed_Serialize> {
+  async function sendChange(
+    entities: ChangedEntity[],
+    inverse: Command_Serialize | null = null,
+  ): Promise<Executed_Serialize> {
     version += 1;
-    const answer = executed(version, entities);
+    const answer = executed(version, entities, inverse);
     await emit("core-changed", {
       command_id: answer.command_id,
       entities,

@@ -1,0 +1,379 @@
+import { useEffect, useState } from "react";
+import { toastManager } from "@/components/ui/toast";
+import { events, type NodeId } from "@/lib/bindings.gen";
+import { ask, execute, workspaceSwitches } from "@/lib/core";
+import { affects } from "@/lib/core-events";
+import { applyEdits, remoteEdits } from "./merge";
+import { isCrlfOnly, normalizeBreaks } from "./text";
+
+/** How long typing has to pause before the text is sent. */
+export const SAVE_DELAY_MS = 800;
+
+const SWITCHED = "The workspace was switched before it was sent.";
+
+export type SaveState = { status: "idle" } | { status: "saving" } | { status: "failed"; message: string };
+
+/** What the saver asks of the editor that shows the text. */
+export type EditorPort = {
+  /**
+   * Brings the change the core made, from the text `base` to the text `remote`, into the text of
+   * the editor, which may hold typing that is not saved yet. Typing is never replaced.
+   */
+  merge(base: string, remote: string): void;
+};
+
+/** What the editor tells the saver. */
+export type EditorHost = {
+  /** The editor was created with `text`. */
+  attach(port: EditorPort, text: string): void;
+  /** The editor was removed. */
+  detach(port: EditorPort): void;
+  /** The text of the editor is now `text`: typed by the user (`byUser`) or changed by `merge`. */
+  edited(text: string, byUser: boolean): void;
+  /** The editor lost focus. */
+  blurred(): void;
+};
+
+/**
+ * Sends the description of one item to the core as it is edited, and keeps track of what the core
+ * holds.
+ *
+ * - `baseline` is the text the core is believed to hold: what the last accepted read of the item
+ *   showed, or the text of a save the core has acknowledged. Nothing is sent while the text of the
+ *   editor equals it (compared with every line break read as `\n`, so a text whose breaks the
+ *   editor cannot show is never sent back rewritten without an edit). Whenever the editor differs
+ *   from the baseline a save is pending or running.
+ * - The text the saver starts with is only what the section was handed: the answer the detail panel
+ *   had cached when the section was shown, which may predate changes made while the panel was
+ *   closed or another item was open. The saver therefore reads the item itself when it is
+ *   activated (each time the section is shown, whatever brought it: the panel opening, another item
+ *   opening in it, a workspace being opened again), and sends nothing before that first read has
+ *   been taken. A save that is asked for earlier (typing, blur, the panel closing) waits for it,
+ *   and the read is merged first (see below), also when the editor is gone by then. When that read
+ *   fails while a save is waiting for it, the text is kept, the failure is shown with a retry (a
+ *   toast when the section is gone), and nothing is sent; a later save asked for reads again.
+ * - After that the saver reads the item each time `core-changed` says it may have changed, and
+ *   numbers its reads in the order it issues them. `epoch` counts the saver's own sends and
+ *   answers (it moves when a save starts and when it ends), and every read remembers the epoch it
+ *   was issued in. No value of the core's clock is used to order anything. A read that is delivered
+ *   in the epoch it was issued in cannot have been overtaken by one of the saver's writes, and is
+ *   taken as the core's text: it is dropped only when a read issued later has been taken already
+ *   (reads are applied in the order they were issued). A read that is delivered in a later epoch
+ *   may show the core from before a save: when it shows what the saver already believes the core
+ *   holds nothing changes, and when it shows anything else it is not used and the saver reads
+ *   again at once, in the epoch it is in; that read is the core's text. A save's own change of the
+ *   core always raises `core-changed`, so a read follows every save.
+ * - A taken read that equals the baseline changes nothing. One that equals the text of the save
+ *   that is running is the save's own write: it moves the baseline there and is not merged into the
+ *   editor, which has moved on. Any other taken read is a change by someone else and is merged
+ *   into the editor against the baseline (see `remoteEdits`), also while a save runs; when the
+ *   editor is gone the same merge is made on the text that was typed. When a save is acknowledged
+ *   the baseline is its text, since the core holds exactly that then; anything of someone else's
+ *   that the editor took over meanwhile is saved with the next save. A remote change built on top
+ *   of a save that is still running is merged against the text from before that save.
+ * - A read after the first one that fails changes nothing: the detail panel asks the core for the
+ *   same item and shows its failure.
+ * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
+ *   and when the window is hidden for good. One command runs at a time: what is typed while it
+ *   runs is sent after it.
+ * - A refused or failed command keeps the text, reports its message and sends nothing more until
+ *   the text changes or the user retries. A save that was asked for while it ran goes on when the
+ *   text is no longer the refused one.
+ * - A text that is still unsent when the section goes away is sent for the item it belongs to.
+ *   When that cannot be done (the command fails, or the workspace was switched meanwhile and the
+ *   item is not in the one that is open) the text is offered to the user in a toast.
+ */
+export class DescriptionSaver {
+  private baseline: string;
+  private current: string | null = null;
+  private port: EditorPort | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private running = false;
+  private again = false;
+  private failed: { text: string; message: string } | null = null;
+  private offered: string | null = null;
+  private mounted = true;
+  private shown: SaveState = { status: "idle" };
+  private readonly switches = workspaceSwitches();
+  /** The text of the save that is running. */
+  private sending: string | null = null;
+  /** Moves when a save starts and when it ends. */
+  private epoch = 0;
+  /** The number of reads issued, and the number of the newest one that was taken. */
+  private issued = 0;
+  private taken = 0;
+  private listening: Promise<() => void> | null = null;
+  /** Whether the first read of this activation has been taken: nothing is sent before. */
+  private ready = false;
+  /** A save was asked for while the first read was out. */
+  private flushWanted = false;
+  /** The reads that have been issued and not answered. */
+  private reading = 0;
+
+  constructor(
+    private readonly itemId: NodeId,
+    private readonly itemKey: string,
+    initial: string,
+    private readonly onState: (state: SaveState) => void,
+    private readonly delay = SAVE_DELAY_MS,
+  ) {
+    this.baseline = initial;
+  }
+
+  /** The text of the core as far as the saver knows; what a new editor starts with. */
+  held(): string {
+    return this.baseline;
+  }
+
+  attach(port: EditorPort, text: string) {
+    this.port = port;
+    this.current = text;
+    // The core's text may have changed between the render that created the editor and now.
+    if (text !== this.baseline) port.merge(text, this.baseline);
+    this.evaluate();
+  }
+
+  detach(port: EditorPort) {
+    if (this.port === port) this.port = null;
+  }
+
+  edited(text: string, byUser: boolean) {
+    this.current = text;
+    if (byUser) {
+      this.failed = null;
+      this.state({ status: "idle" });
+    }
+    this.evaluate();
+  }
+
+  /** Reads the item; `deliver` handles what it shows. */
+  private read() {
+    const number = ++this.issued;
+    const epoch = this.epoch;
+    const switches = workspaceSwitches();
+    this.reading += 1;
+    ask({ type: "get_item", id: this.itemId, include_deleted: false }, "item").then(
+      (detail) => {
+        this.reading -= 1;
+        if (switches !== workspaceSwitches()) {
+          // The item is not in the workspace that is open now; a save asked for says so.
+          this.ready = true;
+          this.release();
+        } else if (!detail) {
+          this.unreadable("The item was not found.");
+        } else if (this.mounted || !this.ready) {
+          this.deliver(detail.description, number, epoch);
+        }
+      },
+      (error: unknown) => {
+        this.reading -= 1;
+        this.unreadable(error instanceof Error ? error.message : String(error));
+      },
+    );
+  }
+
+  /** A read gave no text. It matters while nothing has been read yet and a save is waiting for it. */
+  private unreadable(reason: string) {
+    if (this.ready || !this.flushWanted) return;
+    this.flushWanted = false;
+    const message = `The description could not be read before it was saved: ${reason}`;
+    this.failed = { text: this.current ?? "", message };
+    this.state({ status: "failed", message });
+    if (!this.mounted) this.offer(message);
+  }
+
+  private deliver(value: string, number: number, epoch: number) {
+    if (number < this.taken) return;
+    if (epoch !== this.epoch) {
+      if (value !== this.baseline) this.read();
+      return;
+    }
+    this.taken = number;
+    this.ready = true;
+    if (value === this.sending) {
+      this.baseline = value;
+    } else if (value !== this.baseline) {
+      const previous = this.baseline;
+      this.baseline = value;
+      if (this.port) this.port.merge(previous, value);
+      else if (this.current !== null) this.current = this.mergeText(previous, value, this.current);
+    }
+    this.release();
+  }
+
+  /** The merge of a change of the core into typed text when there is no editor to make it in. */
+  private mergeText(base: string, remote: string, typed: string): string {
+    const local = normalizeBreaks(typed);
+    const merged = applyEdits(local, remoteEdits(normalizeBreaks(base), local, normalizeBreaks(remote)));
+    return isCrlfOnly(typed) ? merged.replaceAll("\n", "\r\n") : merged;
+  }
+
+  /** Nothing is held back any more: sends what was asked for, or looks at what is typed. */
+  private release() {
+    if (this.flushWanted) {
+      this.flushWanted = false;
+      void this.flush();
+    } else {
+      this.evaluate();
+    }
+  }
+
+  blurred() {
+    void this.flush();
+  }
+
+  retry() {
+    this.failed = null;
+    this.state({ status: "idle" });
+    void this.flush();
+  }
+
+  /** The section is shown again (React runs effects twice in development). */
+  activate() {
+    this.mounted = true;
+    window.addEventListener("pagehide", this.hide);
+    this.listening = events.coreChanged.listen((event) => {
+      if (affects(event.payload, "get_item")) this.read();
+    });
+    this.listening.catch((error: unknown) => {
+      console.error("Keel: cannot listen for core-changed", error);
+    });
+    this.read();
+  }
+
+  /** The section goes away: what is unsent is sent, or offered to the user. */
+  deactivate() {
+    this.mounted = false;
+    window.removeEventListener("pagehide", this.hide);
+    void this.listening?.then(
+      (stop) => stop(),
+      () => {},
+    );
+    this.listening = null;
+    if (!this.dirty()) return;
+    if (this.failed?.text === this.current) {
+      this.offer(this.failed.message);
+      return;
+    }
+    if (this.switches !== workspaceSwitches()) {
+      this.offer(SWITCHED);
+      return;
+    }
+    void this.flush();
+  }
+
+  private readonly hide = () => {
+    void this.flush();
+  };
+
+  private dirty(): boolean {
+    return this.current !== null && normalizeBreaks(this.current) !== normalizeBreaks(this.baseline);
+  }
+
+  private evaluate() {
+    if (this.dirty()) this.schedule();
+    else this.cancel();
+  }
+
+  private schedule() {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.flush(), this.delay);
+  }
+
+  private cancel() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private async flush() {
+    this.cancel();
+    if (!this.ready) {
+      this.flushWanted = true;
+      if (this.reading === 0) this.read();
+      return;
+    }
+    if (this.running) {
+      this.again = true;
+      return;
+    }
+    this.running = true;
+    try {
+      for (;;) {
+        this.again = false;
+        const text = this.current;
+        if (text === null || !this.dirty() || text === this.failed?.text) return;
+        if (this.switches !== workspaceSwitches()) {
+          this.offer(SWITCHED);
+          return;
+        }
+        this.state({ status: "saving" });
+        this.sending = text;
+        this.epoch += 1;
+        try {
+          await execute({ type: "set_description", id: this.itemId, text });
+        } catch (error) {
+          this.sending = null;
+          this.epoch += 1;
+          const message = error instanceof Error ? error.message : String(error);
+          this.failed = { text, message };
+          this.state({ status: "failed", message });
+          // A save asked for while this one ran is for text that is not the refused text.
+          if (this.again && this.current !== text) continue;
+          if (!this.mounted) this.offer(message);
+          return;
+        }
+        this.sending = null;
+        this.epoch += 1;
+        this.baseline = text;
+        this.failed = null;
+        this.state({ status: "idle" });
+        if (!this.again) {
+          this.evaluate();
+          return;
+        }
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private state(state: SaveState) {
+    const same =
+      state.status === this.shown.status &&
+      (state.status !== "failed" || (this.shown.status === "failed" && state.message === this.shown.message));
+    if (same || !this.mounted) return;
+    this.shown = state;
+    this.onState(state);
+  }
+
+  private offer(reason: string) {
+    const text = this.current ?? "";
+    if (text === this.offered) return;
+    this.offered = text;
+    toastManager.add({
+      type: "error",
+      title: `The description of ${this.itemKey} was not saved`,
+      description: reason,
+      actionProps: {
+        children: "Copy text",
+        onClick: () => void navigator.clipboard.writeText(text),
+      },
+    });
+  }
+}
+
+/**
+ * The saver of the description of `itemId` for the lifetime of the calling section, and its
+ * state. `initial` is the description the item had when the section was shown.
+ */
+export function useDescriptionSaver(itemId: NodeId, itemKey: string, initial: string, delay = SAVE_DELAY_MS) {
+  const [state, setState] = useState<SaveState>({ status: "idle" });
+  const [saver] = useState(() => new DescriptionSaver(itemId, itemKey, initial, setState, delay));
+
+  useEffect(() => {
+    saver.activate();
+    return () => saver.deactivate();
+  }, [saver]);
+
+  return { saver, state };
+}

@@ -12,9 +12,10 @@ convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
 `crates/keel-core/tests/convergence.rs`: replicas run random commands and exchange updates in a
 random order, and the suite checks that they end with equal documents and equal query answers, that
 the document keeps the domain invariants, and that the incrementally updated index equals a
-rebuild. The Tauri shell opens the first workspace under the data directory when the app starts
-(and creates one when there is none) and exposes the whole core to the UI through generated
-bindings: `core_execute` takes any core `Command` and `core_query` any `Query`, next to
+rebuild. The Tauri shell opens the workspace remembered in `last-workspace.json` in the data
+directory when the app starts, else the first one by folder name (and creates one when there is
+none) and exposes the whole core to the UI through generated bindings: `core_execute` takes any
+core `Command` and `core_query` any `Query`, next to
 `workspace_info` (which opens the workspace again after a failed start and names the person the app
 acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
 window shows one workspace screen on them (the projects, and the items of the selected project,
@@ -334,22 +335,30 @@ index materializes it in its `history` table for the entity and activity views
   that grow faster than the commit; Keel never writes such a structure. Keeping the core working
   after an import of a malformed update, which covers this cost, is #56.
 
-**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 2):
+**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 4):
 
 - `index_meta`: one row with the index schema version and the document version the index reflects
   (bytes; absent until a rebuild has completed).
-- `people`, `workflows`, `statuses`, `fields`, `field_options`: the entities items refer to.
+- `people`, `workflows`, `statuses`, `fields`, `field_options`: the entities items refer to. A
+  status is keyed by its workflow and ID, and has an index on its ID alone.
 - `nodes`: one row per node with its kind, key, title, parent, project, sibling position, workflow,
   status and the status's category, dates, priority, `rank`, a deleted flag with when and by whom
   (the node's own tombstone or a deletion mark), and its audit fields. `key_aliases`, `assignees`
   and `field_values` (one row per value that reads as a value of the field's current type; a multi
   select has a row per chosen option) belong to it.
+  Indexes cover the parent and sibling position, the project and rank, the status, the key and
+  the kind. The kind index serves the check that no row holds a kind outside the known ones: it
+  seeks each gap between the known kinds, a few lookups instead of a scan of `nodes`.
+  `key_aliases` has an index on the alias, `assignees` on the person and `field_values` on the
+  field and the chosen option.
 - `history`: one row per entity a commit changed, with the commit's peer (as text) and counter,
   Lamport time, command ID, time, author, client, attribution (`commit`, `peer` or `unknown`),
   command name, entity kind and ID, and the field changes as JSON. The author's kind is read from
-  `people` when history is read.
+  `people` when history is read. Two indexes serve it, one keyed on entity kind and ID and one on
+  time; both end in the order history is read in, newest first, then by change and entity.
 - `nodes_fts`: FTS5 over title and description (tokenizer `unicode61 remove_diacritics 2`, prefix
-  indexes for 2 to 4 characters).
+  indexes for 2 to 4 characters). `search_rows` holds the rowid each node's entry is stored
+  under, so an entry is found, replaced and deleted by rowid, not by a scan of the FTS table.
 
 The index declares no foreign keys or uniqueness rules beyond a row's own identity: it mirrors the
 document as it is, including states a command would refuse. What a deleted ancestor hides is found
@@ -444,8 +453,10 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   query caching, TanStack Table v9 where coss table particles need it.
 - Generated bindings in `apps/desktop/src/lib/bindings.gen.ts`
   ([ADR-0008](docs/adr/0008-rust-to-typescript-types.md)).
-- Layout follows Kaneo's sidebar/board/list/detail structure as a visual reference
-  ([ADR-0011](docs/adr/0011-kaneo-visual-reference.md)).
+- The app's look and behaviour are specified in [docs/design.md](docs/design.md). Kaneo was an
+  inspiration for its principles, not a template
+  ([ADR-0011](docs/adr/0011-kaneo-visual-reference.md): Kaneo as visual inspiration, provenance
+  for borrowed code).
 - Keyboard first: command palette (coss `command`), shortcuts for navigation and editing; every
   action reachable without a mouse.
 - Views: List and Board (M2), Calendar and Gantt (M4, library per
@@ -455,7 +466,10 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 
 See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace under
 `%APPDATA%\Keel\workspaces\<id>\` (resolved by `keel-core`, so the app and the CLI agree) with snapshots, per-peer update logs, a content-addressed
-attachment store and the rebuildable `index.sqlite`.
+attachment store and the rebuildable `index.sqlite`. The folder is named by the workspace ID when
+it is created, except that a creation resumed in a folder an interrupted one left keeps that
+folder's name: a workspace is identified by the ID in its `workspace.json`, never by its folder's
+name.
 
 ## 9. Quality: tests and CI
 

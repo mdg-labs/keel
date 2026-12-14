@@ -10,6 +10,32 @@
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-sans);
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  /* Type roles of docs/design.md section 3; `text-xs` (Small) is the Tailwind default and needs no
+     entry. `text-sm` is Body, whose line height is 22 px where Tailwind's is 20 px. */
+  --text-sm--line-height: 1.375rem;
+  --text-meta: 0.6875rem;
+  --text-meta--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-ui--line-height: 1.25rem;
+  --text-title: 0.9375rem;
+  --text-title--line-height: 1.25rem;
+  --text-item-title: 1.25rem;
+  --text-item-title--line-height: 1.75rem;
+
+  /* Radii of docs/design.md section 4. */
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-popup: 10px;
+  --radius-lane: 12px;
+}
+
+/* Motion of docs/design.md section 7: hover and press respond within --motion-fast; popups, the
+   panel and toasts move for --motion-base. */
+@theme static {
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --ease-out-keel: cubic-bezier(0.5, 1, 0.89, 1);
 }
 
 @theme inline {
@@ -54,6 +80,27 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-text: var(--brand-text);
+  --color-brand-subtle: var(--brand-subtle);
+  --color-brand-ring: var(--brand-ring);
+  --color-surface-canvas: var(--surface-canvas);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-lane: var(--lane);
+  --color-card-border: var(--card-border);
+  --color-card-border-hover: var(--card-border-hover);
+  --color-chip-border: var(--chip-border);
+  --color-chip-foreground: var(--chip-foreground);
+  --color-chip-icon: var(--chip-icon);
+  --color-avatar: var(--avatar);
+  --color-avatar-foreground: var(--avatar-foreground);
+  --color-avatar-border: var(--avatar-border);
+  --color-priority-urgent: var(--priority-urgent);
+  --color-priority-high: var(--priority-high);
+  --color-priority-medium: var(--priority-medium);
+  --color-priority-low: var(--priority-low);
+  --color-overdue: var(--overdue);
 
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
@@ -150,7 +197,8 @@
   }
 }
 
-/* Keel's light token set (coss neutral). */
+/* Keel's light token set: the coss neutral values plus the brand, surface, mark and priority tokens
+   of docs/design.md section 2. */
 :root {
   color-scheme: light;
   --radius: 0.625rem;
@@ -160,8 +208,30 @@
   --card-foreground: var(--color-neutral-800);
   --popover: var(--color-white);
   --popover-foreground: var(--color-neutral-800);
-  --primary: var(--color-neutral-800);
-  --primary-foreground: var(--color-neutral-50);
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  /* The logo teal is 2.5:1 on white, below the 3:1 a focus ring needs, so the light ring is darker. */
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+  --surface-canvas: var(--color-neutral-50);
+  --surface-sunken: var(--color-neutral-100);
+  --lane: var(--surface-sunken);
+  --card-border: --alpha(var(--color-black) / 10%);
+  --card-border-hover: color-mix(in srgb, var(--color-neutral-500) 85%, var(--color-white));
+  --chip-border: --alpha(var(--color-black) / 12%);
+  --chip-foreground: var(--color-neutral-600);
+  --chip-icon: var(--color-neutral-500);
+  --avatar: var(--color-neutral-200);
+  --avatar-foreground: var(--color-neutral-700);
+  --avatar-border: --alpha(var(--color-black) / 10%);
+  --priority-urgent: var(--color-red-600);
+  --priority-high: var(--color-orange-600);
+  --priority-medium: var(--color-amber-700);
+  --priority-low: var(--color-blue-600);
+  --overdue: var(--color-red-700);
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-foreground);
   --secondary: --alpha(var(--color-black) / 4%);
   --secondary-foreground: var(--color-neutral-800);
   --muted: --alpha(var(--color-black) / 4%);
@@ -178,7 +248,7 @@
   --warning-foreground: var(--color-amber-700);
   --border: --alpha(var(--color-black) / 8%);
   --input: --alpha(var(--color-black) / 10%);
-  --ring: var(--color-neutral-400);
+  --ring: var(--brand-ring);
   --chart-1: var(--color-orange-600);
   --chart-2: var(--color-teal-600);
   --chart-3: var(--color-cyan-900);
@@ -187,17 +257,17 @@
   --code: var(--color-white);
   --code-foreground: var(--foreground);
   --code-highlight: --alpha(var(--color-black) / 4%);
-  --sidebar: var(--color-neutral-50);
+  --sidebar: var(--surface-canvas);
   --sidebar-foreground: color-mix(in srgb, var(--color-neutral-800) 64%, var(--sidebar));
-  --sidebar-primary: var(--color-neutral-800);
-  --sidebar-primary-foreground: var(--color-neutral-50);
+  --sidebar-primary: var(--brand);
+  --sidebar-primary-foreground: var(--brand-foreground);
   --sidebar-accent: --alpha(var(--color-black) / 4%);
   --sidebar-accent-foreground: var(--color-neutral-800);
   --sidebar-border: --alpha(var(--color-black) / 6%);
-  --sidebar-ring: var(--color-neutral-400);
+  --sidebar-ring: var(--brand-ring);
 }
 
-/* Keel's dark token set (coss neutral); applied by the `dark` class on <html>. */
+/* Keel's dark token set; applied by the `dark` class on <html>. */
 .dark {
   color-scheme: dark;
   --background: color-mix(in srgb, var(--color-neutral-950) 95%, var(--color-white));
@@ -206,12 +276,35 @@
   --card-foreground: var(--color-neutral-100);
   --popover: color-mix(in srgb, var(--background) 98%, var(--color-white));
   --popover-foreground: var(--color-neutral-100);
-  --primary: var(--color-neutral-100);
-  --primary-foreground: var(--color-neutral-800);
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-400);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+  --surface-canvas: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
+  /* Darker than the canvas: muted text needs 4.5:1 on it, which a lighter lane would not allow. */
+  --surface-sunken: color-mix(in srgb, var(--background) 55%, var(--color-black));
+  --lane: var(--surface-sunken);
+  --card-border: --alpha(var(--color-white) / 8%);
+  --card-border-hover: var(--color-neutral-500);
+  --chip-border: --alpha(var(--color-white) / 10%);
+  --chip-foreground: var(--color-neutral-300);
+  --chip-icon: var(--color-neutral-400);
+  --avatar: var(--color-neutral-700);
+  --avatar-foreground: var(--color-neutral-100);
+  --avatar-border: --alpha(var(--color-white) / 10%);
+  --priority-urgent: var(--color-red-400);
+  --priority-high: var(--color-orange-400);
+  --priority-medium: var(--color-amber-400);
+  --priority-low: var(--color-blue-400);
+  --overdue: var(--color-red-400);
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-foreground);
   --secondary: --alpha(var(--color-white) / 4%);
   --secondary-foreground: var(--color-neutral-100);
   --muted: --alpha(var(--color-white) / 4%);
-  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 90%, var(--color-white));
+  /* Lighter than the coss value (90%) so muted text keeps 4.5:1 on --card. */
+  --muted-foreground: color-mix(in srgb, var(--color-neutral-500) 85%, var(--color-white));
   --accent: --alpha(var(--color-white) / 4%);
   --accent-foreground: var(--color-neutral-100);
   --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
@@ -224,7 +317,7 @@
   --warning-foreground: var(--color-amber-400);
   --border: --alpha(var(--color-white) / 6%);
   --input: --alpha(var(--color-white) / 8%);
-  --ring: var(--color-neutral-500);
+  --ring: var(--brand-ring);
   --chart-1: var(--color-blue-700);
   --chart-2: var(--color-emerald-500);
   --chart-3: var(--color-amber-500);
@@ -233,14 +326,168 @@
   --code: color-mix(in srgb, var(--background) 98%, var(--color-white));
   --code-foreground: var(--foreground);
   --code-highlight: --alpha(var(--color-white) / 4%);
-  --sidebar: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
   --sidebar-foreground: color-mix(in srgb, var(--color-neutral-100) 64%, var(--sidebar));
-  --sidebar-primary: var(--color-neutral-100);
-  --sidebar-primary-foreground: var(--color-neutral-800);
+  --sidebar-primary: var(--brand);
+  --sidebar-primary-foreground: var(--brand-foreground);
   --sidebar-accent: --alpha(var(--color-white) / 4%);
   --sidebar-accent-foreground: var(--color-neutral-100);
   --sidebar-border: --alpha(var(--color-white) / 5%);
-  --sidebar-ring: var(--color-neutral-400);
+  --sidebar-ring: var(--brand-ring);
+}
+
+/* The palette of docs/design.md section 2.1: each entry sets the five brand tokens for light and for dark,
+   selected by `data-brand` on <html> (set by ThemeProvider). Keel teal is the default and the :root set above,
+   so <html> carries no attribute for it; its entry repeats those values so a picker swatch can show it. The
+   dark selectors also match descendants so a swatch shows its own colour in the dark theme. */
+[data-brand="teal"] {
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+.dark[data-brand="teal"],
+.dark [data-brand="teal"] {
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-400);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+[data-brand="graphite"] {
+  --brand: var(--color-neutral-800);
+  --brand-foreground: var(--color-neutral-50);
+  --brand-text: var(--color-neutral-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: var(--color-neutral-500);
+}
+
+[data-brand="blue"] {
+  --brand: var(--color-blue-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-blue-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="indigo"] {
+  --brand: var(--color-indigo-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-indigo-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="violet"] {
+  --brand: var(--color-violet-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-violet-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="rose"] {
+  --brand: var(--color-rose-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-rose-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="amber"] {
+  --brand: var(--color-amber-500);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-amber-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="green"] {
+  --brand: var(--color-green-500);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-green-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+.dark[data-brand="graphite"],
+.dark [data-brand="graphite"] {
+  --brand: var(--color-neutral-100);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-neutral-200);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--color-neutral-400);
+}
+
+.dark[data-brand="blue"],
+.dark [data-brand="blue"] {
+  --brand: var(--color-blue-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-blue-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="indigo"],
+.dark [data-brand="indigo"] {
+  --brand: var(--color-indigo-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-indigo-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="violet"],
+.dark [data-brand="violet"] {
+  --brand: var(--color-violet-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-violet-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="rose"],
+.dark [data-brand="rose"] {
+  --brand: var(--color-rose-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-rose-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="amber"],
+.dark [data-brand="amber"] {
+  --brand: var(--color-amber-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-amber-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="green"],
+.dark [data-brand="green"] {
+  --brand: var(--color-green-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-green-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0.01ms;
+    --motion-base: 0.01ms;
+  }
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 @layer base {

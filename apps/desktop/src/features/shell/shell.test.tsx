@@ -2,6 +2,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { execute } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse } from "@/test/mock-core";
 import { SIDEBAR_OPEN_KEY } from "./device-state";
@@ -42,6 +43,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   window.localStorage.clear();
   document.documentElement.classList.remove("dark");
+  document.documentElement.removeAttribute("data-brand");
 });
 
 describe("the workspace", () => {
@@ -54,7 +56,7 @@ describe("the workspace", () => {
       .toBeInTheDocument();
     expect(sidebar()).toBeNull();
     release();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
       .not.toBeInTheDocument();
@@ -89,7 +91,7 @@ describe("the workspace", () => {
 
     shell.state.startupFixed = true;
     await alert.getByRole("button", { name: "Try again", exact: true }).click();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 
     // The first load only asks; every later one asks for a new start.
@@ -140,12 +142,134 @@ describe("the workspace", () => {
   });
 });
 
+describe("a workspace that closes while the app runs", () => {
+  const closedAnswer = "the workspace was closed after a failed write and could not be opened again";
+
+  /** A shell whose list of project `p1` shows `Task 1`, with the window open on it. */
+  async function openList() {
+    const shell = installMockCore();
+    withProjects(shell);
+    shell.state.items.push(node("i1", "task", "KEEL-1", "Task 1"));
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    return shell;
+  }
+
+  /** Closes the workspace and has every view ask again, as a change from elsewhere does. */
+  async function close(shell: ReturnType<typeof installMockCore>) {
+    shell.state.closed = true;
+    await shell.emitChange();
+  }
+
+  const retryButton = () => page.getByRole("button", { name: "Try again", exact: true });
+
+  it("shows the shell's error with a retry when a request is answered as a closed workspace", async () => {
+    const shell = await openList();
+    await close(shell);
+
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(alert.getByText(closedAnswer, { exact: true })).toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+    await expect
+      .element(page.getByText("The items could not be loaded", { exact: true }))
+      .not.toBeInTheDocument();
+
+    // Only the retry of the shell's error asks for a new start.
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([{ retry: false }]);
+    await retryButton().click();
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: true },
+    ]);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("asks every core query again after a retry, so no view shows an answer of the closed workspace", async () => {
+    const shell = await openList();
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
+    const before = {
+      items: shell.callsOf("core_query:items").length,
+      projects: shell.callsOf("core_query:list_projects").length,
+    };
+
+    // A command is the one request answered as closed, so every view still holds a good answer
+    // of the workspace that has closed.
+    shell.state.closed = true;
+    await expect(
+      execute({ type: "create_project", name: "Docs", key_prefix: "DOCS", workflow: null }),
+    ).rejects.toMatchObject({ workspaceClosed: true });
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+    // The reopened workspace answers differently from the closed one.
+    shell.state.items[0].title = "Task 1, renamed";
+    shell.state.projects[0].title = "Keel, renamed";
+    await retryButton().click();
+
+    await expect
+      .element(page.getByRole("button", { name: "Task 1, renamed", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel, renamed", exact: true }))
+      .toBeInTheDocument();
+    expect(shell.callsOf("core_query:items").length).toBeGreaterThan(before.items);
+    expect(shell.callsOf("core_query:list_projects").length).toBeGreaterThan(before.projects);
+  });
+
+  it("shows the loading state while the retry runs and keeps the error when it fails again", async () => {
+    const shell = await openList();
+    await close(shell);
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+
+    shell.state.reopenError = { kind: "startup", message: "the workspace is held by another process" };
+    const release = hold(shell, "workspace_info");
+    await retryButton().click();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    release();
+
+    const alert = page.getByRole("alert");
+    await expect
+      .element(alert.getByText("the workspace is held by another process", { exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(alert.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    expect(sidebar()).toBeNull();
+
+    shell.state.reopenError = null;
+    await retryButton().click();
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: true },
+      { retry: true },
+    ]);
+  });
+
+  it("shows the shell's error when a command is answered as a closed workspace", async () => {
+    const shell = await openList();
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
+    shell.state.closed = true;
+    await expect(
+      execute({ type: "create_project", name: "Docs", key_prefix: "DOCS", workflow: null }),
+    ).rejects.toMatchObject({ workspaceClosed: true });
+    await expect
+      .element(page.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+  });
+});
+
 describe("the sidebar projects", () => {
   it("lists the projects of the workspace under its name", async () => {
     const shell = installMockCore();
     withProjects(shell);
     await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     const keel = page.getByRole("link", { name: "KEEL Keel", exact: true });
     const website = page.getByRole("link", { name: "WEB Website", exact: true });
     await expect.element(keel).toBeInTheDocument();
@@ -256,10 +380,14 @@ describe("the sidebar navigation", () => {
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "General", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByRole("link", { name: "Settings", exact: true }))
+      .element(
+        page
+          .elementLocator(document.querySelector("[data-slot=sidebar]") as HTMLElement)
+          .getByRole("link", { name: "Settings", exact: true }),
+      )
       .toHaveAttribute("aria-current", "page");
   });
 
@@ -276,7 +404,7 @@ describe("the collapse state", () => {
   it("starts expanded, collapses from the trigger and stays collapsed after a reload", async () => {
     installMockCore();
     const first = await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     expect(sidebar()?.getAttribute("data-state")).toBe("expanded");
 
     await page.getByRole("button", { name: "Toggle Sidebar" }).click();
@@ -306,10 +434,71 @@ describe("the theme", () => {
 
     await group.getByRole("button", { name: "Dark theme" }).click();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
 
     await group.getByRole("button", { name: "Light theme" }).click();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the brand colour", () => {
+  it("is chosen from the picker beside the theme switch and applies to the whole window", async () => {
+    installMockCore();
+    await renderApp();
+    const picker = page.getByRole("button", { name: "Brand colour", exact: true });
+    await expect.element(picker).toBeInTheDocument();
+    const foot = sidebar()?.querySelector("[data-slot=sidebar-footer]");
+    expect(foot?.contains(picker.element())).toBe(true);
+    expect(foot?.contains(page.getByRole("group", { name: "Theme" }).element())).toBe(true);
+    expect(document.documentElement.hasAttribute("data-brand")).toBe(false);
+
+    await picker.click();
+    await page.getByRole("menuitemradio", { name: "Indigo", exact: true }).click();
+    expect(document.documentElement.getAttribute("data-brand")).toBe("indigo");
+    expect(window.localStorage.getItem("keel.brand")).toBe("indigo");
+  });
+});
+
+describe("the read-only banner", () => {
+  const banner = () => page.getByText("This workspace is read-only", { exact: true });
+
+  it("is shown above the routed content of a read-only workspace", async () => {
+    installMockCore({ readOnly: true });
+    await renderApp();
+    await expect.element(banner()).toBeInTheDocument();
+    await expect
+      .element(page.getByText(/It was written by a newer version of Keel/))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+  });
+
+  it("is absent for a writable workspace", async () => {
+    installMockCore();
+    await renderApp();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+  });
+
+  it("is absent while the workspace is loading", async () => {
+    const shell = installMockCore({ readOnly: true });
+    const release = hold(shell, "workspace_info");
+    await renderApp();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+    release();
+    await expect.element(banner()).toBeInTheDocument();
+  });
+
+  it("is absent when the workspace could not be opened", async () => {
+    const shell = installMockCore({ readOnly: true });
+    shell.state.startupError = { kind: "startup", message: "the workspace is held by another process" };
+    await renderApp();
+    await expect
+      .element(page.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
   });
 });

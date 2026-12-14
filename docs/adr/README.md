@@ -25,7 +25,7 @@ Statuses:
 | [0008](0008-rust-to-typescript-types.md) | Rust → TypeScript type generation for commands | accepted |
 | [0009](0009-ui-stack.md) | UI stack: Tailwind v4 and coss ui on Base UI | accepted |
 | [0010](0010-gantt-library.md) | Gantt library | accepted |
-| [0011](0011-kaneo-visual-reference.md) | Kaneo as visual reference, provenance for borrowed code | accepted |
+| [0011](0011-kaneo-visual-reference.md) | Kaneo as visual inspiration, provenance for borrowed code | accepted |
 | [0012](0012-agent-access-process-model.md) | Agent access: CLI and stdio MCP server, process model | accepted |
 | [0013](0013-testing-and-ci.md) | Testing and CI strategy | accepted |
 | [0014](0014-persistence-on-disk.md) | Persistence on disk: workspace folder, update log, snapshots | accepted |

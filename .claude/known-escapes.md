@@ -14,7 +14,8 @@ existing line by adding its PR number.
 
 - **Overstated evidence** — an ADR or spike report says more than the spike code did (an edit
   "routed through a command" that was only recorded and vetoed; a guarantee stated for every
-  command that holds only for commands that write an operation) — PR 42
+  command that holds only for commands that write an operation; a decision row that calls
+  scripted pointer events a drag) — PR 42, PR 175
 - **Missing prerequisite** — a guide lists a command that only works after a step the gate runs
   (dependency install) without naming that step — PR 42
 - **ADR allows what the code must refuse** — a design record describes continuing past a
@@ -93,20 +94,52 @@ existing line by adding its PR number.
   that the path ran (a child that never reached its stage, a compaction that did not compact, a
   batch that did not commit, a concurrent edit that did not conflict, two errors counted as
   agreement, one variant's tally standing in for another, a generator that never makes the
-  targeted shape) — PR 118
+  targeted shape, a blur that sends what the unmount was to send, a mock answer built after
+  the state it should predate changed, an optimistic state that already satisfies the
+  assertion) — PR 118, PR 175
 - **Child-process inputs through text** — several values joined into one environment variable,
   or paths converted to UTF-8, instead of one variable per value set from a `Path` — PR 118
 - **Cleanup and ordering in tests** — a helper thread or lock not released when the test
   unwinds, a temporary directory removed before its handles close (Windows), a lock released
   before contention was observed, setup timed with the operation — PR 118
+- **Mock looser than the core** — the test double ignores a predicate the app sends, answers
+  another inverse than the core, or accepts what the core refuses, so a test passes on behaviour
+  the product does not have — PR 175
 - **Partial assertion** — a test compares part of a value whose whole is the contract (the error
   kind only, one of several renamed values, inserted nodes not checked exactly once, an event
   matched to the wrong write) — PR 118
 
 ## UI and desktop shell
 
-- **Query state read as idle** — pagination allowed during a background refetch, local core
-  requests paused because the browser reports offline, scroll restoration skipped when switching
-  between cached entries — PR 118
+- **Query state read as idle** — pagination allowed during a background refetch (a next-page
+  retry that cancels the running refresh), local core requests paused because the browser
+  reports offline, scroll restoration skipped when switching between cached entries
+  — PR 118, PR 175
 - **Retry that cannot recover** — a retry action does nothing once the session it would retry
-  has closed — PR 118
+  has closed, or forgets after a failed attempt which workspace it was reopening
+  — PR 118, PR 175
+- **Failed refetch read as nothing loaded, or as empty** — a query that keeps its data after a
+  failed refetch is treated as unloaded, which unmounts a form or editor with what was typed in
+  it, or its cached empty result shows the empty state with no error and no retry; a pending or
+  failed list rendered as "none" — PR 175
+- **Late answer applied over newer state** — the code after an awaited command or read clears
+  a field, restores a value, sets an error or a notice, or closes a dialog without checking that
+  the user typed, a newer request ran or another dialog opened meanwhile — PR 175
+- **Editable or dismissable while its command runs** — a control whose draft is tied to the
+  stored value, or a dialog that reports an irreversible result, stays usable during the
+  command, so the edit is dropped or the report never shown; a cell that reopens with the old
+  value before the refetch brings the new one — PR 175
+- **Chosen value silently replaced** — a selection that is no longer offered becomes the
+  default instead of asking again (a parent that was deleted while the dialog was open)
+  — PR 175
+- **Action offered where it cannot succeed** — an add or open control shown where its result
+  cannot be what the label says (a group no new item can belong to, a link whose address is
+  being replaced), or a preset dropped on the way to a fallback dialog — PR 175
+- **Label from a capped page** — a current value shown by its raw ID because its name is looked
+  up only in the first page of candidates — PR 175
+- **Enter commits during composition** — an Enter handler that blurs or submits without
+  checking `isComposing`, so confirming an input method candidate sends the value — PR 175
+- **Client limit checked on add only** — a size or count limit enforced when an entry is added
+  and not when one is edited into a larger one — PR 175
+- **Published before the last fallible step** — a switch attaches, remembers and replaces the
+  open session before a read whose failure is reported as "nothing changed" — PR 175

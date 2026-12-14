@@ -24,9 +24,36 @@ export const commands = {
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
 	 * The core checks the command; nothing is checked here.
 	 */
-	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, KeelError>(__TAURI_INVOKE("core_execute", { command }, options)),
+	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { command }, options)),
 	/** Answers a core query. */
-	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, KeelError>(__TAURI_INVOKE("core_query", { query }, options)),
+	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { query }, options)),
+	/**
+	 * The workspaces of the data directory, with their names and states, without opening any of
+	 * them. A workspace that cannot be read is listed with its `problem`.
+	 */
+	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
+	/**
+	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
+	 * the one the app acts as in the open workspace, copied by name and email. The open workspace
+	 * stays open; `workspace_open` opens the new one.
+	 */
+	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
+	/**
+	 * Opens the workspace `id` and lets go of the open one, and remembers it as the one to open at
+	 * the next start. When it cannot be opened the open workspace stays open. Answers like
+	 * `workspace_info`, about the workspace that is open afterwards.
+	 */
+	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_open", { id }, options)),
+	/**
+	 * The open workspace as `workspaces_list` lists it, once the workspace is open, or the error
+	 * that kept it from opening.
+	 */
+	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
+	/**
+	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
+	 * Fails when the data directory cannot be told.
+	 */
+	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
 };
 
 /** Events */
@@ -230,9 +257,10 @@ export type ColumnKey = { type: "title" } | { type: "key" } | { type: "kind" } |
 export type Command = Command_Serialize | Command_Deserialize;
 
 /**
- *  Why [`workspace_info`] failed, tagged by `kind`. `message` is the text to show. The kinds the
- *  core knows have the form of the matching [`KeelError`]; `startup` and `other` are the shell's:
- *  the app could not open a workspace, or a failure none of the others describes.
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
+ *  `other` are the shell's: the open workspace was closed by a failure, the app could not open a
+ *  workspace, or a failure none of the others describes.
  */
 export type CommandError = 
 /**  The command or input breaks a rule; nothing was written. */
@@ -245,6 +273,11 @@ export type CommandError =
 { kind: "conflict"; message: string } | 
 /**  Reading or writing the workspace failed. */
 { kind: "storage"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again.
+ */
+{ kind: "workspace_closed"; message: string } | 
 /**  The app could not open a workspace at start. */
 { kind: "startup"; message: string } | 
 /**  A failure of another kind, or one the app does not know how to classify. */
@@ -1413,22 +1446,6 @@ export type ItemRow_Serialize = {
  */
 export type JsonValue = null | boolean | number | null | string | JsonValue[] | { [key in string]: JsonValue };
 
-/**
- *  A core error as a client receives it (the `KeelError` type of the bindings): its kind, the
- *  message to show and the values a screen can act on.
- */
-export type KeelError = 
-/**  The command or input breaks a rule. Nothing was written. */
-{ kind: "validation"; message: string } | 
-/**  The command names something that does not exist. */
-{ kind: "not_found"; entity: string; id: string; message: string } | 
-/**  The workspace was written by a newer Keel: it can be read and not changed. */
-{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
-/**  The command no longer fits the document. */
-{ kind: "conflict"; message: string } | 
-/**  Reading or writing the workspace failed. */
-{ kind: "storage"; message: string };
-
 /**  A calendar date without a time or a zone, written `YYYY-MM-DD`. */
 export type LocalDate = string;
 
@@ -2333,6 +2350,16 @@ export type Status_Serialize = {
 	tombstone: Tombstone_Serialize | null,
 };
 
+/**  The sync tools whose folders are recognized. */
+export type SyncProvider = "one_drive" | "dropbox";
+
+/**  The synced folder a checked folder lies in. */
+export type SyncedFolder = {
+	provider: SyncProvider,
+	/**  The synced folder, as the environment variable or `info.json` gave it. */
+	root: string,
+};
+
 /**  How text is compared (ASCII-case-insensitively, see the module docs). */
 export type TextOp = 
 /**  The whole text equals the value. */
@@ -2533,6 +2560,61 @@ export type WorkspaceInfo_Serialize = {
 	person: Person_Serialize,
 	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
 	read_only: boolean,
+};
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary = WorkspaceSummary_Serialize | WorkspaceSummary_Deserialize;
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary_Deserialize = {
+	/**
+	 *  The workspace, from the folder's `workspace.json`: the folder is not necessarily named
+	 *  after it. `None` when that file cannot be read (see `problem`).
+	 */
+	id?: WorkspaceId | null,
+	/**  The workspace folder, to open it with [`Core::open`](crate::Core::open). */
+	dir: string,
+	/**
+	 *  The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
+	 *  its document has no workspace row yet.
+	 */
+	name?: string | null,
+	/**
+	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
+	 *  it read-only.
+	 */
+	read_only: boolean,
+	/**
+	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
+	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
+	 */
+	problem?: string | null,
+};
+
+/**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
+export type WorkspaceSummary_Serialize = {
+	/**
+	 *  The workspace, from the folder's `workspace.json`: the folder is not necessarily named
+	 *  after it. `None` when that file cannot be read (see `problem`).
+	 */
+	id: WorkspaceId | null,
+	/**  The workspace folder, to open it with [`Core::open`](crate::Core::open). */
+	dir: string,
+	/**
+	 *  The workspace's name. `None` when the workspace cannot be read (see `problem`), and when
+	 *  its document has no workspace row yet.
+	 */
+	name: string | null,
+	/**
+	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
+	 *  it read-only.
+	 */
+	read_only: boolean,
+	/**
+	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
+	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
+	 */
+	problem: string | null,
 };
 
 /* Tauri Specta runtime */

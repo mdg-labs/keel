@@ -6,8 +6,11 @@ mod common;
 mod read {
     use std::cell::RefCell;
 
-    use keel_domain::{ItemKey, NodeId, NodeKey, NodeKind, Timestamp, Tombstone, WorkspaceRead};
-    use keel_index::{Index, IndexError, IndexState, KeyLookup, Listing};
+    use keel_domain::{
+        Filter, ItemKey, ItemQuery, NodeId, NodeKey, NodeKind, Page, Predicate, SearchQuery,
+        Timestamp, Tombstone, WorkspaceRead,
+    };
+    use keel_index::{Index, IndexError, IndexState, ItemList, KeyLookup, Listing};
     use rusqlite::Connection;
 
     use crate::common::{TempDir, commit, generate, id, ids, token};
@@ -52,6 +55,135 @@ mod read {
         let err = index.visible_children(item, &version).unwrap_err();
         assert!(matches!(err, IndexError::Read(_)), "{err}");
         assert!(err.to_string().contains("not an id"), "{err}");
+    }
+
+    /// What the List view asks for: the items, by kind.
+    fn items_by_kind(page: Page) -> ItemQuery {
+        ItemQuery {
+            filter: Filter::Predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Epic, NodeKind::Task, NodeKind::Subtask],
+            }),
+            page,
+            ..ItemQuery::default()
+        }
+    }
+
+    fn search_by_kind(page: Page) -> SearchQuery {
+        SearchQuery {
+            text: "node".to_owned(),
+            filter: items_by_kind(page).filter,
+            page,
+            include_deleted: false,
+        }
+    }
+
+    /// The reads that select by kind or list the projects, each answered for the version: an
+    /// item query without a filter and with the kind filter of the List view, a search with
+    /// it, and the projects with and without the deleted ones.
+    fn reads_by_kind(index: &Index, version: &[u8]) -> Vec<Result<(), IndexError>> {
+        let page = Page {
+            limit: 1_000,
+            offset: 0,
+        };
+        let everything = ItemQuery {
+            page,
+            ..ItemQuery::default()
+        };
+        let items = |answer: Result<ItemList, IndexError>| {
+            answer.map(|list| assert!(matches!(list, ItemList::Items(_))))
+        };
+        let projects = |include_deleted| {
+            index
+                .root_projects(include_deleted, version)
+                .map(|list| assert!(matches!(list, Listing::Children(_))))
+        };
+        vec![
+            items(index.query_items(&everything, version)),
+            items(index.query_items(&items_by_kind(page), version)),
+            items(index.search_items(&search_by_kind(page), version)),
+            projects(false),
+            projects(true),
+        ]
+    }
+
+    /// A `kind` that is not a kind tag is damage, reported as an error naming the node and the
+    /// tag: the node does not read as one the tree does not hold (which would list nothing
+    /// under it), and a read that selects by kind (an item query with a kind filter, a search,
+    /// the projects) does not leave the node out unseen. A node the index does not hold stays no
+    /// node, and a NULL `parent_id` stays a root.
+    #[test]
+    fn a_kind_that_is_not_a_tag_fails_the_read() {
+        let generated = generate(30);
+        let doc = &generated.doc;
+        let dir = TempDir::new();
+        let path = dir.path("index.sqlite");
+        let version = token(doc);
+        let (mut index, _) = Index::open(&path, &version).unwrap();
+        index.rebuild_from(doc, &version).unwrap();
+        let project: NodeId = id(ids::NODE);
+        let item = live_children(doc, project)[0];
+        assert!(matches!(
+            index.visible_children(item, &version).unwrap(),
+            Listing::Children(_)
+        ));
+        assert!(reads_by_kind(&index, &version).iter().all(Result::is_ok));
+
+        let other = Connection::open(&path).unwrap();
+        // Tags that sort before, between and after the known ones are all unknown.
+        for (tag, row) in [
+            ("unknown", item),
+            ("", item),
+            ("a", item),
+            ("epicc", item),
+            ("projects", project),
+            ("zzz", project),
+        ] {
+            let original: String = other
+                .query_row(
+                    "SELECT kind FROM nodes WHERE id = ?1",
+                    [row.to_string()],
+                    |held| held.get(0),
+                )
+                .unwrap();
+            other
+                .execute(
+                    "UPDATE nodes SET kind = ?1 WHERE id = ?2",
+                    (tag, row.to_string()),
+                )
+                .unwrap();
+            let mut failures = reads_by_kind(&index, &version);
+            if row == item {
+                failures.push(index.visible_children(item, &version).map(|_| ()));
+            }
+            for failure in failures {
+                let err = failure.unwrap_err();
+                let text = err.to_string();
+                assert!(matches!(err, IndexError::Read(_)), "{tag:?}: {err}");
+                assert!(
+                    text.contains(&row.to_string()) && text.contains(&format!("{tag:?}")),
+                    "{tag:?}: {err}"
+                );
+            }
+            other
+                .execute(
+                    "UPDATE nodes SET kind = ?1 WHERE id = ?2",
+                    (original, row.to_string()),
+                )
+                .unwrap();
+        }
+        assert!(reads_by_kind(&index, &version).iter().all(Result::is_ok));
+
+        // What the index does not hold is no node, and a NULL parent is a root.
+        assert_eq!(
+            index
+                .visible_children(id(ids::NODE + 5_000), &version)
+                .unwrap(),
+            Listing::NoSuchNode
+        );
+        assert!(matches!(
+            index.visible_children(project, &version).unwrap(),
+            Listing::Children(_)
+        ));
     }
 
     /// A rebuild by another connection that commits between the version check and the row reads

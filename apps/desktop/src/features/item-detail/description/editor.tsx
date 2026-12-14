@@ -1,0 +1,144 @@
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
+import { drawSelection, EditorView, keymap, placeholder } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import { useEffect, useRef } from "react";
+import { remoteEdits } from "./merge";
+import { isCrlfOnly, normalizeBreaks } from "./text";
+import type { EditorHost, EditorPort } from "./use-save";
+
+// Every colour is a theme token, so toggling `.dark` on <html> restyles the editor without a remount.
+// The text is Body size (14 px, 22 px line height, docs/design.md section 3) in the app's sans-serif;
+// the selection is the brand's subtle surface and the cursor the brand's text colour.
+const highlight = HighlightStyle.define([
+  { tag: tags.heading, fontWeight: "600", color: "var(--foreground)" },
+  { tag: tags.strong, fontWeight: "600" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: [tags.link, tags.url], color: "var(--brand-text)" },
+  { tag: tags.monospace, fontFamily: "var(--font-mono)", color: "var(--foreground)" },
+  { tag: [tags.processingInstruction, tags.contentSeparator, tags.quote], color: "var(--muted-foreground)" },
+]);
+
+const theme = EditorView.theme({
+  "&": { color: "var(--foreground)", backgroundColor: "transparent", fontSize: "0.875rem", maxHeight: "28rem" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": { fontFamily: "var(--font-sans)", lineHeight: "1.375rem", minHeight: "7rem", overflow: "auto" },
+  ".cm-content": { padding: "0.5rem 0.75rem", caretColor: "var(--brand-text)" },
+  ".cm-placeholder": { color: "var(--muted-foreground)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--brand-text)" },
+  ".cm-selectionBackground": { background: "var(--brand-subtle)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "var(--brand-subtle)" },
+});
+
+/** Marks a transaction that brings in a change of the core, which is not an edit of the user. */
+const remoteChange = Annotation.define<boolean>();
+
+const PLACEHOLDER = "Add a description. Markdown is supported.";
+
+/**
+ * The Markdown source of an item's description in CodeMirror 6: the text is shown as it is stored,
+ * with syntax highlighting, and nothing is rendered, so nothing in it is ever executed or followed.
+ *
+ * The line breaks of the text are kept: a text whose every break is `\r\n` is edited with that
+ * separator and read back with `sliceDoc`, so untouched lines keep their breaks, and pasted or
+ * dropped text has every break read as `\r\n`. Any other text
+ * uses CodeMirror's default, which reads `\r\n`, `\r` and `\n` as breaks and writes `\n`; a text
+ * with mixed breaks therefore comes back with `\n` everywhere, but only once it has been edited
+ * (the saver does not send a text that differs only by its breaks).
+ */
+export function DescriptionEditor({
+  initial,
+  host,
+  invalid,
+}: {
+  /** The text the editor starts with; later changes of the core go through `host`. */
+  initial: string;
+  host: EditorHost;
+  /** The last save was refused: marks the text box as invalid. */
+  invalid: boolean;
+}) {
+  const parent = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const validity = useRef(new Compartment());
+  const start = useRef({ initial, invalid });
+
+  useEffect(() => {
+    const element = parent.current;
+    if (!element) return;
+    const { initial: text, invalid: marked } = start.current;
+    const created = new EditorView({
+      parent: element,
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          isCrlfOnly(text)
+            ? [
+                EditorState.lineSeparator.of("\r\n"),
+                // The document splits inserted text on its separator only: pasted `\n` would stay inside a line.
+                EditorView.clipboardInputFilter.of((pasted) => pasted.replace(/\r\n?|\n/g, "\r\n")),
+              ]
+            : [],
+          markdown({ base: markdownLanguage }),
+          history(),
+          drawSelection(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          EditorView.lineWrapping,
+          EditorView.contentAttributes.of({ "aria-label": "Description" }),
+          validity.current.of(EditorView.contentAttributes.of(marked ? { "aria-invalid": "true" } : {})),
+          placeholder(PLACEHOLDER),
+          syntaxHighlighting(highlight),
+          theme,
+          EditorView.domEventHandlers({
+            blur: () => {
+              host.blurred();
+            },
+          }),
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged) return;
+            const remote = update.transactions.every((transaction) => transaction.annotation(remoteChange));
+            host.edited(update.state.sliceDoc(), !remote);
+          }),
+        ],
+      }),
+    });
+    view.current = created;
+    const port: EditorPort = {
+      merge(base, remote) {
+        const edits = remoteEdits(
+          normalizeBreaks(base),
+          created.state.doc.toString(),
+          normalizeBreaks(remote),
+        );
+        if (edits.length === 0) return;
+        const lineBreak = created.state.lineBreak;
+        created.dispatch({
+          changes: edits.map((edit) => ({
+            from: edit.from,
+            to: edit.to,
+            insert: edit.insert.replaceAll("\n", lineBreak),
+          })),
+          annotations: [remoteChange.of(true), Transaction.addToHistory.of(false)],
+        });
+      },
+    };
+    host.attach(port, created.state.sliceDoc());
+    return () => {
+      host.detach(port);
+      created.destroy();
+      view.current = null;
+    };
+  }, [host]);
+
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: validity.current.reconfigure(
+        EditorView.contentAttributes.of(invalid ? { "aria-invalid": "true" } : {}),
+      ),
+    });
+  }, [invalid]);
+
+  return <div data-slot="description-editor" ref={parent} />;
+}

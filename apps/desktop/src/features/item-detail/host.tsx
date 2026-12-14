@@ -1,0 +1,40 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useWorkspaceOpen } from "@/lib/use-core";
+import { descriptionSlot } from "./description/description-section";
+import { customFieldsSlot } from "./fields/fields-section";
+import { hierarchySlot } from "./hierarchy/hierarchy";
+import { historySlot } from "./history-tab";
+import { ItemDetailPanel } from "./panel";
+
+/**
+ * The detail panel of the route the app is on: it follows the `item` search parameter, so it
+ * opens on any route and from a link, and closing it removes the parameter. Nothing renders until
+ * the workspace is open; `Shell` runs the query that opens it and this only reads its state.
+ */
+export function ItemDetailHost() {
+  const open = useWorkspaceOpen();
+  const { item } = useSearch({ strict: false });
+  const navigate = useNavigate();
+
+  if (!open) return null;
+  return (
+    <ItemDetailPanel
+      itemId={item}
+      onClose={() => void navigate({ to: ".", search: (previous) => ({ ...previous, item: undefined }) })}
+      slots={{
+        description: descriptionSlot(),
+        customFields: customFieldsSlot({
+          onOpenProjectSettings: (projectId) =>
+            void navigate({ to: "/projects/$projectId/settings", params: { projectId }, search: {} }),
+        }),
+        history: historySlot(),
+        hierarchy: hierarchySlot({
+          onOpenItem: (id) =>
+            void navigate({ to: ".", search: (previous) => ({ ...previous, item: id }) }),
+          onOpenProject: (projectId) =>
+            void navigate({ to: "/projects/$projectId/list", params: { projectId }, search: {} }),
+        }),
+      }}
+    />
+  );
+}

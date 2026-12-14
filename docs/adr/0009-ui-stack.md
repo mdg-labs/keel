@@ -100,6 +100,27 @@ Set up by the M0 coss setup spike ([report](../spikes/coss-setup.md)); the decis
   (`doc.toString()` turns CRLF into LF), or normalise line endings in the command layer; apply
   external changes as a minimal change outside the undo history; give `.cm-content` an accessible
   name; load the editor as a lazy chunk.
+- **Board drag and drop** (Q18, decided 2026-12-14): `@dnd-kit/core` 6.3.1 and
+  `@dnd-kit/sortable` 10.0.0 (MIT; they bring `@dnd-kit/utilities` 3.2.2 and
+  `@dnd-kit/accessibility` 3.1.1). Both declare `react >=16.8.0` as their peer, so React 19 is in
+  range; the registry shows `core` last published on 2024-12-05 and `sortable` on 2024-12-04, so
+  the pair is stable and not under active development. `@dnd-kit/react` 0.5.x (pre-1.0, open Strict Mode issue) and
+  `@atlaskit/pragmatic-drag-and-drop` are not used. Checked: `board-dnd.test.tsx` mounts the board
+  under `StrictMode` in Chromium and drives the pointer sensor with pointer events (same-column
+  drops, cross-column drops, refusals, a drop on its way, a refetch under a drag); the end-to-end
+  smoke test drags a card in the built app in WebView2 (Edge 158) with pointer events sent from
+  the page and reads the order again after a reload. Not checked: a physical mouse or touch drag in
+  WebView2. The board is a `DndContext`, each column a drop target holding a `SortableContext`.
+  Ranks belong to the whole project (`ReorderItem`), so a drop names the two cards shown next to
+  the card, whatever lies between them in rank (cards a filter hides, items of other columns); a
+  drop at the end of a column with unloaded pages names the last loaded card and nothing, which
+  the core answers with a rank after that card (`Rank::after` takes the first byte after it, so
+  the card may sort behind unloaded cards of the same rank prefix). A drop in the column is one
+  `ReorderItem`; a drop in another column is one `Batch` of `SetStatus` and `ReorderItem`, so one
+  undo takes it back. Columns the workflow's allow-list forbids are not drop targets. The keyboard
+  way to change a status stays the detail panel's status control until #89.
+- **Design guide:** how Keel uses the tokens and primitives (colour and the brand colour, type, size,
+  marks, patterns) is specified in [`docs/design.md`](../design.md).
 
 ## Alternatives considered
 

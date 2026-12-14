@@ -12,7 +12,7 @@ import App from "@/App";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node } from "@/test/mock-core";
+import { field, installMockCore, node, person, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { routerOptions } from "./router";
 import { rootRouteOptions } from "./root";
@@ -60,8 +60,8 @@ describe("/", () => {
       .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByText("The board view of WEB is not available yet.", { exact: true }))
-      .toBeInTheDocument();
+      .element(page.getByRole("link", { name: "Board", exact: true }))
+      .toHaveAttribute("aria-current", "page");
     expect(router.state.location.pathname).toBe("/projects/p2/board");
   });
 
@@ -113,12 +113,32 @@ describe("the project routes", () => {
       .toBe(JSON.stringify({ projectId: "p2", view: "list" }));
   });
 
-  it("shows the board placeholder", async () => {
+  it("shows the board of the project, here without a workflow to draw columns from", async () => {
     withProjects(installMockCore());
     await renderApp("/projects/p1/board");
+    await expect.element(page.getByText("No workflow", { exact: true })).toBeInTheDocument();
+  });
+
+  it("reaches the settings of the project from its header, and the project from there", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    shell.state.fields.push(field("f1", "Severity", "text"));
+    const { router } = await renderApp("/projects/p1/board");
+    await page.getByRole("link", { name: "Project settings", exact: true }).click();
     await expect
-      .element(page.getByText("The board view of KEEL is not available yet.", { exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
       .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Keel", exact: true }))
+      .toHaveAttribute("href", "/projects/p1/list");
+    expect(router.state.location.pathname).toBe("/projects/p1/settings");
+    await expect.element(page.getByRole("switch", { name: "Enable Severity", exact: true })).toBeInTheDocument();
+
+    await page.getByRole("link", { name: "Keel", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Keel", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p1/list");
   });
 
   it("says when the project does not exist", async () => {
@@ -134,7 +154,7 @@ describe("the other routes", () => {
     ["/search", "Search"],
     ["/activity", "Activity"],
     ["/trash", "Trash"],
-    ["/settings", "Settings"],
+    ["/settings", "General"],
     ["/settings/appearance", "Settings"],
   ])("renders %s as a page inside the shell", async (path, title) => {
     installMockCore();
@@ -142,14 +162,77 @@ describe("the other routes", () => {
     await expect
       .element(page.getByRole("heading", { level: 1, name: title, exact: true }))
       .toBeInTheDocument();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 
   it("shows the not-found page for an unknown route, inside the shell", async () => {
     installMockCore();
     await renderApp("/no/such/page");
     await expect.element(page.getByText("Page not found", { exact: true })).toBeInTheDocument();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the settings routes", () => {
+  it("reaches the workflows and a workflow from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    const project = node("p1", "project", "KEEL", "Keel");
+    project.workflow = "w1";
+    shell.state.projects.push(project);
+    shell.state.workflows.push(
+      workflow("w1", [
+        { id: "s1", name: "To do", category: "todo", color: "#6b7280" },
+        { id: "s2", name: "Done", category: "done", color: "#22c55e" },
+      ]),
+    );
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "General", exact: true }))
+      .toBeInTheDocument();
+
+    await page.getByRole("link", { name: "Workflows", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Workflows", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/workflows");
+
+    await page.getByRole("link", { name: "Default", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Default", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/workflows/w1");
+  });
+
+  it("reaches the custom fields and a field from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    shell.state.fields.push(field("f1", "Severity", "single_select", ["Low", "High"]));
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Custom fields", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Custom fields", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/fields");
+
+    await page.getByRole("link", { name: "Severity", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Severity", exact: true }))
+      .toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/fields/f1");
+  });
+
+  it("reaches the people from the Settings link of the sidebar", async () => {
+    const shell = installMockCore();
+    shell.state.people.push(person("u1", "Ada Lovelace"));
+    const { router } = await renderApp("/");
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "People", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "People", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("listitem").filter({ hasText: "Ada Lovelace" })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/settings/people");
   });
 });
 
@@ -178,6 +261,6 @@ describe("the error boundary", () => {
       .toBeInTheDocument();
     await expect.element(alert.getByText("the page broke", { exact: true })).toBeInTheDocument();
     // The shell around the page still works.
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 });

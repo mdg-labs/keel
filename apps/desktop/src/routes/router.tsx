@@ -1,24 +1,33 @@
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
 import { homeRoute } from "./home";
-import {
-  activityRoute,
-  searchRoute,
-  settingsIndexRoute,
-  settingsPageRoute,
-  settingsRoute,
-  trashRoute,
-} from "./placeholders";
+import { activityRoute, settingsPageRoute, settingsRoute } from "./placeholders";
+import { settingsIndexRoute } from "./settings";
+import { settingsFieldRoute, settingsFieldsRoute } from "./settings/fields";
+import { settingsPeopleRoute } from "./settings/people";
+import { projectSettingsRoute } from "./settings/project";
+import { settingsWorkflowRoute, settingsWorkflowsRoute } from "./settings/workflows";
 import { projectBoardRoute, projectListRoute } from "./project";
 import { RootError, rootRoute } from "./root";
+import { searchRoute } from "./search";
+import { trashRoute } from "./trash";
 
 export const routeTree = rootRoute.addChildren([
   homeRoute,
   projectListRoute,
   projectBoardRoute,
+  projectSettingsRoute,
   searchRoute,
   activityRoute,
   trashRoute,
-  settingsRoute.addChildren([settingsIndexRoute, settingsPageRoute]),
+  settingsRoute.addChildren([
+    settingsIndexRoute,
+    settingsWorkflowsRoute,
+    settingsWorkflowRoute,
+    settingsFieldsRoute,
+    settingsFieldRoute,
+    settingsPeopleRoute,
+    settingsPageRoute,
+  ]),
 ]);
 
 /** What every router of the app is built with, whatever its route tree. */
