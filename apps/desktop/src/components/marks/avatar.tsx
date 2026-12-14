@@ -28,9 +28,8 @@ function initialsOf(name: string): string {
     .join("");
 }
 
-// The Meta size, spelled as a length for `cn` (see `META_TEXT`), with the coss avatar's own line height.
-const AVATAR =
-  "border border-avatar-border text-avatar-foreground text-[length:var(--text-meta)]/none";
+// The Meta size with the coss avatar's own line height.
+const AVATAR = "border border-avatar-border text-avatar-foreground text-meta/none";
 
 /** A person as initials on the avatar colour, named for assistive technology. */
 export function Avatar({
