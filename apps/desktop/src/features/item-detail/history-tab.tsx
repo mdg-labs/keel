@@ -46,6 +46,16 @@ export function HistoryTab({ itemId }: { itemId: NodeId }) {
       />
     );
   }
+  if (history.entries.length === 0 && history.isError) {
+    // A refresh failed over an empty page that was loaded earlier: the page is not known to be empty.
+    return (
+      <ErrorState
+        error={history.error}
+        onRetry={() => void history.refetch()}
+        title="The history could not be refreshed"
+      />
+    );
+  }
   if (history.entries.length === 0) {
     return (
       <EmptyState

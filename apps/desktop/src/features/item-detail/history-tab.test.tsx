@@ -90,6 +90,23 @@ describe("the history tab", () => {
     expect(document.querySelector("[data-slot=empty-state] svg")).not.toBeNull();
   });
 
+  it("shows the error with a retry, not the empty state, when a refresh fails over an empty history", async () => {
+    const core = seed();
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("No history yet")).toBeInTheDocument();
+    core.state.failNextQuery.set("history", { kind: "storage", message: "The index is busy." });
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await expect.element(text("The history could not be refreshed")).toBeInTheDocument();
+    await expect.element(text("The index is busy.")).toBeInTheDocument();
+    await expect.element(text("No history yet")).not.toBeInTheDocument();
+
+    core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")])]);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+    await expect.element(text("The history could not be refreshed")).not.toBeInTheDocument();
+    expect(core.queriesOf("history")).toHaveLength(3);
+  });
+
   it("draws the skeleton of the timeline only after the delay", async () => {
     const core = seed();
     core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")])]);
