@@ -475,6 +475,55 @@ describe("a preset kind and parent", () => {
   });
 });
 
+describe("a parent that is no longer offered", () => {
+  it("is not replaced by the default parent: the form asks for one and creates nothing", async () => {
+    const shell = seed();
+    await open();
+    await choose("Parent", "KEEL-1 Epic one");
+    await expect.element(chip("Parent")).toHaveAccessibleName("Parent: KEEL-1 Epic one");
+
+    shell.state.items = shell.state.items.filter((item) => item.id !== "e1");
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:items")).toHaveLength(2));
+
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Orphan");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("Choose a parent.");
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("is chosen again from the offered parents", async () => {
+    const shell = seed();
+    await open();
+    await choose("Parent", "KEEL-1 Epic one");
+    shell.state.items = shell.state.items.filter((item) => item.id !== "e1");
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:items")).toHaveLength(2));
+
+    await choose("Parent", "KEEL Keel");
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Under the project");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command,
+    ).toMatchObject({ parent: "p1" });
+  });
+
+  it("defaults to the project again after a change of kind drops the chosen parent", async () => {
+    const shell = seed();
+    await open();
+    await choose("Parent", "KEEL-1 Epic one");
+    await choose("Kind", "Subtask");
+    await choose("Kind", "Task");
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Default");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command,
+    ).toMatchObject({ kind: "task", parent: "p1" });
+  });
+});
+
 describe("the chips", () => {
   it("lead with a focused title in the item title size and a row of chips named by property and value", async () => {
     seed();

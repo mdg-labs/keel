@@ -263,13 +263,27 @@ function CreateItemForm({
 
   const candidates = useParentCandidates(project.id, kind);
   const parents = allowedParents(kind, project, candidates.nodes);
-  // A preset parent that is not offered (still loading, or beyond the listed ones) is no parent:
-  // the form asks for one rather than creating the item somewhere else.
-  const parent = parents.some((candidate) => candidate.id === chosenParent)
-    ? chosenParent
-    : chosenParent !== null && chosenParent === presetParent
-      ? null
-      : defaultParent(kind, project, parents);
+  // The default parent applies only while nothing is chosen. A chosen or preset parent that is not
+  // offered (still loading, beyond the listed ones, or gone since it was picked) is no parent: the
+  // form asks for one rather than creating the item somewhere else.
+  const parent =
+    chosenParent === null
+      ? defaultParent(kind, project, parents)
+      : parents.some((candidate) => candidate.id === chosenParent)
+        ? chosenParent
+        : null;
+  // The chooser puts its first value back (here, the project) when the item it shows disappears
+  // from its list and reports that as a choice. A parent that is gone starts its chooser over
+  // instead, so that nothing is chosen for the user.
+  const [goneParents, setGoneParents] = useState<string[]>([]);
+  if (
+    chosenParent !== null &&
+    parent === null &&
+    !candidates.isPending &&
+    !goneParents.includes(chosenParent)
+  ) {
+    setGoneParents([...goneParents, chosenParent]);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -350,6 +364,7 @@ function CreateItemForm({
               />
               <ParentChip
                 candidates={candidates}
+                key={goneParents.length}
                 describedBy={errors.parent !== undefined ? parentError : undefined}
                 invalid={errors.parent !== undefined}
                 onChange={setChosenParent}
