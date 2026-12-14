@@ -59,18 +59,21 @@ export function Delayed({
  * A failed read or write: what failed, the core's message and, when the caller can ask again, a
  * retry. It replaces the content it stands for; it is never drawn as an empty state. Compact by
  * default, which suits the rows, sections and dialogs that most callers are; a whole view says
- * `size="view"`.
+ * `size="view"`. A view may hang a `mark` above its icon (the whole-window error shows the Keel
+ * mark there); it takes no room in the layout, so the error stays centred.
  */
 export function ErrorState({
   title,
   error,
   onRetry,
   size = "compact",
+  mark,
 }: {
   title: string;
   error: Pick<CoreError, "message">;
   onRetry?: () => void;
   size?: StateSize;
+  mark?: ReactNode;
 }) {
   if (size === "view") {
     return (
@@ -80,7 +83,12 @@ export function ErrorState({
         data-slot="error-state"
         role="alert"
       >
-        <CircleAlertIcon aria-hidden="true" className="size-5 text-destructive-foreground" />
+        <div className="relative flex">
+          {mark ? (
+            <div className="absolute bottom-full left-1/2 mb-4 -translate-x-1/2">{mark}</div>
+          ) : null}
+          <CircleAlertIcon aria-hidden="true" className="size-5 text-destructive-foreground" />
+        </div>
         <div className="flex max-w-sm flex-col gap-1">
           <p className="font-semibold text-foreground text-title">{title}</p>
           <p className="text-muted-foreground text-xs leading-4">{error.message}</p>

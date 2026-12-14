@@ -50,7 +50,8 @@ and `--sidebar-ring` are set from these, so coss primitives follow the brand wit
 
 The default brand is **Keel teal, the colour of the logo: `#14b8a6`** (`assets/keel-logo-transparent.svg`;
 Tailwind's `teal-500`). The logo's other two colours are the neutrals the app already uses,
-`#262626` and `#fafafa`.
+`#262626` and `#fafafa`. The Keel mark's teal is fixed: it is `--logo-teal` (`#14b8a6`) in light and in
+dark and does not follow the brand colour the user picks.
 
 - `--brand` is `#14b8a6` in light and in dark, so a primary button is the logo's colour.
 - `--brand-foreground` is the logo's dark neutral, `#262626`, in both themes, as on the app icon:
@@ -193,6 +194,7 @@ Workspace switcher at the top; then Search, Activity; then Projects as a collaps
 add button in its label; then Trash; Settings, theme and version at the foot. Items are 32 px rows:
 icon, name, optional count or mark on the right. The current item has `--brand-subtle` behind it and
 a 2 px `--brand` marker at its left edge. Row actions ("…") appear on hover and on keyboard focus.
+The Keel mark, 20 px, sits before the workspace switcher.
 
 ### 6.3 Row
 
@@ -282,6 +284,8 @@ gets drag and drop.
 - **Error:** in place of the content, an icon, what failed in plain words, the core's message, and
   "Try again". An inline error under a control is text in `--destructive-foreground` with the
   control marked invalid. A failed request is never shown as an empty state.
+- **Whole-window start and error:** the whole-window start and its error show the Keel mark, 40 px,
+  above the message.
 
 ## 7. Motion
 

@@ -1,3 +1,5 @@
+<img alt="Keel logo" height="64" src="assets/keel-logo-transparent.svg">
+
 # Keel
 
 A local-first project management app for Windows. Board, list, Gantt and calendar views, custom

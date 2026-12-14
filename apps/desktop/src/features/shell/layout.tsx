@@ -1,5 +1,6 @@
 import { Outlet } from "@tanstack/react-router";
 import { useState } from "react";
+import { KeelMark } from "@/components/keel-mark";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
 import { useUndo } from "@/features/undo/use-undo";
@@ -49,9 +50,15 @@ export function Shell() {
   // A workspace that failed after it had opened keeps its last answer while a retry runs, and
   // still shows the loading state until the retry ends.
   if (workspace.isPending || (workspace.isError && workspace.isFetching)) {
+    // The mark hangs above the line without moving it: the line stays centred in the window.
     return (
       <main className="flex min-h-svh items-center justify-center p-8">
-        <Loading label="Opening your workspace" />
+        <div className="relative">
+          <div className="absolute bottom-full left-1/2 mb-4 -translate-x-1/2">
+            <KeelMark decorative size={40} />
+          </div>
+          <Loading label="Opening your workspace" />
+        </div>
       </main>
     );
   }
@@ -60,6 +67,7 @@ export function Shell() {
       <main className="flex min-h-svh flex-col p-8">
         <ErrorState
           error={workspace.error}
+          mark={<KeelMark decorative size={40} />}
           onRetry={() => void workspace.refetch()}
           size="view"
           title="The workspace could not be opened"

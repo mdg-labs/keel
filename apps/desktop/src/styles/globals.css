@@ -85,6 +85,7 @@
   --color-brand-text: var(--brand-text);
   --color-brand-subtle: var(--brand-subtle);
   --color-brand-ring: var(--brand-ring);
+  --color-logo-teal: var(--logo-teal);
   --color-surface-canvas: var(--surface-canvas);
   --color-surface-sunken: var(--surface-sunken);
   --color-lane: var(--lane);
@@ -202,6 +203,8 @@
 :root {
   color-scheme: light;
   --radius: 0.625rem;
+  /* The logo's teal, fixed: it does not follow the brand colour (docs/design.md section 2.1). */
+  --logo-teal: #14b8a6;
   --background: var(--color-white);
   --foreground: var(--color-neutral-800);
   --card: var(--color-white);

@@ -502,3 +502,40 @@ describe("the read-only banner", () => {
     await expect.element(banner()).not.toBeInTheDocument();
   });
 });
+
+describe("the Keel mark", () => {
+  const marks = () =>
+    [...document.querySelectorAll("[data-slot=keel-mark]")].map((mark) => ({
+      size: mark.getAttribute("width"),
+      inSidebar: sidebar()?.contains(mark) ?? false,
+    }));
+
+  it("shows at 40 px on the start-up screen, then at 20 px in the sidebar before the switcher", async () => {
+    const shell = installMockCore();
+    const release = hold(shell, "workspace_info");
+    await renderApp();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    expect(marks()).toEqual([{ size: "40", inSidebar: false }]);
+
+    release();
+    const switcher = page.getByRole("button", { name: "My workspace", exact: true });
+    await expect.element(switcher).toBeInTheDocument();
+    expect(marks()).toEqual([{ size: "20", inSidebar: true }]);
+    const mark = document.querySelector("[data-slot=keel-mark]");
+    const position = mark?.compareDocumentPosition(switcher.element()) ?? 0;
+    expect(position & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows at 40 px above the error of a workspace that could not be opened", async () => {
+    const shell = installMockCore();
+    shell.state.startupError = {
+      kind: "startup",
+      message: "the workspace is held by another process",
+    };
+    await renderApp();
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+    expect(marks()).toEqual([{ size: "40", inSidebar: false }]);
+  });
+});

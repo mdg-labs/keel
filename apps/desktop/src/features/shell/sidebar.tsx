@@ -12,6 +12,7 @@ import {
 import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
 import { BrandPicker } from "@/components/brand-picker";
+import { KeelMark } from "@/components/keel-mark";
 import { ItemKey } from "@/components/marks";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -174,8 +175,9 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
 }
 
 /**
- * The workspace switcher, then Search and Activity, the projects (a context menu and a "…" menu on
- * each) and the trash; at the foot Settings, the theme, the brand colour and the version.
+ * The Keel mark and the workspace switcher, then Search and Activity, the projects (a context menu
+ * and a "…" menu on each) and the trash; at the foot Settings, the theme, the brand colour and the
+ * version.
  */
 export function AppSidebar({ workspaceName }: { workspaceName: string }) {
   const [creating, setCreating] = useState(false);
@@ -183,7 +185,12 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
   return (
     <Sidebar>
       <SidebarHeader>
-        <WorkspaceSwitcher workspaceName={workspaceName} />
+        <div className="flex items-center gap-1">
+          <KeelMark className="ms-2" decorative size={20} />
+          <div className="min-w-0 flex-1">
+            <WorkspaceSwitcher workspaceName={workspaceName} />
+          </div>
+        </div>
       </SidebarHeader>
       <SidebarContent className="gap-0">
         <SidebarGroup>
