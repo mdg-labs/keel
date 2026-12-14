@@ -295,11 +295,13 @@ describe("a read-only workspace", () => {
         state.sent += 1;
         return answer;
       }
+      // The answer is what the shell would give when it is asked, whatever happens while it waits.
+      const asked = info(state.readOnly);
       await state.holds.get(name);
       if (name === "workspace_open" && state.openFails) {
         throw { kind: "storage", message: "the workspace is damaged" };
       }
-      return info(state.readOnly);
+      return asked;
     });
     return state;
   }
