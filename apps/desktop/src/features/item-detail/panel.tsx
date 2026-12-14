@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
+import type { CoreError } from "@/lib/core";
 import { useCoreQuery } from "@/lib/use-core";
 import { ItemHeaderBar, ItemTitle, PanelBar, type PathActions } from "./header";
 import { ItemProperties } from "./properties";
@@ -58,10 +59,13 @@ function StateFrame({ children }: { children: ReactNode }) {
 
 function ItemBody({
   detail,
+  refresh,
   slots,
   onClose,
 }: {
   detail: ItemDetail_Serialize;
+  /** The last read of the item failed while the item on show is an earlier answer. */
+  refresh: { error: CoreError; retry: () => void } | null;
   slots: ItemDetailSlots;
   onClose: () => void;
 }) {
@@ -69,7 +73,9 @@ function ItemBody({
   const { run, errors } = useItemEdits();
   const { node } = detail;
 
-  if (lookups.error) {
+  // A failed refresh of what was loaded is shown beside the editors, which stay mounted with what
+  // is typed in them; the full error replaces the panel only while there is nothing to show.
+  if (lookups.error && !lookups.loaded) {
     return (
       <StateFrame>
         <ErrorState
@@ -168,6 +174,20 @@ function ItemBody({
       <DrawerPanel className="min-h-0 flex-1 touch-auto overflow-y-auto p-0" scrollable={false}>
         <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_16rem] xl:grid-rows-[auto_1fr]">
           <div className="px-4 pt-4 pb-2 xl:col-start-1 xl:row-start-1">
+            {refresh ? (
+              <ErrorState
+                error={refresh.error}
+                onRetry={refresh.retry}
+                title="The item could not be refreshed"
+              />
+            ) : null}
+            {lookups.error ? (
+              <ErrorState
+                error={lookups.error}
+                onRetry={lookups.refetch}
+                title="The item's properties could not be refreshed"
+              />
+            ) : null}
             <ItemTitle
               error={errors.title}
               node={node}
@@ -206,7 +226,7 @@ function ItemContent({
       </StateFrame>
     );
   }
-  if (item.isError) {
+  if (item.isError && item.data === undefined) {
     return (
       <StateFrame>
         <ErrorState
@@ -228,7 +248,15 @@ function ItemContent({
       </StateFrame>
     );
   }
-  return <ItemBody detail={item.data} key={item.data.node.id} onClose={onClose} slots={slots} />;
+  return (
+    <ItemBody
+      detail={item.data}
+      key={item.data.node.id}
+      onClose={onClose}
+      refresh={item.isError ? { error: item.error, retry: () => void item.refetch() } : null}
+      slots={slots}
+    />
+  );
 }
 
 /**

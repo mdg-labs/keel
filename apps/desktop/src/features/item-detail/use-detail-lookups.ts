@@ -15,6 +15,8 @@ import { useCoreQuery } from "@/lib/use-core";
  */
 export function useDetailLookups(projectId: NodeId): {
   isPending: boolean;
+  /** Every lookup has been read at least once, so the values below are the core's, if not the latest. */
+  loaded: boolean;
   error: CoreError | null;
   refetch: () => void;
   workflow: Workflow_Serialize | null;
@@ -44,6 +46,7 @@ export function useDetailLookups(projectId: NodeId): {
 
   return {
     isPending: project.isPending || workflows.isPending || people.isPending,
+    loaded: project.data !== undefined && workflows.data !== undefined && people.data !== undefined,
     error: project.error ?? workflows.error ?? people.error,
     refetch: () => {
       if (project.isError) void project.refetch();

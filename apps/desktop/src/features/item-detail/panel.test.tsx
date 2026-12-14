@@ -377,6 +377,42 @@ describe("the item detail panel", () => {
     await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("To do");
   });
 
+  it("keeps the editors and a title being typed when a refresh of the item fails, and shows the error with a retry", async () => {
+    const core = seed();
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("Half a ti");
+    core.state.failNextQuery.set("get_item", { kind: "storage", message: "The disk is gone." });
+    await core.emitChange([{ type: "item", id: "i1" }]);
+    await expect.element(page.getByText("The item could not be refreshed")).toBeInTheDocument();
+    await expect.element(page.getByText("The disk is gone.", { exact: true })).toBeInTheDocument();
+    await expect.element(title).toHaveValue("Half a ti");
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toBeInTheDocument();
+
+    core.state.items[0]!.priority = "high";
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("High");
+    await expect.element(page.getByText("The item could not be refreshed")).not.toBeInTheDocument();
+    await expect.element(title).toHaveValue("Half a ti");
+  });
+
+  it("keeps the editors and a title being typed when a refresh of the properties fails, and shows the error with a retry", async () => {
+    const core = seed();
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("Half a ti");
+    core.state.failNextQuery.set("list_workflows", { kind: "storage", message: "No workflows." });
+    await core.emitChange([{ type: "workflow", id: "w1" }]);
+    await expect.element(page.getByText("The item's properties could not be refreshed")).toBeInTheDocument();
+    await expect.element(page.getByText("No workflows.", { exact: true })).toBeInTheDocument();
+    await expect.element(title).toHaveValue("Half a ti");
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByText("The item's properties could not be refreshed")).not.toBeInTheDocument();
+    await expect.element(title).toHaveValue("Half a ti");
+  });
+
   it("refreshes an item changed elsewhere without losing a title being typed", async () => {
     const core = seed();
     await open();
