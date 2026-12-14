@@ -710,6 +710,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
   const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
 
+  /** The project an item is in: the one set in `itemProjects`, else the first project. */
+  const projectOf = (id: string) => state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
@@ -820,7 +823,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_query:get_item": {
         const { id, include_deleted } = tagged as unknown as { id: string; include_deleted?: boolean };
         const found = state.items.find((candidate) => candidate.id === id);
-        const project = state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+        const project = projectOf(id);
         return {
           type: "item",
           value:
@@ -853,16 +856,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           include_deleted?: boolean;
         };
         const offset = page?.offset ?? 0;
-        // Only the `status` and `deleted` predicates are read, the first on the shown status, as the core does.
+        // Only the `status`, `project` and `deleted` predicates are read, the first on the shown status, as the core does.
         const statuses = statusesOf(filter);
         const excluded = excludedStatusesOf(filter);
         const deleted = deletedOf(filter);
+        const projects = projectsOf(filter);
         const shownStatus = (item: Node_Serialize) =>
           (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
         const matching = state.items.filter(
           (item) =>
             (include_deleted || !item.tombstone) &&
             (deleted === null || (item.tombstone !== null) === deleted) &&
+            (projects === null || projects.includes(projectOf(item.id))) &&
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
@@ -881,7 +886,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
               shown_parent: "p1",
-              project: "p1",
+              project: projectOf(item.id),
             })),
             total: state.itemsTotal ?? matching.length,
           },
@@ -902,7 +907,6 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         }
         // Every term has to begin a word of the title; the order is the order of `items`.
         const projects = projectsOf(filter);
-        const projectOf = (id: string) => state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
         const matching = state.items.filter((item) => {
           const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
           return (

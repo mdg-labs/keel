@@ -322,7 +322,13 @@ describe("paging", () => {
   });
 
   it("restores the saved position of the project it switches to when its rows are already loaded", async () => {
-    seed(250);
+    const shell = seed(250);
+    for (let index = 251; index <= 350; index += 1) {
+      const item = node(`i${index}`, "task", `WEB-${index}`, `Task ${index}`);
+      item.status = TODO;
+      shell.state.items.push(item);
+      shell.state.itemProjects.set(item.id, "p2");
+    }
     const view = (projectId: string) => (
       <CoreProvider client={client}>
         <Pane>

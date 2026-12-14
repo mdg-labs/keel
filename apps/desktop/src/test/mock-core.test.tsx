@@ -170,3 +170,33 @@ describe("the mock core installed as read-only", () => {
     expect((await openWorkspace("w1")).read_only).toBe(false);
   });
 });
+
+describe("the items query of the mock core", () => {
+  const inProject = (project: string) => ({
+    type: "items",
+    filter: {
+      type: "and",
+      value: [{ type: "predicate", value: { type: "project", projects: [project] } }],
+    },
+    page: { limit: 10, offset: 0 },
+  });
+
+  it("answers the items of the project asked for, with that project in the rows and in the total", async () => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"), node("p2", "project", "WEB", "Website"));
+    const other = node("i2", "task", "WEB-1", "Second");
+    other.status = core.state.items[0].status;
+    core.state.items.push(other);
+    core.state.itemProjects.set("i2", "p2");
+
+    const second = await query(inProject("p2"));
+    expect(second).toMatchObject({
+      type: "items",
+      value: { total: 1, rows: [{ node: { id: "i2" }, project: "p2" }] },
+    });
+    const first = await query(inProject("p1"));
+    expect(first).toMatchObject({
+      type: "items",
+      value: { total: 1, rows: [{ node: { id: "i1" }, project: "p1" }] },
+    });
+  });
+});
