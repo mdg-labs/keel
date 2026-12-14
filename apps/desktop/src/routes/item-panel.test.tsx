@@ -118,6 +118,34 @@ describe("a workspace that closes while the app and the detail panel are mounted
   });
 });
 
+describe("a workspace that closes while the detail panel of an item is open", () => {
+  it("shows the panel's item as it is after the retry, and asks for the item again", async () => {
+    const shell = installMockCore();
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    shell.state.items.push(node("i1", "task", "KEEL-1", "Task 1"));
+    await renderApp("/projects/p1/list?item=i1");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Task 1");
+    const listed = (title: string) =>
+      page.getByRole("button", { name: title, exact: true, includeHidden: true });
+    await expect.element(listed("Task 1")).toBeInTheDocument();
+    const getItemBefore = shell.callsOf("core_query:get_item").length;
+    const itemsBefore = shell.callsOf("core_query:items").length;
+
+    shell.state.closed = true;
+    await shell.emitChange();
+    await expect
+      .element(page.getByRole("alert").getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+
+    shell.state.items[0].title = "Task 1, renamed";
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(listed("Task 1, renamed")).toBeInTheDocument();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Task 1, renamed");
+    expect(shell.callsOf("core_query:get_item").length).toBeGreaterThan(getItemBefore);
+    expect(shell.callsOf("core_query:items").length).toBeGreaterThan(itemsBefore);
+  });
+});
+
 describe("parseItemSearch", () => {
   it("keeps a non-empty string and drops anything else", () => {
     expect(parseItemSearch({ item: "i1" })).toEqual({ item: "i1" });
