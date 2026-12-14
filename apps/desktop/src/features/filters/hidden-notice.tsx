@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NoticeStrip } from "@/features/shell/notice-strip";
 import type { LocalDate, NodeId } from "@/lib/bindings.gen";
@@ -12,8 +12,9 @@ const CHECK_LIMIT = 1000;
  * Tells the user when a quick add made an item, or a drop moved one, that the filter bar's
  * conditions hide. After each, `onCreated` or `onMoved` asks the core whether the item is among
  * the matches of the conditions (by its title, then by its ID); a check that fails counts as
- * "hidden", because the item may well be. The notice says whether the item was added or moved, and
- * goes away when the conditions change.
+ * "hidden", because the item may well be. Only the check that was started last sets the notice: the
+ * answer of an earlier one that arrives later is dropped. The notice says whether the item was
+ * added or moved, and goes away when the conditions change.
  */
 export function useHiddenNotice(
   projectId: NodeId,
@@ -25,8 +26,11 @@ export function useHiddenNotice(
   // notice is shown for those conditions only, so it goes away when they change.
   const [hidden, setHidden] = useState<{ under: string; how: "added" | "moved" } | null>(null);
   const conditionsKey = JSON.stringify(conditions);
+  const latest = useRef(0);
 
   async function check(id: string, title: string, how: "added" | "moved") {
+    latest.current += 1;
+    const mine = latest.current;
     if (conditions.length === 0) return;
     const raisedUnder = conditionsKey;
     let visible: boolean;
@@ -46,7 +50,7 @@ export function useHiddenNotice(
     } catch {
       visible = false;
     }
-    setHidden(visible ? null : { under: raisedUnder, how });
+    if (mine === latest.current) setHidden(visible ? null : { under: raisedUnder, how });
   }
 
   const onCreated = (id: string, title: string) => check(id, title, "added");
