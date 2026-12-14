@@ -114,6 +114,7 @@ function OptionRow({
             aria-label="Option name"
             autoFocus
             onChange={(event) => setEditing(event.target.value)}
+            readOnly={command.isPending}
             value={editing}
           />
           <Button disabled={command.isPending} size="sm" type="submit">
@@ -186,7 +187,11 @@ function OptionRow({
   );
 }
 
-/** The row that adds an option last; a refusal of the core shows under the input. */
+/**
+ * The row that adds an option last; a refusal of the core shows under the input. The input is
+ * cleared after an add only while it still holds the name that was sent, so that the next name
+ * typed while the add runs stays.
+ */
 function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
   const [name, setName] = useState("");
@@ -195,9 +200,10 @@ function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    const sent = name;
     try {
-      await command.mutateAsync({ type: "add_field_option", field: field.id, name, after: null });
-      setName("");
+      await command.mutateAsync({ type: "add_field_option", field: field.id, name: sent, after: null });
+      setName((current) => (current === sent ? "" : current));
     } catch (failure) {
       setError(refusalOf(failure));
     }

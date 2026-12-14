@@ -1,6 +1,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -445,6 +445,31 @@ describe("the field page", () => {
     });
   });
 
+  it("does not take typing in the field name while the rename runs", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:rename_field",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/fields/f1");
+    await page.getByRole("button", { name: "Rename field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Impact");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(name).toHaveAttribute("readonly");
+    await userEvent.keyboard("XYZ");
+    await expect.element(name).toHaveValue("Impact");
+
+    release();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Impact", exact: true }))
+      .toBeInTheDocument();
+    expect(lastCommand(shell, "rename_field")).toMatchObject({ name: "Impact" });
+  });
+
   it("shows a duplicate name at the name of the rename dialog", async () => {
     const shell = seed();
     shell.state.failNext.set(
@@ -578,6 +603,32 @@ describe("the field page", () => {
       .toHaveValue("");
   });
 
+  it("keeps the next option name typed while an add runs, and clears the field when none was typed", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:add_field_option",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/fields/f1");
+    const input = page.getByRole("textbox", { name: "New option name", exact: true });
+    await input.fill("Backend");
+    await page.getByRole("button", { name: "Add option", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "Add option", exact: true })).toBeDisabled();
+    await input.fill("Frontend");
+
+    release();
+    await expect.poll(optionNames).toEqual(["Low", "Medium", "High", "Backend"]);
+    await expect.element(input).toHaveValue("Frontend");
+
+    shell.state.gates.delete("core_execute:add_field_option");
+    await page.getByRole("button", { name: "Add option", exact: true }).click();
+    await expect.poll(optionNames).toEqual(["Low", "Medium", "High", "Backend", "Frontend"]);
+    await expect.element(input).toHaveValue("");
+  });
+
   it("shows EmptyOptionName at the add control and keeps the options", async () => {
     const shell = seed();
     shell.state.failNext.set(
@@ -629,6 +680,29 @@ describe("the field page", () => {
       option: "f1-o2",
       name: "Moderate",
     });
+  });
+
+  it("does not take typing in the option name while the rename runs", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:rename_field_option",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/fields/f1");
+    await chooseAction("Medium", "Rename…");
+    const name = page.getByRole("textbox", { name: "Option name", exact: true });
+    await name.fill("Moderate");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(name).toHaveAttribute("readonly");
+    await userEvent.keyboard("XYZ");
+    await expect.element(name).toHaveValue("Moderate");
+
+    release();
+    await expect.poll(optionNames).toEqual(["Low", "Moderate", "High"]);
+    expect(lastCommand(shell, "rename_field_option")).toMatchObject({ name: "Moderate" });
   });
 
   it("shows EmptyOptionName at the option being renamed and keeps it open", async () => {
