@@ -4,8 +4,10 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { toastManager } from "@/components/ui/toast";
 import { change, entry } from "@/features/history/test-fixtures";
 import { renderApp } from "@/features/shell/render-app";
+import { openWorkspace, query } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { field } from "@/test/mock-core";
 import { seed } from "./hierarchy/test-harness";
@@ -16,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  toastManager.close();
   await cleanup();
   clearMocks();
   vi.unstubAllGlobals();
@@ -107,5 +110,301 @@ describe("the history tab in the detail panel of the app", () => {
 
     await page.getByRole("tab", { name: "Details" }).click();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
+  });
+});
+
+describe("the description section in the detail panel of the app", () => {
+  const editor = () => page.getByRole("textbox", { name: "Description" });
+  const described = (core: ReturnType<typeof seed>) => core.commandsOf("set_description");
+  const typeAtEnd = async (text: string) => {
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    await userEvent.keyboard(text);
+  };
+  const openItem = (router: Awaited<ReturnType<typeof renderApp>>["router"], id: string) =>
+    router.navigate({ to: ".", search: (previous) => ({ ...previous, item: id }) });
+
+  it("shows the description in the Details tab and saves a change through SetDescription", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "# Plan\n");
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await expect.element(page.getByText("# Plan", { exact: true })).toBeVisible();
+    await typeAtEnd("More");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "# Plan\nMore" },
+    ]);
+    await page.getByRole("tab", { name: "History" }).click();
+    await expect.element(editor()).not.toBeInTheDocument();
+  });
+
+  it("sends the pending text of an item when the History tab is opened", async () => {
+    const core = seed();
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd("typed");
+    await page.getByRole("tab", { name: "History" }).click();
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "typed" }]);
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect.element(page.getByText("typed", { exact: true })).toBeVisible();
+  });
+
+  it("sends the pending text to the item it was typed for when another item opens", async () => {
+    const core = seed();
+    core.state.descriptions.set("t2", "Second");
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd("for t1");
+    await openItem(router, "t2");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Second task");
+    await expect.element(page.getByText("Second", { exact: true })).toBeVisible();
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "for t1" }]);
+    // The description of the new item is not sent anywhere, and the old one's was not lost.
+    expect(core.state.descriptions.get("t1")).toBe("for t1");
+    expect(core.state.descriptions.get("t2")).toBe("Second");
+  });
+
+  it("sends the pending text when Escape closes the panel", async () => {
+    const core = seed();
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd("before escape");
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "before escape" },
+    ]);
+  });
+
+  it("shows the old text again when the app undoes the saved description", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old");
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" new");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await expect.element(page.getByText("Old new", { exact: true })).toBeVisible();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await expect.element(page.getByText("Old new", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByText("Old", { exact: true })).toBeVisible();
+    expect(described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old new" },
+      { type: "set_description", id: "t1", text: "Old" },
+    ]);
+  });
+
+  const closePanel = async (router: Awaited<ReturnType<typeof renderApp>>["router"]) => {
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    await expect.element(editor()).not.toBeInTheDocument();
+  };
+  /** Lets the queue of the page run: what a finished read set going has been shown by the time this resolves. */
+  const frames = () =>
+    new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  const settled = () => query({ type: "list_people" });
+  /** The description of `t1` is "Old"; the panel was opened on it and closed again. */
+  async function closedOnOld() {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old");
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await settled();
+    await frames();
+    await closePanel(router);
+    return { core, router };
+  }
+
+  it("shows the text an app undo restored while the panel was closed, and keeps it when typing", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old\nParagraph P");
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}{Shift>}{Home}{/Shift}{Backspace}{Backspace}");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old" }]);
+    await closePanel(router);
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await expect.poll(() => core.state.descriptions.get("t1")).toBe("Old\nParagraph P");
+    await openItem(router, "t1");
+    await expect.element(page.getByText("Paragraph P")).toBeVisible();
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toHaveLength(3);
+    expect(described(core)[2]).toEqual({ type: "set_description", id: "t1", text: "Old\nParagraph P!" });
+    expect(core.state.descriptions.get("t1")).toBe("Old\nParagraph P!");
+  });
+
+  it("shows a change by someone else made while the panel was closed, and keeps it when typing", async () => {
+    const { core, router } = await closedOnOld();
+    await core.changeDescription("t1", "Old\nsomeone else");
+    await openItem(router, "t1");
+    await expect.element(page.getByText("someone else")).toBeVisible();
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old\nsomeone else!" },
+    ]);
+  });
+
+  it("shows a change made while another item was open in the panel, and keeps it when typing", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old");
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await openItem(router, "t2");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Second task");
+    await core.changeDescription("t1", "Old\nmade meanwhile");
+    await openItem(router, "t1");
+    await expect.element(page.getByText("made meanwhile")).toBeVisible();
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old\nmade meanwhile!" },
+    ]);
+  });
+
+  it("holds a save asked for right after the panel opened until the item was read, and merges the read first", async () => {
+    const { core, router } = await closedOnOld();
+    await core.changeDescription("t1", "Old\nsomeone else");
+    let release = () => {};
+    core.state.lateGates.set(
+      "get_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await openItem(router, "t1");
+    // The panel shows the answer it had cached, "Old", while the reads are out.
+    await expect.element(editor()).toBeVisible();
+    await expect.element(page.getByText("someone else")).not.toBeInTheDocument();
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await settled();
+    await frames();
+    expect(described(core)).toEqual([]);
+    core.state.lateGates.delete("get_item");
+    release();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
+    ]);
+    await expect.element(page.getByText("Old!")).toBeVisible();
+    await expect.element(page.getByText("someone else")).toBeVisible();
+  });
+
+  it("saves the merged text when the panel is closed before the first read came back", async () => {
+    const { core, router } = await closedOnOld();
+    await core.changeDescription("t1", "Old\nsomeone else");
+    let release = () => {};
+    core.state.lateGates.set(
+      "get_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await openItem(router, "t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd("!");
+    await closePanel(router);
+    await settled();
+    await frames();
+    expect(described(core)).toEqual([]);
+    core.state.lateGates.delete("get_item");
+    release();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
+    ]);
+  });
+
+  it("keeps the typed text and offers a retry when the item cannot be read before it is saved", async () => {
+    const { core, router } = await closedOnOld();
+    await core.changeDescription("t1", "Old\nsomeone else");
+    const failure = { kind: "storage", message: "storage: the read failed" } as const;
+    // The read made when the section is shown fails: nothing is said while nothing is to be saved.
+    core.state.failNextQuery.set("get_item:t1", failure);
+    await openItem(router, "t1");
+    await expect.element(editor()).toBeVisible();
+    await settled();
+    await frames();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    // The read that a save asks for fails as well.
+    core.state.failNextQuery.set("get_item:t1", failure);
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await expect.element(page.getByText(/could not be read before it was saved: storage: the read failed/)).toBeVisible();
+    expect(described(core)).toEqual([]);
+    expect(page.getByRole("textbox", { name: "Description" }).element().textContent).toContain("Old!");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => described(core)).toEqual([
+      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
+    ]);
+  });
+
+  it("shows the text an app undo restores although the clock stepped back since it was deleted", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old\nParagraph P");
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}{Shift>}{Home}{/Shift}{Backspace}{Backspace}");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old" }]);
+    await expect.element(page.getByText("Paragraph P")).not.toBeInTheDocument();
+    // The clock steps back; the undo writes the paragraph again, with an earlier updated_at than the deletion has.
+    core.state.updatedAt = 995;
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await expect.element(page.getByText("Paragraph P")).toBeVisible();
+    expect(core.state.descriptions.get("t1")).toBe("Old\nParagraph P");
+    await typeAtEnd("!");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toHaveLength(3);
+    expect(described(core)[2]).toEqual({ type: "set_description", id: "t1", text: "Old\nParagraph P!" });
+    expect(core.state.descriptions.get("t1")).toBe("Old\nParagraph P!");
+  });
+
+  it("keeps the app's undo out of the editor while it has focus", async () => {
+    const core = seed();
+    core.state.descriptions.set("t1", "Old");
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" new");
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}z{/Control}");
+    // The editor undid its own typing; the app did not run its undo of the saved command.
+    await expect.element(page.getByText("Old", { exact: true })).toBeVisible();
+    expect(described(core)).toHaveLength(1);
+  });
+
+  it("offers the text in a toast when it cannot be saved as the panel closes", async () => {
+    const core = seed();
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    core.state.refuseNext.set("set_description", { kind: "validation", message: "invalid: item t1 is deleted" });
+    await typeAtEnd("lost?");
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    await expect.element(page.getByText("The description of KEEL-3 was not saved")).toBeVisible();
+    await expect.element(page.getByText("invalid: item t1 is deleted")).toBeVisible();
+    const copy = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: copy } });
+    await page.getByRole("button", { name: "Copy text" }).click();
+    expect(copy).toHaveBeenCalledWith("lost?");
+  });
+
+  it("does not send a text to a workspace that is open now, and offers it in a toast", async () => {
+    const core = seed();
+    const { router } = await renderApp("/projects/p1/list?item=t1");
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd("typed before the switch");
+    await openWorkspace("w2");
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    await expect.element(page.getByText("The description of KEEL-3 was not saved")).toBeVisible();
+    await expect.element(page.getByText("The workspace was switched before it was sent.")).toBeVisible();
+    expect(described(core)).toEqual([]);
   });
 });

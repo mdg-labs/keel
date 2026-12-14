@@ -22,7 +22,7 @@ type Call = { command: string; payload: unknown };
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
  * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, `history` (from `state.histories`) and `update_item`,
- * `set_status`, `set_assignees`, `set_field_value`, `move_item` and `create_item`, which change the fixtures and send
+ * `set_status`, `set_assignees`, `set_field_value`, `set_description` (with its inverse), `move_item` and `create_item`, which change the fixtures and send
  * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
  * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
  * the previous test and before rendering.
@@ -39,12 +39,24 @@ export function installDetailCore() {
     fields: [] as FieldDef_Serialize[],
     people: [] as Person_Serialize[],
     workflows: [] as Workflow_Serialize[],
+    /** The Markdown description of an item, by item ID; an item that is not here has none. */
+    descriptions: new Map<string, string>(),
     /** The entries of the history of a node, by node ID, newest first; `history` pages through them. */
     histories: new Map<string, HistoryEntry_Serialize[]>(),
     /** What the next command of this type is refused with, once. */
     refuseNext: new Map<string, CommandError>(),
     /** What the next `core_query` of this type fails with, once; `get_item:<id>` for that one's read only. */
     failNextQuery: new Map<string, CommandError>(),
+    /** A command of this type waits for its gate before it runs. */
+    commandGates: new Map<string, Promise<void>>(),
+    /** A command of this type has run and sent `core-changed`, and waits for its gate before it answers. */
+    ackGates: new Map<string, Promise<void>>(),
+    /** A `get_item` read computes its answer at once and waits for this gate before it gives it: a read that finishes late. */
+    lateGates: new Map<string, Promise<void>>(),
+    /** The `updated_at` a write of a description gives the item: a clock a test moves, back as well. */
+    updatedAt: 1_000,
+    /** No `core-changed` is sent while this is set. */
+    suppressEvents: false,
     /** A query of this type (or `get_item:<id>` for one item), or `workspace_info`, waits for its gate before it answers. */
     gates: new Map<string, Promise<void>>(),
   };
@@ -60,6 +72,7 @@ export function installDetailCore() {
       await state.gates.get("workspace_info");
       return workspaceInfo();
     }
+    if (command === "workspace_open") return workspaceInfo();
     if (command === "core_query") {
       return answer((payload as { query: Query_Serialize }).query);
     }
@@ -100,18 +113,22 @@ export function installDetailCore() {
         return { type: "workflows", value: state.workflows };
       case "get_item": {
         const item = state.items.find((candidate) => candidate.id === query.id);
-        return {
+        const value: QueryResult_Serialize = {
           type: "item",
           value: item
-            ? {
-                node: item,
-                parent: parentOf(item.id),
-                shown_status: item.status ?? null,
-                project: "p1",
-                description: "",
-              }
+            ? JSON.parse(
+                JSON.stringify({
+                  node: item,
+                  parent: parentOf(item.id),
+                  shown_status: item.status ?? null,
+                  project: "p1",
+                  description: state.descriptions.get(item.id) ?? "",
+                }),
+              )
             : null,
         };
+        await state.lateGates.get("get_item");
+        return value;
       }
       case "items":
         return {
@@ -138,6 +155,19 @@ export function installDetailCore() {
   }
 
   async function execute(command: Command_Serialize): Promise<Executed_Serialize> {
+    await state.commandGates.get(command.type);
+    const executed = await perform(command);
+    await state.ackGates.get(command.type);
+    return executed;
+  }
+
+  /** Makes the description of an item `text` and marks the item as updated, as the core does. */
+  function describe(item: Node_Serialize, text: string) {
+    state.descriptions.set(item.id, text);
+    item.audit = { ...item.audit, updated_at: state.updatedAt };
+  }
+
+  async function perform(command: Command_Serialize): Promise<Executed_Serialize> {
     const refusal = state.refuseNext.get(command.type);
     if (refusal) {
       state.refuseNext.delete(command.type);
@@ -183,6 +213,17 @@ export function installDetailCore() {
         else item.field_values[definition.id] = { type: definition.field_type, value: command.value };
         return changed([{ type: "item", id: item.id }]);
       }
+      case "set_description": {
+        const item = state.items.find((candidate) => candidate.id === command.id);
+        if (!item) throw new Error("no such item");
+        const held = state.descriptions.get(command.id) ?? "";
+        describe(item, command.text);
+        return changed([{ type: "item", id: command.id }], {
+          type: "set_description",
+          id: command.id,
+          text: held,
+        });
+      }
       case "move_item": {
         const at = state.items.findIndex((candidate) => candidate.id === command.id);
         const [item] = at < 0 ? [] : state.items.splice(at, 1);
@@ -213,7 +254,10 @@ export function installDetailCore() {
     }
   }
 
-  async function changed(entities: ChangedEntity[]): Promise<Executed_Serialize> {
+  async function changed(
+    entities: ChangedEntity[],
+    inverse: Command_Serialize | null = null,
+  ): Promise<Executed_Serialize> {
     const answered = await sendChange(entities);
     return {
       command_id: answered.commandId,
@@ -221,12 +265,13 @@ export function installDetailCore() {
       version: answered.version,
       created: [],
       changed: entities,
-      inverse: null,
+      inverse,
     };
   }
 
   async function sendChange(entities: ChangedEntity[]) {
     version += 1;
+    if (state.suppressEvents) return { commandId: `c${version}`, version: version.toString(16).padStart(2, "0") };
     const commandId = `c${version}`;
     const hex = version.toString(16).padStart(2, "0");
     await emit("core-changed", { command_id: commandId, entities, version: hex });
@@ -239,6 +284,13 @@ export function installDetailCore() {
     /** `core-changed` for a change the app did not make. */
     async emitChange(entities: ChangedEntity[]) {
       await sendChange(entities);
+    },
+    /** The description of the item is now `text`, written by someone else: `core-changed` follows, as for any change. */
+    async changeDescription(id: string, text: string) {
+      const item = state.items.find((candidate) => candidate.id === id);
+      if (!item) throw new Error("no such item");
+      describe(item, text);
+      await sendChange([{ type: "item", id }]);
     },
     /** The commands of one type that were executed, in order. */
     commandsOf(type: string): Command_Serialize[] {
