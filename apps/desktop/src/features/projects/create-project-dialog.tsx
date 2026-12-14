@@ -31,9 +31,13 @@ import {
 
 function CreateProjectForm({
   workflows,
+  refreshError,
+  onRetry,
   onCreated,
 }: {
   workflows: Workflow_Serialize[];
+  refreshError: CoreError | null;
+  onRetry: () => void;
   onCreated: (projectId: string | null) => void;
 }) {
   const client = useQueryClient();
@@ -130,6 +134,13 @@ function CreateProjectForm({
             </Select>
           </FormField>
           {formError ? <FormError>{formError}</FormError> : null}
+          {refreshError ? (
+            <ErrorState
+              error={refreshError}
+              onRetry={onRetry}
+              title="The workflows could not be refreshed"
+            />
+          ) : null}
         </div>
       </DialogPanel>
       <DialogFooter>
@@ -142,20 +153,24 @@ function CreateProjectForm({
   );
 }
 
+/**
+ * The form, once the workflows are loaded. A refresh of them that failed keeps the form and what
+ * was typed in it, with the error beside it; only a first load that failed replaces the form.
+ */
 function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => void }) {
   const workflows = useCoreQuery({ type: "list_workflows" }, "workflows");
-  if (workflows.isError) {
-    return (
-      <DialogPanel>
-        <ErrorState
-          error={workflows.error}
-          onRetry={() => void workflows.refetch()}
-          title="The form could not be loaded"
-        />
-      </DialogPanel>
-    );
-  }
-  if (workflows.isPending) {
+  if (workflows.data === undefined) {
+    if (workflows.isError) {
+      return (
+        <DialogPanel>
+          <ErrorState
+            error={workflows.error}
+            onRetry={() => void workflows.refetch()}
+            title="The form could not be loaded"
+          />
+        </DialogPanel>
+      );
+    }
     return (
       <DialogPanel>
         <div aria-label="Loading the form" className="flex flex-col gap-3" role="status">
@@ -166,7 +181,14 @@ function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => vo
       </DialogPanel>
     );
   }
-  return <CreateProjectForm onCreated={onCreated} workflows={workflows.data} />;
+  return (
+    <CreateProjectForm
+      onCreated={onCreated}
+      onRetry={() => void workflows.refetch()}
+      refreshError={workflows.error}
+      workflows={workflows.data}
+    />
+  );
 }
 
 /**

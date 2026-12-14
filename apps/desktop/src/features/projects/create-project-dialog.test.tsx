@@ -286,4 +286,30 @@ describe("loading the workflows", () => {
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(nameInput()).toBeInTheDocument();
   });
+
+  it("keeps the form and what was typed when a refresh of the workflows fails, and retries from there", async () => {
+    const shell = seed();
+    await openDialog();
+    await nameInput().fill("Website relaunch");
+    await expect.element(keyInput()).toHaveValue("WR");
+
+    shell.state.failNext.set(
+      "core_query:list_workflows",
+      refuse({ kind: "storage", message: "The workflows could not be read." }),
+    );
+    await shell.emitChange();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect.element(dialog.getByText("The workflows could not be read.")).toBeInTheDocument();
+    await expect.element(nameInput()).toHaveValue("Website relaunch");
+    await expect.element(keyInput()).toHaveValue("WR");
+    await expect.element(create()).toBeEnabled();
+
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect
+      .element(dialog.getByText("The workflows could not be read."))
+      .not.toBeInTheDocument();
+    await expect.element(nameInput()).toHaveValue("Website relaunch");
+    await create().click();
+    await expect.poll(() => sentCommands(shell).length).toBe(1);
+  });
 });

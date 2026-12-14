@@ -232,6 +232,8 @@ function CreateItemForm({
   presetStatus,
   presetKind,
   presetParent,
+  refreshError,
+  onRetry,
   pending,
   setPending,
   onCreated,
@@ -243,6 +245,8 @@ function CreateItemForm({
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
+  refreshError: CoreError | null;
+  onRetry: () => void;
   pending: boolean;
   setPending: (pending: boolean) => void;
   onCreated: () => void;
@@ -430,6 +434,13 @@ function CreateItemForm({
               {formError}
             </p>
           ) : null}
+          {refreshError ? (
+            <ErrorState
+              error={refreshError}
+              onRetry={onRetry}
+              title="The form could not be refreshed"
+            />
+          ) : null}
         </div>
       </DialogPanel>
       <DialogFooter>
@@ -444,6 +455,12 @@ function CreateItemForm({
   );
 }
 
+/**
+ * The form, once what it is built from is loaded. A refresh of that which failed keeps the form
+ * and what was typed in it, with the error beside it; only a first load that failed replaces the
+ * form. The workflows and the people are asked here as `useDetailLookups` asks them, to know
+ * whether they hold data.
+ */
 function DialogBody({
   projectId,
   initialTitle,
@@ -466,24 +483,28 @@ function DialogBody({
   const lookups = useDetailLookups(projectId);
   const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
   const fields = useCoreQuery({ type: "list_fields", project: projectId }, "fields");
+  const workflows = useCoreQuery({ type: "list_workflows", include_deleted: true }, "workflows");
+  const people = useCoreQuery({ type: "list_people", include_deleted: true }, "people");
 
   const error = lookups.error ?? project.error ?? fields.error;
-  if (error) {
+  const retry = () => {
+    lookups.refetch();
+    if (project.isError) void project.refetch();
+    if (fields.isError) void fields.refetch();
+  };
+  const loaded =
+    project.data !== undefined &&
+    fields.data !== undefined &&
+    workflows.data !== undefined &&
+    people.data !== undefined;
+  if (error && !loaded) {
     return (
       <DialogPanel>
-        <ErrorState
-          error={error}
-          onRetry={() => {
-            lookups.refetch();
-            if (project.isError) void project.refetch();
-            if (fields.isError) void fields.refetch();
-          }}
-          title="The form could not be loaded"
-        />
+        <ErrorState error={error} onRetry={retry} title="The form could not be loaded" />
       </DialogPanel>
     );
   }
-  if (lookups.isPending || project.isPending || fields.data === undefined) return <LoadingForm />;
+  if (!loaded) return <LoadingForm />;
   if (!project.data) {
     return (
       <DialogPanel>
@@ -496,11 +517,13 @@ function DialogBody({
       initialTitle={initialTitle}
       lookups={lookups}
       onCreated={onCreated}
+      onRetry={retry}
       pending={pending}
       presetKind={presetKind}
       presetParent={presetParent}
       presetStatus={presetStatus}
       project={project.data}
+      refreshError={error}
       required={requiredOf(fields.data)}
       setPending={setPending}
     />

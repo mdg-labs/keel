@@ -443,6 +443,51 @@ describe("loading and failing to load", () => {
   });
 });
 
+describe("a refresh that fails while the form is open", () => {
+  it.each([
+    ["get_project"],
+    ["list_fields"],
+    ["list_workflows"],
+    ["list_people"],
+  ])("keeps the form and what was typed when %s fails, and retries from there", async (query) => {
+    const shell = seed();
+    await open("Typed title");
+    await choose("Priority", "Urgent");
+
+    shell.state.failNext.set(
+      `core_query:${query}`,
+      refuse({ kind: "storage", message: "The read failed." }),
+    );
+    await shell.emitChange();
+    const dialog = page.getByRole("dialog", { name: "New item" });
+    await expect.element(dialog.getByText("The read failed.")).toBeInTheDocument();
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Typed title");
+    await expect.element(chip("Priority")).toHaveAccessibleName("Priority: Urgent");
+
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect.element(dialog.getByText("The read failed.")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Typed title");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command,
+    ).toMatchObject({ title: "Typed title", priority: "urgent" });
+  });
+
+  it("still replaces the form with the error when the first load of the workflows fails", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:list_workflows",
+      refuse({ kind: "storage", message: "The workflows could not be read." }),
+    );
+    await renderWithCore(<CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />);
+    await expect.element(page.getByText("The workflows could not be read.")).toBeInTheDocument();
+    expect(page.getByRole("textbox", { name: "Title", exact: true }).elements()).toHaveLength(0);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  });
+});
+
 describe("a preset kind and parent", () => {
   async function openPreset(initialKind: "task" | "subtask", initialParent: string) {
     await renderWithCore(
