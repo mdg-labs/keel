@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +15,6 @@ import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
-import { FormField } from "./form-field";
 import { refusedField, useProjectCommand } from "./project-data";
 
 function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: () => void }) {
@@ -50,7 +50,7 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
       <DialogPanel>
         <div className="flex flex-col gap-4">
           <FormField
-            description="2 to 10 letters; lower case is changed to capitals. No other project, deleted ones included, can have the same prefix."
+            description="2 to 10 letters; lower case is changed to capitals. No other project, deleted ones included, can have the same prefix. An old key stops finding its item if another project takes the old prefix."
             error={keyError}
             label="Key prefix"
           >
@@ -62,11 +62,7 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
               value={key}
             />
           </FormField>
-          {formError ? (
-            <p className="text-destructive-foreground text-sm" role="alert">
-              {formError}
-            </p>
-          ) : null}
+          {formError ? <FormError>{formError}</FormError> : null}
         </div>
       </DialogPanel>
       <DialogFooter>
@@ -81,7 +77,7 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
 
 /**
  * The "Change key prefix" dialog. Every item of the project gets the new prefix in its key, and
- * the old keys keep resolving; the change has no undo. A refusal of the core about the prefix
+ * the old keys keep resolving unless another project takes the old prefix; the change has no undo. A refusal of the core about the prefix
  * (not 2 to 10 letters, or taken by another project) is shown at the input; the dialog is
  * mounted while it is open, so each opening starts from the project's current prefix.
  */
@@ -103,9 +99,8 @@ export function KeyPrefixDialog({
         <DialogHeader>
           <DialogTitle>Change key prefix</DialogTitle>
           <DialogDescription>
-            The key of every item of {project.title} changes to the new prefix with the same
-            number: {project.key}-12 becomes, for example, NEW-12. Old keys still find their
-            items, unless another project takes the old prefix. This cannot be undone with Ctrl+Z.
+            Every item of {project.title} gets the new prefix in its key, old keys still find their
+            items, and this cannot be undone with Ctrl+Z.
           </DialogDescription>
         </DialogHeader>
         <KeyPrefixForm onDone={onClose} project={project} />

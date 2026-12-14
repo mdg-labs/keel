@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import type { StatusCategory, Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
@@ -84,8 +84,7 @@ export function StatusDialog({
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
           <DialogPanel>
             <div className="flex flex-col gap-4">
-              <Field>
-                <FieldLabel>Status name</FieldLabel>
+              <FormField error={error ?? undefined} label="Status name">
                 <Input
                   aria-invalid={error !== null || undefined}
                   aria-label="Status name"
@@ -93,22 +92,15 @@ export function StatusDialog({
                   onChange={(event) => setName(event.target.value)}
                   value={name}
                 />
-                {error ? (
-                  <FieldError match role="alert">
-                    {error}
-                  </FieldError>
-                ) : null}
-              </Field>
+              </FormField>
               {renaming ? null : (
                 <div className="grid grid-cols-2 gap-4">
-                  <Field>
-                    <FieldLabel>Category</FieldLabel>
+                  <FormField label="Category">
                     <CategorySelect label="Category" onChange={setCategory} value={category} />
-                  </Field>
-                  <Field>
-                    <FieldLabel>Colour</FieldLabel>
+                  </FormField>
+                  <FormField label="Colour">
                     <ColorSelect label="Colour" onChange={setColor} value={color} />
-                  </Field>
+                  </FormField>
                 </div>
               )}
             </div>

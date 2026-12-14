@@ -8,6 +8,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { FormError } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
@@ -54,14 +55,11 @@ export function DeleteProjectDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Delete {project.title}?</AlertDialogTitle>
           <AlertDialogDescription>
-            The project and its items leave the project list. You can restore it from the trash.
+            The project and its items leave the project list, and you can restore the project from the
+            trash.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {error ? (
-          <p className="px-6 pb-6 text-destructive-foreground text-xs" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
           <Button disabled={command.isPending} onClick={() => void confirm()} variant="destructive">

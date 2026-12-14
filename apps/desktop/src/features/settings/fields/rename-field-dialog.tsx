@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
@@ -61,8 +61,7 @@ export function RenameFieldDialog({
         </DialogHeader>
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
           <DialogPanel>
-            <Field>
-              <FieldLabel>Field name</FieldLabel>
+            <FormField error={error ?? undefined} label="Field name">
               <Input
                 aria-invalid={error !== null || undefined}
                 aria-label="Field name"
@@ -70,12 +69,7 @@ export function RenameFieldDialog({
                 onChange={(event) => setName(event.target.value)}
                 value={name}
               />
-              {error ? (
-                <FieldError match role="alert">
-                  {error}
-                </FieldError>
-              ) : null}
-            </Field>
+            </FormField>
           </DialogPanel>
           <DialogFooter>
             <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>

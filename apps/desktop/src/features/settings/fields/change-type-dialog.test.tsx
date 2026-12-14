@@ -89,7 +89,7 @@ describe("the change type dialog", () => {
     await renderApp("/settings/fields/f2");
     await openDialog();
     await expect
-      .element(page.getByRole("dialog").getByText(/This cannot be undone with Ctrl\+Z\./))
+      .element(page.getByRole("dialog").getByText(/this cannot be undone with Ctrl\+Z\./))
       .toBeInTheDocument();
     await expect
       .element(page.getByRole("dialog").getByText(/converted when the new type has a counterpart/))

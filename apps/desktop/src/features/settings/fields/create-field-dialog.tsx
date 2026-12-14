@@ -1,5 +1,6 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,13 +12,14 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { FieldType } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
+import { cn } from "@/lib/utils";
 import { FIELD_TYPES, hasOptions } from "./field-data";
 
 type Draft = { key: number; name: string };
@@ -68,8 +70,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
     <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
       <DialogPanel>
         <div className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Field name</FieldLabel>
+          <FormField error={refusal?.at === "name" ? refusal.text : undefined} label="Field name">
             <Input
               aria-invalid={refusal?.at === "name" || undefined}
               aria-label="Field name"
@@ -77,14 +78,8 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
               onChange={(event) => setName(event.target.value)}
               value={name}
             />
-            {refusal?.at === "name" ? (
-              <FieldError match role="alert">
-                {refusal.text}
-              </FieldError>
-            ) : null}
-          </Field>
-          <Field>
-            <FieldLabel>Field type</FieldLabel>
+          </FormField>
+          <FormField label="Field type">
             <Select
               items={FIELD_TYPES}
               onValueChange={(next) => {
@@ -103,10 +98,10 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
                 ))}
               </SelectPopup>
             </Select>
-          </Field>
+          </FormField>
           {selecting ? (
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-1 font-medium text-sm">Options</legend>
+            <fieldset className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+              <legend className={cn("mb-1", GROUP_LABEL)}>Options</legend>
               {options.map((option, index) => (
                 <div className="flex items-center gap-2" key={option.key}>
                   <Input
@@ -114,17 +109,26 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
                     onChange={(event) => change(option.key, event.target.value)}
                     value={option.name}
                   />
-                  <Button
-                    aria-label={`Remove option ${index + 1}`}
-                    onClick={() =>
-                      setOptions((previous) => previous.filter((other) => other.key !== option.key))
-                    }
-                    size="icon"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <XIcon />
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          aria-label={`Remove option ${index + 1}`}
+                          onClick={() =>
+                            setOptions((previous) =>
+                              previous.filter((other) => other.key !== option.key),
+                            )
+                          }
+                          size="icon"
+                          type="button"
+                          variant="ghost"
+                        />
+                      }
+                    >
+                      <XIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup>Remove option</TooltipPopup>
+                  </Tooltip>
                 </div>
               ))}
               <div>
@@ -141,11 +145,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
                   Add option
                 </Button>
               </div>
-              {refusal?.at === "options" ? (
-                <p className="text-destructive-foreground text-xs" role="alert">
-                  {refusal.text}
-                </p>
-              ) : null}
+              {refusal?.at === "options" ? <FormError>{refusal.text}</FormError> : null}
             </fieldset>
           ) : null}
         </div>

@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
@@ -74,8 +74,8 @@ export function ChangeTypeDialog({
               <DialogTitle>Type changed to {typeLabel(outcome.type)}</DialogTitle>
               <DialogDescription>
                 {outcome.dropped.length === 0
-                  ? `"${field.name}" is now a ${typeLabel(outcome.type)} field. Every value was kept or converted; no value was cleared.`
-                  : `"${field.name}" is now a ${typeLabel(outcome.type)} field. ${outcome.dropped.length} ${
+                  ? `"${field.name}" is now a ${typeLabel(outcome.type)} field, and no value was cleared.`
+                  : `"${field.name}" is now a ${typeLabel(outcome.type)} field, and ${outcome.dropped.length} ${
                       outcome.dropped.length === 1 ? "value was" : "values were"
                     } cleared because the new type has no counterpart for ${
                       outcome.dropped.length === 1 ? "it" : "them"
@@ -96,16 +96,17 @@ export function ChangeTypeDialog({
             <DialogHeader>
               <DialogTitle>Change type of "{field.name}"</DialogTitle>
               <DialogDescription>
-                Each existing value is converted when the new type has a counterpart for it, for
-                example the text "42" becomes the number 42, and cleared when it has none. Deleted
-                items are converted too, and the options of a select field stay on the field. This
-                cannot be undone with Ctrl+Z.
+                Each value, deleted items included, is converted when the new type has a counterpart
+                for it and cleared when it has none, and this cannot be undone with Ctrl+Z.
               </DialogDescription>
             </DialogHeader>
             <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
               <DialogPanel>
-                <Field>
-                  <FieldLabel>New type</FieldLabel>
+                <FormField
+                  description="The options of a select field stay on the field."
+                  error={error ?? undefined}
+                  label="New type"
+                >
                   <Select
                     items={choices}
                     onValueChange={(next) => {
@@ -124,12 +125,7 @@ export function ChangeTypeDialog({
                       ))}
                     </SelectPopup>
                   </Select>
-                  {error ? (
-                    <FieldError match role="alert">
-                      {error}
-                    </FieldError>
-                  ) : null}
-                </Field>
+                </FormField>
               </DialogPanel>
               <DialogFooter>
                 <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>

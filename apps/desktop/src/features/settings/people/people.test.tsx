@@ -290,7 +290,7 @@ describe("deleting and restoring a person", () => {
     await renderApp("/settings/people");
     await page.getByRole("button", { name: "Delete Ada Lovelace", exact: true }).click();
     await expect
-      .element(page.getByRole("alertdialog").getByText(/Assignments to this person stay on their items and read as a deleted person/))
+      .element(page.getByRole("alertdialog").getByText(/Assignments to this person stay on their items and read as a deleted person, and you can restore the person from the deleted people\./))
       .toBeInTheDocument();
     expect(shell.callsOf("core_execute:delete_person")).toHaveLength(0);
     await page.getByRole("button", { name: "Delete person", exact: true }).click();

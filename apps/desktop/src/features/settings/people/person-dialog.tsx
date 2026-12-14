@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
@@ -82,8 +82,7 @@ export function PersonDialog({
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
           <DialogPanel>
             <div className="flex flex-col gap-4">
-              <Field>
-                <FieldLabel>Name</FieldLabel>
+              <FormField error={refusal?.at === "name" ? refusal.text : undefined} label="Name">
                 <Input
                   aria-invalid={refusal?.at === "name" || undefined}
                   aria-label="Name"
@@ -91,14 +90,8 @@ export function PersonDialog({
                   onChange={(event) => setName(event.target.value)}
                   value={name}
                 />
-                {refusal?.at === "name" ? (
-                  <p className="text-destructive-foreground text-xs" role="alert">
-                    {refusal.text}
-                  </p>
-                ) : null}
-              </Field>
-              <Field>
-                <FieldLabel>Email</FieldLabel>
+              </FormField>
+              <FormField error={refusal?.at === "email" ? refusal.text : undefined} label="Email">
                 <Input
                   aria-invalid={refusal?.at === "email" || undefined}
                   aria-label="Email"
@@ -106,17 +99,8 @@ export function PersonDialog({
                   onChange={(event) => setEmail(event.target.value)}
                   value={email}
                 />
-                {refusal?.at === "email" ? (
-                  <p className="text-destructive-foreground text-xs" role="alert">
-                    {refusal.text}
-                  </p>
-                ) : null}
-              </Field>
-              {refusal?.at === "action" ? (
-                <p className="text-destructive-foreground text-xs" role="alert">
-                  {refusal.text}
-                </p>
-              ) : null}
+              </FormField>
+              {refusal?.at === "action" ? <FormError>{refusal.text}</FormError> : null}
             </div>
           </DialogPanel>
           <DialogFooter>

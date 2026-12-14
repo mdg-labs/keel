@@ -8,6 +8,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { FormError } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
@@ -73,14 +74,16 @@ function useItemsBelow(item: Pick<Node_Serialize, "id" | "kind">): Below {
   return below;
 }
 
+const RESTORE = "you can restore it from there";
+
 function consequence(below: Below): string {
   if (below.state === "counting") {
-    return "It moves to the trash, with the items below it if it has any.";
+    return `It moves to the trash with any items below it, and ${RESTORE}.`;
   }
-  if (below.state === "failed") return "It moves to the trash with its sub-items.";
-  if (below.count === 0) return "It moves to the trash.";
+  if (below.state === "failed") return `It moves to the trash with its sub-items, and ${RESTORE}.`;
+  if (below.count === 0) return `It moves to the trash, and ${RESTORE}.`;
   const items = `${below.atLeast ? "at least " : ""}${below.count} ${below.count === 1 ? "item" : "items"}`;
-  return `It and the ${items} below it move to the trash.`;
+  return `It and the ${items} below it move to the trash, and you can restore them from there.`;
 }
 
 /**
@@ -123,16 +126,12 @@ export function DeleteItemDialog({
     >
       <AlertDialogPopup>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete {item.title}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {consequence(below)} You can restore it from the trash.
-          </AlertDialogDescription>
+          <AlertDialogTitle>
+            Delete {item.key} {item.title}?
+          </AlertDialogTitle>
+          <AlertDialogDescription>{consequence(below)}</AlertDialogDescription>
         </AlertDialogHeader>
-        {error ? (
-          <p className="px-6 pb-6 text-destructive-foreground text-xs" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
           <Button disabled={command.isPending} onClick={() => void confirm()} variant="destructive">

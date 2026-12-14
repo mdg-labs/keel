@@ -71,8 +71,28 @@ describe("the key prefix dialog, opened from the project menu of a project witho
     await expect.element(dialog).toBeInTheDocument();
     await expect.element(keyInput()).toHaveValue("KEEL");
     const text = dialog.element().textContent ?? "";
-    expect(text).toContain("Old keys still find their items");
-    expect(text).toContain("This cannot be undone with Ctrl+Z");
+    expect(text).toContain("old keys still find their items");
+    expect(text).toContain("this cannot be undone with Ctrl+Z");
+  });
+
+  it("is drawn to the guide: a 10 px popup, a Title-size title, a 32 px input with an 8 px radius, the actions last on the right", async () => {
+    seed();
+    await renderApp();
+    await openFromMenu();
+    const dialog = page.getByRole("dialog", { name: "Change key prefix" });
+    await expect.element(dialog).toBeInTheDocument();
+    const popup = dialog.element();
+    expect(getComputedStyle(popup).borderTopLeftRadius).toBe("10px");
+    expect(getComputedStyle(popup.querySelector("[data-slot=dialog-title]") as Element).fontSize).toBe("15px");
+    const control = popup.querySelector("[data-slot=input-control]") as HTMLElement;
+    expect(control.getBoundingClientRect().height).toBe(32);
+    expect(getComputedStyle(control).borderTopLeftRadius).toBe("8px");
+    const buttons = [...popup.querySelectorAll("[data-slot=dialog-footer] button")].map(
+      (button) => button.textContent,
+    );
+    expect(buttons).toEqual(["Cancel", "Change key prefix"]);
+    const footer = popup.querySelector("[data-slot=dialog-footer]") as HTMLElement;
+    expect(getComputedStyle(footer).justifyContent).toMatch(/^(flex|flow)-end$/);
   });
 
   it("sends SetProjectKeyPrefix with the typed prefix, and the sidebar shows the new prefix after the refetch", async () => {

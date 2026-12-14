@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,7 +21,6 @@ import type { Workflow_Serialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
 import { useCoreQuery } from "@/lib/use-core";
-import { FormField } from "./form-field";
 import {
   defaultWorkflow,
   type ProjectField,
@@ -129,11 +129,7 @@ function CreateProjectForm({
               </SelectPopup>
             </Select>
           </FormField>
-          {formError ? (
-            <p className="text-destructive-foreground text-sm" role="alert">
-              {formError}
-            </p>
-          ) : null}
+          {formError ? <FormError>{formError}</FormError> : null}
         </div>
       </DialogPanel>
       <DialogFooter>
@@ -163,9 +159,9 @@ function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => vo
     return (
       <DialogPanel>
         <div aria-label="Loading the form" className="flex flex-col gap-3" role="status">
-          <Skeleton className="h-9 w-full" />
-          <Skeleton className="h-9 w-full" />
-          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
+          <Skeleton className="h-8 w-full" />
         </div>
       </DialogPanel>
     );

@@ -98,7 +98,7 @@ export function ParentPicker({
     );
   }
   if (project.isPending || candidates.isPending) {
-    return <Skeleton aria-label="Loading parents" className="h-9 w-full" role="status" />;
+    return <Skeleton aria-label="Loading parents" className="h-8 w-full" role="status" />;
   }
   if (!project.data) {
     return (

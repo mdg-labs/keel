@@ -209,7 +209,7 @@ export function PeopleList() {
         <DeleteDialog
           command={{ type: "delete_person", id: dialog.person.id }}
           confirmLabel="Delete person"
-          description="Assignments to this person stay on their items and read as a deleted person. Restoring the person brings the name back everywhere."
+          description="Assignments to this person stay on their items and read as a deleted person, and you can restore the person from the deleted people."
           onClose={() => setDialog(null)}
           title={`Delete ${dialog.person.display_name}?`}
         />

@@ -76,7 +76,10 @@ describe("the confirmation before an item is deleted", () => {
   it("names the number of items below it at every depth", async () => {
     const { shell } = await openDialog("e1");
     await expect
-      .element(page.getByText("It and the 3 items below it move to the trash.", { exact: false }))
+      .element(page.getByRole("alertdialog", { name: "Delete KEEL-1 Plan the release?" }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByText("It and the 3 items below it move to the trash, and you can restore them from there.", { exact: false }))
       .toBeInTheDocument();
     // The walk reads the children of the epic and of each task, and nothing of the subtask.
     const parents = shell
@@ -88,14 +91,14 @@ describe("the confirmation before an item is deleted", () => {
   it("says one item in the singular", async () => {
     await openDialog("t1");
     await expect
-      .element(page.getByText("It and the 1 item below it move to the trash.", { exact: false }))
+      .element(page.getByText("It and the 1 item below it move to the trash, and you can restore them from there.", { exact: false }))
       .toBeInTheDocument();
   });
 
   it("is the plain confirmation for an item without children", async () => {
     await openDialog("t2");
     await expect
-      .element(page.getByText("It moves to the trash. You can restore it from the trash.", { exact: true }))
+      .element(page.getByText("It moves to the trash, and you can restore it from there.", { exact: true }))
       .toBeInTheDocument();
     expect(page.getByText("below it", { exact: false }).elements()).toEqual([]);
   });
@@ -103,7 +106,7 @@ describe("the confirmation before an item is deleted", () => {
   it("does not read the children of a subtask", async () => {
     const { shell } = await openDialog("s1");
     await expect
-      .element(page.getByText("It moves to the trash. You can restore it from the trash.", { exact: true }))
+      .element(page.getByText("It moves to the trash, and you can restore it from there.", { exact: true }))
       .toBeInTheDocument();
     expect(shell.callsOf("core_query:list_children")).toEqual([]);
   });
@@ -120,12 +123,12 @@ describe("the confirmation before an item is deleted", () => {
     const epic = shell.state.items[0];
     await renderWithCore(<DeleteItemDialog item={epic} onClose={() => {}} />);
     await expect
-      .element(page.getByText("with the items below it if it has any", { exact: false }))
+      .element(page.getByText("It moves to the trash with any items below it, and you can restore it from there.", { exact: false }))
       .toBeInTheDocument();
     await expect.element(confirmButton()).toBeEnabled();
     release();
     await expect
-      .element(page.getByText("It and the 3 items below it move to the trash.", { exact: false }))
+      .element(page.getByText("It and the 3 items below it move to the trash, and you can restore them from there.", { exact: false }))
       .toBeInTheDocument();
   });
 
@@ -138,7 +141,7 @@ describe("the confirmation before an item is deleted", () => {
     const epic = shell.state.items[0];
     await renderWithCore(<DeleteItemDialog item={epic} onClose={() => {}} />);
     await expect
-      .element(page.getByText("It moves to the trash with its sub-items.", { exact: false }))
+      .element(page.getByText("It moves to the trash with its sub-items, and you can restore it from there.", { exact: false }))
       .toBeInTheDocument();
     await expect.element(confirmButton()).toBeEnabled();
   });
@@ -261,7 +264,7 @@ describe("deleting from a list row", () => {
     await renderApp("/projects/p1/list");
     await chooseDelete("Plan the release");
     await expect
-      .element(page.getByText("It and the 3 items below it move to the trash.", { exact: false }))
+      .element(page.getByText("It and the 3 items below it move to the trash, and you can restore them from there.", { exact: false }))
       .toBeInTheDocument();
     await confirmButton().click();
 

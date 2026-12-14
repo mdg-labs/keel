@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 
@@ -48,8 +48,7 @@ function NameForm({
     <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
       <DialogPanel>
         <div className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Name</FieldLabel>
+          <FormField error={missing ? "Enter a name." : undefined} label="Name">
             <Input
               aria-invalid={missing}
               aria-label="Name"
@@ -57,13 +56,8 @@ function NameForm({
               onChange={(event) => setName(event.target.value)}
               value={name}
             />
-            <FieldError match={missing}>Enter a name.</FieldError>
-          </Field>
-          {failure ? (
-            <p className="text-destructive-foreground text-sm" role="alert">
-              {failure}
-            </p>
-          ) : null}
+          </FormField>
+          {failure ? <FormError>{failure}</FormError> : null}
         </div>
       </DialogPanel>
       <DialogFooter>

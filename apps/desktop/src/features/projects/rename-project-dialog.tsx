@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,7 +15,6 @@ import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
-import { FormField } from "./form-field";
 import { refusedField, useProjectCommand } from "./project-data";
 
 function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () => void }) {
@@ -54,11 +54,7 @@ function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () =
               value={name}
             />
           </FormField>
-          {formError ? (
-            <p className="text-destructive-foreground text-sm" role="alert">
-              {formError}
-            </p>
-          ) : null}
+          {formError ? <FormError>{formError}</FormError> : null}
         </div>
       </DialogPanel>
       <DialogFooter>

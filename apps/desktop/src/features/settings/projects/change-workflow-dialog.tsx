@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { FORM_CONTROL_RADIUS, FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,7 +11,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,6 +18,7 @@ import { liveStatuses, refusalOf, useWorkflowData } from "@/features/settings/wo
 import { ErrorState } from "@/features/shell/states";
 import type { Node_Serialize, StatusId, WorkflowId } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
+import { cn } from "@/lib/utils";
 import { suggestStatus, useStatusUsage } from "./status-usage";
 
 /** The status names of a workflow as the options of a select. */
@@ -102,8 +103,8 @@ export function ChangeWorkflowDialog({
   if (workflows.isPending || (current !== undefined && usage.isPending && usage.error === null)) {
     body = (
       <div aria-label="Loading the statuses in use" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
       </div>
     );
   } else if (workflows.error || usage.error) {
@@ -128,8 +129,7 @@ export function ChangeWorkflowDialog({
   } else {
     body = (
       <div className="flex flex-col gap-4">
-        <Field>
-          <FieldLabel>New workflow</FieldLabel>
+        <FormField label="New workflow">
           <Select
             items={others.map((workflow) => ({ value: workflow.id, label: workflow.name }))}
             onValueChange={(next) => setTarget(next)}
@@ -146,13 +146,13 @@ export function ChangeWorkflowDialog({
               ))}
             </SelectPopup>
           </Select>
-        </Field>
+        </FormField>
         {rows.length === 0 ? (
           <p className="text-muted-foreground text-sm">
             No item of this project has a status, so there is nothing to map.
           </p>
         ) : (
-          <ul className="flex flex-col gap-2">
+          <ul className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
             {rows.map((row) => (
               <li className="flex items-center gap-3" key={row.status.id}>
                 <span className="min-w-0 flex-1 truncate text-sm">
@@ -190,11 +190,7 @@ export function ChangeWorkflowDialog({
             ))}
           </ul>
         )}
-        {error ? (
-          <p className="text-destructive-foreground text-xs" role="alert">
-            {error}
-          </p>
-        ) : null}
+        {error ? <FormError>{error}</FormError> : null}
       </div>
     );
   }
@@ -210,8 +206,8 @@ export function ChangeWorkflowDialog({
         <DialogHeader>
           <DialogTitle>Change workflow</DialogTitle>
           <DialogDescription>
-            Every item of {project.title} moves to the status you choose for its current one. This
-            cannot be undone with Ctrl+Z; to go back, switch the workflow again.
+            Every item of {project.title} moves to the status you choose for its current one, and
+            this cannot be undone with Ctrl+Z.
           </DialogDescription>
         </DialogHeader>
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>

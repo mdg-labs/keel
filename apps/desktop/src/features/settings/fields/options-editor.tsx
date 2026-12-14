@@ -207,7 +207,7 @@ export function OptionsEditor({ field }: { field: FieldDef_Serialize }) {
         <DeleteDialog
           command={{ type: "delete_field_option", field: field.id, option: deleting.id }}
           confirmLabel="Delete option"
-          description="Items that hold this option keep it and show it as deleted; it cannot be chosen again, and a deleted option does not come back."
+          description="Items that hold this option keep it and show it as deleted, and this cannot be undone."
           onClose={() => setDeleting(null)}
           title={`Delete option "${deleting.name}"?`}
         />

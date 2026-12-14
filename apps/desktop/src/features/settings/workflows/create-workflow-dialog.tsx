@@ -1,5 +1,6 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,10 +12,11 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { NewStatus } from "@/lib/bindings.gen";
+import { cn } from "@/lib/utils";
 import { useCoreCommand } from "@/lib/use-core";
 import { CategorySelect, ColorSelect } from "./status-controls";
 import { refusalOf, STATUS_COLORS } from "./workflow-data";
@@ -34,8 +36,8 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [nextKey, setNextKey] = useState(3);
   const [statuses, setStatuses] = useState<Draft[]>([
-    { key: 1, name: "To do", category: "todo", color: "#6b7280" },
-    { key: 2, name: "Done", category: "done", color: "#22c55e" },
+    { key: 1, name: "To do", category: "todo", color: STATUS_COLORS[0].value },
+    { key: 2, name: "Done", category: "done", color: STATUS_COLORS[2].value },
   ]);
   const [error, setError] = useState<string | null>(null);
 
@@ -73,17 +75,16 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
     <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
       <DialogPanel>
         <div className="flex flex-col gap-4">
-          <Field>
-            <FieldLabel>Workflow name</FieldLabel>
+          <FormField label="Workflow name">
             <Input
               aria-label="Workflow name"
               autoFocus
               onChange={(event) => setName(event.target.value)}
               value={name}
             />
-          </Field>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-1 font-medium text-sm">Statuses</legend>
+          </FormField>
+          <fieldset className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+            <legend className={cn("mb-1", GROUP_LABEL)}>Statuses</legend>
             {statuses.map((status, index) => (
               <div className="grid grid-cols-[1fr_9rem_8rem_auto] items-center gap-2" key={status.key}>
                 <Input
@@ -101,16 +102,25 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
                   onChange={(color) => change(status.key, { color })}
                   value={status.color}
                 />
-                <Button
-                  aria-label={`Remove status ${index + 1}`}
-                  disabled={statuses.length === 1}
-                  onClick={() => setStatuses((previous) => previous.filter((s) => s.key !== status.key))}
-                  size="icon"
-                  type="button"
-                  variant="ghost"
-                >
-                  <XIcon />
-                </Button>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        aria-label={`Remove status ${index + 1}`}
+                        disabled={statuses.length === 1}
+                        onClick={() =>
+                          setStatuses((previous) => previous.filter((s) => s.key !== status.key))
+                        }
+                        size="icon"
+                        type="button"
+                        variant="ghost"
+                      />
+                    }
+                  >
+                    <XIcon />
+                  </TooltipTrigger>
+                  <TooltipPopup>Remove status</TooltipPopup>
+                </Tooltip>
               </div>
             ))}
             <div>
@@ -136,15 +146,9 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
               </Button>
             </div>
             {categoriesMissing ? (
-              <p className="text-destructive-foreground text-xs" role="alert">
-                A workflow needs at least one To do and one Done status.
-              </p>
+              <FormError>A workflow needs at least one To do and one Done status.</FormError>
             ) : null}
-            {error ? (
-              <p className="text-destructive-foreground text-xs" role="alert">
-                {error}
-              </p>
-            ) : null}
+            {error ? <FormError>{error}</FormError> : null}
           </fieldset>
         </div>
       </DialogPanel>

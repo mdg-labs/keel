@@ -151,7 +151,7 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
         <DeleteDialog
           command={{ type: "delete_field", field: field.id }}
           confirmLabel="Delete field"
-          description="Projects stop offering the field and items keep their values. The field moves to the deleted fields, and restoring it brings back everything it held."
+          description="Projects stop offering the field and items keep their values, and you can restore the field from the deleted fields."
           onClose={() => setDialog(null)}
           onDone={() => void navigate({ to: "/settings/fields" })}
           title={`Delete field "${field.name}"?`}
