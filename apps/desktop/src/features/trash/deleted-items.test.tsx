@@ -1,0 +1,345 @@
+import "@/styles/globals.css";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { formatTimestamp } from "@/features/history/format-time";
+import { renderApp } from "@/features/shell/render-app";
+import type { Node_Serialize } from "@/lib/bindings.gen";
+import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, PERSON, person, refuse } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { DeletedItems } from "./deleted-items";
+
+type Shell = ReturnType<typeof installMockCore>;
+
+const NOT_DELETED = "invalid: item i2 is not deleted";
+const ANCESTOR_DELETED = "invalid: i3 is hidden: its ancestor i1 is deleted";
+const READ_ONLY =
+  "the document has schema version 9; this Keel supports up to 2 and opens it read-only";
+
+const DAY = 24 * 60 * 60 * 1000;
+const T0 = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+/** An item that was deleted by `by` at `at`, and last changed at `changed`. */
+function deleted(
+  id: string,
+  key: string,
+  title: string,
+  changed: number,
+  at: number,
+  by = PERSON,
+  cascadedFrom?: string,
+): Node_Serialize {
+  const item = node(id, "task", key, title);
+  item.audit = { ...item.audit, updated_at: changed };
+  item.tombstone =
+    cascadedFrom === undefined
+      ? { deleted_at: at, deleted_by: by }
+      : { deleted_at: at, deleted_by: by, cascaded_from: cascadedFrom };
+  return item;
+}
+
+/**
+ * The project `KEEL`, the people `Me` and `Ada` (and a deleted `Gone`), the live task `i0`, and
+ * deleted ones: `i1` (by Ada, changed first), `i2` (by Me), `i3` (hidden by the deletion of `i1`)
+ * and `i4` (by Gone, changed last).
+ */
+function seed(): Shell {
+  const shell = installMockCore();
+  shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+  shell.state.people.push(
+    person(PERSON, "Me"),
+    person("u1", "Ada Lovelace"),
+    person("u2", "Gone Person", true),
+  );
+  shell.state.items.push(
+    node("i0", "task", "KEEL-1", "Still here"),
+    deleted("i1", "KEEL-2", "Old epic", T0 + 1, T0 + 10 * DAY, "u1"),
+    deleted("i2", "KEEL-3", "Stale task", T0 + 2, T0 + 11 * DAY),
+    deleted("i3", "KEEL-4", "Child of the old epic", T0 + 3, T0 + 10 * DAY, "u1", "i1"),
+    deleted("i4", "KEEL-5", "Latest removal", T0 + 4, T0 + 12 * DAY, "u2"),
+  );
+  return shell;
+}
+
+const restoreButton = (title: string) =>
+  page.getByRole("button", { name: `Restore ${title}`, exact: true });
+
+const commandsOf = (shell: Shell, key: string) =>
+  shell.callsOf(key).map((call) => (call.payload as { command: unknown }).command);
+
+/** The titles of the rows of the table, in order. */
+const rowTitles = () =>
+  [...document.querySelectorAll("tbody tr")].map(
+    (row) => row.querySelector("td")?.textContent?.replace(/^KEEL-\d+\s*/, "") ?? "",
+  );
+
+function hold(shell: Shell, key: string) {
+  let release = () => {};
+  shell.state.gates.set(
+    key,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => {
+    shell.state.gates.delete(key);
+    release();
+  };
+}
+
+beforeEach(async () => {
+  await page.viewport(1024, 768);
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("the items section of the trash", () => {
+  it("is on the trash page, under the deleted projects", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("heading", { level: 2, name: "Items", exact: true }))
+      .toBeInTheDocument();
+    const headings = [...document.querySelectorAll("h2")].map((heading) => heading.textContent);
+    expect(headings).toEqual(["Projects", "Items"]);
+  });
+
+  it("asks for the deleted items of the workspace, newest first", async () => {
+    const shell = seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    const query = (shell.callsOf("core_query:items")[0]?.payload as { query: Record<string, unknown> })
+      .query;
+    expect(query).toMatchObject({
+      type: "items",
+      include_deleted: true,
+      sort: [{ key: { type: "updated_at" }, direction: "descending" }],
+      page: { offset: 0 },
+    });
+    expect(JSON.stringify(query.filter)).toContain('{"type":"deleted","deleted":true}');
+    expect(JSON.stringify(query.filter)).toContain('"kinds":["epic","task","subtask"]');
+  });
+
+  it("lists the deleted items, newest first, with who deleted each and when", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    expect(rowTitles()).toEqual(["Latest removal", "Child of the old epic", "Stale task", "Old epic"]);
+    expect(page.getByText("Still here").elements()).toEqual([]);
+
+    const rows = [...document.querySelectorAll("tbody tr")].map((row) => row.textContent ?? "");
+    expect(rows[0]).toContain(`Gone Person · ${formatTimestamp(T0 + 12 * DAY)}`);
+    expect(rows[0]).toContain("Keel");
+    expect(rows[0]).toContain("KEEL-5");
+    expect(rows[2]).toContain(`Me · ${formatTimestamp(T0 + 11 * DAY)}`);
+    expect(rows[3]).toContain(`Ada Lovelace · ${formatTimestamp(T0 + 10 * DAY)}`);
+    await expect.element(page.getByText("4 of 4", { exact: true })).toBeInTheDocument();
+  });
+
+  it("restores an item: RestoreItem is sent and the item leaves the trash", async () => {
+    const shell = seed();
+    await renderApp("/trash");
+    await restoreButton("Stale task").click();
+    await expect.poll(() => commandsOf(shell, "core_execute:restore_item").length).toBe(1);
+    expect(commandsOf(shell, "core_execute:restore_item")[0]).toEqual({
+      type: "restore_item",
+      id: "i2",
+    });
+    await expect.element(restoreButton("Stale task")).not.toBeInTheDocument();
+    await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+    expect(page.getByRole("alert").elements()).toEqual([]);
+  });
+
+  it("offers no restore for an item that is hidden by an item above it, and says so, linking to it", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+    expect(restoreButton("Child of the old epic").elements()).toEqual([]);
+    await expect
+      .element(page.getByText("Deleted with", { exact: false }))
+      .toBeInTheDocument();
+    const link = page.getByRole("button", { name: "KEEL-2 Old epic", exact: true });
+    await expect.element(link).toBeInTheDocument();
+    await link.click();
+    await expect.poll(() => document.activeElement?.id).toBe("deleted-item-i1");
+  });
+
+  it("brings the page of the item above it in, when it is not loaded yet", async () => {
+    seed();
+    await renderWithCore(<DeletedItems pageSize={2} />);
+    await expect.element(page.getByText("2 of 4", { exact: true })).toBeInTheDocument();
+    expect(document.getElementById("deleted-item-i1")).toBeNull();
+    await page.getByRole("button", { name: "KEEL-2 Old epic", exact: true }).click();
+    await expect.poll(() => document.activeElement?.id).toBe("deleted-item-i1");
+    await expect.element(page.getByText("4 of 4", { exact: true })).toBeInTheDocument();
+  });
+
+  it("shows the refusal of a restore of an item that is not deleted, and keeps it listed", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:restore_item",
+      refuse({ kind: "validation", message: NOT_DELETED }),
+    );
+    await renderApp("/trash");
+    await restoreButton("Stale task").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(`KEEL-3 was not restored: ${NOT_DELETED}`);
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+
+    await restoreButton("Stale task").click();
+    await expect.element(restoreButton("Stale task")).not.toBeInTheDocument();
+    expect(page.getByRole("alert").elements()).toEqual([]);
+  });
+
+  it("shows the refusal of a restore under a deleted ancestor", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:restore_item",
+      refuse({ kind: "validation", message: ANCESTOR_DELETED }),
+    );
+    await renderApp("/trash");
+    await restoreButton("Old epic").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(`KEEL-2 was not restored: ${ANCESTOR_DELETED}`);
+    await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+  });
+
+  it("shows a read-only workspace's refusal as a message", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:restore_item",
+      refuse({ kind: "read_only", doc_version: 9, supported: 2, message: READ_ONLY }),
+    );
+    await renderApp("/trash");
+    await restoreButton("Stale task").click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(`KEEL-3 was not restored: ${READ_ONLY}`);
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+  });
+});
+
+describe("what deleting an item shows in the trash", () => {
+  it("lists a deleted item with its marked descendants, and restoring it brings them all back", async () => {
+    const shell = installMockCore();
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    shell.state.people.push(person(PERSON, "Me"));
+    shell.state.items.push(
+      node("e1", "epic", "KEEL-1", "Plan"),
+      node("t1", "task", "KEEL-2", "Notes"),
+    );
+    shell.state.parents.set("t1", "e1");
+    const { execute } = await import("@/lib/core");
+    await renderApp("/trash");
+    await expect.element(page.getByText("Nothing deleted", { exact: true })).toBeInTheDocument();
+
+    await execute({ type: "delete_item", id: "e1" });
+    await expect.element(restoreButton("Plan")).toBeInTheDocument();
+    expect(restoreButton("Notes").elements()).toEqual([]);
+    await expect.element(page.getByText("Deleted with", { exact: false })).toBeInTheDocument();
+
+    await restoreButton("Plan").click();
+    await expect.element(page.getByText("Nothing deleted", { exact: true })).toBeInTheDocument();
+    expect(shell.state.items.map((item) => item.tombstone)).toEqual([null, null]);
+  });
+});
+
+describe("the states of the deleted items", () => {
+  it("shows a loading state while the items are read", async () => {
+    const shell = seed();
+    const release = hold(shell, "core_query:items");
+    await renderApp("/trash");
+    await expect
+      .element(page.getByRole("status", { name: "Loading deleted items" }))
+      .toBeInTheDocument();
+    release();
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Loading deleted items" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows an empty state when nothing is deleted", async () => {
+    const shell = seed();
+    shell.state.items = [node("i0", "task", "KEEL-1", "Still here")];
+    await renderApp("/trash");
+    await expect.element(page.getByText("Nothing deleted", { exact: true })).toBeInTheDocument();
+    expect(page.getByRole("table").elements()).toEqual([]);
+  });
+
+  it("shows an error state with a retry", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "storage: the index is not readable" }),
+    );
+    await renderApp("/trash");
+    await expect
+      .element(page.getByText("The deleted items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("storage: the index is not readable")).toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The deleted items could not be loaded", { exact: true }))
+      .not.toBeInTheDocument();
+  });
+});
+
+describe("the paging of the deleted items", () => {
+  it("loads the next page on Load more", async () => {
+    const shell = seed();
+    await renderWithCore(<DeletedItems pageSize={3} />);
+    await expect.element(page.getByText("3 of 4", { exact: true })).toBeInTheDocument();
+    expect(restoreButton("Old epic").elements()).toEqual([]);
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+    await expect.element(page.getByText("4 of 4", { exact: true })).toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Load more", exact: true }).elements()).toEqual([]);
+    expect(
+      shell
+        .callsOf("core_query:items")
+        .map((call) => (call.payload as { query: { page: { offset: number } } }).query.page.offset),
+    ).toEqual([0, 3]);
+  });
+
+  it("does not offer Load more while the loaded pages are being refreshed", async () => {
+    const shell = seed();
+    await renderWithCore(<DeletedItems pageSize={3} />);
+    await expect.element(page.getByRole("button", { name: "Load more", exact: true })).toBeInTheDocument();
+
+    const release = hold(shell, "core_query:items");
+    await shell.emitChange([{ type: "item", id: "i2" }]);
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBe(2);
+    await expect
+      .element(page.getByRole("button", { name: "Load more", exact: true }))
+      .not.toBeInTheDocument();
+
+    release();
+    await expect.element(page.getByRole("button", { name: "Load more", exact: true })).toBeInTheDocument();
+  });
+
+  it("shows a failed next page with a retry that asks for that page again", async () => {
+    const shell = seed();
+    await renderWithCore(<DeletedItems pageSize={3} />);
+    await expect.element(page.getByRole("button", { name: "Load more", exact: true })).toBeInTheDocument();
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "storage: the index is not readable" }),
+    );
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await expect
+      .element(page.getByText("The next deleted items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Load more", exact: true }).elements()).toEqual([]);
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(restoreButton("Old epic")).toBeInTheDocument();
+  });
+});

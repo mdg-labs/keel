@@ -31,7 +31,15 @@ function LoadingDetail() {
   );
 }
 
-function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: ItemDetailSlots }) {
+function ItemBody({
+  detail,
+  slots,
+  onClose,
+}: {
+  detail: ItemDetail_Serialize;
+  slots: ItemDetailSlots;
+  onClose: () => void;
+}) {
   const lookups = useDetailLookups(detail.project);
   const { run, errors } = useItemEdits();
   const { node } = detail;
@@ -100,6 +108,7 @@ function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: Item
       <ItemHeader
         error={errors.title}
         node={node}
+        onDeleted={onClose}
         onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
       />
       {history ? (
@@ -120,7 +129,15 @@ function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: Item
   );
 }
 
-function ItemContent({ itemId, slots }: { itemId: NodeId; slots: ItemDetailSlots }) {
+function ItemContent({
+  itemId,
+  slots,
+  onClose,
+}: {
+  itemId: NodeId;
+  slots: ItemDetailSlots;
+  onClose: () => void;
+}) {
   const item = useCoreQuery({ type: "get_item", id: itemId, include_deleted: false }, "item");
 
   if (item.isPending) return <LoadingDetail />;
@@ -143,7 +160,7 @@ function ItemContent({ itemId, slots }: { itemId: NodeId; slots: ItemDetailSlots
       </Empty>
     );
   }
-  return <ItemBody detail={item.data} key={item.data.node.id} slots={slots} />;
+  return <ItemBody detail={item.data} key={item.data.node.id} onClose={onClose} slots={slots} />;
 }
 
 /**
@@ -170,7 +187,9 @@ export function ItemDetailPanel({
       <DrawerPopup className="max-w-xl" showCloseButton>
         <DrawerTitle className="sr-only">Item details</DrawerTitle>
         <DrawerPanel>
-          {itemId !== undefined ? <ItemContent itemId={itemId} key={itemId} slots={slots} /> : null}
+          {itemId !== undefined ? (
+            <ItemContent itemId={itemId} key={itemId} onClose={onClose} slots={slots} />
+          ) : null}
         </DrawerPanel>
       </DrawerPopup>
     </Drawer>

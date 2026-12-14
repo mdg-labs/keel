@@ -231,6 +231,8 @@ const COMMAND_FIELDS: {
     | "set_project_key_prefix"
     | "create_item"
     | "update_item"
+    | "delete_item"
+    | "restore_item"
     | "set_status"
     | "set_assignees"
     | "move_item"
@@ -288,6 +290,8 @@ const COMMAND_FIELDS: {
     due_date: PATCH,
     priority: PATCH,
   },
+  delete_item: { type: true, id: true },
+  restore_item: { type: true, id: true },
   set_status: { type: true, id: true, status: true },
   set_assignees: { type: true, id: true, persons: { each: true } },
   move_item: { type: true, id: true, new_parent: true, place: PLACE },
@@ -374,6 +378,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     set_project_key_prefix: ["project", "key_prefix"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
+    delete_item: ["id"],
+    restore_item: ["id"],
     set_status: ["id", "status"],
     set_assignees: ["id", "persons"],
     move_item: ["id", "new_parent"],
@@ -506,6 +512,20 @@ function projectsOf(filter: Filter_Serialize | undefined): string[] | null {
   return null;
 }
 
+/** What a filter asks for through a `deleted` predicate, or `null` when it has none. */
+function deletedOf(filter: Filter_Serialize | undefined): boolean | null {
+  if (!filter) return null;
+  if (filter.type === "predicate") {
+    return filter.value.type === "deleted" ? filter.value.deleted : null;
+  }
+  if (filter.type === "not") return null;
+  for (const inner of filter.value) {
+    const found = deletedOf(inner);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
 /** The limits of a search text, as the core words their refusals (`crates/keel-domain/src/filter.rs`). */
 const MAX_SEARCH_TEXT_CHARS = 256;
 const MAX_SEARCH_TERMS = 16;
@@ -589,6 +609,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     itemProjects: new Map<string, string>(),
     /** The status an item is shown with when that is not its stored one, by item ID. */
     shownStatus: new Map<string, string | null>(),
+    /** The node an item is under, by item ID; `list_children` and `delete_item` read the tree from it. */
+    parents: new Map<string, string>(),
+    /** The time `delete_item` stamps its tombstones with. */
+    now: 1_700_000_000_000,
     /** The match count the `items` answers report instead of the number of rows. */
     itemsTotal: null as number | null,
     /** The match count the `search` answers report instead of the number of rows. */
@@ -797,21 +821,31 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_query:list_workflows":
         return { type: "workflows", value: state.workflows } satisfies QueryResult_Serialize;
       case "core_query:items": {
-        const { page, filter } = tagged as unknown as {
+        const { page, filter, sort, include_deleted } = tagged as unknown as {
           page?: { limit?: number; offset?: number };
           filter?: Filter_Serialize;
+          sort?: { key: SortKey; direction?: "ascending" | "descending" }[];
+          include_deleted?: boolean;
         };
         const offset = page?.offset ?? 0;
-        // Only the `status` predicate is read, on the shown status, as the core does.
+        // Only the `status` and `deleted` predicates are read, the first on the shown status, as the core does.
         const statuses = statusesOf(filter);
         const excluded = excludedStatusesOf(filter);
+        const deleted = deletedOf(filter);
         const shownStatus = (item: Node_Serialize) =>
           (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
         const matching = state.items.filter(
           (item) =>
+            (include_deleted || !item.tombstone) &&
+            (deleted === null || (item.tombstone !== null) === deleted) &&
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
+        // Only an order by the last change is read; any other keeps the order of the fixtures.
+        if (sort?.[0]?.key.type === "updated_at") {
+          const sign = sort[0].direction === "descending" ? -1 : 1;
+          matching.sort((a, b) => sign * (a.audit.updated_at - b.audit.updated_at));
+        }
         const limit = page?.limit ?? matching.length;
         return {
           type: "items",
@@ -878,9 +912,24 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           value: nodes ? [] : duplicateMarkers(),
         } satisfies QueryResult_Serialize;
       }
-      // The mock keeps no tree: no item has children.
-      case "core_query:list_children":
-        return { type: "items", value: { rows: [], total: 0 } } satisfies QueryResult_Serialize;
+      // The tree is `state.parents`: an item that is not in it is under nothing.
+      case "core_query:list_children": {
+        const { parent, include_deleted } = tagged as unknown as {
+          parent: string;
+          include_deleted?: boolean;
+        };
+        const rows = state.items
+          .filter(
+            (item) => state.parents.get(item.id) === parent && (include_deleted || !item.tombstone),
+          )
+          .map((item) => ({
+            node: item,
+            shown_status: item.status,
+            shown_parent: parent,
+            project: "p1",
+          }));
+        return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
+      }
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
         const id = `p${state.projects.length + 1}`;
@@ -988,6 +1037,50 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
                 due_date: { type: "keep" },
                 priority: { type: "keep" },
               },
+        );
+      }
+      case "core_execute:delete_item":
+      case "core_execute:restore_item": {
+        const { type, id } = tagged as unknown as { type: string; id: string };
+        const target = state.items.find((candidate) => candidate.id === id);
+        if (!target) throw notFound("item", id);
+        // What the core's deletion marks: every live node below the item, with the item as the root.
+        const below = (root: string): Node_Serialize[] =>
+          state.items
+            .filter((item) => state.parents.get(item.id) === root)
+            .flatMap((item) => [item, ...below(item.id)]);
+        if (type === "delete_item") {
+          if (target.tombstone) throw refusal(`invalid: item ${id} is already deleted`);
+          const marked = below(id).filter((item) => !item.tombstone);
+          target.tombstone = { deleted_at: state.now, deleted_by: PERSON };
+          for (const item of marked) {
+            item.tombstone = { deleted_at: state.now, deleted_by: PERSON, cascaded_from: id };
+          }
+          // The core's inverse of a deletion is the restore of the item.
+          return await sendChange(
+            [{ type: "item", id }, ...marked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+            { type: "restore_item", id },
+          );
+        }
+        if (!target.tombstone) throw refusal(`invalid: item ${id} is not deleted`);
+        // A restore brings back the item and exactly the nodes its deletion marked.
+        const unmarked = state.items.filter((item) => item.tombstone?.cascaded_from === id);
+        target.tombstone = null;
+        for (const item of unmarked) item.tombstone = null;
+        // The core's inverse deletes the item again, and restores what was live below it.
+        const inverse: Command_Serialize =
+          unmarked.length === 0
+            ? { type: "delete_item", id }
+            : {
+                type: "batch",
+                commands: [
+                  { type: "delete_item", id },
+                  ...unmarked.map((item): Command_Serialize => ({ type: "restore_item", id: item.id })),
+                ],
+              };
+        return await sendChange(
+          [{ type: "item", id }, ...unmarked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+          inverse,
         );
       }
       case "core_execute:set_status": {

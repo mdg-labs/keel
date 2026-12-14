@@ -25,6 +25,7 @@ export function ListRow({
   });
   return (
     <RowMenu
+      item={row.node}
       onEdit={setEditing}
       row={
         <TableRow className="cursor-pointer" onClick={() => onOpenItem(row.node.id)}>

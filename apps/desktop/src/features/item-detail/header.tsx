@@ -1,8 +1,10 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, EllipsisIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import { DeleteItemDialog } from "@/features/items/delete-item";
 import type { NodeKind, Node_Serialize } from "@/lib/bindings.gen";
 
 const KINDS: Record<NodeKind, string> = {
@@ -38,20 +40,24 @@ function CopyKey({ itemKey }: { itemKey: string }) {
 }
 
 /**
- * The key, the kind and the title of an item. The title is edited in place: what is being typed
+ * The key, the kind and the title of an item, and a menu of what can be done with the item (so
+ * far, delete it; `onDeleted` runs once it is). The title is edited in place: what is being typed
  * stays when the item is refetched, and is sent when the field loses focus or Enter is pressed.
  */
 export function ItemHeader({
   node,
   onRename,
+  onDeleted,
   error,
 }: {
   node: Node_Serialize;
   /** Sends the new title; false when the core refused it. */
   onRename: (title: string) => Promise<boolean>;
+  onDeleted?: () => void;
   error?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [submitted, setSubmitted] = useState<{ title: string; updatedAt: number } | null>(null);
 
   // A sent title is shown until the refetch brings it (or any later change of the item).
@@ -77,6 +83,26 @@ export function ItemHeader({
       <div className="flex items-center gap-2">
         <CopyKey itemKey={node.key} />
         <Badge variant="outline">{KINDS[node.kind]}</Badge>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                aria-label="Item actions"
+                className="ms-auto me-6"
+                size="icon-sm"
+                variant="ghost"
+              />
+            }
+          >
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem onClick={() => setDeleting(true)} variant="destructive">
+              <Trash2Icon />
+              Delete…
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
       <Input
         aria-label="Title"
@@ -96,6 +122,9 @@ export function ItemHeader({
         <p className="text-destructive-foreground text-xs" role="alert">
           {error}
         </p>
+      ) : null}
+      {deleting ? (
+        <DeleteItemDialog item={node} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
       ) : null}
     </div>
   );
