@@ -43,7 +43,8 @@ const PLACEHOLDER = "Add a description. Markdown is supported.";
  * with syntax highlighting, and nothing is rendered, so nothing in it is ever executed or followed.
  *
  * The line breaks of the text are kept: a text whose every break is `\r\n` is edited with that
- * separator and read back with `sliceDoc`, so untouched lines keep their breaks. Any other text
+ * separator and read back with `sliceDoc`, so untouched lines keep their breaks, and pasted or
+ * dropped text has every break read as `\r\n`. Any other text
  * uses CodeMirror's default, which reads `\r\n`, `\r` and `\n` as breaks and writes `\n`; a text
  * with mixed breaks therefore comes back with `\n` everywhere, but only once it has been edited
  * (the saver does not send a text that differs only by its breaks).
@@ -73,7 +74,13 @@ export function DescriptionEditor({
       state: EditorState.create({
         doc: text,
         extensions: [
-          isCrlfOnly(text) ? EditorState.lineSeparator.of("\r\n") : [],
+          isCrlfOnly(text)
+            ? [
+                EditorState.lineSeparator.of("\r\n"),
+                // The document splits inserted text on its separator only: pasted `\n` would stay inside a line.
+                EditorView.clipboardInputFilter.of((pasted) => pasted.replace(/\r\n?|\n/g, "\r\n")),
+              ]
+            : [],
           markdown({ base: markdownLanguage }),
           history(),
           drawSelection(),

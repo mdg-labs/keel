@@ -647,6 +647,36 @@ describe("line endings", () => {
     ]);
   });
 
+  it("reads every break of pasted text as CRLF in a CRLF text", async () => {
+    const core = await openEditing("one\r\ntwo");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    const data = new DataTransfer();
+    data.setData("text/plain", "x\ny\rz\r\nw");
+    editorElement()?.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+    await expect.poll(shownText).toBe("one\ntwox\ny\nz\nw");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\r\ntwox\r\ny\r\nz\r\nw" }]);
+  });
+
+  it("pastes text with LF breaks as lines in a text that is not CRLF-only", async () => {
+    const core = await openEditing("one\ntwo");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    const data = new DataTransfer();
+    data.setData("text/plain", "x\ny");
+    editorElement()?.dispatchEvent(
+      new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+    await expect.poll(shownText).toBe("one\ntwox\ny");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\ntwox\ny" }]);
+  });
+
   it("sends nothing for a text with mixed line breaks until it is edited, and then writes LF", async () => {
     const core = await openEditing("one\r\ntwo\nthree\r\n");
     await userEvent.click(editor());
