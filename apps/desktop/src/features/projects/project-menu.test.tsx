@@ -4,7 +4,7 @@
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
@@ -52,6 +52,11 @@ function errorAt(label: string): string | null {
 
 const commandsOf = (shell: Shell, key: string) =>
   shell.callsOf(key).map((call) => (call.payload as { command: unknown }).command);
+
+/** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
+}
 
 beforeEach(async () => {
   await page.viewport(1024, 768);
@@ -315,5 +320,104 @@ describe("deleting a project", () => {
     await expect.element(page.getByRole("alertdialog", { name: "Delete Keel?" })).toBeInTheDocument();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(keel()).toBeInTheDocument();
+  });
+});
+
+/** Holds the command `type` until the returned function is called. */
+function hold(shell: Shell, type: string): () => void {
+  let release: () => void = () => {};
+  shell.state.gates.set(
+    `core_execute:${type}`,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
+}
+
+describe("dismissing a project dialog while its command runs", () => {
+  it("keeps the rename dialog open through Cancel, the close button and Escape until the answer, then closes", async () => {
+    const shell = seed();
+    const release = hold(shell, "rename_project");
+    await renderApp();
+    await chooseFromMenu(keel(), "Rename…");
+    await nameInput().fill("Keel core");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    const dialog = page.getByRole("dialog", { name: "Rename project" });
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel core", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("lets the rename dialog be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_project",
+      refuse({ kind: "validation", message: TITLE_EMPTY }),
+    );
+    const release = hold(shell, "rename_project");
+    await renderApp();
+    await chooseFromMenu(keel(), "Rename…");
+    await nameInput().fill("   ");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("dialog", { name: "Rename project" });
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.poll(() => errorAt("Name")).toBe(TITLE_EMPTY);
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the delete confirmation open through Cancel and Escape until the answer, then closes", async () => {
+    const shell = seed();
+    const release = hold(shell, "delete_project");
+    await renderApp();
+    await chooseFromMenu(keel(), "Delete…");
+    await page.getByRole("button", { name: "Delete project", exact: true }).click();
+
+    const dialog = page.getByRole("alertdialog", { name: "Delete Keel?" });
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(keel()).not.toBeInTheDocument();
+  });
+
+  it("lets the delete confirmation be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:delete_project",
+      refuse({ kind: "validation", message: ALREADY_DELETED }),
+    );
+    const release = hold(shell, "delete_project");
+    await renderApp();
+    await chooseFromMenu(keel(), "Delete…");
+    await page.getByRole("button", { name: "Delete project", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("alertdialog", { name: "Delete Keel?" });
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog.getByRole("alert")).toHaveTextContent(ALREADY_DELETED);
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });

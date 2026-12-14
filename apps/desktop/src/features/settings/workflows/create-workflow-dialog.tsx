@@ -1,6 +1,7 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,7 +32,15 @@ function hasRequiredCategories(statuses: readonly NewStatus[]): boolean {
   );
 }
 
-function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
+function CreateWorkflowForm({
+  pending,
+  setPending,
+  onClose,
+}: {
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onClose: () => void;
+}) {
   const command = useCoreCommand();
   const [name, setName] = useState("");
   const [nextKey, setNextKey] = useState(3);
@@ -55,6 +64,7 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     if (incomplete || categoriesMissing) return;
     setError(null);
+    setPending(true);
     try {
       await command.mutateAsync({
         type: "create_workflow",
@@ -68,6 +78,8 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
       onClose();
     } catch (failure) {
       setError(refusalOf(failure));
+    } finally {
+      setPending(false);
     }
   }
 
@@ -153,9 +165,11 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
         <Button
-          disabled={command.isPending || incomplete || categoriesMissing}
+          disabled={pending || incomplete || categoriesMissing}
           type="submit"
         >
           Create workflow
@@ -165,7 +179,10 @@ function CreateWorkflowForm({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The "New workflow" dialog: a name and the statuses it starts with, at least a `todo` and a `done`. */
+/**
+ * The "New workflow" dialog: a name and the statuses it starts with, at least a `todo` and a
+ * `done`. It cannot be dismissed while the command runs.
+ */
 export function CreateWorkflowDialog({
   open,
   onOpenChange,
@@ -173,16 +190,21 @@ export function CreateWorkflowDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle>New workflow</DialogTitle>
           <DialogDescription>
             Name the workflow and list the statuses an item moves through, in order.
           </DialogDescription>
         </DialogHeader>
-        <CreateWorkflowForm onClose={() => onOpenChange(false)} />
+        <CreateWorkflowForm
+          onClose={() => onOpenChange(false)}
+          pending={dialog.pending}
+          setPending={dialog.setPending}
+        />
       </DialogPopup>
     </Dialog>
   );

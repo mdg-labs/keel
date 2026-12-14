@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus } from "lucide-react";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Chip, KindIcon, PriorityMark, StatusMark } from "@/components/marks";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -231,6 +232,8 @@ function CreateItemForm({
   presetStatus,
   presetKind,
   presetParent,
+  pending,
+  setPending,
   onCreated,
 }: {
   project: Node_Serialize;
@@ -240,6 +243,8 @@ function CreateItemForm({
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
   onCreated: () => void;
 }) {
   const command = useCoreCommand();
@@ -311,6 +316,7 @@ function CreateItemForm({
       ...(dueDate !== null ? { due_date: dueDate } : {}),
       ...(required.length > 0 ? { fields } : {}),
     };
+    setPending(true);
     try {
       await command.mutateAsync(create);
       onCreated();
@@ -325,6 +331,8 @@ function CreateItemForm({
           : null;
       if (at) setErrors({ [at]: message });
       else setFormError(message);
+    } finally {
+      setPending(false);
     }
   }
 
@@ -425,7 +433,9 @@ function CreateItemForm({
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
         <Button aria-busy={command.isPending} loading={command.isPending} type="submit">
           Create item
         </Button>
@@ -440,6 +450,8 @@ function DialogBody({
   presetStatus,
   presetKind,
   presetParent,
+  pending,
+  setPending,
   onCreated,
 }: {
   projectId: NodeId;
@@ -447,6 +459,8 @@ function DialogBody({
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
   onCreated: () => void;
 }) {
   const lookups = useDetailLookups(projectId);
@@ -482,11 +496,13 @@ function DialogBody({
       initialTitle={initialTitle}
       lookups={lookups}
       onCreated={onCreated}
+      pending={pending}
       presetKind={presetKind}
       presetParent={presetParent}
       presetStatus={presetStatus}
       project={project.data}
       required={requiredOf(fields.data)}
+      setPending={setPending}
     />
   );
 }
@@ -498,7 +514,7 @@ function DialogBody({
  * about. `initialTitle` is what a quick add carried over, and `initialStatus` the status it starts
  * in instead of the workflow's initial one (ignored when the project's workflow has no such live
  * status). `initialKind` and `initialParent` start the form on that kind and parent, as "Add child"
- * of an item does.
+ * of an item does. The dialog cannot be dismissed while the item is being created.
  */
 export function CreateItemDialog({
   projectId,
@@ -517,9 +533,10 @@ export function CreateItemDialog({
   initialKind?: ItemKind;
   initialParent?: NodeId;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle className="font-semibold text-title">New item</DialogTitle>
           <DialogDescription>Add an epic, task or subtask to this project.</DialogDescription>
@@ -527,10 +544,12 @@ export function CreateItemDialog({
         <DialogBody
           initialTitle={initialTitle}
           onCreated={() => onOpenChange(false)}
+          pending={dialog.pending}
           presetKind={initialKind}
           presetParent={initialParent}
           presetStatus={presetStatus}
           projectId={projectId}
+          setPending={dialog.setPending}
         />
       </DialogPopup>
     </Dialog>

@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FormField } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { StatusId, Status_Serialize } from "@/lib/bindings.gen";
@@ -18,7 +19,8 @@ import { refusalOf } from "./workflow-data";
 /**
  * Deleting `status`: the items that hold it move to a status chosen here from the workflow's other
  * live ones, and the dialog cannot be confirmed before one is chosen. The core's refusal is shown
- * at the choice. It is mounted while it is open, and `onClose` unmounts it.
+ * at the choice. It is mounted while it is open, and `onClose` unmounts it. It cannot be dismissed
+ * while the command runs.
  */
 export function DeleteStatusDialog({
   status,
@@ -47,9 +49,9 @@ export function DeleteStatusDialog({
 
   return (
     <AlertDialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
       <AlertDialogPopup>
@@ -90,7 +92,9 @@ export function DeleteStatusDialog({
           </FormField>
         </div>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <AlertDialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+            Cancel
+          </AlertDialogClose>
           <Button
             disabled={target === null || command.isPending}
             onClick={() => void confirm()}

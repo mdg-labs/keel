@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormError, FormField } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,18 +18,27 @@ import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
 import { refusedField, useProjectCommand } from "./project-data";
 
-function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () => void }) {
+function RenameForm({
+  project,
+  pending,
+  setPending,
+  onDone,
+}: {
+  project: Node_Serialize;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onDone: () => void;
+}) {
   const command = useProjectCommand();
   const [name, setName] = useState(project.title);
   const [nameError, setNameError] = useState<string | undefined>(undefined);
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setNameError(undefined);
     setFormError(null);
-    setSubmitting(true);
+    setPending(true);
     try {
       const done = await command.run({ type: "rename_project", id: project.id, name: name.trim() });
       if (done) onDone();
@@ -37,7 +47,7 @@ function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () =
       if (failure instanceof CoreError && refusedField(failure) === "name") setNameError(message);
       else setFormError(message);
     } finally {
-      setSubmitting(false);
+      setPending(false);
     }
   }
 
@@ -58,8 +68,10 @@ function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () =
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={submitting} type="submit">
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button disabled={pending} type="submit">
           Rename
         </Button>
       </DialogFooter>
@@ -70,7 +82,7 @@ function RenameForm({ project, onDone }: { project: Node_Serialize; onDone: () =
 /**
  * The "Rename project" dialog. The key prefix does not change. A refusal of the core about the
  * name is shown at the name; the dialog is mounted while it is open, so each opening starts from
- * the project's current name.
+ * the project's current name. It cannot be dismissed while the command runs.
  */
 export function RenameProjectDialog({
   project,
@@ -79,21 +91,19 @@ export function RenameProjectDialog({
   project: Node_Serialize;
   onClose: () => void;
 }) {
+  const { pending, setPending, onOpenChange } = usePendingDialog((open) => {
+    if (!open) onClose();
+  });
   return (
-    <Dialog
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      open
-    >
-      <DialogPopup>
+    <Dialog onOpenChange={onOpenChange} open>
+      <DialogPopup closeProps={{ disabled: pending }}>
         <DialogHeader>
           <DialogTitle>Rename project</DialogTitle>
           <DialogDescription>
             The key prefix {project.key} stays; only the name changes.
           </DialogDescription>
         </DialogHeader>
-        <RenameForm onDone={onClose} project={project} />
+        <RenameForm onDone={onClose} pending={pending} project={project} setPending={setPending} />
       </DialogPopup>
     </Dialog>
   );

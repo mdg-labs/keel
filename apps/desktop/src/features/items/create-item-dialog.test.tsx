@@ -1,4 +1,5 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
@@ -117,6 +118,11 @@ function errorAt(label: string): string | null {
     }
   }
   return null;
+}
+
+/** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
 }
 
 beforeEach(() => {
@@ -637,5 +643,77 @@ describe("creating", () => {
     await page.getByRole("textbox", { name: "Title", exact: true }).fill("By keyboard");
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+  });
+});
+
+describe("dismissing the dialog while the item is created", () => {
+  /** A dialog that is controlled as its caller does, so that a close request closes it. */
+  async function openControlled(shell: Shell) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_execute:create_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const onOpenChange = vi.fn();
+    function Host() {
+      const [shown, setShown] = useState(true);
+      return (
+        <CreateItemDialog
+          onOpenChange={(next) => {
+            onOpenChange(next);
+            setShown(next);
+          }}
+          open={shown}
+          projectId="p1"
+        />
+      );
+    }
+    await renderWithCore(<Host />);
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+    return { onOpenChange, release: () => release() };
+  }
+
+  it("ignores Cancel, the close button and Escape until the answer, then closes", async () => {
+    const shell = seed();
+    const { onOpenChange, release } = await openControlled(shell);
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Slow one");
+    await page.getByRole("button", { name: "Create item" }).click();
+
+    const dialog = page.getByRole("dialog", { name: "New item" });
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(shell.callsOf("core_execute:create_item")).toHaveLength(1);
+  });
+
+  it("can be dismissed again once the create is refused, and keeps what was typed until then", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_item",
+      refuse({ kind: "storage", message: "The workspace could not be written." }),
+    );
+    const { release } = await openControlled(shell);
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Refused");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("dialog", { name: "New item" });
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("The workspace could not be written.");
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Refused");
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });

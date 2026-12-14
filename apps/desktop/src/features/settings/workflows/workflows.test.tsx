@@ -1,6 +1,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -60,9 +60,26 @@ async function pickFromMenu(row: string, item: string) {
   await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
 
+/** Holds the command `type` until the returned function is called. */
+function hold(shell: Shell, type: string): () => void {
+  let release: () => void = () => {};
+  shell.state.gates.set(
+    `core_execute:${type}`,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
+}
+
 async function choose(trigger: string, option: string) {
   await page.getByRole("combobox", { name: trigger, exact: true }).click();
   await page.getByRole("option", { name: option, exact: true }).click();
+}
+
+/** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
 }
 
 beforeEach(() => {
@@ -247,6 +264,50 @@ describe("the workflow list", () => {
     await expect.poll(() => shell.callsOf("core_execute:create_workflow")).toHaveLength(2);
     expect(lastCommand(shell, "create_workflow")).toMatchObject({ name: "Support 2" });
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps the create dialog open through Cancel, the close button and Escape until the answer, then closes", async () => {
+    const shell = seed();
+    const release = hold(shell, "create_workflow");
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+
+    const dialog = page.getByRole("dialog", { name: "New workflow" });
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("link", { name: "Support", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:create_workflow")).toHaveLength(1);
+  });
+
+  it("lets the create dialog be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_workflow",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    const release = hold(shell, "create_workflow");
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("dialog", { name: "New workflow" });
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 
   it("renames a workflow and shows the new name after the refetch", async () => {
@@ -767,6 +828,46 @@ describe("the workflow page", () => {
     await expect
       .element(page.getByRole("combobox", { name: "Move items to", exact: true }))
       .toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("keeps the delete dialog open through Cancel and Escape until the answer, then closes", async () => {
+    const shell = seed();
+    const release = hold(shell, "delete_status");
+    await renderApp("/settings/workflows/w1");
+    await pickFromMenu("In progress", "Delete");
+    await choose("Move items to", "Done");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.poll(statusNames).toEqual(["To do", "Done"]);
+    expect(shell.callsOf("core_execute:delete_status")).toHaveLength(1);
+  });
+
+  it("lets the delete dialog be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set("core_execute:delete_status", refuse({ kind: "validation", message: LAST_DONE }));
+    const release = hold(shell, "delete_status");
+    await renderApp("/settings/workflows/w1");
+    await pickFromMenu("In progress", "Delete");
+    await choose("Move items to", "Done");
+    await page.getByRole("button", { name: "Delete status", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("alertdialog");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog.getByText(LAST_DONE)).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 
   it("shows the refusal to move items to the status being deleted at the choice of the target", async () => {

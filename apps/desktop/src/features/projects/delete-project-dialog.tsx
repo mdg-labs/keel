@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FormError } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
@@ -17,7 +18,8 @@ import { useProjectCommand } from "./project-data";
 /**
  * The confirmation before a project is deleted. A deleted project moves to the trash and can be
  * restored from there. It is mounted while it is open; `onClose` unmounts it, and `onDeleted`
- * runs once the core has deleted the project, before that.
+ * runs once the core has deleted the project, before that. It cannot be dismissed while the
+ * command runs.
  */
 export function DeleteProjectDialog({
   project,
@@ -46,9 +48,9 @@ export function DeleteProjectDialog({
 
   return (
     <AlertDialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
       <AlertDialogPopup>
@@ -61,7 +63,9 @@ export function DeleteProjectDialog({
         </AlertDialogHeader>
         {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <AlertDialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+            Cancel
+          </AlertDialogClose>
           <Button disabled={command.isPending} onClick={() => void confirm()} variant="destructive">
             Delete project
           </Button>

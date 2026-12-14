@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormError, FormField } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,18 +18,27 @@ import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
 import { refusedField, useProjectCommand } from "./project-data";
 
-function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: () => void }) {
+function KeyPrefixForm({
+  project,
+  pending,
+  setPending,
+  onDone,
+}: {
+  project: Node_Serialize;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onDone: () => void;
+}) {
   const command = useProjectCommand();
   const [key, setKey] = useState(project.key);
   const [keyError, setKeyError] = useState<string | undefined>(undefined);
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setKeyError(undefined);
     setFormError(null);
-    setSubmitting(true);
+    setPending(true);
     try {
       const done = await command.run({
         type: "set_project_key_prefix",
@@ -41,7 +51,7 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
       if (failure instanceof CoreError && refusedField(failure) === "key") setKeyError(message);
       else setFormError(message);
     } finally {
-      setSubmitting(false);
+      setPending(false);
     }
   }
 
@@ -66,8 +76,10 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={submitting} type="submit">
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button disabled={pending} type="submit">
           Change key prefix
         </Button>
       </DialogFooter>
@@ -79,7 +91,8 @@ function KeyPrefixForm({ project, onDone }: { project: Node_Serialize; onDone: (
  * The "Change key prefix" dialog. Every item of the project gets the new prefix in its key, and
  * the old keys keep resolving unless another project takes the old prefix; the change has no undo. A refusal of the core about the prefix
  * (not 2 to 10 letters, or taken by another project) is shown at the input; the dialog is
- * mounted while it is open, so each opening starts from the project's current prefix.
+ * mounted while it is open, so each opening starts from the project's current prefix. It cannot
+ * be dismissed while the command runs.
  */
 export function KeyPrefixDialog({
   project,
@@ -88,14 +101,12 @@ export function KeyPrefixDialog({
   project: Node_Serialize;
   onClose: () => void;
 }) {
+  const { pending, setPending, onOpenChange } = usePendingDialog((open) => {
+    if (!open) onClose();
+  });
   return (
-    <Dialog
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      open
-    >
-      <DialogPopup>
+    <Dialog onOpenChange={onOpenChange} open>
+      <DialogPopup closeProps={{ disabled: pending }}>
         <DialogHeader>
           <DialogTitle>Change key prefix</DialogTitle>
           <DialogDescription>
@@ -103,7 +114,7 @@ export function KeyPrefixDialog({
             items, and this cannot be undone with Ctrl+Z.
           </DialogDescription>
         </DialogHeader>
-        <KeyPrefixForm onDone={onClose} project={project} />
+        <KeyPrefixForm onDone={onClose} pending={pending} project={project} setPending={setPending} />
       </DialogPopup>
     </Dialog>
   );

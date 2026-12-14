@@ -4,7 +4,7 @@
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -47,6 +47,11 @@ function errorAt(label: string): string | null {
 
 const commandsOf = (shell: Shell, key: string) =>
   shell.callsOf(key).map((call) => (call.payload as { command: unknown }).command);
+
+/** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
+}
 
 beforeEach(async () => {
   await page.viewport(1024, 768);
@@ -171,5 +176,62 @@ describe("the key prefix dialog, opened from the project menu of a project witho
     await expect.element(page.getByText("This workspace is read-only", { exact: true })).toBeInTheDocument();
     expect(errorAt("Key prefix")).toBeNull();
     await expect.element(keyInput()).toHaveValue("core");
+  });
+});
+
+describe("dismissing the key prefix dialog while the command runs", () => {
+  /** Holds the command until `release` is called. */
+  function hold(shell: Shell) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_execute:set_project_key_prefix",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  it("ignores Cancel, the close button and Escape until the command is answered, then closes", async () => {
+    const shell = seed();
+    const release = hold(shell);
+    await renderApp();
+    await openFromMenu();
+    await keyInput().fill("core");
+    await confirm().click();
+
+    const dialog = page.getByRole("dialog", { name: "Change key prefix" });
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(commandsOf(shell, "core_execute:set_project_key_prefix")).toHaveLength(1);
+  });
+
+  it("can be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:set_project_key_prefix",
+      refuse({ kind: "validation", message: TAKEN }),
+    );
+    const release = hold(shell);
+    await renderApp();
+    await openFromMenu();
+    await keyInput().fill("web");
+    await confirm().click();
+    await userEvent.keyboard("{Escape}");
+    const dialog = page.getByRole("dialog", { name: "Change key prefix" });
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+
+    release();
+    await expect.poll(() => errorAt("Key prefix")).toBe(TAKEN);
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });
