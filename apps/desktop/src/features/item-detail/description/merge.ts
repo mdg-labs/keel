@@ -12,13 +12,14 @@
  * - `base` to `local` and `base` to `remote` are each cut into changes: a changed line, a deleted
  *   line or a line inserted at a position between two lines. Lines that were replaced by as many
  *   others are paired one by one; when a block was replaced by a different number of lines the
- *   first ones are paired and the rest are deletions or insertions after them.
+ *   first ones are paired and the rest are deletions or insertions after them. A run of deleted
+ *   lines is one change per line, so a clash with one of them leaves the others applicable.
  * - A remote change is applied, at the place the lines have in `local`, wherever the user did not
  *   change the same lines. It is not applied when the user changed one of the lines it changes (the
  *   user's lines stay, and what is saved overwrites the remote change in those lines), or when the
  *   user's change deleted lines on both sides of an insertion.
  * - An insertion is a change at its position only: it does not clash with a change of the lines
- *   beside it. Two different insertions at the same position are both kept, the user's first. The
+ *   beside it, but it does clash with a run of deleted lines it falls inside of, on both sides. Two different insertions at the same position are both kept, the user's first. The
  *   same change made on both sides is applied once.
  * - Lines that are kept keep their own break, and a line that takes the place of one keeps that
  *   line's break. Lines that the remote text brings in keep the breaks they have there; a line
@@ -36,8 +37,11 @@
 /** A replacement of `from` to `to` (offsets in the text it applies to) by `insert`. */
 export type Edit = { from: number; to: number; insert: string };
 
-/** `a[aFrom, aTo)` (line indices) became `b[bFrom, bTo)`. */
-type Hunk = { aFrom: number; aTo: number; bFrom: number; bTo: number };
+/**
+ * `a[aFrom, aTo)` (line indices) became `b[bFrom, bTo)`. `runFrom` and `runTo` are the lines of `a`
+ * of the run of deleted lines this hunk belongs to (the hunk's own lines for any other change).
+ */
+type Hunk = { aFrom: number; aTo: number; bFrom: number; bTo: number; runFrom: number; runTo: number };
 
 /** The longest-common-subsequence table is skipped (one hunk is reported) beyond this many cells. */
 export const LCS_CELLS = 4_000_000;
@@ -80,11 +84,13 @@ function hunksOf(a: string[], b: string[]): Hunk[] {
   const n = a.length - head - tail;
   const m = b.length - head - tail;
   if (n === 0 && m === 0) return [];
-  const span = (aFrom: number, aTo: number, bFrom: number, bTo: number): Hunk => ({
+  const span = (aFrom: number, aTo: number, bFrom: number, bTo: number, run?: [number, number]): Hunk => ({
     aFrom: head + aFrom,
     aTo: head + aTo,
     bFrom: head + bFrom,
     bTo: head + bTo,
+    runFrom: head + (run?.[0] ?? aFrom),
+    runTo: head + (run?.[1] ?? aTo),
   });
   if (n * m > LCS_CELLS) return [span(0, n, 0, m)];
 
@@ -104,7 +110,7 @@ function hunksOf(a: string[], b: string[]): Hunk[] {
   const block = (i0: number, i1: number, j0: number, j1: number) => {
     const paired = Math.min(i1 - i0, j1 - j0);
     for (let k = 0; k < paired; k++) hunks.push(span(i0 + k, i0 + k + 1, j0 + k, j0 + k + 1));
-    if (i1 - i0 > paired) hunks.push(span(i0 + paired, i1, j1, j1));
+    for (let k = i0 + paired; k < i1; k++) hunks.push(span(k, k + 1, j1, j1, [i0 + paired, i1]));
     if (j1 - j0 > paired) hunks.push(span(i1, i1, j0 + paired, j1));
   };
   let i = 0;
@@ -132,6 +138,8 @@ function clash(a: Hunk, b: Hunk): boolean {
   const insertA = a.aFrom === a.aTo;
   const insertB = b.aFrom === b.aTo;
   if (insertA && insertB) return false;
+  if (insertA) return b.runFrom < a.aFrom && a.aFrom < b.runTo;
+  if (insertB) return a.runFrom < b.aFrom && b.aFrom < a.runTo;
   return a.aFrom < b.aTo && b.aFrom < a.aTo;
 }
 
