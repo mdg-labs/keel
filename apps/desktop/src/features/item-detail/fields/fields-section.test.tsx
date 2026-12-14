@@ -489,6 +489,47 @@ describe("a URL field", () => {
     expect(window.location.href).toBe(before);
   });
 
+  it("does not open the old address while an edited one is being saved, and opens the new one after", async () => {
+    const core = seed([link], { "f-link": stored("url", "https://example.com/old") });
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "set_field_value",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await open();
+    const input = page.getByRole("textbox", { name: "Link", exact: true });
+    const button = page.getByRole("button", { name: "Open Link in the browser" });
+    await input.fill("https://example.com/new");
+    await button.click({ force: true });
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await expect.element(button).toBeDisabled();
+    await button.click({ force: true });
+    expect(openUrl).not.toHaveBeenCalled();
+
+    core.state.commandGates.delete("set_field_value");
+    release();
+    await expect.poll(() => held(core, "f-link")).toEqual(stored("url", "https://example.com/new"));
+    await expect.element(button).toBeEnabled();
+    await button.click();
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/new");
+  });
+
+  it("can open the held address again when the edit of the address was refused", async () => {
+    const core = seed([link], { "f-link": stored("url", "https://example.com/old") });
+    core.state.refuseNext.set("set_field_value", { kind: "validation", message: BAD_URL });
+    await open();
+    const input = page.getByRole("textbox", { name: "Link", exact: true });
+    await input.fill("example.com");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(BAD_URL);
+    const button = page.getByRole("button", { name: "Open Link in the browser" });
+    await expect.element(button).toBeEnabled();
+    await button.click();
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/old");
+  });
+
   it("shows why the browser could not be opened", async () => {
     seed([link], { "f-link": stored("url", "https://example.com/") });
     vi.mocked(openUrl).mockRejectedValue(new Error("not allowed"));
