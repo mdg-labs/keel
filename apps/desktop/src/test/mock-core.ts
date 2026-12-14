@@ -893,10 +893,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         } satisfies QueryResult_Serialize;
       }
       case "core_query:search": {
-        const { text, page, filter } = tagged as unknown as {
+        const { text, page, filter, include_deleted } = tagged as unknown as {
           text: string;
           page?: { limit?: number; offset?: number };
           filter?: Filter_Serialize;
+          include_deleted?: boolean;
         };
         if (Array.from(text).length > MAX_SEARCH_TEXT_CHARS) {
           throw refusal(`invalid: the search text is longer than ${MAX_SEARCH_TEXT_CHARS} characters`);
@@ -905,12 +906,17 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (terms.length > MAX_SEARCH_TERMS) {
           throw refusal(`invalid: the search text has more than ${MAX_SEARCH_TERMS} terms`);
         }
-        // Every term has to begin a word of the title; the order is the order of `items`.
+        // Every term has to begin a word of the title; the order is the order of `items`. As in the core, a
+        // deleted item is a candidate only with `include_deleted`, and a `deleted` predicate only picks among
+        // the candidates.
         const projects = projectsOf(filter);
+        const deleted = deletedOf(filter);
         const matching = state.items.filter((item) => {
           const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
           return (
             terms.length > 0 &&
+            (include_deleted || !item.tombstone) &&
+            (deleted === null || (item.tombstone !== null) === deleted) &&
             terms.every((term) => words.some((word) => word.startsWith(term))) &&
             (projects === null || projects.includes(projectOf(item.id)))
           );

@@ -200,3 +200,36 @@ describe("the items query of the mock core", () => {
     });
   });
 });
+
+describe("the search query of the mock core", () => {
+  const search = (extra: Record<string, unknown> = {}) => ({
+    type: "search",
+    text: "fix",
+    filter: { type: "and", value: [] },
+    page: { limit: 10, offset: 0 },
+    ...extra,
+  });
+  const idsOf = (answer: unknown) =>
+    (answer as { value: { rows: { node: { id: string } }[] } }).value.rows.map((row) => row.node.id);
+
+  it("leaves a deleted item out of the rows and of the total, unless deleted ones are asked for", async () => {
+    core.state.items.push(node("i2", "task", "KEEL-2", "Fix board"), node("i3", "task", "KEEL-3", "Fix list"));
+    core.state.items[1].tombstone = { deleted_at: 1, deleted_by: "u0" };
+
+    const live = await query(search());
+    expect(idsOf(live)).toEqual(["i3"]);
+    expect(live).toMatchObject({ value: { total: 1 } });
+
+    const all = await query(search({ include_deleted: true }));
+    expect(idsOf(all)).toEqual(["i2", "i3"]);
+    expect(all).toMatchObject({ value: { total: 2 } });
+
+    const onlyDeleted = await query(
+      search({
+        include_deleted: true,
+        filter: { type: "and", value: [{ type: "predicate", value: { type: "deleted", deleted: true } }] },
+      }),
+    );
+    expect(idsOf(onlyDeleted)).toEqual(["i2"]);
+  });
+});
