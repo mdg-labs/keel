@@ -301,9 +301,9 @@ describe("paging", () => {
       <CoreProvider client={client}>
         <ListView
           onOpenItem={() => {}}
-          onSortChange={() => {}}
+          onSortsChange={() => {}}
           projectId={projectId}
-          sort={DEFAULT_SORT}
+          sorts={[]}
         />
       </CoreProvider>
     );
@@ -393,10 +393,10 @@ describe("a long list", () => {
     await renderWithCore(
       <ListView
         onOpenItem={() => {}}
-        onSortChange={() => {}}
+        onSortsChange={() => {}}
         pageSize={1000}
         projectId="p1"
-        sort={DEFAULT_SORT}
+        sorts={[]}
       />,
     );
     await expect.element(page.getByText("1,000 of 1,000", { exact: true })).toBeInTheDocument();

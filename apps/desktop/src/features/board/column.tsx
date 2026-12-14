@@ -1,33 +1,58 @@
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { type Condition, itemsFilter } from "@/features/filters/ast";
 import { ItemCard } from "@/features/items/card";
+import { useItemPages } from "@/features/list/use-item-pages";
 import { ErrorState } from "@/features/shell/states";
-import type { NodeId, PersonId, Person_Serialize, StatusId, Status_Serialize } from "@/lib/bindings.gen";
+import type {
+  LocalDate,
+  NodeId,
+  PersonId,
+  Person_Serialize,
+  SortSpec_Deserialize,
+  StatusId,
+  Status_Serialize,
+} from "@/lib/bindings.gen";
 import { QuickAdd } from "./quick-add";
-import { useColumnPages } from "./use-board-columns";
 
 const SKELETON_CARDS = 3;
+const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
 
 /**
- * One status of the workflow: its name and how many items are shown with it, the cards in rank
- * order, "Load more" while there are more, and a quick add. The cards scroll inside the column.
+ * One status of the workflow: its name and how many items are shown with it (and match the filter
+ * bar's conditions), the cards in rank order, "Load more" while there are more, and a quick add.
+ * The cards scroll inside the column. The column asks for the items of the project that are shown
+ * with its status, the `status` predicate working on the shown status, so an item whose stored
+ * status was deleted is in the column of its fallback.
  */
 export function Column({
   projectId,
   status,
   people,
+  conditions,
+  today,
   pageSize,
   onOpenItem,
   onNeedsFields,
+  onCreated,
 }: {
   projectId: NodeId;
   status: Status_Serialize;
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  conditions: readonly Condition[];
+  today: LocalDate;
   pageSize: number;
   onOpenItem: (id: string) => void;
   onNeedsFields: (title: string, status: StatusId) => void;
+  onCreated: (id: string, title: string) => void;
 }) {
-  const items = useColumnPages(projectId, status.id, pageSize);
+  const items = useItemPages(
+    itemsFilter(projectId, conditions, today, [
+      { type: "predicate", value: { type: "status", statuses: [status.id] } },
+    ]),
+    RANK_ORDER,
+    pageSize,
+  );
   const { rows, total, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = items;
 
   let body;
@@ -110,6 +135,7 @@ export function Column({
         {body}
       </div>
       <QuickAdd
+        onCreated={onCreated}
         onNeedsFields={onNeedsFields}
         projectId={projectId}
         status={status.id}

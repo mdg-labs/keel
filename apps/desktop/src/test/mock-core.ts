@@ -508,6 +508,17 @@ function searchTerms(text: string): string[] {
   return text.split(/[\s\p{Cc}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
 }
 
+/** The statuses a filter leaves out through a `not` of a `status` predicate (a group of "no status"). */
+function excludedStatusesOf(filter: Filter_Serialize | undefined): string[] {
+  if (!filter || filter.type === "predicate") return [];
+  if (filter.type === "not") {
+    return filter.value.type === "predicate" && filter.value.value.type === "status"
+      ? filter.value.value.statuses
+      : [];
+  }
+  return filter.value.flatMap((inner) => excludedStatusesOf(inner));
+}
+
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
 export function refuse(error: CommandError) {
   return () => {
@@ -745,12 +756,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const offset = page?.offset ?? 0;
         // Only the `status` predicate is read, on the shown status, as the core does.
         const statuses = statusesOf(filter);
+        const excluded = excludedStatusesOf(filter);
+        const shownStatus = (item: Node_Serialize) =>
+          (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "";
         const matching = state.items.filter(
           (item) =>
-            statuses === null ||
-            statuses.includes(
-              (state.shownStatus.has(item.id) ? state.shownStatus.get(item.id) : item.status) ?? "",
-            ),
+            (statuses === null || statuses.includes(shownStatus(item))) &&
+            !excluded.includes(shownStatus(item)),
         );
         const limit = page?.limit ?? matching.length;
         return {

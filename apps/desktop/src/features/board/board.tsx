@@ -1,35 +1,76 @@
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { type Condition, itemsFilter, localToday } from "@/features/filters/ast";
+import { useHiddenNotice } from "@/features/filters/hidden-notice";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
+import { useItemPages } from "@/features/list/use-item-pages";
 import { ErrorState, Loading } from "@/features/shell/states";
 import type { NodeId, StatusId } from "@/lib/bindings.gen";
 import { Column } from "./column";
 import { PAGE_SIZE, useBoardColumns } from "./use-board-columns";
 
+const NO_CONDITIONS: readonly Condition[] = [];
+
+/**
+ * Counts what the filter bar's conditions match in the whole project, so that a board whose
+ * columns are all empty because of the conditions can say so, and a query the core refuses is
+ * shown once instead of in every column. It asks nothing while there are no conditions.
+ */
+function useMatchCount(projectId: NodeId, conditions: readonly Condition[], today: string) {
+  const filtered = conditions.length > 0;
+  const count = useItemPages(
+    itemsFilter(projectId, filtered ? conditions : [], today),
+    [{ key: { type: "rank" }, direction: "ascending" }],
+    1,
+    filtered,
+  );
+  return filtered ? count : null;
+}
+
 /**
  * A project's board: a column for each live status of its workflow, side by side, scrolling
- * sideways when they do not fit. What a click on a card opens is the caller's (the route keeps it
- * in the URL). A project whose quick add cannot be answered by a title alone opens the "New item"
- * dialog, in the status of the column.
+ * sideways when they do not fit. What a click on a card opens, the filter bar's conditions and
+ * what clears them are the caller's (the route keeps them in the URL). A project whose quick add
+ * cannot be answered by a title alone opens the "New item" dialog, in the status of the column.
  */
 export function Board({
   projectId,
   onOpenItem,
+  conditions = NO_CONDITIONS,
+  onClearFilters = () => {},
+  today,
   pageSize = PAGE_SIZE,
 }: {
   projectId: NodeId;
   onOpenItem: (id: string) => void;
+  conditions?: readonly Condition[];
+  onClearFilters?: () => void;
+  /** The local calendar day the relative date conditions count from; now by default. */
+  today?: string;
   pageSize?: number;
 }) {
+  const day = today ?? localToday();
   const board = useBoardColumns(projectId);
+  const matches = useMatchCount(projectId, conditions, day);
+  const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
   const [dialog, setDialog] = useState<{ title: string; status: StatusId } | null>(null);
 
-  if (board.isPending) return <Loading label="Loading board" />;
+  if (board.isPending || matches?.isPending) return <Loading label="Loading board" />;
   if (board.error) {
     return (
       <ErrorState
         error={board.error}
         onRetry={board.refetch}
+        title="The board could not be loaded"
+      />
+    );
+  }
+  if (matches?.isError && matches.data === undefined) {
+    return (
+      <ErrorState
+        error={matches.error}
+        onRetry={() => void matches.refetch()}
         title="The board could not be loaded"
       />
     );
@@ -50,16 +91,31 @@ export function Board({
   }
   return (
     <>
+      {matches && matches.total === 0 ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>No items match</EmptyTitle>
+            <EmptyDescription>No epic, task or subtask matches the filters.</EmptyDescription>
+          </EmptyHeader>
+          <Button onClick={onClearFilters} size="sm" variant="outline">
+            Clear filters
+          </Button>
+        </Empty>
+      ) : null}
+      {hidden.notice}
       <div className="flex items-start gap-3 overflow-x-auto pb-2" data-testid="board">
         {board.columns.map((status) => (
           <Column
+            conditions={conditions}
             key={status.id}
+            onCreated={(id, title) => void hidden.onCreated(id, title)}
             onNeedsFields={(title, at) => setDialog({ title, status: at })}
             onOpenItem={onOpenItem}
             pageSize={pageSize}
             people={board.people}
             projectId={projectId}
             status={status}
+            today={day}
           />
         ))}
       </div>

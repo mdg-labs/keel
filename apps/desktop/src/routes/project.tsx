@@ -5,8 +5,19 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Board } from "@/features/board/board";
+import type { Condition } from "@/features/filters/ast";
+import { FilterBar } from "@/features/filters/filter-bar";
+import { GroupMenu } from "@/features/filters/group-menu";
+import { SortMenu } from "@/features/filters/sort-menu";
+import { conditionsOf, type GroupBy, toFilterParam } from "@/features/filters/url";
+import {
+  type ListSearch,
+  type ListSort,
+  parseListSearch,
+  sortParams,
+  sortsOf,
+} from "@/features/list/list-search";
 import { ListView } from "@/features/list/list-view";
-import { type ListSort, parseListSearch, sortOf } from "@/features/list/list-search";
 import {
   forgetLastOpen,
   isProjectView,
@@ -18,14 +29,14 @@ import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
-/** The switch between the views of a project: each is a route, and the open item stays open. */
+/** The switch between the views of a project: each is a route, and the open item, the filter and the sort stay. */
 function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView }) {
   const navigate = useNavigate();
   return (
     <Tabs
       onValueChange={(next) => {
         if (!isProjectView(next) || next === view) return;
-        const search = (previous: { item?: string | undefined }) => ({ item: previous.item });
+        const search = (previous: ListSearch) => ({ ...previous });
         void navigate(
           next === "board"
             ? { to: "/projects/$projectId/board", params: { projectId }, search }
@@ -105,22 +116,41 @@ function ProjectPage({
   );
 }
 
-/** The list of a project: the sort and the open item are in the URL (`ListSearch`). */
+/**
+ * What the list and the board of a project share: the filter bar over them, with the conditions
+ * kept in the URL (`ListSearch`) next to the open item.
+ */
+function useViewSearch(from: typeof projectListRoute.fullPath | typeof projectBoardRoute.fullPath) {
+  const navigate = useNavigate({ from });
+  return (patch: Partial<ListSearch>) =>
+    void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
+}
+
+/** The list of a project: the filter, the sort, the grouping and the open item are in the URL (`ListSearch`). */
 function ProjectList({ project }: { project: Node_Serialize }) {
   const search = projectListRoute.useSearch();
   const navigate = useNavigate({ from: projectListRoute.fullPath });
+  const update = useViewSearch(projectListRoute.fullPath);
+  const conditions = conditionsOf(search.filter);
+  const sorts = sortsOf(search);
+  const group: GroupBy | null = search.group ?? null;
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
   return (
-    <ListView
-      onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
-      onSortChange={(sort: ListSort) =>
-        void navigate({
-          search: (previous) => ({ ...previous, sort: sort.column, dir: sort.direction }),
-          replace: true,
-        })
-      }
-      projectId={project.id}
-      sort={sortOf(search)}
-    />
+    <div className="flex flex-col gap-3">
+      <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id}>
+        <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
+        <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
+      </FilterBar>
+      <ListView
+        conditions={conditions}
+        group={group}
+        onClearFilters={() => setConditions([])}
+        onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+        onSortsChange={(next) => update(sortParams(next))}
+        projectId={project.id}
+        sorts={sorts}
+      />
+    </div>
   );
 }
 
@@ -131,19 +161,29 @@ export const projectListRoute = createRoute({
   component: () => <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>,
 });
 
-/** The board of a project: the open item is in the URL, as on the list. */
+/** The board of a project: the filter and the open item are in the URL, as on the list. */
 function ProjectBoard({ project }: { project: Node_Serialize }) {
+  const search = projectBoardRoute.useSearch();
   const navigate = useNavigate({ from: projectBoardRoute.fullPath });
+  const update = useViewSearch(projectBoardRoute.fullPath);
+  const conditions = conditionsOf(search.filter);
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
   return (
-    <Board
-      onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
-      projectId={project.id}
-    />
+    <div className="flex flex-col gap-3">
+      <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id} />
+      <Board
+        conditions={conditions}
+        onClearFilters={() => setConditions([])}
+        onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+        projectId={project.id}
+      />
+    </div>
   );
 }
 
 export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
+  validateSearch: parseListSearch,
   component: () => <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>,
 });

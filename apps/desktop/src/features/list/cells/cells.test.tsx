@@ -9,7 +9,6 @@ import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { ListView } from "../list-view";
-import { DEFAULT_SORT } from "../list-search";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -57,7 +56,7 @@ function seed(): Shell {
 async function open() {
   const onOpenItem = vi.fn();
   await renderWithCore(
-    <ListView onOpenItem={onOpenItem} onSortChange={() => {}} projectId="p1" sort={DEFAULT_SORT} />,
+    <ListView onOpenItem={onOpenItem} onSortsChange={() => {}} projectId="p1" sorts={[]} />,
   );
   await expect.element(page.getByRole("button", { name: "Full row" })).toBeInTheDocument();
   return onOpenItem;

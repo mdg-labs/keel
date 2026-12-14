@@ -7,7 +7,6 @@ import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
-import { DEFAULT_SORT } from "./list-search";
 import { ListView } from "./list-view";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -42,7 +41,7 @@ function seed(count = 0): Shell {
 
 async function renderList() {
   await renderWithCore(
-    <ListView onOpenItem={vi.fn()} onSortChange={vi.fn()} projectId="p1" sort={DEFAULT_SORT} />,
+    <ListView onOpenItem={vi.fn()} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
   );
   await expect.element(page.getByRole("textbox", { name: "New task title" })).toBeInTheDocument();
 }
@@ -84,7 +83,7 @@ describe("the quick add row", () => {
     seed(1);
     const onOpenItem = vi.fn();
     await renderWithCore(
-      <ListView onOpenItem={onOpenItem} onSortChange={vi.fn()} projectId="p1" sort={DEFAULT_SORT} />,
+      <ListView onOpenItem={onOpenItem} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
     );
     await page.getByRole("textbox", { name: "New task title" }).fill("Fresh task");
     await userEvent.keyboard("{Enter}");

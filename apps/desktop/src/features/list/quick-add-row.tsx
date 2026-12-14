@@ -11,14 +11,18 @@ import { useCoreCommand } from "@/lib/use-core";
  * in the workflow's initial status, and the input is cleared and keeps focus for the next one. A
  * project with required fields cannot be filled by a title alone, so the title is handed to
  * `onNeedsFields` (which opens the "New item" dialog with it) instead of creating anything. A
- * failed create keeps the title and shows why.
+ * failed create keeps the title and shows why. The caller learns of the created item through
+ * `onCreated`.
  */
 export function QuickAddRow({
   projectId,
   onNeedsFields,
+  onCreated,
 }: {
   projectId: NodeId;
   onNeedsFields: (title: string) => void;
+  /** Told the ID and the title of an item once it is created, for the caller to check it is shown. */
+  onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
   const input = useRef<HTMLInputElement>(null);
@@ -37,7 +41,14 @@ export function QuickAddRow({
         onNeedsFields(typed);
         return;
       }
-      await command.mutateAsync({ type: "create_item", kind: "task", parent: projectId, title: typed });
+      const executed = await command.mutateAsync({
+        type: "create_item",
+        kind: "task",
+        parent: projectId,
+        title: typed,
+      });
+      const item = executed.created.find((entity) => entity.type === "item");
+      if (item) onCreated?.(item.id, typed);
       setTitle("");
       input.current?.focus();
     } catch (failure) {

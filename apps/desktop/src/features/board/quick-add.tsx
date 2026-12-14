@@ -12,18 +12,22 @@ import { useCoreCommand } from "@/lib/use-core";
  * project in this column's status. The input is cleared and keeps focus for the next one; Escape
  * closes it. A project with required fields cannot be filled by a title alone, so the title is
  * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
- * creating anything. A failed create keeps the title and shows why.
+ * creating anything. A failed create keeps the title and shows why. The caller learns of the
+ * created item through `onCreated`.
  */
 export function QuickAdd({
   projectId,
   status,
   statusName,
   onNeedsFields,
+  onCreated,
 }: {
   projectId: NodeId;
   status: StatusId;
   statusName: string;
   onNeedsFields: (title: string, status: StatusId) => void;
+  /** Told the ID and the title of an item once it is created, for the caller to check it is shown. */
+  onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
   const input = useRef<HTMLInputElement>(null);
@@ -44,13 +48,15 @@ export function QuickAdd({
         onNeedsFields(typed, status);
         return;
       }
-      await command.mutateAsync({
+      const executed = await command.mutateAsync({
         type: "create_item",
         kind: "task",
         parent: projectId,
         title: typed,
         status,
       });
+      const item = executed.created.find((entity) => entity.type === "item");
+      if (item) onCreated?.(item.id, typed);
       setTitle("");
       input.current?.focus();
     } catch (failure) {
