@@ -6,11 +6,13 @@ import {
   useMemo,
   useState,
 } from "react";
+import { Link, type LinkProps } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
 import { ShortcutHint } from "@/components/marks";
 import {
   Breadcrumb,
   BreadcrumbItem,
+  BreadcrumbLink,
   BreadcrumbList,
   BreadcrumbPage,
   BreadcrumbSeparator,
@@ -24,6 +26,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
  */
 type Page = {
   name: string;
+  /** The page this one belongs to, drawn as a link between the workspace and the name. */
+  parent?: { name: string; to: LinkProps["to"] };
   /** Whether the name is the page's heading; false for a page that still draws its own. */
   heading: boolean;
   /** Drawn in place of the name inside the heading, for a name that is also a control. */
@@ -85,6 +89,19 @@ function HeaderBar({
           </BreadcrumbItem>
           {page ? (
             <>
+              {page.parent ? (
+                <>
+                  <BreadcrumbSeparator />
+                  <BreadcrumbItem className="min-w-0">
+                    <BreadcrumbLink
+                      className="truncate"
+                      render={<Link to={page.parent.to} />}
+                    >
+                      {page.parent.name}
+                    </BreadcrumbLink>
+                  </BreadcrumbItem>
+                </>
+              ) : null}
               <BreadcrumbSeparator />
               <BreadcrumbItem className="min-w-0">
                 {page.heading ? (
@@ -127,22 +144,35 @@ export function HeaderBarFrame({
  * Names the page in the header bar for as long as the route renders it. The name is the page's
  * heading unless `heading` is false, for a page that still draws its own. A `control` (a menu
  * that switches to another page, say) is drawn inside the heading in place of the plain name; keep
- * its identity stable between renders, or the bar is told again each time.
+ * its identity stable between renders, or the bar is told again each time. A `parent` puts a
+ * link to the page this one belongs to between the workspace and the name.
  */
 export function PageHeader({
   name,
   heading = true,
   control,
+  parent,
 }: {
   name: string;
   heading?: boolean;
   control?: ReactNode;
+  parent?: { name: string; to: LinkProps["to"] };
 }) {
   const { setPage } = useContext(HeaderBarContext);
+  const parentName = parent?.name;
+  const parentTo = parent?.to;
   useLayoutEffect(() => {
-    setPage({ name, heading, control });
+    setPage({
+      name,
+      heading,
+      control,
+      parent:
+        parentName !== undefined && parentTo !== undefined
+          ? { name: parentName, to: parentTo }
+          : undefined,
+    });
     return () => setPage(null);
-  }, [setPage, name, heading, control]);
+  }, [setPage, name, heading, control, parentName, parentTo]);
   return null;
 }
 

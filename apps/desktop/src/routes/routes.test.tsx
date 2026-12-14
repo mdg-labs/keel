@@ -151,7 +151,7 @@ describe("the other routes", () => {
     ["/search", "Search"],
     ["/activity", "Activity"],
     ["/trash", "Trash"],
-    ["/settings", "Settings"],
+    ["/settings", "General"],
     ["/settings/appearance", "Settings"],
   ])("renders %s as a page inside the shell", async (path, title) => {
     installMockCore();
@@ -185,7 +185,7 @@ describe("the settings routes", () => {
     const { router } = await renderApp("/");
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "General", exact: true }))
       .toBeInTheDocument();
 
     await page.getByRole("link", { name: "Workflows", exact: true }).click();

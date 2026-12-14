@@ -380,10 +380,14 @@ describe("the sidebar navigation", () => {
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "General", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByRole("link", { name: "Settings", exact: true }))
+      .element(
+        page
+          .elementLocator(document.querySelector("[data-slot=sidebar]") as HTMLElement)
+          .getByRole("link", { name: "Settings", exact: true }),
+      )
       .toHaveAttribute("aria-current", "page");
   });
 

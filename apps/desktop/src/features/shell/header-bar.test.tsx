@@ -86,7 +86,7 @@ describe("the header bar", () => {
       .toBeInTheDocument();
     expect(page.getByRole("heading", { level: 1 }).elements()).toHaveLength(1);
     const last = [...(bar()?.querySelectorAll("[data-slot=breadcrumb-item]") ?? [])].pop();
-    expect(last?.textContent).toBe("Settings");
+    expect(last?.textContent).toBe("People");
   });
 
   it("gives the toggle a tooltip that names it and its shortcut", async () => {
@@ -117,6 +117,16 @@ describe("the header bar", () => {
     expect(slot?.closest("[data-slot=header-bar]")).toBe(bar());
     const barBox = (bar() as HTMLElement).getBoundingClientRect();
     expect(action.element().getBoundingClientRect().right).toBeGreaterThan(barBox.right - 80);
+  });
+
+  it("draws a parent between the workspace and the page as a link to it", async () => {
+    installMockCore();
+    await renderProbe(() => <PageHeader name="Probe" parent={{ name: "Settings", to: "/settings" }} />);
+    await expect.element(page.getByRole("heading", { level: 1, name: "Probe", exact: true })).toBeInTheDocument();
+    const crumbs = [...(bar()?.querySelectorAll("[data-slot=breadcrumb-item]") ?? [])];
+    expect(crumbs.map((item) => item.textContent)).toEqual(["My workspace", "Settings", "Probe"]);
+    expect(crumbs[1].querySelector("a")?.getAttribute("href")).toBe("/settings");
+    expect(crumbs[2].querySelector("a")).toBeNull();
   });
 
   it("shows only the workspace on a route that names no page", async () => {
