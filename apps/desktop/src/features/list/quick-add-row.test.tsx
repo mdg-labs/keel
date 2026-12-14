@@ -79,6 +79,56 @@ describe("the quick add row", () => {
     await expect.element(input).toHaveFocus();
   });
 
+  it("keeps a title typed while the create is under way, and clears the one that was sent", async () => {
+    const shell = seed(1);
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:create_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderList();
+    const input = page.getByRole("textbox", { name: "New task title" });
+    await input.fill("First");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => created(shell)).toHaveLength(1);
+    await input.fill("Second");
+    release();
+
+    await expect.element(page.getByRole("button", { name: "Add task", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "First", exact: true })).toBeInTheDocument();
+    await expect.element(input).toHaveValue("Second");
+    expect(created(shell)).toEqual([
+      { type: "create_item", kind: "task", parent: "p1", title: "First" },
+    ]);
+  });
+
+  it("keeps a title typed while the required fields are read, and hands the one that was sent to the dialog", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const input = page.getByRole("textbox", { name: "New task title" });
+    await input.fill("First");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => shell.callsOf("core_query:list_fields").length).toBeGreaterThan(0);
+    await input.fill("Second");
+    release();
+
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("First");
+    expect(document.querySelector<HTMLInputElement>("input[aria-label='New task title']")?.value).toBe(
+      "Second",
+    );
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
   it("shows the created item in the list after the refetch, and it can be opened", async () => {
     seed(1);
     const onOpenItem = vi.fn();

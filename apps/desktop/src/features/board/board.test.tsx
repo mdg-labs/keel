@@ -569,6 +569,62 @@ describe("the quick add of a column", () => {
     await expect.element(input).toHaveFocus();
   });
 
+  it("keeps a title typed while the create is under way, and clears the one that was sent", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:create_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderBoard();
+    await column("To do").getByRole("button", { name: "Add task to To do" }).click();
+    const input = page.getByRole("textbox", { name: "New task title in To do" });
+    await input.fill("First");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => created(shell)).toHaveLength(1);
+    await input.fill("Second");
+    release();
+
+    await expect
+      .element(column("To do").getByRole("button", { name: "First", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(input).toHaveValue("Second");
+    expect(created(shell)).toEqual([
+      { type: "create_item", kind: "task", parent: "p1", title: "First", status: TODO },
+    ]);
+  });
+
+  it("keeps a title typed while the required fields are read, and hands the one that was sent to the dialog", async () => {
+    const shell = seed();
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderBoard();
+    await column("To do").getByRole("button", { name: "Add task to To do" }).click();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const input = page.getByRole("textbox", { name: "New task title in To do" });
+    await input.fill("First");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => shell.callsOf("core_query:list_fields").length).toBeGreaterThan(0);
+    await input.fill("Second");
+    release();
+
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("First");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).not.toBeInTheDocument();
+    await column("To do").getByRole("button", { name: "Add task to To do" }).click();
+    await expect
+      .element(page.getByRole("textbox", { name: "New task title in To do" }))
+      .toHaveValue("Second");
+    expect(created(shell)).toEqual([]);
+  });
+
   it("sends nothing for a blank title, and Escape closes the input", async () => {
     const shell = seed();
     await renderBoard();

@@ -13,7 +13,7 @@ import type { CreatePreset } from "./groups";
  * The "Add item" row at the end of the list, and of each group (docs/design.md section 6.3): a
  * plus icon (the button that adds, for a pointer) and a field in the row's metrics. A title and Enter create a task under the project
  * in the workflow's initial status, with what `preset` (a group's value) puts on top of that, and
- * the field is cleared and keeps focus for the next one. A project with required fields cannot be
+ * the field is cleared (unless something else was typed meanwhile) and keeps focus for the next one. A project with required fields cannot be
  * filled by a title alone, so the title and `preset` are handed to `onNeedsFields` (which opens the
  * "New item" dialog with them) instead of creating anything. A failed create keeps the title and shows why. The
  * caller learns of the created item through `onCreated`.
@@ -46,14 +46,20 @@ export function QuickAddRow({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // The field stays editable while a title is being submitted: what was typed since is kept.
+  function clearIfUnchanged(submitted: string) {
+    setTitle((current) => (current === submitted ? "" : current));
+  }
+
   async function submit() {
-    const typed = title.trim();
+    const draft = title;
+    const typed = draft.trim();
     if (typed === "" || busy) return;
     setBusy(true);
     setError(null);
     try {
       if ((await readRequiredFields(projectId)).length > 0) {
-        setTitle("");
+        clearIfUnchanged(draft);
         onNeedsFields(typed, preset);
         return;
       }
@@ -66,7 +72,7 @@ export function QuickAddRow({
       });
       const item = executed.created.find((entity) => entity.type === "item");
       if (item) onCreated?.(item.id, typed);
-      setTitle("");
+      clearIfUnchanged(draft);
       input.current?.focus();
     } catch (failure) {
       setError(failure instanceof CoreError ? failure.message : String(failure));

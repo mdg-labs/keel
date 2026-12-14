@@ -9,7 +9,7 @@ import { useCoreCommand } from "@/lib/use-core";
 
 /**
  * The end of a column: a button that opens a title input (the column's header opens it too, through
- * `open`), and Enter creates a task under the project in this column's status. The input is cleared and keeps focus for the next one; Escape
+ * `open`), and Enter creates a task under the project in this column's status. The input is cleared (unless the user typed something else meanwhile) and keeps focus for the next one; Escape
  * closes it. A project with required fields cannot be filled by a title alone, so the title is
  * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
  * creating anything. A failed create keeps the title and shows why. The caller learns of the
@@ -41,14 +41,20 @@ export function QuickAdd({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // The input stays editable while a title is being submitted: what was typed since is kept.
+  function clearIfUnchanged(submitted: string) {
+    setTitle((current) => (current === submitted ? "" : current));
+  }
+
   async function submit() {
-    const typed = title.trim();
+    const draft = title;
+    const typed = draft.trim();
     if (typed === "" || busy) return;
     setBusy(true);
     setError(null);
     try {
       if ((await readRequiredFields(projectId)).length > 0) {
-        setTitle("");
+        clearIfUnchanged(draft);
         onOpenChange(false);
         onNeedsFields(typed, status);
         return;
@@ -62,7 +68,7 @@ export function QuickAdd({
       });
       const item = executed.created.find((entity) => entity.type === "item");
       if (item) onCreated?.(item.id, typed);
-      setTitle("");
+      clearIfUnchanged(draft);
       inputRef.current?.focus();
     } catch (failure) {
       setError(failure instanceof CoreError ? failure.message : String(failure));
