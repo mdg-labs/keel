@@ -1510,10 +1510,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   }
 
   /**
-   * Applies a `set_status` or `reorder_item`, as the core does inside a batch too, and tells what it
-   * changed. A status change is checked against the allow-list of the project's workflow from the
-   * status the item is shown with; a reorder puts the item right before the neighbour above it, or
-   * right after the one below, and refuses a neighbour that is not another item.
+   * Applies a `set_status`, `reorder_item`, `delete_item` or `restore_item`, as the core does inside
+   * a batch too, and tells what it changed. A status change is checked against the allow-list of the
+   * project's workflow from the status the item is shown with; a reorder puts the item right before
+   * the neighbour above it, or right after the one below, and refuses a neighbour that is not
+   * another item of the same project.
    */
   function applyItemCommand(command: Tagged): ChangedEntity[] {
     if (command.type === "delete_item" || command.type === "restore_item") {
@@ -1544,7 +1545,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       const at = state.items.findIndex((candidate) => candidate.id === id);
       if (at < 0) throw notFound("item", id);
       for (const other of between) {
-        if (other !== null && (other === id || !state.items.some((item) => item.id === other))) {
+        if (
+          other !== null &&
+          (other === id ||
+            !state.items.some((item) => item.id === other) ||
+            projectOf(other) !== projectOf(id))
+        ) {
           throw refusal(`invalid: ${other} is not another item of the same project`);
         }
       }

@@ -350,3 +350,32 @@ describe("the inverse of a restore in the mock core", () => {
     expect(deletedBy("i2")).toBeNull();
   });
 });
+
+describe("the reorder of the mock core", () => {
+  const reorder = (id: string, between: (string | null)[]) => execute({ type: "reorder_item", id, between });
+  const order = () => core.state.items.map((item) => item.id);
+
+  function seedTwoProjects() {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"), node("p2", "project", "WEB", "Website"));
+    core.state.items.push(node("i2", "task", "KEEL-2", "Second"), node("w1", "task", "WEB-1", "Of the website"));
+    core.state.itemProjects.set("w1", "p2");
+  }
+
+  it("refuses a neighbour of another project before it moves anything", async () => {
+    seedTwoProjects();
+    for (const between of [["w1", null], [null, "w1"], ["i2", "w1"]]) {
+      const error = await reorder("i1", between).then(
+        () => null,
+        (rejected: unknown) => rejected as CoreError,
+      );
+      expect(error?.message).toBe("invalid: w1 is not another item of the same project");
+    }
+    expect(order()).toEqual(["i1", "i2", "w1"]);
+  });
+
+  it("accepts a neighbour of the same project", async () => {
+    seedTwoProjects();
+    await reorder("i1", ["i2", null]);
+    expect(order()).toEqual(["i2", "i1", "w1"]);
+  });
+});
