@@ -1,9 +1,9 @@
-import { Link } from "@tanstack/react-router";
-import { ChevronRightIcon, PencilIcon, PlusIcon, WorkflowIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { PencilIcon, PlusIcon, WorkflowIcon } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MenuItem } from "@/components/ui/menu";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { EmptyState, ErrorState } from "@/features/shell/states";
@@ -11,7 +11,7 @@ import type { Node_Serialize, Workflow_Serialize } from "@/lib/bindings.gen";
 import { CreateWorkflowDialog } from "./create-workflow-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
 import { usedByLine, useWorkflowData } from "./workflow-data";
-import { ActionsMenu, LoadingRows } from "./workflow-parts";
+import { LoadingRows } from "./workflow-parts";
 
 /**
  * One workflow as a settings row: the whole row but its menu opens the workflow, and the line under
@@ -26,37 +26,20 @@ function WorkflowRow({
   projects: readonly Node_Serialize[];
   onRename: (workflow: Workflow_Serialize) => void;
 }) {
-  const nameId = useId();
-  const usedById = useId();
   return (
-    <li
-      className="flex items-center pr-4 transition-colors hover:bg-accent"
-      data-slot="settings-row"
-    >
-      <Link
-        aria-describedby={usedById}
-        aria-labelledby={nameId}
-        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2 pl-4 outline-hidden focus-visible:ring-2 focus-visible:ring-brand-ring focus-visible:ring-inset"
-        params={{ workflowId: workflow.id }}
-        to="/settings/workflows/$workflowId"
-      >
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate font-medium text-foreground text-ui" id={nameId}>
-            {workflow.name}
-          </span>
-          <span className="truncate text-muted-foreground text-xs" id={usedById}>
-            {usedByLine(projects)}
-          </span>
-        </span>
-        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-      </Link>
-      <ActionsMenu name={workflow.name}>
+    <SettingsRow
+      chevron
+      description={usedByLine(projects)}
+      menu={
         <MenuItem onClick={() => onRename(workflow)}>
           <PencilIcon />
           Rename
         </MenuItem>
-      </ActionsMenu>
-    </li>
+      }
+      name={workflow.name}
+      params={{ workflowId: workflow.id }}
+      to="/settings/workflows/$workflowId"
+    />
   );
 }
 

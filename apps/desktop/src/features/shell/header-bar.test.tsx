@@ -129,6 +129,19 @@ describe("the header bar", () => {
     expect(crumbs[2].querySelector("a")).toBeNull();
   });
 
+  it("draws a parent that names a route with parameters from its own params, not the location's", async () => {
+    installMockCore();
+    await renderProbe(() => (
+      <PageHeader
+        name="Probe"
+        parent={{ name: "Keel", to: "/projects/$projectId/list", params: { projectId: "p9" } }}
+      />
+    ));
+    await expect.element(page.getByRole("heading", { level: 1, name: "Probe", exact: true })).toBeInTheDocument();
+    const crumbs = [...(bar()?.querySelectorAll("[data-slot=breadcrumb-item]") ?? [])];
+    expect(crumbs[1].querySelector("a")?.getAttribute("href")).toBe("/projects/p9/list");
+  });
+
   it("shows only the workspace on a route that names no page", async () => {
     installMockCore();
     await renderProbe(() => <p>A page without a name</p>);

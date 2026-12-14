@@ -58,10 +58,12 @@ export function ProjectSettingsPage({ projectId }: { projectId: NodeId }) {
     );
   }
 
-  // The parent link takes `projectId` from the params of the current location, which is this page.
   return (
     <>
-      <PageHeader name="Settings" parent={{ name: project.title, to: "/projects/$projectId/list" }} />
+      <PageHeader
+        name="Settings"
+        parent={{ name: project.title, to: "/projects/$projectId/list", params: { projectId: project.id } }}
+      />
       <SettingsPage
         description={`The workflow and the custom fields of the items in ${project.title}.`}
         title="Project settings"

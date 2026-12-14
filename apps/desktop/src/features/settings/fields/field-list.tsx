@@ -1,4 +1,3 @@
-import { Link } from "@tanstack/react-router";
 import { ListPlusIcon, PencilIcon, PlusIcon, RepeatIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -17,7 +16,7 @@ import { CreateFieldDialog } from "./create-field-dialog";
 import { useFieldData } from "./field-data";
 import { DeleteFieldDialog } from "./field-page";
 import { RenameFieldDialog } from "./rename-field-dialog";
-import { FieldFacts, LinkRow, RowsSkeleton } from "@/features/settings/settings-parts";
+import { FieldFacts, RowsSkeleton } from "@/features/settings/settings-parts";
 
 /** A deleted field with the button that restores it; the core's refusal is shown under its name. */
 function DeletedRow({ field }: { field: FieldDef_Serialize }) {
@@ -108,7 +107,7 @@ export function FieldList() {
             title="Fields"
           >
             {data.live.map((field) => (
-              <LinkRow
+              <SettingsRow
                 control={
                   duplicates.fields.has(field.id) ? (
                     <>
@@ -125,11 +124,6 @@ export function FieldList() {
                 }
                 description={<FieldFacts field={field} options />}
                 key={field.id}
-                link={(props) => (
-                  <Link {...props} params={{ fieldId: field.id }} to="/settings/fields/$fieldId">
-                    {field.name}
-                  </Link>
-                )}
                 menu={
                   <>
                     <MenuItem onClick={() => setAction({ type: "rename", field })}>
@@ -148,6 +142,8 @@ export function FieldList() {
                   </>
                 }
                 name={field.name}
+                params={{ fieldId: field.id }}
+                to="/settings/fields/$fieldId"
               />
             ))}
           </SettingsSection>

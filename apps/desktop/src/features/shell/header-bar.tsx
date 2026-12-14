@@ -20,6 +20,9 @@ import {
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 
+/** The page a page belongs to, as a breadcrumb link: `params` fill the parameters of `to`. */
+type Parent = { name: string; to: LinkProps["to"]; params?: Record<string, string> };
+
 /**
  * Where a route says what the header bar shows (docs/design.md section 6.1): the page's name, the
  * last part of the breadcrumb, and an element its page-level actions are drawn into.
@@ -27,7 +30,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 type Page = {
   name: string;
   /** The page this one belongs to, drawn as a link between the workspace and the name. */
-  parent?: { name: string; to: LinkProps["to"] };
+  parent?: Parent;
   /** Whether the name is the page's heading; false for a page that still draws its own. */
   heading: boolean;
   /** Drawn in place of the name inside the heading, for a name that is also a control. */
@@ -95,7 +98,7 @@ function HeaderBar({
                   <BreadcrumbItem className="min-w-0">
                     <BreadcrumbLink
                       className="truncate"
-                      render={<Link to={page.parent.to} />}
+                      render={<Link params={page.parent.params as LinkProps["params"]} to={page.parent.to} />}
                     >
                       {page.parent.name}
                     </BreadcrumbLink>
@@ -145,7 +148,8 @@ export function HeaderBarFrame({
  * heading unless `heading` is false, for a page that still draws its own. A `control` (a menu
  * that switches to another page, say) is drawn inside the heading in place of the plain name; keep
  * its identity stable between renders, or the bar is told again each time. A `parent` puts a
- * link to the page this one belongs to between the workspace and the name.
+ * link to the page this one belongs to between the workspace and the name; a `parent` route with
+ * parameters names them in `params`.
  */
 export function PageHeader({
   name,
@@ -156,11 +160,13 @@ export function PageHeader({
   name: string;
   heading?: boolean;
   control?: ReactNode;
-  parent?: { name: string; to: LinkProps["to"] };
+  parent?: Parent;
 }) {
   const { setPage } = useContext(HeaderBarContext);
   const parentName = parent?.name;
   const parentTo = parent?.to;
+  // The params are compared by value, so a caller can pass a new object on every render.
+  const parentParams = JSON.stringify(parent?.params ?? null);
   useLayoutEffect(() => {
     setPage({
       name,
@@ -168,11 +174,15 @@ export function PageHeader({
       control,
       parent:
         parentName !== undefined && parentTo !== undefined
-          ? { name: parentName, to: parentTo }
+          ? {
+              name: parentName,
+              to: parentTo,
+              params: (JSON.parse(parentParams) as Record<string, string> | null) ?? undefined,
+            }
           : undefined,
     });
     return () => setPage(null);
-  }, [setPage, name, heading, control, parentName, parentTo]);
+  }, [setPage, name, heading, control, parentName, parentTo, parentParams]);
   return null;
 }
 

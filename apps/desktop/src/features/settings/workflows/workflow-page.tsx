@@ -2,6 +2,7 @@ import { PencilIcon, PlusIcon, WorkflowIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { EmptyState, ErrorState } from "@/features/shell/states";
@@ -12,7 +13,7 @@ import { StatusDialog } from "./status-dialog";
 import { StatusRow } from "./status-row";
 import { TransitionsSection } from "./transitions";
 import { liveStatuses, usedByLine, useWorkflowData } from "./workflow-data";
-import { LoadingRows, ROW_GROUP, SectionWithAction } from "./workflow-parts";
+import { LoadingRows } from "./workflow-parts";
 
 type Dialog =
   | { kind: "add" }
@@ -67,7 +68,10 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
         description={usedByLine(data.followers.get(workflow.id) ?? [])}
         title={workflow.name}
       >
-        <SectionWithAction
+        {duplicates.error ? (
+          <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+        ) : null}
+        <SettingsSection
           action={
             <Button onClick={() => setDialog({ kind: "add" })} size="sm" variant="outline">
               <PlusIcon />
@@ -77,22 +81,17 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
           description="An item has one of these statuses; move them to change their order."
           title="Statuses"
         >
-          {duplicates.error ? (
-            <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
-          ) : null}
-          <ul className={ROW_GROUP}>
-            {statuses.map((status, index) => (
-              <StatusRow
-                duplicate={duplicates.statuses.has(status.id)}
-                index={index}
-                key={status.id}
-                onDelete={(target) => setDialog({ kind: "delete-status", status: target })}
-                onRename={(target) => setDialog({ kind: "rename-status", status: target })}
-                statuses={statuses}
-              />
-            ))}
-          </ul>
-        </SectionWithAction>
+          {statuses.map((status, index) => (
+            <StatusRow
+              duplicate={duplicates.statuses.has(status.id)}
+              index={index}
+              key={status.id}
+              onDelete={(target) => setDialog({ kind: "delete-status", status: target })}
+              onRename={(target) => setDialog({ kind: "rename-status", status: target })}
+              statuses={statuses}
+            />
+          ))}
+        </SettingsSection>
         <TransitionsSection statuses={statuses} workflow={workflow} />
       </SettingsPage>
       {dialog?.kind === "add" ? (
