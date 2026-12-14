@@ -49,7 +49,8 @@ function MarkOf({ mark }: { mark: GroupMark }) {
 /**
  * One group of a grouped list: a sticky header row with the group's mark and name, how many items
  * the core says it holds (not how many are loaded) and an add button, its rows a page at a time
- * with "Load more", and an "Add item" row; nothing at all while the group is empty. Each group is
+ * with "Load more", and an "Add item" row (and the header's button) when a new item can belong to
+ * the group; nothing at all while the group is empty. Each group is
  * its own query, so a group's pages never mix with another's. Collapsing hides the rows on this
  * device and changes no query.
  */
@@ -150,30 +151,32 @@ export function GroupSection({
           <h3 className="min-w-0 truncate font-medium">{label}</h3>
           <Count aria-label={`${total} items`}>{total.toLocaleString()}</Count>
         </div>
-        <div className="shrink-0" role="cell">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  aria-label={`Add item to ${label}`}
-                  onClick={() => {
-                    if (collapsed) {
-                      focusAdd.current = true;
-                      onToggleCollapsed();
-                    } else {
-                      addRow.current?.focus();
-                    }
-                  }}
-                  size="icon-xs"
-                  variant="ghost"
-                />
-              }
-            >
-              <PlusIcon className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup>Add item to {label}</TooltipPopup>
-          </Tooltip>
-        </div>
+        {group.takesNewItems ? (
+          <div className="shrink-0" role="cell">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    aria-label={`Add item to ${label}`}
+                    onClick={() => {
+                      if (collapsed) {
+                        focusAdd.current = true;
+                        onToggleCollapsed();
+                      } else {
+                        addRow.current?.focus();
+                      }
+                    }}
+                    size="icon-xs"
+                    variant="ghost"
+                  />
+                }
+              >
+                <PlusIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup>Add item to {label}</TooltipPopup>
+            </Tooltip>
+          </div>
+        ) : null}
       </div>
       {collapsed ? null : (
         <>
@@ -221,15 +224,17 @@ export function GroupSection({
               </div>
             </div>
           ) : null}
-          <QuickAddRow
-            inputRef={addRow}
-            label={`New task title in ${label}`}
-            submitLabel={`Add task in ${label}`}
-            onCreated={add.onCreated}
-            onNeedsFields={add.onNeedsFields}
-            preset={group.preset}
-            projectId={add.projectId}
-          />
+          {group.takesNewItems ? (
+            <QuickAddRow
+              inputRef={addRow}
+              label={`New task title in ${label}`}
+              submitLabel={`Add task in ${label}`}
+              onCreated={add.onCreated}
+              onNeedsFields={add.onNeedsFields}
+              preset={group.preset}
+              projectId={add.projectId}
+            />
+          ) : null}
         </>
       )}
     </div>

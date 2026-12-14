@@ -42,7 +42,17 @@ export type Group = {
   label: string;
   filter: Filter_Deserialize;
   mark?: GroupMark;
-  /** Absent for a group that no value of a new item can put an item in ("No status", "Unassigned"). */
+  /**
+   * Whether the quick add, which creates a task under the project, can create an item that belongs
+   * to this group. A group for which it cannot offers no add row and no add button: a subtask has
+   * to sit under a task, a deleted person cannot be assigned, and an item created with no status
+   * gets the workflow's first one.
+   */
+  takesNewItems: boolean;
+  /**
+   * What the quick add sets on top of its defaults so that the item lands in the group; nothing for
+   * a group the defaults already put it in ("Unassigned", "No priority", "No parent").
+   */
   preset?: CreatePreset;
 };
 
@@ -61,6 +71,7 @@ export function statusGroups(statuses: readonly Status_Serialize[]): Group[] {
       label: status.name,
       filter: predicate({ type: "status", statuses: [status.id] }),
       mark: { type: "status", status } satisfies GroupMark,
+      takesNewItems: true,
       preset: { status: status.id },
     })),
     {
@@ -70,6 +81,7 @@ export function statusGroups(statuses: readonly Status_Serialize[]): Group[] {
         type: "not",
         value: predicate({ type: "status", statuses: statuses.map((status) => status.id) }),
       } satisfies Filter_Deserialize,
+      takesNewItems: false,
     },
   ];
 }
@@ -87,6 +99,7 @@ export function assigneeGroups(people: ReadonlyMap<PersonId, Person_Serialize>):
           ? { id: person.id, name: DELETED_PERSON, initials: "?" }
           : { id: person.id, name: person.display_name },
       } satisfies GroupMark,
+      takesNewItems: !person.tombstone,
       preset: person.tombstone ? undefined : { assignees: [person.id] },
     })),
     {
@@ -94,6 +107,7 @@ export function assigneeGroups(people: ReadonlyMap<PersonId, Person_Serialize>):
       label: "Unassigned",
       filter: predicate({ type: "unassigned" }),
       mark: { type: "person", person: null } satisfies GroupMark,
+      takesNewItems: true,
     },
   ];
 }
@@ -105,6 +119,7 @@ export function priorityGroups(): Group[] {
       label: PRIORITY_LABELS[priority],
       filter: predicate({ type: "priority", priorities: [priority] }),
       mark: { type: "priority", priority } satisfies GroupMark,
+      takesNewItems: true,
       preset: { priority },
     })),
     {
@@ -112,6 +127,7 @@ export function priorityGroups(): Group[] {
       label: "No priority",
       filter: predicate({ type: "no_priority" }),
       mark: { type: "priority", priority: null } satisfies GroupMark,
+      takesNewItems: true,
     },
   ];
 }
@@ -122,6 +138,8 @@ export function kindGroups(): Group[] {
     label: KIND_LABELS[kind],
     filter: predicate({ type: "kind", kinds: [kind] }),
     mark: { type: "kind", kind } satisfies GroupMark,
+    // A subtask cannot sit directly under the project, where the quick add creates its item.
+    takesNewItems: kind !== "subtask",
     preset: { kind },
   }));
 }
@@ -133,11 +151,13 @@ export function parentGroups(projectId: NodeId, candidates: readonly ItemRow_Ser
       id: "parent:none",
       label: "No parent",
       filter: predicate({ type: "parent", parent: projectId }),
+      takesNewItems: true,
     },
     ...candidates.map(({ node }) => ({
       id: `parent:${node.id}`,
       label: `${node.key} ${node.title}`,
       filter: predicate({ type: "parent", parent: node.id }),
+      takesNewItems: true,
       // An item goes under a task as a subtask, and under an epic as a task.
       preset: { parent: node.id, kind: node.kind === "task" ? ("subtask" as const) : ("task" as const) },
     })),

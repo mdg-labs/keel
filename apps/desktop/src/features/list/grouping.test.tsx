@@ -256,3 +256,63 @@ describe("a list grouped by something else", () => {
     );
   });
 });
+
+describe("the add row of a group", () => {
+  const addRow = (group: string) => page.getByRole("textbox", { name: `New task title in ${group}` });
+  const addButton = (group: string) => page.getByRole("button", { name: `Add item to ${group}` });
+
+  it("is offered by a status group, and not by the one for items without a status", async () => {
+    const shell = seed(1);
+    shell.state.items.push(node("n1", "task", "KEEL-91", "Bare"));
+    await renderList("status");
+    await expect.element(rowsOf("Bare").first()).toBeInTheDocument();
+    await expect.element(page.getByRole("heading", { name: "No status" })).toBeInTheDocument();
+    await expect.element(addRow("To do")).toBeInTheDocument();
+    await expect.element(addButton("To do")).toBeInTheDocument();
+    await expect.element(addRow("In progress")).toBeInTheDocument();
+    await expect.element(addRow("No status")).not.toBeInTheDocument();
+    await expect.element(addButton("No status")).not.toBeInTheDocument();
+  });
+
+  it("is offered by the unassigned and a person's group, and not by a deleted person's", async () => {
+    seed(1);
+    await renderList("assignee");
+    await expect.element(page.getByRole("heading", { name: "Unassigned" })).toBeInTheDocument();
+    for (const group of ["Unassigned", "Ada Lovelace"]) {
+      await expect.element(addRow(group)).toBeInTheDocument();
+      await expect.element(addButton(group)).toBeInTheDocument();
+    }
+    await expect.element(page.getByRole("heading", { name: "deleted person (Bob Gone)" })).toBeInTheDocument();
+    await expect.element(addRow("deleted person (Bob Gone)")).not.toBeInTheDocument();
+    await expect.element(addButton("deleted person (Bob Gone)")).not.toBeInTheDocument();
+  });
+
+  it("is offered by a priority group and by the one for no priority", async () => {
+    seed(1);
+    await renderList("priority");
+    await expect.element(page.getByRole("heading", { name: "No priority" })).toBeInTheDocument();
+    for (const group of ["No priority", "Urgent"]) {
+      await expect.element(addRow(group)).toBeInTheDocument();
+      await expect.element(addButton(group)).toBeInTheDocument();
+    }
+  });
+
+  it("is offered by the kind groups that can sit under the project, and not by the subtask group", async () => {
+    seed(1);
+    await renderList("kind");
+    await expect.element(page.getByRole("heading", { name: "Subtask" })).toBeInTheDocument();
+    await expect.element(addRow("Task")).toBeInTheDocument();
+    await expect.element(addButton("Task")).toBeInTheDocument();
+    await expect.element(addRow("Subtask")).not.toBeInTheDocument();
+    await expect.element(addButton("Subtask")).not.toBeInTheDocument();
+  });
+
+  it("is offered by the groups of a parent, the one for no parent included", async () => {
+    const shell = seed(1);
+    shell.state.items.push(node("e1", "epic", "KEEL-50", "Big epic"));
+    await renderList("parent");
+    await expect.element(page.getByRole("heading", { name: "KEEL-50 Big epic" })).toBeInTheDocument();
+    await expect.element(addRow("No parent")).toBeInTheDocument();
+    await expect.element(addButton("KEEL-50 Big epic")).toBeInTheDocument();
+  });
+});
