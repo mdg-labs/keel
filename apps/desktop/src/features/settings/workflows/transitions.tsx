@@ -44,7 +44,8 @@ function MarkedName({ status }: { status: Status_Serialize }) {
  * The "Transitions" section of a workflow page: whether an item may move between any two statuses
  * or only along the moves checked in a from x to matrix. A change is a draft until Save sends it
  * (`SetTransitions`); switching to the matrix starts from every move checked, the rule "any move
- * allowed" already is. `statuses` are the live statuses in display order.
+ * allowed" already is. `statuses` are the live statuses in display order. The draft cannot be
+ * edited while Save runs, since an edit then would be about the allow-list that is being replaced.
  */
 export function TransitionsSection({
   workflow,
@@ -96,6 +97,7 @@ export function TransitionsSection({
       <li className="flex flex-col gap-4 p-4">
         <RadioGroup
           aria-label="Allowed moves"
+          disabled={command.isPending}
           onValueChange={(next) => setDraft({ base, mode: next as Mode, matrix })}
           value={mode}
         >
@@ -138,6 +140,7 @@ export function TransitionsSection({
                           <Checkbox
                             aria-label={`Allow moving from ${from.name} to ${to.name}`}
                             checked={matrix.has(cellKey(from.id, to.id))}
+                            disabled={command.isPending}
                             onCheckedChange={(checked) =>
                               setDraft({
                                 base,

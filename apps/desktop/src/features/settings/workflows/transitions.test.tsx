@@ -224,6 +224,63 @@ describe("the Transitions section of the workflow page", () => {
     expect(page.getByRole("alert").elements()).toHaveLength(0);
   });
 
+  it("disables the moves and the matrix while Save runs, and shows the saved allow-list", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:set_transitions",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await checkedMoves().click();
+    await cell("To do", "Done").click();
+    await save().click();
+
+    await expect.element(anyMove()).toBeDisabled();
+    await expect.element(checkedMoves()).toBeDisabled();
+    const boxes = page.getByRole("checkbox").elements();
+    expect(boxes).toHaveLength(6);
+    for (const checkbox of boxes) expect(checkbox.hasAttribute("data-disabled")).toBe(true);
+    await expect.element(cell("To do", "In progress")).toBeDisabled();
+
+    release();
+    await expect.poll(() => commandsOf(shell, "set_transitions").length).toBe(1);
+    await expect.element(save()).toBeDisabled();
+    await expect.element(checkedMoves()).toBeEnabled();
+    await expect.element(cell("To do", "Done")).not.toBeChecked();
+    await expect.element(cell("To do", "In progress")).toBeEnabled();
+  });
+
+  it("enables the moves and the matrix again after a refusal, with the draft as it was", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:set_transitions",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    shell.state.failNext.set(
+      "core_execute:set_transitions",
+      refuse({ kind: "validation", message: NOT_IN_WORKFLOW }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await checkedMoves().click();
+    await cell("To do", "Done").click();
+    await save().click();
+    await expect.element(cell("To do", "In progress")).toBeDisabled();
+
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(NOT_IN_WORKFLOW);
+    await expect.element(anyMove()).toBeEnabled();
+    await expect.element(cell("To do", "In progress")).toBeEnabled();
+    await expect.element(cell("To do", "Done")).not.toBeChecked();
+    await expect.element(cell("To do", "In progress")).toBeChecked();
+    await expect.element(save()).toBeEnabled();
+  });
+
   it("shows no section, and no empty matrix, while the workflow fails to load", async () => {
     const shell = seed();
     shell.state.failNext.set(
