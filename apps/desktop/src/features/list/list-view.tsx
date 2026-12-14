@@ -1,24 +1,16 @@
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowDownIcon, ArrowUpIcon, FunnelXIcon, InboxIcon } from "lucide-react";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Condition, itemsFilter, localToday } from "@/features/filters/ast";
 import { useHiddenNotice } from "@/features/filters/hidden-notice";
 import type { GroupBy } from "@/features/filters/url";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
 import { useItemLookups } from "@/features/items/lookups";
-import { ErrorState } from "@/features/shell/states";
-import { COLUMNS } from "./columns";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
+import { cn } from "@/lib/utils";
+import { type Column, COLUMNS } from "./columns";
 import { GroupSection } from "./group-section";
 import {
   assigneeGroups,
@@ -31,13 +23,45 @@ import {
 } from "./groups";
 import { ListRow } from "./list-row";
 import { DEFAULT_SORT, type ListSort, nextSorts, toSortSpecs } from "./list-search";
-import { readScroll, storeScroll } from "./list-state";
+import { readCollapsed, readScroll, storeCollapsed, storeScroll } from "./list-state";
 import { QuickAddRow } from "./quick-add-row";
+import { LINE_GRID } from "./row-layout";
+import { SkeletonRows } from "./skeleton-rows";
 import { PAGE_SIZE, useItemPages } from "./use-item-pages";
 
 const SKELETON_ROWS = 8;
 
-function HeaderRow({
+/** The icon of an icon-only column header, with a tooltip naming the column. */
+function IconHeader({ column, trigger }: { column: Column; trigger?: ReactElement }) {
+  const Icon = column.icon;
+  if (!Icon) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          trigger ?? (
+            <span
+              aria-label={column.header}
+              className="inline-flex size-6 cursor-default items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              role="img"
+              tabIndex={0}
+            />
+          )
+        }
+      >
+        <Icon aria-hidden className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipPopup>{column.header}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/**
+ * The column-name line: 28 px, Small and muted, sticky at the top of the pane. A sortable name is
+ * a button that cycles the sort, and its cell carries `aria-sort`; without `onSortsChange` (while
+ * the list loads) the names are plain.
+ */
+function HeaderLine({
   sorts,
   onSortsChange,
 }: {
@@ -46,55 +70,96 @@ function HeaderRow({
 }) {
   const first = sorts?.[0] ?? DEFAULT_SORT;
   return (
-    <TableHeader>
-      <TableRow>
-        {COLUMNS.map((column) => {
-          const sortKey = column.sort;
-          const active = sorts && sortKey === first.column ? first.direction : null;
-          return (
-            <TableHead
-              aria-sort={active ?? (sortKey ? "none" : undefined)}
-              key={column.id}
-            >
-              {sortKey && sorts && onSortsChange ? (
-                <Button
-                  className="-ms-2"
-                  onClick={() => onSortsChange(nextSorts(sorts, sortKey))}
-                  size="xs"
-                  variant="ghost"
-                >
-                  {column.header}
-                  {active === "ascending" ? <ArrowUpIcon aria-hidden /> : null}
-                  {active === "descending" ? <ArrowDownIcon aria-hidden /> : null}
-                </Button>
-              ) : (
-                column.header
-              )}
-            </TableHead>
+    <div
+      className={cn(
+        LINE_GRID,
+        "sticky top-0 z-20 h-7 border-b bg-background text-muted-foreground text-xs",
+      )}
+      role="row"
+    >
+      {COLUMNS.map((column) => {
+        const sortKey = column.sort;
+        const active = sorts && sortKey === first.column ? first.direction : null;
+        const cycle =
+          sortKey && sorts && onSortsChange
+            ? () => onSortsChange(nextSorts(sorts, sortKey))
+            : null;
+        let content: ReactNode = column.header;
+        if (column.icon) {
+          content = (
+            <IconHeader
+              column={column}
+              trigger={
+                cycle ? (
+                  <Button
+                    aria-label={column.header}
+                    className="-ms-1 text-muted-foreground hover:text-foreground"
+                    onClick={cycle}
+                    size="xs"
+                    variant="ghost"
+                  />
+                ) : undefined
+              }
+            />
           );
-        })}
-      </TableRow>
-    </TableHeader>
+        } else if (cycle) {
+          content = (
+            <Button
+              className="-ms-2 text-muted-foreground hover:text-foreground"
+              onClick={cycle}
+              size="xs"
+              variant="ghost"
+            >
+              {column.header}
+              {active === "ascending" ? <ArrowUpIcon aria-hidden /> : null}
+              {active === "descending" ? <ArrowDownIcon aria-hidden /> : null}
+            </Button>
+          );
+        }
+        return (
+          <div
+            aria-sort={active ?? (sortKey ? "none" : undefined)}
+            className={column.zone}
+            key={column.id}
+            role="columnheader"
+          >
+            {content}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
+/** What stands in for the list while it loads: the column names at once, skeleton rows after 200 ms. */
 function LoadingRows() {
   return (
-    <div aria-label="Loading items" role="status">
-      <Table>
-        <HeaderRow />
-        <TableBody>
-          {Array.from({ length: SKELETON_ROWS }, (_, row) => (
-            <TableRow key={row}>
-              {COLUMNS.map((column) => (
-                <TableCell key={column.id}>
-                  <Skeleton className="h-4 w-full min-w-12" />
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="@container min-h-0 flex-1 overflow-hidden">
+      <div role="table">
+        <HeaderLine />
+      </div>
+      <Delayed>
+        <div aria-label="Loading items" role="status">
+          <SkeletonRows count={SKELETON_ROWS} />
+        </div>
+      </Delayed>
+    </div>
+  );
+}
+
+/** A failure that stands for the whole list. */
+function ListError({
+  title,
+  error,
+  onRetry,
+}: {
+  title: string;
+  error: { message: string };
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ErrorState error={error} onRetry={onRetry} size="view" title={title} />
     </div>
   );
 }
@@ -102,10 +167,11 @@ function LoadingRows() {
 const NO_CONDITIONS: readonly Condition[] = [];
 
 /**
- * A project's epics, tasks and subtasks as a sortable table. Pages load as the end of the loaded
- * rows is reached; the footer says how many are loaded of how many match. The sort, the filter
- * bar's conditions, the grouping and what a click on a row opens are the caller's (the route
- * keeps them in the URL).
+ * A project's epics, tasks and subtasks as rows (docs/design.md section 6.3) under a sortable
+ * column-name line, filling the pane below the toolbar and scrolling inside it. Pages load as the
+ * end of the loaded rows is reached. The sort, the filter bar's conditions, the grouping, the
+ * item whose panel is open and what a click on a row opens are the caller's (the route keeps them
+ * in the URL).
  *
  * Grouped, the list is one section per value of the grouping key, each its own query (see
  * `GroupSection`); the one query for the whole list then only counts, to tell an empty result
@@ -119,6 +185,7 @@ export function ListView({
   group = null,
   onClearFilters = () => {},
   today,
+  openItem,
   onOpenItem,
   onTotal,
   pageSize = PAGE_SIZE,
@@ -131,6 +198,8 @@ export function ListView({
   onClearFilters?: () => void;
   /** The local calendar day the relative date conditions count from; now by default. */
   today?: string;
+  /** The item whose detail panel is open: its row is shown as selected. */
+  openItem?: string;
   onOpenItem: (id: string) => void;
   /** Told how many items match the conditions once that is known, and `null` while it is not. */
   onTotal?: (total: number | null) => void;
@@ -162,6 +231,7 @@ export function ListView({
 
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
+  const addRow = useRef<HTMLInputElement>(null);
 
   // The next page is asked for when the end of the loaded rows comes into view, once nothing is
   // being fetched: the loaded pages are refreshed first, and asking in the middle of that would
@@ -216,6 +286,16 @@ export function ListView({
     if (root.scrollTop >= target - 1 || !hasNextPage) pendingScroll.current = null;
   }, [grouped, projectId, ready, rows.length, hasNextPage]);
 
+  // The groups that are collapsed on this device; only the project they were kept for applies.
+  const [kept, setKept] = useState({ projectId, groups: readCollapsed(projectId) });
+  const collapsed = kept.projectId === projectId ? kept.groups : readCollapsed(projectId);
+  function toggleCollapsed(id: string) {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    storeCollapsed(projectId, next);
+    setKept({ projectId, groups: next });
+  }
+
   // The "New item" dialog, open with the title a quick add handed over, if it did.
   const [dialog, setDialog] = useState<{ title: string } | null>(null);
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
@@ -239,46 +319,38 @@ export function ListView({
   }
   if (items.isError && items.data === undefined) {
     return (
-      <div className="p-3">
-        <ErrorState
-          error={items.error}
-          onRetry={() => void items.refetch()}
-          title="The items could not be loaded"
-        />
-      </div>
+      <ListError
+        error={items.error}
+        onRetry={() => void items.refetch()}
+        title="The items could not be loaded"
+      />
     );
   }
   if (lookups.error) {
     return (
-      <div className="p-3">
-        <ErrorState
-          error={lookups.error}
-          onRetry={lookups.refetch}
-          title="The statuses and people could not be loaded"
-        />
-      </div>
+      <ListError
+        error={lookups.error}
+        onRetry={lookups.refetch}
+        title="The statuses and people could not be loaded"
+      />
     );
   }
   if (workflow.error) {
     return (
-      <div className="p-3">
-        <ErrorState
-          error={workflow.error}
-          onRetry={workflow.refetch}
-          title="The project's workflow could not be loaded"
-        />
-      </div>
+      <ListError
+        error={workflow.error}
+        onRetry={workflow.refetch}
+        title="The project's workflow could not be loaded"
+      />
     );
   }
   if (candidates.isError) {
     return (
-      <div className="p-3">
-        <ErrorState
-          error={candidates.error}
-          onRetry={() => void candidates.refetch()}
-          title="The parents to group by could not be loaded"
-        />
-      </div>
+      <ListError
+        error={candidates.error}
+        onRetry={() => void candidates.refetch()}
+        title="The parents to group by could not be loaded"
+      />
     );
   }
   const empty = total === 0 && rows.length === 0;
@@ -287,6 +359,7 @@ export function ListView({
     people: lookups.people,
     workflow: workflow.workflow,
     workflowStatuses: workflow.statuses,
+    today: day,
   };
   let groups: Group[] = [];
   if (group === "status") groups = statusGroups(workflow.statuses);
@@ -295,110 +368,104 @@ export function ListView({
   if (group === "kind") groups = kindGroups();
   if (group === "parent") groups = parentGroups(projectId, candidates.data?.rows ?? []);
   const unlisted = candidates.data ? Math.max(0, candidates.data.total - candidates.data.rows.length) : 0;
+  const add = {
+    projectId,
+    onCreated: (id: string, title: string) => void hidden.onCreated(id, title),
+    onNeedsFields: (title: string) => setDialog({ title }),
+  };
 
-  // One tree for the empty and the filled list: the first item added from the quick add row turns
+  // One tree for the empty and the filled list: the first item added from the "Add item" row turns
   // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      {empty ? (
-        conditions.length > 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>No items match</EmptyTitle>
-              <EmptyDescription>No epic, task or subtask matches the filters.</EmptyDescription>
-            </EmptyHeader>
-            <Button onClick={onClearFilters} size="sm" variant="outline">
-              Clear filters
-            </Button>
-          </Empty>
-        ) : (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>No items yet</EmptyTitle>
-              <EmptyDescription>This project has no epics, tasks or subtasks.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        )
-      ) : (
-        <>
-          {group === "assignee" ? (
-            <p className="px-3 text-muted-foreground text-xs">
-              An item with several assignees is listed under each of them.
-            </p>
-          ) : null}
-          {unlisted > 0 ? (
-            <p className="px-3 text-muted-foreground text-xs">
-              Only the first {candidates.data?.rows.length.toLocaleString()} epics and tasks are
-              offered as parents; the items under the others are not listed.
-            </p>
-          ) : null}
-          <div
-            className="border-y"
-            data-testid="list-scroller"
-            onScroll={(event) => {
-              const top = event.currentTarget.scrollTop;
-              window.clearTimeout(saveTimer.current);
-              saveTimer.current = window.setTimeout(() => storeScroll(projectId, top), 200);
-            }}
-            ref={scroller}
-            // The list scrolls inside the page, and the scrolling is what loads the next page, so it
-            // does not wait for a stylesheet.
-            style={{ maxHeight: "calc(100svh - 14rem)", overflow: "auto" }}
-          >
-            <Table>
-              <HeaderRow onSortsChange={onSortsChange} sorts={sorts} />
-              {grouped ? (
-                groups.map((entry) => (
-                  <GroupSection
-                    context={context}
-                    filter={itemsFilter(projectId, conditions, day, [entry.filter])}
-                    key={entry.id}
-                    label={entry.label}
-                    onOpenItem={onOpenItem}
-                    pageSize={pageSize}
-                    sort={sort}
-                  />
-                ))
-              ) : (
-                <TableBody>
-                  {rows.map((row) => (
-                    <ListRow
-                      context={context}
-                      key={row.node.id}
-                      onOpenItem={onOpenItem}
-                      row={row}
-                    />
-                  ))}
-                </TableBody>
-              )}
-            </Table>
-            <div aria-hidden className="h-px" ref={sentinel} />
-          </div>
-        </>
-      )}
-      <div className="flex flex-col gap-2 px-3">
-        {hidden.notice}
-        <QuickAddRow
-          onCreated={(id, title) => void hidden.onCreated(id, title)}
-          onNeedsFields={(title) => setDialog({ title })}
-          projectId={projectId}
-        />
-      </div>
-      <CreateItemDialog
-        initialTitle={dialog?.title}
-        onOpenChange={(open) => {
-          if (!open) setDialog(null);
+    <div className="flex min-h-0 flex-1 flex-col">
+      {group === "assignee" ? (
+        <p className="px-3 py-1.5 text-muted-foreground text-xs">
+          An item with several assignees is listed under each of them.
+        </p>
+      ) : null}
+      {unlisted > 0 ? (
+        <p className="px-3 py-1.5 text-muted-foreground text-xs">
+          Only the first {candidates.data?.rows.length.toLocaleString()} epics and tasks are
+          offered as parents; the items under the others are not listed.
+        </p>
+      ) : null}
+      <div
+        className="@container flex min-h-0 flex-1 flex-col"
+        data-testid="list-scroller"
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          window.clearTimeout(saveTimer.current);
+          saveTimer.current = window.setTimeout(() => storeScroll(projectId, top), 200);
         }}
-        open={dialog !== null}
-        projectId={projectId}
-      />
+        ref={scroller}
+        // The list fills the pane and scrolls inside it, and the scrolling is what loads the next
+        // page, so it does not wait for a stylesheet.
+        style={{ overflow: "auto" }}
+      >
+        {empty ? (
+          conditions.length > 0 ? (
+            <EmptyState
+              action={
+                <Button onClick={onClearFilters} size="sm" variant="outline">
+                  Clear filters
+                </Button>
+              }
+              description="No epic, task or subtask matches the filters."
+              icon={FunnelXIcon}
+              title="No items match"
+            />
+          ) : (
+            <EmptyState
+              action={
+                <Button onClick={() => addRow.current?.focus()} size="sm" variant="outline">
+                  Add item
+                </Button>
+              }
+              description="This project has no epics, tasks or subtasks."
+              icon={InboxIcon}
+              title="No items yet"
+            />
+          )
+        ) : null}
+        <div aria-label="Items" className="shrink-0" role="table">
+          {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
+          {grouped
+            ? groups.map((entry) => (
+                <GroupSection
+                  add={add}
+                  collapsed={collapsed.has(entry.id)}
+                  context={context}
+                  filter={itemsFilter(projectId, conditions, day, [entry.filter])}
+                  group={entry}
+                  key={entry.id}
+                  onOpenItem={onOpenItem}
+                  onToggleCollapsed={() => toggleCollapsed(entry.id)}
+                  openItem={openItem}
+                  pageSize={pageSize}
+                  sort={sort}
+                />
+              ))
+            : rows.map((row) => (
+                <ListRow
+                  context={context}
+                  key={row.node.id}
+                  onOpenItem={onOpenItem}
+                  row={row}
+                  selected={row.node.id === openItem}
+                />
+              ))}
+          <QuickAddRow
+            inputRef={addRow}
+            onCreated={add.onCreated}
+            onNeedsFields={add.onNeedsFields}
+            projectId={projectId}
+          />
+        </div>
+        <div aria-hidden className="h-px shrink-0" ref={sentinel} />
+      </div>
+      {hidden.notice ? <div className="px-3 py-2">{hidden.notice}</div> : null}
       {empty ? null : (
-        <div className="flex items-center gap-3 px-3 pb-2 text-muted-foreground text-sm">
-          {grouped ? null : (
-            <p aria-live="polite">
-              {rows.length.toLocaleString()} of {total.toLocaleString()}
-            </p>
-          )}
+        <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
           {isFetchingNextPage ? <span>Loading more&hellip;</span> : null}
           {items.isError ? (
             <ErrorState
@@ -413,6 +480,14 @@ export function ListView({
           ) : null}
         </div>
       )}
+      <CreateItemDialog
+        initialTitle={dialog?.title}
+        onOpenChange={(open) => {
+          if (!open) setDialog(null);
+        }}
+        open={dialog !== null}
+        projectId={projectId}
+      />
     </div>
   );
 }

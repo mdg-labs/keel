@@ -1,3 +1,5 @@
+import { CalendarCheckIcon, CalendarPlusIcon } from "lucide-react";
+import { Chip } from "@/components/marks";
 import { useItemEdits } from "@/features/item-detail/use-item-edits";
 import { DateEditor, formatLocalDate } from "@/features/items/editors/date";
 import type { ItemRow_Serialize, LocalDate } from "@/lib/bindings.gen";
@@ -9,19 +11,42 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 /** A date-only value (open question Q11), shown as the calendar day it names in any time zone. */
-export function DateCell({ date }: { date: LocalDate | null }) {
-  if (!date) return <span className="text-muted-foreground">&mdash;</span>;
+function DateText({ date }: { date: LocalDate }) {
   const parsed = new Date(`${date}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime())) return <>{date}</>;
   return <time dateTime={date}>{dateFormat.format(parsed)}</time>;
 }
 
-/** The due date of a row: opens a calendar; "Clear due date" removes it. */
-export function DueDateCell({ row, edit }: { row: ItemRow_Serialize; edit: CellEdit }) {
+const NO_DATE = <span className="text-muted-foreground">&mdash;</span>;
+
+/** The start date of a row as a chip; it is read here, and edited in the item's panel. */
+export function StartDateCell({ date }: { date: LocalDate | null }) {
+  if (!date) return NO_DATE;
+  return (
+    <Chip icon={<CalendarPlusIcon />}>
+      <DateText date={date} />
+    </Chip>
+  );
+}
+
+/**
+ * The due date of a row as a chip, in the overdue colour when `overdue`: opens a calendar; "Clear
+ * due date" removes it.
+ */
+export function DueDateCell({
+  row,
+  edit,
+  overdue,
+}: {
+  row: ItemRow_Serialize;
+  edit: CellEdit;
+  overdue: boolean;
+}) {
   const { run, errors, pending } = useItemEdits();
   const { due_date } = row.node;
   return (
     <EditableCell
+      chip={due_date ? { icon: <CalendarCheckIcon />, overdue } : undefined}
       edit={edit}
       editor={(trigger, { open, onOpenChange }) => (
         <DateEditor
@@ -44,7 +69,7 @@ export function DueDateCell({ row, edit }: { row: ItemRow_Serialize; edit: CellE
       pending={pending}
       summary={due_date ? formatLocalDate(due_date) : "No due date"}
     >
-      <DateCell date={due_date} />
+      {due_date ? <DateText date={due_date} /> : NO_DATE}
     </EditableCell>
   );
 }

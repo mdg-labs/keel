@@ -1,6 +1,7 @@
 import { useItemEdits } from "@/features/item-detail/use-item-edits";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
-import { Assignees } from "@/features/items/assignees";
+import { AvatarStack } from "@/components/marks";
+import { DELETED_PERSON } from "@/features/items/assignees";
 import { AssigneesEditor, personName } from "@/features/items/editors/assignees";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import type { CellContext } from "../columns";
@@ -51,7 +52,14 @@ export function AssigneeCell({
           : "No assignees"
       }
     >
-      <Assignees ids={assignees} people={context.people} />
+      <AvatarStack
+        people={assignees.map((id) => {
+          const person = context.people.get(id);
+          return person && !person.tombstone
+            ? { id, name: person.display_name }
+            : { id, name: DELETED_PERSON, initials: "?" };
+        })}
+      />
     </EditableCell>
   );
 }

@@ -1,31 +1,47 @@
-import { useRef, useState } from "react";
+import { PlusIcon } from "lucide-react";
+import { type RefObject, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { readRequiredFields } from "@/features/items/required-fields";
 import type { NodeId } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
+import type { CreatePreset } from "./groups";
 
 /**
- * The row at the end of the list that adds a task: a title and Enter create it under the project
- * in the workflow's initial status, and the input is cleared and keeps focus for the next one. A
- * project with required fields cannot be filled by a title alone, so the title is handed to
- * `onNeedsFields` (which opens the "New item" dialog with it) instead of creating anything. A
- * failed create keeps the title and shows why. The caller learns of the created item through
- * `onCreated`.
+ * The "Add item" row at the end of the list, and of each group (docs/design.md section 6.3): a
+ * plus icon (the button that adds, for a pointer) and a field in the row's metrics. A title and Enter create a task under the project
+ * in the workflow's initial status, with what `preset` (a group's value) puts on top of that, and
+ * the field is cleared and keeps focus for the next one. A project with required fields cannot be
+ * filled by a title alone, so the title is handed to `onNeedsFields` (which opens the "New item"
+ * dialog with it) instead of creating anything. A failed create keeps the title and shows why. The
+ * caller learns of the created item through `onCreated`.
  */
 export function QuickAddRow({
   projectId,
+  preset,
+  label = "New task title",
+  submitLabel = "Add task",
+  inputRef,
   onNeedsFields,
   onCreated,
 }: {
   projectId: NodeId;
+  preset?: CreatePreset;
+  /** The accessible name of the field. */
+  label?: string;
+  /** The name of the plus button, which submits the field like Enter does. */
+  submitLabel?: string;
+  /** Lets the caller focus the field (the empty state's action, a group's add button). */
+  inputRef?: RefObject<HTMLInputElement | null>;
   onNeedsFields: (title: string) => void;
   /** Told the ID and the title of an item once it is created, for the caller to check it is shown. */
   onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
-  const input = useRef<HTMLInputElement>(null);
+  const own = useRef<HTMLInputElement>(null);
+  const input = inputRef ?? own;
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,6 +62,7 @@ export function QuickAddRow({
         kind: "task",
         parent: projectId,
         title: typed,
+        ...preset,
       });
       const item = executed.created.find((entity) => entity.type === "item");
       if (item) onCreated?.(item.id, typed);
@@ -59,32 +76,53 @@ export function QuickAddRow({
   }
 
   return (
-    <form
-      className="flex flex-col gap-1"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
+    <div
+      className="flex min-h-9 flex-wrap items-center gap-x-2 border-b px-3 py-0.5 text-ui has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring has-[input:focus-visible]:ring-inset"
+      role="row"
     >
-      <div className="flex items-center gap-2">
+      <form
+        className="flex min-w-0 flex-1 items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+        role="cell"
+      >
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                aria-label={submitLabel}
+                className="-ms-1.5 shrink-0 text-muted-foreground"
+                disabled={busy}
+                size="icon-xs"
+                type="submit"
+                variant="ghost"
+              />
+            }
+          >
+            <PlusIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>{submitLabel}</TooltipPopup>
+        </Tooltip>
         <Input
           aria-invalid={error !== null}
-          aria-label="New task title"
+          aria-label={label}
           autoComplete="off"
+          className="min-w-0 flex-1 **:data-[slot=input]:px-0 **:data-[slot=input]:text-ui"
           onChange={(event) => setTitle(event.target.value)}
-          placeholder="Add a task and press Enter"
+          placeholder="Add item"
           ref={input}
+          size="sm"
+          unstyled
           value={title}
         />
-        <Button disabled={busy || title.trim() === ""} size="sm" type="submit" variant="outline">
-          Add task
-        </Button>
-      </div>
+      </form>
       {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
+        <p className="w-full ps-6 text-destructive-foreground text-xs" role="alert">
           {error}
         </p>
       ) : null}
-    </form>
+    </div>
   );
 }

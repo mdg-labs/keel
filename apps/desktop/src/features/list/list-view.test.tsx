@@ -1,6 +1,9 @@
+// The list fills its pane by the stylesheet's flex layout, and the paging tests scroll it.
+import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import type { ReactNode } from "react";
 import { cleanup, render } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { CoreProvider } from "@/lib/core-provider";
@@ -47,11 +50,19 @@ function scroller() {
   return element;
 }
 
+/** The rows of items, not the column names, the group headers or the "Add item" row. */
 function bodyRows() {
-  return document.querySelectorAll("tbody tr");
+  return document.querySelectorAll("[data-testid=list-scroller] [role=row][class*=cursor-pointer]");
 }
 
-beforeEach(() => {
+/** The pane a list that is rendered on its own fills: a window-high flex column, as the app's frame is. */
+function Pane({ children }: { children: ReactNode }) {
+  return <div className="flex h-svh flex-col">{children}</div>;
+}
+
+beforeEach(async () => {
+  // Wide enough for the sidebar, which the stylesheet hides below the `md` breakpoint.
+  await page.viewport(1024, 800);
   installMatchMedia(false);
   window.localStorage.clear();
 });
@@ -84,7 +95,7 @@ describe("the list route", () => {
     });
   });
 
-  it("shows key, title, kind, status, priority, assignees and both dates of a row", async () => {
+  it("shows the zones of a row: priority, key, kind, title, status, assignees and both dates", async () => {
     const shell = seed();
     const item = node("i1", "epic", "KEEL-7", "Ship the list");
     item.status = DOING;
@@ -99,15 +110,26 @@ describe("the list route", () => {
     await expect.element(row).toBeInTheDocument();
     await expect.element(row.getByText("KEEL-7", { exact: true })).toBeInTheDocument();
     await expect.element(row.getByRole("button", { name: "Ship the list" })).toBeInTheDocument();
-    await expect.element(row.getByText("Epic", { exact: true })).toBeInTheDocument();
+    // The kind is an icon named by its kind, not a badge with text.
+    await expect.element(row.getByRole("img", { name: "Epic", exact: true })).toBeInTheDocument();
+    await expect.element(row.getByText("Epic", { exact: true })).not.toBeInTheDocument();
+    await expect.element(row.getByRole("img", { name: "Urgent priority", exact: true })).toBeInTheDocument();
+    await expect.element(row.getByRole("img", { name: "Ada Lovelace", exact: true })).toBeInTheDocument();
     await expect.element(row.getByText("In progress", { exact: true })).toBeInTheDocument();
-    await expect.element(row.getByText("Urgent", { exact: true })).toBeInTheDocument();
-    await expect.element(row.getByText("Ada Lovelace", { exact: true })).toBeInTheDocument();
     await expect.element(row.getByText("Mar 4, 2026", { exact: true })).toBeInTheDocument();
     await expect.element(row.getByText("Apr 30, 2026", { exact: true })).toBeInTheDocument();
-    const mark = row.getByRole("img", { name: "In progress", exact: true });
-    await expect.element(mark).toBeInTheDocument();
-    expect(getComputedStyle(mark.element()).color).toBe("rgb(59, 130, 246)");
+    // The name is the text beside the status mark, so the mark itself is hidden from assistive technology.
+    const mark = row.element().querySelector("[data-slot=status-mark]") as SVGElement;
+    expect(mark.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(getComputedStyle(mark).color).toBe("rgb(59, 130, 246)");
+    // The zones are cells, in the order of the guide's row.
+    // The start date's zone is not drawn in a pane this narrow.
+    const cells = [...row.element().querySelectorAll("[role=cell]")].filter(
+      (cell) => cell.getBoundingClientRect().width > 0,
+    );
+    expect(cells.map((cell) => cell.getBoundingClientRect().left)).toEqual(
+      [...cells.map((cell) => cell.getBoundingClientRect().left)].sort((a, b) => a - b),
+    );
   });
 
   it("shows the status the core says the row is shown with, not the stored one", async () => {
@@ -135,8 +157,8 @@ describe("the list route", () => {
     item.assignees = ["u2"];
     shell.state.items.push(item);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("deleted person", { exact: true })).toBeInTheDocument();
-    await expect.element(page.getByText("Bob Gone", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("img", { name: "deleted person", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("img", { name: "Bob Gone", exact: true })).not.toBeInTheDocument();
   });
 
   it("sends the sort of a header click and keeps it in the URL", async () => {
@@ -169,7 +191,9 @@ describe("the list route", () => {
     expect(lastItemsQuery(shell).sort).toEqual([
       { key: { type: "priority" }, direction: "descending" },
     ]);
-    expect(document.querySelector("th[aria-sort=descending]")?.textContent).toBe("Priority");
+    expect(
+      document.querySelector("[role=columnheader][aria-sort=descending] button")?.getAttribute("aria-label"),
+    ).toBe("Priority");
   });
 
   it("falls back to the default order for a sort in the URL it does not know", async () => {
@@ -184,7 +208,8 @@ describe("the list route", () => {
   it("sets the item search parameter when a row is clicked", async () => {
     seed(2);
     const { router } = await renderApp("/projects/p1/list?sort=title");
-    await page.getByRole("row", { name: /Task 2/ }).click();
+    // A click on the key, which no editor covers (the middle of the row is a cell's editor).
+    await page.getByRole("row", { name: /Task 2/ }).getByText("KEEL-2", { exact: true }).click();
     await expect.poll(() => router.state.location.search).toMatchObject({ item: "i2", sort: "title" });
   });
 
@@ -203,17 +228,17 @@ describe("paging", () => {
   it("asks for the next page at the end of the first and appends it", async () => {
     const shell = seed(250);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     expect(bodyRows()).toHaveLength(100);
     expect(shell.callsOf("core_query:items")).toHaveLength(1);
 
     scroller().scrollTop = scroller().scrollHeight;
-    await expect.element(page.getByText("200 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(200);
     expect(lastItemsQuery(shell).page).toEqual({ limit: PAGE_SIZE, offset: 100 });
     expect(bodyRows()).toHaveLength(200);
 
     scroller().scrollTop = scroller().scrollHeight;
-    await expect.element(page.getByText("250 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(250);
     expect(bodyRows()).toHaveLength(250);
     expect(new Set([...bodyRows()].map((row) => row.textContent)).size).toBe(250);
     // Everything is loaded: the end of the list asks for nothing more.
@@ -226,7 +251,7 @@ describe("paging", () => {
   it("refreshes the loaded pages before it asks for the next one", async () => {
     const shell = seed(250);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     expect(shell.callsOf("core_query:items")).toHaveLength(1);
 
     // A change refreshes the loaded page, and the refresh is under way when the end of the list
@@ -245,7 +270,7 @@ describe("paging", () => {
     expect(shell.callsOf("core_query:items")).toHaveLength(2);
 
     release();
-    await expect.element(page.getByText("200 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(200);
     const offsets = shell
       .callsOf("core_query:items")
       .map((call) => (call.payload as { query: { page: { offset: number } } }).query.page.offset);
@@ -255,7 +280,7 @@ describe("paging", () => {
   it("lists a row once that a change moved onto two pages", async () => {
     const shell = seed(150);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 150", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
 
     // An item is added in front while the first page is shown: the 100th row is also the first of
     // the next page.
@@ -263,14 +288,14 @@ describe("paging", () => {
     added.status = TODO;
     shell.state.items.unshift(added);
     scroller().scrollTop = scroller().scrollHeight;
-    await expect.element(page.getByText("150 of 151", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(150);
     expect(bodyRows()).toHaveLength(150);
   });
 
   it("offers a retry when the next page cannot be loaded, and keeps the rows", async () => {
     const shell = seed(250);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
 
     shell.state.failNext.set(
       "core_query:items",
@@ -282,7 +307,7 @@ describe("paging", () => {
     expect(bodyRows()).toHaveLength(100);
 
     await page.getByRole("button", { name: "Try again" }).click();
-    await expect.element(page.getByText("200 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(200);
     await expect
       .element(page.getByText("The next items could not be loaded", { exact: true }))
       .not.toBeInTheDocument();
@@ -292,7 +317,7 @@ describe("paging", () => {
     seed(250);
     window.localStorage.setItem("keel.list-scroll.p1", "1500");
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     await expect.poll(() => scroller().scrollTop).toBeGreaterThan(1400);
   });
 
@@ -300,24 +325,26 @@ describe("paging", () => {
     seed(250);
     const view = (projectId: string) => (
       <CoreProvider client={client}>
-        <ListView
-          onOpenItem={() => {}}
-          onSortsChange={() => {}}
-          projectId={projectId}
-          sorts={[]}
-        />
+        <Pane>
+          <ListView
+            onOpenItem={() => {}}
+            onSortsChange={() => {}}
+            projectId={projectId}
+            sorts={[]}
+          />
+        </Pane>
       </CoreProvider>
     );
     const client = createQueryClient();
     const { rerender } = await render(view("p1"));
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     scroller().scrollTop = 800;
     await expect.poll(() => window.localStorage.getItem("keel.list-scroll.p1")).toBe("800");
 
     // The other project is loaded, then the first is shown again from the cache: the rows, their
     // count and whether there is a next page are what they were, and only the project differs.
     await rerender(view("p2"));
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     expect(scroller().scrollTop).toBe(0);
     await rerender(view("p1"));
     await expect.poll(() => scroller().scrollTop).toBeGreaterThan(700);
@@ -326,7 +353,7 @@ describe("paging", () => {
   it("keeps the scroll position on this device", async () => {
     seed(250);
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("100 of 250", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(100);
     scroller().scrollTop = 800;
     await expect.poll(() => window.localStorage.getItem("keel.list-scroll.p1")).toBe("800");
   });
@@ -392,15 +419,17 @@ describe("a long list", () => {
   it("renders 1,000 loaded rows and stays scrollable", async () => {
     seed(1000);
     await renderWithCore(
-      <ListView
-        onOpenItem={() => {}}
-        onSortsChange={() => {}}
-        pageSize={1000}
-        projectId="p1"
-        sorts={[]}
-      />,
+      <Pane>
+        <ListView
+          onOpenItem={() => {}}
+          onSortsChange={() => {}}
+          pageSize={1000}
+          projectId="p1"
+          sorts={[]}
+        />
+      </Pane>,
     );
-    await expect.element(page.getByText("1,000 of 1,000", { exact: true })).toBeInTheDocument();
+    await expect.poll(() => bodyRows().length).toBe(1000);
     expect(bodyRows()).toHaveLength(1000);
     expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight);
     scroller().scrollTop = scroller().scrollHeight;

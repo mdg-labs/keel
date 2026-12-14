@@ -211,6 +211,7 @@ The one pattern for an item in a list, in search results and in the trash:
   shows its direction.
 - "Add item" is a row in the same pattern (a plus icon and placeholder text), not an input with a
   button.
+- The list view adds a start date before the due date.
 
 A `Table` is used only for data that is a real grid (the transition matrix). Lists of items,
 people, fields, workflows and deleted things are rows.

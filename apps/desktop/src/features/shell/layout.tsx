@@ -15,8 +15,11 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
   const [open, setOpen] = useState(readSidebarOpen);
   useUndo();
 
+  // The window is the one bounded height: a view below fills the pane and scrolls inside it, and a
+  // reading page that is taller than the pane scrolls the pane.
   return (
     <SidebarProvider
+      className="h-svh min-h-0"
       onOpenChange={(next) => {
         setOpen(next);
         storeSidebarOpen(next);
@@ -24,7 +27,7 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
       open={open}
     >
       <AppSidebar workspaceName={info.workspace.name} />
-      <SidebarInset>
+      <SidebarInset className="min-h-0 overflow-y-auto">
         <HeaderBarFrame workspaceName={info.workspace.name}>
           <SyncedFolderBanner />
           <ReadOnlyBanner />

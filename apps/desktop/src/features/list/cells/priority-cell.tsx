@@ -34,7 +34,6 @@ export function PriorityCell({ row, edit }: { row: ItemRow_Serialize; edit: Cell
       summary={priority ? LABELS[priority] : "No priority"}
     >
       <PriorityMark priority={priority} />
-      {priority ? <span className="truncate">{LABELS[priority]}</span> : null}
     </EditableCell>
   );
 }

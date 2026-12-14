@@ -40,7 +40,10 @@ export function StatusCell({
     >
       {status ? (
         <>
-          <StatusMark category={status.category} color={status.color} label={status.name} />
+          {/* The name is shown beside the mark, so the mark is decorative. */}
+          <span aria-hidden className="inline-flex">
+            <StatusMark category={status.category} color={status.color} label={status.name} />
+          </span>
           <span className="truncate">{status.name}</span>
         </>
       ) : (

@@ -221,6 +221,7 @@ function ProjectList({
         group={group}
         onClearFilters={() => setConditions([])}
         onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+        openItem={search.item}
         onSortsChange={(next) => update(sortParams(next))}
         onTotal={onTotal}
         projectId={project.id}

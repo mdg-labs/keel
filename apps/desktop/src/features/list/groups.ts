@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import type { ItemKind } from "@/components/marks";
 import { ITEM_KINDS, PRIORITIES } from "@/features/filters/ast";
 import { KIND_LABELS, PRIORITY_LABELS } from "@/features/filters/describe";
 import { DELETED_PERSON } from "@/features/items/assignees";
@@ -7,17 +8,43 @@ import type {
   ItemPage_Serialize,
   ItemRow_Serialize,
   NodeId,
+  NodeKind,
   PersonId,
   Person_Serialize,
   Predicate_Deserialize,
+  Priority,
   Query_Deserialize,
+  StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
 
+/** What a group shows before its name: the mark of the value it groups by. */
+export type GroupMark =
+  | { type: "status"; status: Status_Serialize }
+  | { type: "priority"; priority: Priority | null }
+  | { type: "person"; person: { id: string; name: string; initials?: string } | null }
+  | { type: "kind"; kind: ItemKind };
+
+/** What an item added from a group starts with, so that it lands in the group. */
+export type CreatePreset = {
+  kind?: NodeKind;
+  parent?: NodeId;
+  status?: StatusId;
+  priority?: Priority;
+  assignees?: PersonId[];
+};
+
 /** One section of a grouped list: the items whose value for the grouping key is `filter`'s. */
-export type Group = { id: string; label: string; filter: Filter_Deserialize };
+export type Group = {
+  id: string;
+  label: string;
+  filter: Filter_Deserialize;
+  mark?: GroupMark;
+  /** Absent for a group that no value of a new item can put an item in ("No status", "Unassigned"). */
+  preset?: CreatePreset;
+};
 
 /** The most epics and tasks that are offered as groups when grouping by parent (`MAX_PAGE_LIMIT`). */
 export const MAX_PARENT_GROUPS = 1000;
@@ -33,6 +60,8 @@ export function statusGroups(statuses: readonly Status_Serialize[]): Group[] {
       id: `status:${status.id}`,
       label: status.name,
       filter: predicate({ type: "status", statuses: [status.id] }),
+      mark: { type: "status", status } satisfies GroupMark,
+      preset: { status: status.id },
     })),
     {
       id: "status:none",
@@ -52,8 +81,20 @@ export function assigneeGroups(people: ReadonlyMap<PersonId, Person_Serialize>):
       id: `assignee:${person.id}`,
       label: person.tombstone ? `${DELETED_PERSON} (${person.display_name})` : person.display_name,
       filter: predicate({ type: "assignee", people: [person.id] }),
+      mark: {
+        type: "person",
+        person: person.tombstone
+          ? { id: person.id, name: DELETED_PERSON, initials: "?" }
+          : { id: person.id, name: person.display_name },
+      } satisfies GroupMark,
+      preset: person.tombstone ? undefined : { assignees: [person.id] },
     })),
-    { id: "assignee:none", label: "Unassigned", filter: predicate({ type: "unassigned" }) },
+    {
+      id: "assignee:none",
+      label: "Unassigned",
+      filter: predicate({ type: "unassigned" }),
+      mark: { type: "person", person: null } satisfies GroupMark,
+    },
   ];
 }
 
@@ -63,8 +104,15 @@ export function priorityGroups(): Group[] {
       id: `priority:${priority}`,
       label: PRIORITY_LABELS[priority],
       filter: predicate({ type: "priority", priorities: [priority] }),
+      mark: { type: "priority", priority } satisfies GroupMark,
+      preset: { priority },
     })),
-    { id: "priority:none", label: "No priority", filter: predicate({ type: "no_priority" }) },
+    {
+      id: "priority:none",
+      label: "No priority",
+      filter: predicate({ type: "no_priority" }),
+      mark: { type: "priority", priority: null } satisfies GroupMark,
+    },
   ];
 }
 
@@ -73,6 +121,8 @@ export function kindGroups(): Group[] {
     id: `kind:${kind}`,
     label: KIND_LABELS[kind],
     filter: predicate({ type: "kind", kinds: [kind] }),
+    mark: { type: "kind", kind } satisfies GroupMark,
+    preset: { kind },
   }));
 }
 
@@ -88,6 +138,8 @@ export function parentGroups(projectId: NodeId, candidates: readonly ItemRow_Ser
       id: `parent:${node.id}`,
       label: `${node.key} ${node.title}`,
       filter: predicate({ type: "parent", parent: node.id }),
+      // An item goes under a task as a subtask, and under an epic as a task.
+      preset: { parent: node.id, kind: node.kind === "task" ? ("subtask" as const) : ("task" as const) },
     })),
   ];
 }

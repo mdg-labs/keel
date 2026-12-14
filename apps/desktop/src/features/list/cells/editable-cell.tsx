@@ -1,7 +1,10 @@
-import { type ReactElement, type ReactNode, useEffect } from "react";
+import { type ReactElement, type ReactNode, useContext, useEffect } from "react";
+import { createPortal } from "react-dom";
+import { ChipButton } from "@/components/marks";
 import { Spinner } from "@/components/ui/spinner";
 import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
+import { ErrorSlot } from "./error-slot";
 
 /** What a row asks of one of its cells: whether the cell's editor is open, and to open or close it. */
 export type CellEdit = {
@@ -17,6 +20,10 @@ export type CellEdit = {
  * value stays readable; a refused command's message (`error`) stays under the value, which is the old one
  * until the list is refreshed.
  *
+ * With `chip` the button is a chip (a date); otherwise it is a quiet button around `children`.
+ * A refused command's message is drawn in the row's error slot: a line of its own under the
+ * cells, at the row's end, which grows the row only while the message shows.
+ *
  * A click in the cell, or in the popup the editor opens (which bubbles through the portal), is not
  * a click on the row, so it does not open the item's panel.
  */
@@ -27,6 +34,7 @@ export function EditableCell({
   error,
   edit,
   editor,
+  chip,
   children,
 }: {
   /** What the cell edits, for the name of its button (`Status`). */
@@ -37,17 +45,36 @@ export function EditableCell({
   error: string | undefined;
   edit: CellEdit;
   editor: (trigger: ReactElement, edit: CellEdit) => ReactNode;
+  /** Draws the button as a chip with this icon, in the overdue colour when `overdue`. */
+  chip?: { icon: ReactNode; overdue: boolean };
   children: ReactNode;
 }) {
   const { open, onOpenChange } = edit;
   const readOnly = useReadOnly();
+  const slot = useContext(ErrorSlot);
   // A command in flight closes the editor and keeps it closed: its value is the old one until the
   // list is refreshed, and a second edit from it would write over the first.
   useEffect(() => {
     if (pending && open) onOpenChange(false);
   }, [pending, open, onOpenChange]);
 
-  const trigger = (
+  const content = (
+    <>
+      {children}
+      {pending ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
+    </>
+  );
+  const trigger = chip ? (
+    <ChipButton
+      aria-busy={pending}
+      aria-label={`${label}: ${summary}`}
+      disabled={readOnly}
+      icon={chip.icon}
+      overdue={chip.overdue}
+    >
+      {content}
+    </ChipButton>
+  ) : (
     <button
       aria-busy={pending}
       aria-label={`${label}: ${summary}`}
@@ -59,13 +86,17 @@ export function EditableCell({
       disabled={readOnly}
       type="button"
     >
-      {children}
-      {pending ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
+      {content}
     </button>
+  );
+  const message = (
+    <p className="max-w-full py-1 text-destructive-foreground text-xs" role="alert">
+      {error}
+    </p>
   );
   return (
     <div
-      className="inline-flex max-w-full flex-col items-start gap-1"
+      className="inline-flex max-w-full items-center"
       onClick={(event) => event.stopPropagation()}
     >
       {editor(trigger, {
@@ -74,11 +105,7 @@ export function EditableCell({
           if (!(next && pending)) onOpenChange(next);
         },
       })}
-      {error ? (
-        <p className="max-w-64 text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? (slot ? createPortal(message, slot) : message) : null}
     </div>
   );
 }

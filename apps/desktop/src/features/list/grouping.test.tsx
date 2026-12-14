@@ -96,7 +96,7 @@ describe("a list grouped by status", () => {
     // The count is the group's total, not the rows loaded: two of five are loaded.
     await expect.element(page.getByLabelText("5 items")).toBeInTheDocument();
     await expect.element(page.getByLabelText("1 items")).toBeInTheDocument();
-    expect(document.querySelectorAll("tbody tr[class*=cursor-pointer]")).toHaveLength(3);
+    expect(document.querySelectorAll("[role=row][class*=cursor-pointer]")).toHaveLength(3);
   });
 
   it("asks one query per status with the group's status before the bar's conditions", async () => {
@@ -116,7 +116,7 @@ describe("a list grouped by status", () => {
     await renderList("status");
     await expect.element(rowsOf("Todo 2")).toBeInTheDocument();
     const loaded = () =>
-      [...document.querySelectorAll("tbody tr[class*=cursor-pointer]")].map((row) => row.textContent);
+      [...document.querySelectorAll("[role=row][class*=cursor-pointer]")].map((row) => row.textContent);
     expect(loaded().filter((text) => text?.includes("Todo "))).toHaveLength(2);
 
     await page.getByRole("button", { name: /Load more in To do \(2 of 5\)/ }).click();
@@ -147,7 +147,7 @@ describe("a list grouped by status", () => {
       .element(section("In progress").getByRole("row", { name: /KEEL-1/ }))
       .toBeInTheDocument();
     await expect.element(page.getByRole("rowgroup", { name: "To do", exact: true })).not.toBeInTheDocument();
-    const copies = [...document.querySelectorAll("tbody tr")].filter((row) =>
+    const copies = [...document.querySelectorAll("[role=row]")].filter((row) =>
       row.textContent?.includes("Todo 1"),
     );
     expect(copies).toHaveLength(1);
@@ -183,7 +183,7 @@ describe("a list grouped by status", () => {
     await expect.element(loadMore).toBeEnabled();
     await loadMore.click();
     await expect.element(rowsOf("Todo 4")).toBeInTheDocument();
-    const copies = [...document.querySelectorAll("tbody tr")].filter((row) =>
+    const copies = [...document.querySelectorAll("[role=row]")].filter((row) =>
       row.textContent?.includes("Todo 1"),
     );
     expect(copies).toHaveLength(1);

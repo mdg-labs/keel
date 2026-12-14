@@ -119,11 +119,12 @@ describe("the status cell", () => {
   it("shows the status as a mark in its category's shape and colour, beside its name", async () => {
     seed();
     await open();
-    const mark = full().getByRole("img", { name: "To do", exact: true });
-    await expect.element(mark).toBeInTheDocument();
-    expect(mark.element().getAttribute("data-category")).toBe("todo");
-    expect(getComputedStyle(mark.element()).color).toBe("rgb(107, 114, 128)");
     await expect.element(full().getByText("To do", { exact: true })).toBeInTheDocument();
+    // The name is the text beside the mark, so the mark is hidden from assistive technology.
+    const mark = full().element().querySelector("[data-slot=status-mark]") as SVGElement;
+    expect(mark.closest("[aria-hidden=true]")).not.toBeNull();
+    expect(mark.getAttribute("data-category")).toBe("todo");
+    expect(getComputedStyle(mark).color).toBe("rgb(107, 114, 128)");
   });
 
   it("sends set_status for the row, shows a spinner meanwhile and the new status after the refetch", async () => {
@@ -185,13 +186,13 @@ describe("the status cell", () => {
 });
 
 describe("the priority cell", () => {
-  it("shows the priority as a mark with its name, and a row without one as the empty mark alone", async () => {
+  it("shows the priority as a mark alone, named by its level, and a row without one as the empty mark", async () => {
     seed();
     await open();
     const mark = full().getByRole("img", { name: "Medium priority", exact: true });
     await expect.element(mark).toBeInTheDocument();
     expect(mark.element().querySelectorAll("[data-filled=true]")).toHaveLength(2);
-    await expect.element(full().getByText("Medium", { exact: true })).toBeInTheDocument();
+    expect(full().element().textContent).not.toContain("Medium");
     const none = bare().getByRole("img", { name: "No priority", exact: true });
     await expect.element(none).toBeInTheDocument();
     expect(none.element().querySelectorAll("[data-filled=true]")).toHaveLength(0);
