@@ -105,8 +105,9 @@ describe("the list route", () => {
     await expect.element(row.getByText("Ada Lovelace", { exact: true })).toBeInTheDocument();
     await expect.element(row.getByText("Mar 4, 2026", { exact: true })).toBeInTheDocument();
     await expect.element(row.getByText("Apr 30, 2026", { exact: true })).toBeInTheDocument();
-    const dot = document.querySelector<HTMLElement>("[data-slot=status-color]");
-    expect(dot?.style.backgroundColor).toBe("rgb(59, 130, 246)");
+    const mark = row.getByRole("img", { name: "In progress", exact: true });
+    await expect.element(mark).toBeInTheDocument();
+    expect(getComputedStyle(mark.element()).color).toBe("rgb(59, 130, 246)");
   });
 
   it("shows the status the core says the row is shown with, not the stored one", async () => {

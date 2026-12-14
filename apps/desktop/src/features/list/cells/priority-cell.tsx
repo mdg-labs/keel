@@ -1,6 +1,6 @@
+import { PriorityMark } from "@/components/marks";
 import { useItemEdits } from "@/features/item-detail/use-item-edits";
 import { PriorityEditor } from "@/features/items/editors/priority";
-import { PriorityBadge } from "@/features/items/priority";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import { type CellEdit, EditableCell } from "./editable-cell";
 
@@ -33,7 +33,8 @@ export function PriorityCell({ row, edit }: { row: ItemRow_Serialize; edit: Cell
       pending={pending}
       summary={priority ? LABELS[priority] : "No priority"}
     >
-      <PriorityBadge priority={priority} />
+      <PriorityMark priority={priority} />
+      {priority ? <span className="truncate">{LABELS[priority]}</span> : null}
     </EditableCell>
   );
 }

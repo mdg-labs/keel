@@ -116,6 +116,16 @@ afterEach(async () => {
 });
 
 describe("the status cell", () => {
+  it("shows the status as a mark in its category's shape and colour, beside its name", async () => {
+    seed();
+    await open();
+    const mark = full().getByRole("img", { name: "To do", exact: true });
+    await expect.element(mark).toBeInTheDocument();
+    expect(mark.element().getAttribute("data-category")).toBe("todo");
+    expect(getComputedStyle(mark.element()).color).toBe("rgb(107, 114, 128)");
+    await expect.element(full().getByText("To do", { exact: true })).toBeInTheDocument();
+  });
+
   it("sends set_status for the row, shows a spinner meanwhile and the new status after the refetch", async () => {
     const shell = seed();
     await open();
@@ -175,6 +185,18 @@ describe("the status cell", () => {
 });
 
 describe("the priority cell", () => {
+  it("shows the priority as a mark with its name, and a row without one as the empty mark alone", async () => {
+    seed();
+    await open();
+    const mark = full().getByRole("img", { name: "Medium priority", exact: true });
+    await expect.element(mark).toBeInTheDocument();
+    expect(mark.element().querySelectorAll("[data-filled=true]")).toHaveLength(2);
+    await expect.element(full().getByText("Medium", { exact: true })).toBeInTheDocument();
+    const none = bare().getByRole("img", { name: "No priority", exact: true });
+    await expect.element(none).toBeInTheDocument();
+    expect(none.element().querySelectorAll("[data-filled=true]")).toHaveLength(0);
+  });
+
   it("sends update_item with the priority, shows a spinner meanwhile and the new one after the refetch", async () => {
     const shell = seed();
     await open();

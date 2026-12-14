@@ -1,5 +1,5 @@
+import { StatusMark } from "@/components/marks";
 import { StatusEditor } from "@/features/items/editors/status";
-import { StatusBadge } from "@/features/items/status-badge";
 import { useItemEdits } from "@/features/item-detail/use-item-edits";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import type { CellContext } from "../columns";
@@ -38,7 +38,14 @@ export function StatusCell({
       pending={pending}
       summary={status?.name ?? "No status"}
     >
-      <StatusBadge status={status} />
+      {status ? (
+        <>
+          <StatusMark category={status.category} color={status.color} label={status.name} />
+          <span className="truncate">{status.name}</span>
+        </>
+      ) : (
+        <span className="text-muted-foreground">No status</span>
+      )}
     </EditableCell>
   );
 }
