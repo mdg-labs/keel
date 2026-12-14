@@ -53,7 +53,15 @@ export function Column({
     RANK_ORDER,
     pageSize,
   );
-  const { rows, total, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = items;
+  const {
+    rows,
+    total,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+  } = items;
 
   let body;
   if (items.isPending) {
@@ -94,9 +102,12 @@ export function Column({
           />
         ) : null}
         {hasNextPage && !isFetchNextPageError ? (
+          // Not offered while the column refreshes: a next page asked for then would be added to
+          // the pages from before the change, and `cancelRefetch: false` keeps a refresh that
+          // starts after the click from being cancelled.
           <Button
-            disabled={isFetchingNextPage}
-            onClick={() => void fetchNextPage()}
+            disabled={isFetching}
+            onClick={() => void fetchNextPage({ cancelRefetch: false })}
             size="sm"
             variant="outline"
           >

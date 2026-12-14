@@ -182,6 +182,46 @@ describe("the board", () => {
     expect(offsets).toEqual([2, 4]);
   });
 
+  it("does not add a next page to the pages from before a change while the column refreshes", async () => {
+    const shell = seed();
+    for (let index = 1; index <= 5; index += 1) task(shell, String(index), `Task ${index}`, TODO);
+    await renderBoard({ pageSize: 2 });
+    await expect.element(page.getByRole("button", { name: "Task 2", exact: true })).toBeInTheDocument();
+    const loadMore = column("To do").getByRole("button", { name: "Load more" });
+    await expect.element(loadMore).toBeEnabled();
+
+    // The refresh that follows the change is held open.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const before = shell.callsOf("core_query:items").length;
+    const moved = shell.state.items.find((item) => item.id === "1");
+    if (moved) moved.status = DOING;
+    await shell.emitChange([{ type: "item", id: "1" }]);
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(before);
+    await expect.element(loadMore).toBeDisabled();
+
+    release();
+    await expect
+      .element(column("In progress").getByRole("button", { name: "Task 1", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(loadMore).toBeEnabled();
+    await loadMore.click();
+    await expect.element(page.getByRole("button", { name: "Task 4", exact: true })).toBeInTheDocument();
+    expect(
+      [...document.querySelectorAll("[data-testid=column-cards] button")].filter(
+        (button) => button.textContent === "Task 1",
+      ),
+    ).toHaveLength(1);
+    await expect
+      .element(column("To do").getByRole("button", { name: "Task 1", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
   it("shows an item whose stored status was deleted in the column of the status the core gives it", async () => {
     const shell = seed();
     task(shell, "1", "Orphan", "deleted-status");
