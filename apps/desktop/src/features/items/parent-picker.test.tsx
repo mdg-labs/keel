@@ -5,6 +5,7 @@ import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { seed } from "@/features/item-detail/hierarchy/test-harness";
 import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, refuse } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { ParentPicker } from "./parent-picker";
 
@@ -117,5 +118,69 @@ describe("the parent picker", () => {
     await expect.element(page.getByText("The index is gone.", { exact: true })).toBeInTheDocument();
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(page.getByRole("combobox", { name: "Parent", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the parent picker beyond the candidate page", () => {
+  /** A project with 1,001 epics, one more than the page holds, and the task `t1` after them. */
+  function crowded() {
+    const shell = installMockCore();
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    for (let index = 0; index <= 1000; index += 1) {
+      shell.state.items.push(
+        node(`e${index}`, "epic", `KEEL-${index + 1}`, index === 1000 ? "Far epic" : `Epic ${index + 1}`),
+      );
+    }
+    shell.state.items.push(node("t1", "task", "KEEL-2000", "Moving task"));
+    return shell;
+  }
+
+  async function openCrowded(shell: ReturnType<typeof installMockCore>, value: string) {
+    const item = shell.state.items.find((candidate) => candidate.id === "t1");
+    if (!item) throw new Error("no item t1");
+    await renderWithCore(<ParentPicker item={item} onChange={vi.fn()} projectId="p1" value={value} />);
+  }
+
+  const picker = () => page.getByRole("combobox", { name: "Parent", exact: true });
+
+  it("shows the key and title of a current parent that is not among the listed candidates", async () => {
+    const shell = crowded();
+    await openCrowded(shell, "e1000");
+    await expect.element(picker()).toHaveValue("KEEL-1001 Far epic");
+    expect(shell.callsOf("core_query:items")).toHaveLength(1);
+    expect(
+      shell.callsOf("core_query:get_item").map((call) => (call.payload as { query: { id: string } }).query.id),
+    ).toEqual(["e1000"]);
+    await expect.element(page.getByText("Only the first 1,000 are listed.")).toBeInTheDocument();
+  });
+
+  it("reads nothing more for a current parent that is listed", async () => {
+    const shell = crowded();
+    await openCrowded(shell, "e5");
+    await expect.element(picker()).toHaveValue("KEEL-6 Epic 6");
+    expect(shell.callsOf("core_query:get_item")).toHaveLength(0);
+  });
+
+  it("shows a loading state, never the ID, while the current parent is read", async () => {
+    const shell = crowded();
+    let release: () => void = () => {};
+    shell.state.gates.set("core_query:get_item", new Promise<void>((resolve) => (release = resolve)));
+    await openCrowded(shell, "e1000");
+    await expect.element(page.getByRole("status", { name: "Loading parents" })).toBeInTheDocument();
+    expect(picker().elements()).toHaveLength(0);
+    release();
+    await expect.element(picker()).toHaveValue("KEEL-1001 Far epic");
+  });
+
+  it("shows why the current parent could not be read, and reads it again on retry", async () => {
+    const shell = crowded();
+    shell.state.failNext.set(
+      "core_query:get_item",
+      refuse({ kind: "storage", message: "The parent is gone." }),
+    );
+    await openCrowded(shell, "e1000");
+    await expect.element(page.getByText("The parent is gone.", { exact: true })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(picker()).toHaveValue("KEEL-1001 Far epic");
   });
 });

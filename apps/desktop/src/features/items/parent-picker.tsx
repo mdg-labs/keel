@@ -58,7 +58,8 @@ const label = (node: Node_Serialize) => `${node.key} ${node.title}`;
  * Chooses the parent of `item`: the project and the epics or tasks of its project that the
  * hierarchy rule allows for its kind, without the item and its own subtree. `value` is the node it
  * is shown under now, and `onChange` gets the one chosen; the core still decides whether the move
- * is valid. Shows its own loading and error states.
+ * is valid. Shows its own loading and error states. The current parent shows its key and title
+ * even when it is beyond the listed candidates: it is read on its own then.
  */
 export function ParentPicker({
   item,
@@ -84,7 +85,17 @@ export function ParentPicker({
   );
   const labels = useMemo(() => new Map(parents.map((parent) => [parent.id, label(parent)])), [parents]);
 
-  const error = project.error ?? candidates.error;
+  // The current parent that the candidates do not list (more than the page holds) is read alone.
+  const lookup = !!project.data && !candidates.isPending && !candidates.error && !labels.has(value);
+  const currentQuestion: Query_Deserialize = { type: "get_item", id: value };
+  const current = useQuery({
+    queryKey: coreQueryKey(currentQuestion),
+    queryFn: () => ask(currentQuestion, "item"),
+    enabled: lookup,
+  });
+  const currentLabel = current.data ? label(current.data.node) : null;
+
+  const error = project.error ?? candidates.error ?? (lookup ? current.error : null);
   if (error) {
     return (
       <ErrorState
@@ -92,12 +103,13 @@ export function ParentPicker({
         onRetry={() => {
           if (project.isError) void project.refetch();
           if (candidates.error) candidates.refetch();
+          if (lookup && current.isError) void current.refetch();
         }}
         title="The parents could not be loaded"
       />
     );
   }
-  if (project.isPending || candidates.isPending) {
+  if (project.isPending || candidates.isPending || (lookup && current.isPending)) {
     return <Skeleton aria-label="Loading parents" className="h-8 w-full" role="status" />;
   }
   if (!project.data) {
@@ -111,7 +123,7 @@ export function ParentPicker({
       <Combobox
         disabled={disabled}
         items={parents.map((parent) => parent.id)}
-        itemToStringLabel={(id: NodeId) => labels.get(id) ?? id}
+        itemToStringLabel={(id: NodeId) => labels.get(id) ?? (id === value ? currentLabel : null) ?? ""}
         onValueChange={(next: NodeId | null) => {
           if (next !== null && next !== value) onChange(next);
         }}
