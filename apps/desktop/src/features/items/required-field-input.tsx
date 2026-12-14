@@ -1,3 +1,5 @@
+import { CalendarIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CheckboxGroup } from "@/components/ui/checkbox-group";
 import { Input } from "@/components/ui/input";
@@ -10,10 +12,9 @@ import {
   NumberFieldInput,
 } from "@/components/ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { DateEditor } from "@/features/items/editors/date";
-import { personName } from "@/features/items/editors/assignees";
-import type { FieldInput } from "@/features/items/required-fields";
 import type { FieldDef_Serialize, PersonId, Person_Serialize } from "@/lib/bindings.gen";
+import { DatePopover, formatDay, personLabel } from "./create-item-chips";
+import type { FieldInput } from "./required-fields";
 
 /** The options of a select field that can be chosen, in display order. */
 function liveOptions(field: FieldDef_Serialize) {
@@ -61,14 +62,31 @@ export function RequiredFieldInput({
           </NumberFieldGroup>
         </NumberField>
       );
-    case "date":
+    case "date": {
+      const day = typeof value === "string" && value !== "" ? value : null;
       return (
-        <DateEditor
+        <DatePopover
           label={field.name}
           onChange={(date) => onChange(date)}
-          value={typeof value === "string" && value !== "" ? value : null}
-        />
+          trigger={
+            <Button
+              aria-invalid={invalid || undefined}
+              aria-label={field.name}
+              className="w-full justify-start font-normal"
+              variant="outline"
+            />
+          }
+          value={day}
+        >
+          <CalendarIcon />
+          {day === null ? (
+            <span className="text-muted-foreground">No date</span>
+          ) : (
+            <time dateTime={day}>{formatDay(day)}</time>
+          )}
+        </DatePopover>
       );
+    }
     case "single_select": {
       const items = liveOptions(field).map((option) => ({ value: option.id, label: option.name }));
       return (
@@ -108,7 +126,7 @@ export function RequiredFieldInput({
     case "person": {
       const items = [...people.values()]
         .filter((person) => !person.tombstone)
-        .map((person) => ({ value: person.id, label: personName(person) }));
+        .map((person) => ({ value: person.id, label: personLabel(person) }));
       return (
         <Select
           items={items}

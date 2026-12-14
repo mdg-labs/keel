@@ -126,9 +126,9 @@ describe("adding a child", () => {
     await openPanel("e1");
     await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
     await page.getByRole("button", { name: "Add child" }).click();
-    await expect.element(dialog().getByRole("combobox", { name: "Kind", exact: true })).toHaveTextContent("Task");
+    await expect.element(dialog().getByRole("combobox", { name: /^Kind: / })).toHaveTextContent("Task");
     await expect
-      .element(dialog().getByRole("combobox", { name: "Parent", exact: true }))
+      .element(dialog().getByRole("combobox", { name: /^Parent: / }))
       .toHaveTextContent("KEEL-1 Docs epic");
     await dialog().getByRole("textbox", { name: "Title", exact: true }).fill("A new task");
     await dialog().getByRole("button", { name: "Create item" }).click();
@@ -146,7 +146,7 @@ describe("adding a child", () => {
     const core = seed();
     await openPanel("t2");
     await page.getByRole("button", { name: "Add child" }).click();
-    await expect.element(dialog().getByRole("combobox", { name: "Kind", exact: true })).toHaveTextContent("Subtask");
+    await expect.element(dialog().getByRole("combobox", { name: /^Kind: / })).toHaveTextContent("Subtask");
     await dialog().getByRole("textbox", { name: "Title", exact: true }).fill("A new subtask");
     await dialog().getByRole("button", { name: "Create item" }).click();
     await expect.poll(() => core.commandsOf("create_item").length).toBe(1);

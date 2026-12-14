@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { CalendarCheck, CalendarPlus } from "lucide-react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { Chip, KindIcon, PriorityMark, StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,10 +13,9 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Form } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
@@ -34,6 +35,7 @@ import type {
 import { ask, CoreError } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
+import { cn } from "@/lib/utils";
 import {
   allowedParents,
   defaultParent,
@@ -42,10 +44,7 @@ import {
   noParentMessage,
   parentKindsToRead,
 } from "./allowed-parents";
-import { AssigneesEditor } from "./editors/assignees";
-import { DateEditor } from "./editors/date";
-import { PriorityEditor } from "./editors/priority";
-import { StatusEditor } from "./editors/status";
+import { AssigneesChip, type Choice, ChoiceChip, DateChip } from "./create-item-chips";
 import { RequiredFieldInput } from "./required-field-input";
 import {
   type FieldInput,
@@ -94,109 +93,134 @@ function useParentCandidates(projectId: NodeId, kind: ItemKind) {
 function FormField({
   label,
   error,
-  description,
+  labelClassName,
   children,
 }: {
   label: string;
   error?: string | undefined;
-  description?: ReactNode;
+  labelClassName?: string;
   children: ReactNode;
 }) {
   return (
     <Field>
-      <FieldLabel>{label}</FieldLabel>
+      <FieldLabel className={labelClassName}>{label}</FieldLabel>
       {children}
-      {description ? <FieldDescription>{description}</FieldDescription> : null}
       <FieldError match={error !== undefined}>{error}</FieldError>
     </Field>
   );
 }
 
+/** The chips of the row, as placeholders of about their width. */
+const CHIP_SKELETONS = [
+  { name: "kind", width: "w-16" },
+  { name: "parent", width: "w-28" },
+  { name: "status", width: "w-20" },
+  { name: "priority", width: "w-20" },
+  { name: "assignees", width: "w-24" },
+  { name: "start", width: "w-24" },
+  { name: "due", width: "w-24" },
+];
+
+/** The shape of the form while it loads: the title, then the row of chips. */
 function LoadingForm() {
   return (
     <DialogPanel>
-      <div aria-label="Loading the form" className="flex flex-col gap-3" role="status">
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
-        <Skeleton className="h-9 w-full" />
+      <div aria-label="Loading the form" className="flex flex-col gap-4" role="status">
+        <Skeleton className="h-7 w-2/3" />
+        <div className="flex flex-wrap gap-x-1.5 gap-y-2">
+          {CHIP_SKELETONS.map((chip) => (
+            <Skeleton className={cn("h-5.5 rounded-control", chip.width)} key={chip.name} />
+          ))}
+        </div>
       </div>
     </DialogPanel>
   );
 }
 
-function ParentField({
-  kind,
+const KIND_CHOICES: Choice[] = ITEM_KINDS.map((item) => ({
+  value: item.value,
+  label: item.label,
+  mark: <KindIcon kind={item.value} />,
+}));
+
+const NO_PRIORITY = "none";
+
+const PRIORITY_CHOICES: Choice[] = [
+  { value: NO_PRIORITY, label: "No priority", mark: <PriorityMark priority={null} /> },
+  { value: "low", label: "Low", mark: <PriorityMark priority="low" /> },
+  { value: "medium", label: "Medium", mark: <PriorityMark priority="medium" /> },
+  { value: "high", label: "High", mark: <PriorityMark priority="high" /> },
+  { value: "urgent", label: "Urgent", mark: <PriorityMark priority="urgent" /> },
+];
+
+/** The chip of the parent, while the candidates load or once they are there; none otherwise. */
+function ParentChip({
   candidates,
   parents,
   value,
-  error,
+  invalid,
+  describedBy,
   onChange,
+}: {
+  candidates: ReturnType<typeof useParentCandidates>;
+  parents: readonly Node_Serialize[];
+  value: string | null;
+  invalid: boolean;
+  describedBy: string | undefined;
+  onChange: (parent: string) => void;
+}) {
+  if (candidates.isPending) {
+    return (
+      <Chip icon={<Spinner aria-label="Loading parents" />}>Loading parents&hellip;</Chip>
+    );
+  }
+  if (candidates.error || parents.length === 0) return null;
+  return (
+    <ChoiceChip
+      choices={parents.map((parent) => ({
+        value: parent.id,
+        label: `${parent.key} ${parent.title}`,
+      }))}
+      describedBy={describedBy}
+      invalid={invalid}
+      onChange={onChange}
+      property="Parent"
+      value={value}
+    />
+  );
+}
+
+/** What the parent chip cannot say: why the parents could not be read, or why there is none. */
+function ParentNotice({
+  kind,
+  candidates,
+  parents,
 }: {
   kind: ItemKind;
   candidates: ReturnType<typeof useParentCandidates>;
   parents: readonly Node_Serialize[];
-  value: string | null;
-  error: string | undefined;
-  onChange: (parent: string) => void;
 }) {
-  let body: ReactNode;
-  if (candidates.isPending) {
-    body = (
-      <p className="flex items-center gap-2 text-muted-foreground text-sm">
-        <Spinner aria-label="Loading parents" />
-        Loading parents&hellip;
-      </p>
-    );
-  } else if (candidates.error) {
-    body = (
+  if (candidates.isPending) return null;
+  if (candidates.error) {
+    return (
       <ErrorState
         error={candidates.error}
         onRetry={candidates.refetch}
         title="The parents could not be loaded"
       />
     );
-  } else if (parents.length === 0) {
-    body = <p className="text-muted-foreground text-sm">{noParentMessage(kind)}</p>;
-  } else {
-    const items = parents.map((parent) => ({
-      value: parent.id,
-      label: `${parent.key} ${parent.title}`,
-    }));
-    body = (
-      <Select
-        items={items}
-        onValueChange={(next) => {
-          if (next !== null) onChange(next);
-        }}
-        value={value}
-      >
-        <SelectTrigger aria-invalid={error !== undefined} aria-label="Parent">
-          <SelectValue placeholder="Choose a parent" />
-        </SelectTrigger>
-        <SelectPopup>
-          {items.map((item) => (
-            <SelectItem key={item.value} value={item.value}>
-              {item.label}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
+  }
+  if (parents.length === 0) {
+    return <p className="text-muted-foreground text-sm">{noParentMessage(kind)}</p>;
+  }
+  if (candidates.truncated) {
+    return (
+      <p className="text-muted-foreground text-xs">
+        Only the first {PARENT_LIMIT.toLocaleString()} are listed.
+      </p>
     );
   }
-  return (
-    <FormField
-      description={
-        candidates.truncated
-          ? `Only the first ${PARENT_LIMIT.toLocaleString()} are listed.`
-          : undefined
-      }
-      error={error}
-      label="Parent"
-    >
-      {body}
-    </FormField>
-  );
+  return null;
 }
 
 function CreateItemForm({
@@ -290,74 +314,82 @@ function CreateItemForm({
     }
   }
 
+  const statusChoices: Choice[] = lookups.statuses.map((candidate) => ({
+    value: candidate.id,
+    label: candidate.name,
+    mark: <StatusMark category={candidate.category} color={candidate.color} label={candidate.name} />,
+  }));
+  const parentError = useId();
+
   return (
     <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
       <DialogPanel>
         <div className="flex flex-col gap-4">
-          <FormField label="Title" error={errors.title}>
+          <FormField error={errors.title} label="Title" labelClassName="sr-only">
             <Input
               aria-invalid={errors.title !== undefined || undefined}
               aria-label="Title"
               autoFocus
+              className="-mx-2 flex w-[calc(100%+--spacing(4))] rounded-control font-semibold text-item-title has-focus-visible:ring-2 has-focus-visible:ring-ring **:data-[slot=input]:px-2"
               onChange={(event) => setTitle(event.target.value)}
+              placeholder="Item title"
+              unstyled
               value={title}
             />
           </FormField>
-          <div className="grid grid-cols-2 gap-4">
-            <FormField label="Kind">
-              <Select
-                items={ITEM_KINDS}
-                onValueChange={(next) => {
-                  if (next === null) return;
+          <div className="flex flex-col gap-2">
+            <div aria-label="Properties" className="flex flex-wrap items-center gap-x-1.5 gap-y-2" role="group">
+              <ChoiceChip
+                choices={KIND_CHOICES}
+                onChange={(next) => {
                   setKind(next as ItemKind);
                   setChosenParent(null);
                 }}
+                property="Kind"
                 value={kind}
-              >
-                <SelectTrigger aria-label="Kind">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {ITEM_KINDS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </FormField>
-            <ParentField
-              candidates={candidates}
-              error={errors.parent}
-              kind={kind}
-              onChange={setChosenParent}
-              parents={parents}
-              value={parent}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <FormField label="Status">
-              <StatusEditor
+              />
+              <ParentChip
+                candidates={candidates}
+                describedBy={errors.parent !== undefined ? parentError : undefined}
+                invalid={errors.parent !== undefined}
+                onChange={setChosenParent}
+                parents={parents}
+                value={parent}
+              />
+              <ChoiceChip
+                choices={statusChoices}
                 onChange={setStatus}
-                statuses={lookups.statuses}
-                transitions={null}
+                property="Status"
                 value={status}
               />
-            </FormField>
-            <FormField label="Priority">
-              <PriorityEditor onChange={setPriority} value={priority} />
-            </FormField>
-          </div>
-          <FormField label="Assignees">
-            <AssigneesEditor onChange={setAssignees} people={lookups.people} value={assignees} />
-          </FormField>
-          <div className="grid grid-cols-2 gap-4">
-            <FormField label="Start date">
-              <DateEditor label="Start date" onChange={setStartDate} value={startDate} />
-            </FormField>
-            <FormField label="Due date">
-              <DateEditor label="Due date" onChange={setDueDate} value={dueDate} />
-            </FormField>
+              <ChoiceChip
+                choices={PRIORITY_CHOICES}
+                emptyMark={<PriorityMark priority={null} />}
+                emptyValue={NO_PRIORITY}
+                onChange={(next) => setPriority(next === NO_PRIORITY ? null : (next as Priority))}
+                property="Priority"
+                value={priority ?? NO_PRIORITY}
+              />
+              <AssigneesChip onChange={setAssignees} people={lookups.people} value={assignees} />
+              <DateChip
+                icon={<CalendarPlus />}
+                onChange={setStartDate}
+                property="Start date"
+                value={startDate}
+              />
+              <DateChip
+                icon={<CalendarCheck />}
+                onChange={setDueDate}
+                property="Due date"
+                value={dueDate}
+              />
+            </div>
+            {errors.parent !== undefined ? (
+              <p className="text-destructive-foreground text-xs" id={parentError} role="alert">
+                {errors.parent}
+              </p>
+            ) : null}
+            <ParentNotice candidates={candidates} kind={kind} parents={parents} />
           </div>
           {required.map((field) => (
             <FormField error={errors[field.id]} key={field.id} label={field.name}>
@@ -379,7 +411,7 @@ function CreateItemForm({
       </DialogPanel>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={command.isPending} type="submit">
+        <Button aria-busy={command.isPending} loading={command.isPending} type="submit">
           Create item
         </Button>
       </DialogFooter>
@@ -474,7 +506,7 @@ export function CreateItemDialog({
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>New item</DialogTitle>
+          <DialogTitle className="font-semibold text-title">New item</DialogTitle>
           <DialogDescription>Add an epic, task or subtask to this project.</DialogDescription>
         </DialogHeader>
         <DialogBody
