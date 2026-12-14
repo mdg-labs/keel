@@ -317,6 +317,30 @@ describe("creating a workspace", () => {
     expect(shell.callsOf("workspace_open")).toEqual([]);
   });
 
+  it("clears the missing-name message and the refusal once the name is edited", async () => {
+    const shell = seed();
+    await renderApp();
+    const dialog = await openDialog();
+    const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect.element(dialog.getByText("Enter a name.", { exact: true })).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Third");
+    await expect.element(dialog.getByText("Enter a name.", { exact: true })).not.toBeInTheDocument();
+    expect(name.element().getAttribute("aria-invalid")).toBe("false");
+
+    shell.state.failNext.set(
+      "workspace_create",
+      refuse({ kind: "validation", message: "the name is too long" }),
+    );
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect.element(dialog.getByRole("alert")).toHaveTextContent("the name is too long");
+
+    await name.fill("Fourth");
+    await expect.element(dialog.getByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("sends the create again after a refusal of the core once the name is changed", async () => {
     const shell = seed();
     await renderApp();

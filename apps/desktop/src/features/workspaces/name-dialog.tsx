@@ -53,7 +53,11 @@ function NameForm({
               aria-invalid={missing}
               aria-label="Name"
               autoFocus
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setMissing(false);
+                setFailure(null);
+              }}
               value={name}
             />
           </FormField>

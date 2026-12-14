@@ -27,7 +27,8 @@ type Refusal = { at: "name" | "email" | "action"; text: string };
 /**
  * The dialog that adds a human person, or edits `person`; it is mounted while it is open, and
  * `onClose` unmounts it. A blank name is the core's refusal and is shown at the name; the email
- * shape is checked here when the email was typed, since the core accepts any text.
+ * shape is checked here when the email was typed, since the core accepts any text. Editing a
+ * field clears the refusal shown at it; a refusal of the action stays until the next submit.
  */
 export function PersonDialog({
   person,
@@ -87,7 +88,10 @@ export function PersonDialog({
                   aria-invalid={refusal?.at === "name" || undefined}
                   aria-label="Name"
                   autoFocus
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setRefusal((current) => (current?.at === "name" ? null : current));
+                  }}
                   value={name}
                 />
               </FormField>
@@ -96,7 +100,10 @@ export function PersonDialog({
                   aria-invalid={refusal?.at === "email" || undefined}
                   aria-label="Email"
                   placeholder="Optional"
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setRefusal((current) => (current?.at === "email" ? null : current));
+                  }}
                   value={email}
                 />
               </FormField>

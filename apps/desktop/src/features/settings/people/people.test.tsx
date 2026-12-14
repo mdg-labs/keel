@@ -258,6 +258,72 @@ describe("adding and editing a person", () => {
     await expect.element(rowIn("People", "Alan Turing")).toBeInTheDocument();
   });
 
+  it("clears the refusal shown at the name once the name is edited, and keeps the one at the email", async () => {
+    const shell = seed();
+    await renderApp("/settings/people");
+    await page.getByRole("button", { name: "Add person", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    const email = page.getByRole("textbox", { name: "Email", exact: true });
+    await name.fill("   ");
+    shell.state.failNext.set(
+      "core_execute:create_person",
+      refuse({ kind: "validation", message: "invalid: the display name is empty" }),
+    );
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("invalid: the display name is empty");
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await email.fill("alan@example.com");
+    await expect.element(page.getByRole("alert")).toHaveTextContent("invalid: the display name is empty");
+
+    await name.fill("Alan");
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(name.element().hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  it("clears the refusal shown at the email once the email is edited, and keeps the one at the name", async () => {
+    seed();
+    await renderApp("/settings/people");
+    await page.getByRole("button", { name: "Add person", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    const email = page.getByRole("textbox", { name: "Email", exact: true });
+    await name.fill("Alan Turing");
+    await email.fill("alan at example");
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(email).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Alan Turing 2");
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+
+    await email.fill("alan@example.com");
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(email.element().hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  it("keeps the refusal of the action when a field is edited", async () => {
+    const shell = seed();
+    await renderApp("/settings/people");
+    await chooseAction("Ada Lovelace", "Edit…");
+    shell.state.failNext.set(
+      "core_execute:update_person",
+      refuse({ kind: "validation", message: "invalid: the system person cannot be changed" }),
+    );
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("invalid: the system person cannot be changed");
+
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ada King");
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("invalid: the system person cannot be changed");
+  });
+
   it("saves a person whose stored email has an unusual shape when the email is not changed", async () => {
     const shell = seed();
     shell.state.people.find((candidate) => candidate.id === "u1")!.email = "bob@localhost";
