@@ -95,7 +95,7 @@ describe("the toolbar of a project", () => {
     expect(count.fontSize).toBe("12px");
     expect(count.fontVariantNumeric).toContain("tabular-nums");
     expect(end.querySelector("a[aria-label='Project settings']")).not.toBeNull();
-    expect(end.querySelector("button")?.textContent).toBe("New item");
+    expect(Array.from(end.querySelectorAll("button")).at(-1)?.textContent).toBe("New item");
     // The one primary button of the view.
     expect(document.querySelectorAll("main button[class*='bg-primary']")).toHaveLength(1);
   });

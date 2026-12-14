@@ -1,5 +1,6 @@
-import { Button } from "@/components/ui/button";
+import { Rows3Icon } from "lucide-react";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "@/components/ui/menu";
+import { ToolbarButton, ToolbarControlContent, ToolbarTip } from "./toolbar-control";
 import { GROUP_BYS, type GroupBy } from "./url";
 
 export const GROUP_LABELS: Record<GroupBy, string> = {
@@ -12,7 +13,10 @@ export const GROUP_LABELS: Record<GroupBy, string> = {
 
 const NONE = "none";
 
-/** What the list is grouped by, if anything. */
+/** The 32 px items of the menu pattern (docs/design.md section 6.7), in UI size. */
+const MENU_ITEM = "text-ui sm:min-h-8 sm:text-ui";
+
+/** The toolbar's Group control: what the list is grouped by, if anything, shown by name next to it. */
 export function GroupMenu({
   group,
   onChange,
@@ -22,9 +26,16 @@ export function GroupMenu({
 }) {
   return (
     <Menu>
-      <MenuTrigger render={<Button size="sm" variant="outline" />}>
-        {group ? `Group: ${GROUP_LABELS[group]}` : "Group"}
-      </MenuTrigger>
+      <ToolbarTip
+        tip="Group items"
+        trigger={<MenuTrigger render={<ToolbarButton active={group !== null} />} />}
+      >
+        <ToolbarControlContent
+          icon={<Rows3Icon className="size-3.5" />}
+          name="Group"
+          setting={group ? GROUP_LABELS[group] : undefined}
+        />
+      </ToolbarTip>
       <MenuPopup align="end">
         <MenuRadioGroup
           onValueChange={(value) =>
@@ -32,9 +43,9 @@ export function GroupMenu({
           }
           value={group ?? NONE}
         >
-          <MenuRadioItem value={NONE}>No grouping</MenuRadioItem>
+          <MenuRadioItem className={MENU_ITEM} value={NONE}>No grouping</MenuRadioItem>
           {GROUP_BYS.map((by) => (
-            <MenuRadioItem key={by} value={by}>
+            <MenuRadioItem className={MENU_ITEM} key={by} value={by}>
               {GROUP_LABELS[by]}
             </MenuRadioItem>
           ))}

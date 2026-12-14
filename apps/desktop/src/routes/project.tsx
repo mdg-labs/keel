@@ -8,7 +8,7 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { Board } from "@/features/board/board";
 import type { Condition } from "@/features/filters/ast";
-import { FilterBar } from "@/features/filters/filter-bar";
+import { ActiveFilters, FilterControl } from "@/features/filters/filter-bar";
 import { GroupMenu } from "@/features/filters/group-menu";
 import { SortMenu } from "@/features/filters/sort-menu";
 import { conditionsOf, type GroupBy, toFilterParam } from "@/features/filters/url";
@@ -71,16 +71,18 @@ function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView 
 }
 
 /**
- * A project's page: the header bar names it, the toolbar carries the view switch, the count and
- * the actions, and `children` draws the view once the project is known to exist. The view tells
- * the toolbar how many items match through `onTotal`, or never does, and then no count is shown
- * (never a zero in its place).
+ * A project's page: the header bar names it, the toolbar carries the view switch, the count, the
+ * view's `controls` (filter, sort and group) and the actions, and `children` draws the view once
+ * the project is known to exist. The view tells the toolbar how many items match through
+ * `onTotal`, or never does, and then no count is shown (never a zero in its place).
  */
 function ProjectPage({
   view,
+  controls,
   children,
 }: {
   view: ProjectView;
+  controls: (project: Node_Serialize) => ReactNode;
   children: (project: Node_Serialize, onTotal: (total: number | null) => void) => ReactNode;
 }) {
   const { projectId } = useParams({ strict: false });
@@ -141,6 +143,7 @@ function ProjectPage({
       </div>
       <Toolbar
         aria-label="Project view"
+        controls={controls(project)}
         end={
           <>
             <Tooltip>
@@ -184,8 +187,8 @@ function ProjectPage({
 }
 
 /**
- * What the list and the board of a project share: the filter bar over them, with the conditions
- * kept in the URL (`ListSearch`) next to the open item.
+ * What the list and the board of a project share: the conditions kept in the URL (`ListSearch`)
+ * next to the open item, and the function that changes them.
  */
 function useViewSearch(from: typeof projectListRoute.fullPath | typeof projectBoardRoute.fullPath) {
   const navigate = useNavigate({ from });
@@ -193,29 +196,33 @@ function useViewSearch(from: typeof projectListRoute.fullPath | typeof projectBo
     void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
 }
 
-/** The list of a project: the filter, the sort, the grouping and the open item are in the URL (`ListSearch`). */
-function ProjectList({
-  project,
-  onTotal,
-}: {
-  project: Node_Serialize;
-  onTotal: (total: number | null) => void;
-}) {
+/** The state of the list that its toolbar controls and its view share: the filter, the sort and the grouping, from the URL. */
+function useListState() {
   const search = projectListRoute.useSearch();
-  const navigate = useNavigate({ from: projectListRoute.fullPath });
   const update = useViewSearch(projectListRoute.fullPath);
   const conditions = conditionsOf(search.filter);
   const sorts = sortsOf(search);
   const group: GroupBy | null = search.group ?? null;
   const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
+  return { search, update, conditions, sorts, group, setConditions };
+}
+
+type ListState = ReturnType<typeof useListState>;
+
+/** The list of a project: the active conditions under the toolbar, then the list. */
+function ProjectList({
+  project,
+  onTotal,
+  state: { search, update, conditions, sorts, group, setConditions },
+}: {
+  project: Node_Serialize;
+  onTotal: (total: number | null) => void;
+  state: ListState;
+}) {
+  const navigate = useNavigate({ from: projectListRoute.fullPath });
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="px-3 pt-3">
-        <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id}>
-          <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
-          <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
-        </FilterBar>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ActiveFilters conditions={conditions} onChange={setConditions} projectId={project.id} />
       <ListView
         conditions={conditions}
         group={group}
@@ -239,25 +246,38 @@ export const projectListRoute = createRoute({
 });
 
 function ProjectListPage() {
+  const state = useListState();
+  const { conditions, sorts, group, setConditions, update } = state;
   return (
-    <ProjectPage view="list">
-      {(project, onTotal) => <ProjectList onTotal={onTotal} project={project} />}
+    <ProjectPage
+      controls={(project) => (
+        <>
+          <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
+          <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
+          <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
+        </>
+      )}
+      view="list"
+    >
+      {(project, onTotal) => <ProjectList onTotal={onTotal} project={project} state={state} />}
     </ProjectPage>
   );
 }
 
 /** The board of a project: the filter and the open item are in the URL, as on the list. */
-function ProjectBoard({ project }: { project: Node_Serialize }) {
-  const search = projectBoardRoute.useSearch();
+function ProjectBoard({
+  project,
+  conditions,
+  setConditions,
+}: {
+  project: Node_Serialize;
+  conditions: Condition[];
+  setConditions: (conditions: Condition[]) => void;
+}) {
   const navigate = useNavigate({ from: projectBoardRoute.fullPath });
-  const update = useViewSearch(projectBoardRoute.fullPath);
-  const conditions = conditionsOf(search.filter);
-  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="px-3 pt-3">
-        <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id} />
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ActiveFilters conditions={conditions} onChange={setConditions} projectId={project.id} />
       <Board
         conditions={conditions}
         onClearFilters={() => setConditions([])}
@@ -276,5 +296,20 @@ export const projectBoardRoute = createRoute({
 });
 
 function ProjectBoardPage() {
-  return <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>;
+  const search = projectBoardRoute.useSearch();
+  const update = useViewSearch(projectBoardRoute.fullPath);
+  const conditions = conditionsOf(search.filter);
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
+  return (
+    <ProjectPage
+      controls={(project) => (
+        <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
+      )}
+      view="board"
+    >
+      {(project) => (
+        <ProjectBoard conditions={conditions} project={project} setConditions={setConditions} />
+      )}
+    </ProjectPage>
+  );
 }

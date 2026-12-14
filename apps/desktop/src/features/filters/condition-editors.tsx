@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
+import { KindIcon, PriorityMark, StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CheckboxGroup } from "@/components/ui/checkbox-group";
@@ -26,6 +27,29 @@ import {
   PRIORITY_LABELS,
   statusLabel,
 } from "./describe";
+
+/** An option of an editor, as a row of the menu pattern (docs/design.md section 6.7): 32 px high, UI size, the control, a 14 px mark, then the name. */
+function OptionRow({
+  control,
+  mark,
+  children,
+}: {
+  control: ReactNode;
+  mark?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Label className="min-h-8 w-full cursor-pointer rounded-sm px-2 font-normal text-ui hover:bg-accent sm:text-ui">
+      {control}
+      {mark ? (
+        <span aria-hidden className="inline-flex text-muted-foreground">
+          {mark}
+        </span>
+      ) : null}
+      {children}
+    </Label>
+  );
+}
 
 /** The condition a field starts from in the editor: nothing chosen yet. */
 export function emptyBody(field: ConditionField): ConditionBody {
@@ -105,10 +129,9 @@ function DateFields({
       >
         {DATE_OPS.filter((candidate) => !candidate.only || candidate.only === field).map(
           (candidate) => (
-            <Label key={candidate.op}>
-              <Radio value={candidate.op} />
+            <OptionRow control={<Radio value={candidate.op} />} key={candidate.op}>
               {candidate.label}
-            </Label>
+            </OptionRow>
           ),
         )}
       </RadioGroup>
@@ -193,12 +216,26 @@ export function ConditionEditor({
           onValueChange={(is) => setBody({ field: "status", is: is as StatusId[] })}
           value={body.is}
         >
-          {options.map((id) => (
-            <Label key={id}>
-              <Checkbox value={id} />
-              {statusLabel(id, lookups)}
-            </Label>
-          ))}
+          {options.map((id) => {
+            const status = lookups.statuses.find((candidate) => candidate.id === id);
+            return (
+              <OptionRow
+                control={<Checkbox value={id} />}
+                key={id}
+                mark={
+                  status ? (
+                    <StatusMark
+                      category={status.category}
+                      color={status.color}
+                      label={status.name}
+                    />
+                  ) : undefined
+                }
+              >
+                {statusLabel(id, lookups)}
+              </OptionRow>
+            );
+          })}
         </CheckboxGroup>
       );
       break;
@@ -211,10 +248,19 @@ export function ConditionEditor({
           value={body.is}
         >
           {CATEGORIES.map((category) => (
-            <Label key={category}>
-              <Checkbox value={category} />
+            <OptionRow
+              control={<Checkbox value={category} />}
+              key={category}
+              mark={
+                <StatusMark
+                  category={category}
+                  color="currentColor"
+                  label={CATEGORY_LABELS[category]}
+                />
+              }
+            >
               {CATEGORY_LABELS[category]}
-            </Label>
+            </OptionRow>
           ))}
         </CheckboxGroup>
       );
@@ -227,10 +273,9 @@ export function ConditionEditor({
           value={body.is}
         >
           {ITEM_KINDS.map((kind) => (
-            <Label key={kind}>
-              <Checkbox value={kind} />
+            <OptionRow control={<Checkbox value={kind} />} key={kind} mark={<KindIcon kind={kind} />}>
               {KIND_LABELS[kind]}
-            </Label>
+            </OptionRow>
           ))}
         </CheckboxGroup>
       );
@@ -241,20 +286,23 @@ export function ConditionEditor({
         .map((person) => person.id);
       const unassigned = body.unassigned === true;
       fields = (
-        <div className="flex flex-col gap-3">
-          <Label>
-            <Checkbox
-              checked={unassigned}
-              onCheckedChange={(checked) =>
-                setBody({
-                  field: "assignee",
-                  is: body.is,
-                  ...(checked ? { unassigned: true as const } : {}),
-                })
-              }
-            />
+        <div className="flex flex-col gap-1">
+          <OptionRow
+            control={
+              <Checkbox
+                checked={unassigned}
+                onCheckedChange={(checked) =>
+                  setBody({
+                    field: "assignee",
+                    is: body.is,
+                    ...(checked ? { unassigned: true as const } : {}),
+                  })
+                }
+              />
+            }
+          >
             Unassigned
-          </Label>
+          </OptionRow>
           <CheckboxGroup
             aria-label="People"
             onValueChange={(is) =>
@@ -267,10 +315,9 @@ export function ConditionEditor({
             value={body.is}
           >
             {withStale(live, body.is).map((id) => (
-              <Label key={id}>
-                <Checkbox value={id} />
+              <OptionRow control={<Checkbox value={id} />} key={id}>
                 {personLabel(id, lookups)}
-              </Label>
+              </OptionRow>
             ))}
           </CheckboxGroup>
         </div>
@@ -280,7 +327,7 @@ export function ConditionEditor({
     case "priority": {
       const none = body.none === true;
       fields = (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1">
           <CheckboxGroup
             aria-label="Priorities"
             onValueChange={(is) =>
@@ -293,25 +340,32 @@ export function ConditionEditor({
             value={body.is}
           >
             {PRIORITIES.map((priority) => (
-              <Label key={priority}>
-                <Checkbox value={priority} />
+              <OptionRow
+                control={<Checkbox value={priority} />}
+                key={priority}
+                mark={<PriorityMark priority={priority} />}
+              >
                 {PRIORITY_LABELS[priority]}
-              </Label>
+              </OptionRow>
             ))}
           </CheckboxGroup>
-          <Label>
-            <Checkbox
-              checked={none}
-              onCheckedChange={(checked) =>
-                setBody({
-                  field: "priority",
-                  is: body.is,
-                  ...(checked ? { none: true as const } : {}),
-                })
-              }
-            />
+          <OptionRow
+            control={
+              <Checkbox
+                checked={none}
+                onCheckedChange={(checked) =>
+                  setBody({
+                    field: "priority",
+                    is: body.is,
+                    ...(checked ? { none: true as const } : {}),
+                  })
+                }
+              />
+            }
+            mark={<PriorityMark priority={null} />}
+          >
             No priority
-          </Label>
+          </OptionRow>
         </div>
       );
       break;
@@ -335,19 +389,22 @@ export function ConditionEditor({
 
   return (
     <form
-      className="flex w-64 max-w-full flex-col gap-3"
+      className="flex w-64 max-w-full flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         apply();
       }}
     >
-      <p className="font-medium text-sm">{FIELD_LABELS[body.field]}</p>
-      <div className="flex max-h-64 flex-col gap-3 overflow-y-auto">{fields}</div>
-      <Label>
-        <Checkbox checked={negate} onCheckedChange={(checked) => setNegate(checked === true)} />
+      <p className="px-2 font-medium text-muted-foreground text-xs">{FIELD_LABELS[body.field]}</p>
+      <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">{fields}</div>
+      <OptionRow
+        control={
+          <Checkbox checked={negate} onCheckedChange={(checked) => setNegate(checked === true)} />
+        }
+      >
         Negate this condition
-      </Label>
-      <Button disabled={!complete} size="sm" type="submit">
+      </OptionRow>
+      <Button className="text-ui sm:text-ui" disabled={!complete} size="sm" type="submit">
         Apply
       </Button>
     </form>

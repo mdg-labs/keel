@@ -68,9 +68,12 @@ function filterUrl(path: string, conditions: Condition[], more = "") {
 
 const popup = () => page.getByRole("dialog");
 
+/** The toolbar's Filter control: named "Filter", with the number of conditions after it. */
+const filterControl = () => page.getByRole("button", { name: /^Filter( \d+)?$/ });
+
 async function addFilter(field: string) {
-  await page.getByRole("button", { name: "Add filter" }).click();
-  await popup().getByRole("button", { name: field, exact: true }).click();
+  await filterControl().click();
+  await page.getByRole("menuitem", { name: field, exact: true }).click();
 }
 
 beforeEach(() => {
@@ -310,7 +313,239 @@ describe("the filter bar on the list and the board", () => {
     await expect
       .element(page.getByText("No more conditions fit: the query would be larger than the core accepts."))
       .toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "Add filter" })).toBeDisabled();
+    await expect.element(filterControl()).toBeDisabled();
+  });
+});
+
+const toolbarOf = () => document.querySelector("[data-slot=toolbar]") as HTMLElement;
+const filtersLine = () => document.querySelector("[role=group][aria-label=Filters]") as HTMLElement | null;
+const box = (element: Element) => element.getBoundingClientRect();
+
+describe("the toolbar's filter, sort and group controls", () => {
+  it("are ghost controls of 28 px with an icon, in the toolbar's right group, before the actions", async () => {
+    seed();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    const end = toolbarOf().querySelector("[data-slot=toolbar-end]") as HTMLElement;
+    const names = ["Filter", "Sort", "Group"].map((name) => {
+      const control = page.getByRole("button", { name, exact: true }).element() as HTMLElement;
+      expect(end.contains(control)).toBe(true);
+      expect(box(control).height).toBe(28);
+      expect(control.querySelector("svg")).not.toBeNull();
+      expect(control.className).not.toMatch(/\bborder-input\b|\bbg-popover\b/);
+      return control;
+    });
+    const newItem = page.getByRole("button", { name: "New item", exact: true }).element();
+    for (const control of names) {
+      expect(box(control).right).toBeLessThanOrEqual(box(newItem).left);
+    }
+    expect(toolbarOf().scrollWidth).toBeLessThanOrEqual(toolbarOf().clientWidth);
+    expect(box(toolbarOf()).height).toBe(40);
+  });
+
+  it("name themselves with a tooltip, and show what is set on them", async () => {
+    seed();
+    await renderApp(
+      filterUrl("/projects/p1/list", [{ field: "kind", is: ["task"] }], "&sort=title,priority&group=status"),
+    );
+    await expect.element(page.getByRole("button", { name: "Fix login" })).toBeInTheDocument();
+    const filter = page.getByRole("button", { name: "Filter 1", exact: true });
+    const sort = page.getByRole("button", { name: "Sort 2", exact: true });
+    const group = page.getByRole("button", { name: "Group Status", exact: true });
+    await expect.element(filter).toBeInTheDocument();
+    await expect.element(sort).toBeInTheDocument();
+    await expect.element(group).toBeInTheDocument();
+    for (const [control, tip] of [
+      [filter, "Filter items"],
+      [sort, "Sort items"],
+      [group, "Group items"],
+    ] as const) {
+      await control.hover();
+      await expect
+        .poll(() => document.querySelector("[data-slot=tooltip-popup]")?.textContent)
+        .toBe(tip);
+      await userEvent.unhover(control);
+    }
+    // A control with a setting shows it as a small count.
+    expect(filter.element().querySelector("[data-slot=count]")?.textContent).toBe("1");
+    expect(sort.element().querySelector("[data-slot=count]")?.textContent).toBe("2");
+    expect(group.element().querySelector("[data-slot=count]")?.textContent).toBe("Status");
+  });
+
+  it("show no count while nothing is set", async () => {
+    seed();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    for (const name of ["Filter", "Sort", "Group"]) {
+      const control = page.getByRole("button", { name, exact: true }).element();
+      expect(control.querySelector("[data-slot=count]")).toBeNull();
+    }
+  });
+
+  it("are only the filter on the board", async () => {
+    seed();
+    await renderApp("/projects/p1/board");
+    await expect.element(page.getByRole("region", { name: "In progress" })).toBeInTheDocument();
+    await expect.element(filterControl()).toBeInTheDocument();
+    expect(page.getByRole("button", { name: /^Sort/ }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: /^Group/ }).elements()).toHaveLength(0);
+  });
+
+  it("open the field picker as a menu of 32 px items with 14 px icons, from the keyboard", async () => {
+    seed();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    (filterControl().element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    const items = page.getByRole("menuitem");
+    await expect.element(items.first()).toBeInTheDocument();
+    expect(items.elements()).toHaveLength(8);
+    for (const item of items.elements()) {
+      expect(box(item).height).toBe(32);
+      const icon = item.querySelector("svg") as SVGElement;
+      expect(box(icon).width).toBe(14);
+    }
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    // The third field (Assignee) opens its editor, and Escape returns to the control.
+    await expect.element(popup().getByText("Assignee", { exact: true })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(popup()).not.toBeInTheDocument();
+    await expect.element(filterControl()).toHaveFocus();
+  });
+
+  it("show the editor's options as 32 px rows", async () => {
+    seed();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await addFilter("Status");
+    const row = popup().getByRole("checkbox", { name: "In progress" }).element().closest("label");
+    // The popup scales in while it opens.
+    await expect.poll(() => box(row as HTMLElement).height).toBe(32);
+  });
+
+  it("keep their window at 1024 px: the toolbar does not wrap", async () => {
+    seed();
+    await page.viewport(1024, 800);
+    await renderApp(
+      filterUrl("/projects/p1/list", [{ field: "kind", is: ["task"] }], "&sort=title&group=status"),
+    );
+    await expect.element(page.getByRole("button", { name: "Fix login" })).toBeInTheDocument();
+    expect(box(toolbarOf()).height).toBe(40);
+    expect(toolbarOf().scrollWidth).toBeLessThanOrEqual(toolbarOf().clientWidth);
+  });
+});
+
+describe("the line of active conditions", () => {
+  it("is not there without a condition, and sits under the toolbar with one", async () => {
+    seed();
+    const { router } = await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    expect(filtersLine()).toBeNull();
+    expect(page.getByRole("button", { name: "Clear filters" }).elements()).toHaveLength(0);
+
+    await addFilter("Kind");
+    await popup().getByRole("checkbox", { name: "Task" }).click();
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect.element(page.getByRole("button", { name: "Kind is Task" })).toBeInTheDocument();
+    const line = filtersLine() as HTMLElement;
+    expect(box(line).top).toBeGreaterThanOrEqual(box(toolbarOf()).bottom);
+    expect(box(line).height).toBeLessThanOrEqual(44);
+    expect(router.state.location.search.filter).toEqual({ v: 1, all: [{ field: "kind", is: ["task"] }] });
+
+    // Removing the last condition takes the line away.
+    await page.getByRole("button", { name: "Remove filter: Kind is Task" }).click();
+    await expect.poll(() => filtersLine()).toBeNull();
+  });
+
+  it("draws each condition as one 22 px chip with a named remove button, and Clear filters at the end", async () => {
+    seed();
+    await renderApp(
+      filterUrl("/projects/p1/list", [
+        { field: "status", is: [TODO] },
+        { not: true, field: "title", contains: "login" },
+      ]),
+    );
+    await expect.element(page.getByRole("button", { name: "Status is To do" })).toBeInTheDocument();
+    const line = filtersLine() as HTMLElement;
+    const chips = line.querySelectorAll("[data-slot=chip]");
+    expect(chips).toHaveLength(2);
+    for (const chip of chips) {
+      expect(box(chip).height).toBe(22);
+      expect(chip.querySelectorAll("button")).toHaveLength(2);
+    }
+    expect(chips[1]?.textContent).toBe("Title does not contain “login”");
+    await expect
+      .element(page.getByRole("button", { name: "Remove filter: Title does not contain “login”" }))
+      .toBeInTheDocument();
+    const clear = page.getByRole("button", { name: "Clear filters" }).element();
+    expect(line.lastElementChild).toBe(clear);
+    expect(box(clear).left).toBeGreaterThanOrEqual(box(chips[1] as Element).right);
+  });
+
+  it("names the remove button with a tooltip, and removes from the keyboard", async () => {
+    const shell = seed();
+    await renderApp(filterUrl("/projects/p1/list", [{ field: "kind", is: ["epic"] }]));
+    const remove = page.getByRole("button", { name: "Remove filter: Kind is Epic" });
+    await expect.element(remove).toBeInTheDocument();
+    await remove.hover();
+    await expect
+      .poll(() => document.querySelector("[data-slot=tooltip-popup]")?.textContent)
+      .toBe("Remove filter");
+    await userEvent.unhover(remove);
+    // Tab from the chip's text reaches the remove button, with a visible focus ring.
+    (page.getByRole("button", { name: "Kind is Epic", exact: true }).element() as HTMLElement).focus();
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(remove.element());
+    expect(getComputedStyle(remove.element()).boxShadow).not.toBe("none");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => filtersLine()).toBeNull();
+    expect(parts(last(shell))).toEqual(BASE);
+  });
+
+  it("opens a chip's editor from the keyboard", async () => {
+    seed();
+    await renderApp(filterUrl("/projects/p1/list", [{ field: "status", is: [TODO] }]));
+    const chip = page.getByRole("button", { name: "Status is To do", exact: true });
+    await expect.element(chip).toBeInTheDocument();
+    (chip.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(popup().getByRole("checkbox", { name: "To do" })).toBeChecked();
+  });
+
+  it("lets the conditions wrap onto further lines at 1024 px without moving the toolbar", async () => {
+    seed();
+    await page.viewport(1024, 800);
+    const many: Condition[] = Array.from({ length: 12 }, (_, index) => ({
+      field: "title",
+      contains: `a long piece of text number ${index}`,
+    }));
+    await renderApp(filterUrl("/projects/p1/list", many));
+    await expect
+      .element(page.getByRole("button", { name: "Title contains “a long piece of text number 0”" }))
+      .toBeInTheDocument();
+    const line = filtersLine() as HTMLElement;
+    const tops = new Set([...line.querySelectorAll("[data-slot=chip]")].map((chip) => box(chip).top));
+    expect(tops.size).toBeGreaterThan(1);
+    expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+    expect(box(toolbarOf()).height).toBe(40);
+    expect(toolbarOf().scrollWidth).toBeLessThanOrEqual(toolbarOf().clientWidth);
+    // The list still fills what is left of the window and scrolls inside it.
+    expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(window.innerHeight);
+  });
+
+  it("says in the line that the filters are unavailable when the project's lookups cannot be read, and the control is disabled", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:list_workflows",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await renderApp(filterUrl("/projects/p1/list", [{ field: "kind", is: ["task"] }]));
+    await expect
+      .element(
+        page.getByText("The filters are not available until the project's workflow and people are loaded."),
+      )
+      .toBeInTheDocument();
+    await expect.element(filterControl()).toBeDisabled();
   });
 });
 
@@ -361,7 +596,7 @@ describe("the sort menu", () => {
       .poll(() => last(shell).sort)
       .toEqual([{ key: { type: "title" }, direction: "ascending" }]);
     expect(router.state.location.search).toMatchObject({ sort: "title", dir: "ascending" });
-    await page.getByRole("button", { name: "Sort (1)" }).click();
+    await page.getByRole("button", { name: "Sort 1" }).click();
     await expect.element(popup().getByText("1. Title")).toBeInTheDocument();
     await expect.element(popup().getByText("2. Due date")).not.toBeInTheDocument();
   });
@@ -373,7 +608,7 @@ describe("the sort menu", () => {
     await renderApp(`/projects/p1/list?sort=${all}`);
     await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
     expect(last(shell).sort).toHaveLength(8);
-    await page.getByRole("button", { name: "Sort (8)" }).click();
+    await page.getByRole("button", { name: "Sort 8" }).click();
     await expect.element(popup().getByText("A sort has at most 8 keys.")).toBeInTheDocument();
     await expect.element(popup().getByText("Add a sort key")).not.toBeInTheDocument();
   });
@@ -505,6 +740,20 @@ describe("a quick add under a filter", () => {
       .element(page.getByText("The item you added does not match the active filters"))
       .not.toBeInTheDocument();
     expect(router.state.location.search.filter).toBeUndefined();
+  });
+
+  it("shows the notice as a one-line strip with Clear filters as its one action", async () => {
+    seed();
+    await renderApp(filterUrl("/projects/p1/list", [{ field: "status", is: [DOING] }]));
+    await expect.element(page.getByRole("button", { name: "Fix login" })).toBeInTheDocument();
+    await quickAdd("Brand new");
+    const notice = page.getByRole("alert");
+    await expect.element(notice).toBeInTheDocument();
+    const strip = notice.element() as HTMLElement;
+    expect(strip.getAttribute("data-slot")).toBe("alert");
+    expect(strip.querySelectorAll("button")).toHaveLength(1);
+    expect(strip.querySelector("button")?.textContent).toBe("Clear filters");
+    expect(strip.getBoundingClientRect().height).toBeLessThanOrEqual(44);
   });
 
   it("says nothing when the new item is shown", async () => {

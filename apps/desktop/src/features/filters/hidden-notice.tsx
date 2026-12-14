@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { NoticeStrip } from "@/features/shell/notice-strip";
 import type { LocalDate, NodeId } from "@/lib/bindings.gen";
 import { ask } from "@/lib/core";
 import { type Condition, itemsFilter } from "./ast";
@@ -53,23 +53,23 @@ export function useHiddenNotice(
   const onMoved = (id: string, title: string) => check(id, title, "moved");
 
   const notice = hidden?.under === conditionsKey ? (
-    <Alert variant="warning">
-      <AlertDescription>
-        The item you {hidden.how} does not match the active filters, so it is not shown.
-      </AlertDescription>
-      <AlertAction>
+    <NoticeStrip
+      action={
         <Button
+          className="text-ui sm:text-ui"
           onClick={() => {
             setHidden(null);
             onClear();
           }}
-          size="xs"
+          size="sm"
           variant="outline"
         >
           Clear filters
         </Button>
-      </AlertAction>
-    </Alert>
+      }
+    >
+      The item you {hidden.how} does not match the active filters, so it is not shown.
+    </NoticeStrip>
   ) : null;
 
   return { onCreated, onMoved, notice };
