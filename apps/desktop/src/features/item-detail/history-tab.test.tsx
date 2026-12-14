@@ -17,6 +17,7 @@ import {
   workflows,
 } from "@/features/history/test-fixtures";
 import { HISTORY_PAGE_SIZE } from "@/features/history/use-history-pages";
+import { SKELETON_DELAY_MS } from "@/features/shell/states";
 import { installMatchMedia } from "@/test/match-media";
 import { node } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
@@ -85,6 +86,36 @@ describe("the history tab", () => {
     seed();
     await renderWithCore(<HistoryTab itemId="t1" />);
     await expect.element(text("No history yet")).toBeInTheDocument();
+    await expect.element(text("Changes to this item are listed here.")).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=empty-state] svg")).not.toBeNull();
+  });
+
+  it("draws the skeleton of the timeline only after the delay", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")])]);
+    let release = () => {};
+    core.state.gates.set("history", new Promise<void>((resolve) => (release = resolve)));
+    const started = performance.now();
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    if (performance.now() - started < SKELETON_DELAY_MS / 2) {
+      expect(page.getByRole("status", { name: "Loading history" }).elements()).toHaveLength(0);
+    }
+    await expect.element(page.getByRole("status", { name: "Loading history" })).toBeInTheDocument();
+    expect(document.querySelectorAll("[role=status] [data-slot=skeleton]").length).toBeGreaterThan(0);
+    release();
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+  });
+
+  it("lists the entries as a timeline with one hairline between them and none after the last", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [
+      entry("set_status", [change("status_id", TODO, DOING)]),
+      entry("create_item", [change("title", null, "Write the docs")]),
+    ]);
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+    const lines = [...document.querySelectorAll<HTMLElement>("[data-slot=history-line]")];
+    expect(lines.map((line) => getComputedStyle(line).display !== "none")).toEqual([true, false]);
   });
 
   it("shows an error with a retry, never an empty history", async () => {

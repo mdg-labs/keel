@@ -1,21 +1,25 @@
+import {
+  MoveIcon,
+  type LucideIcon,
+  PencilIcon,
+  PlusIcon,
+  Trash2Icon,
+  Undo2Icon,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import type { AuthorKind, Client, HistoryEntry_Serialize } from "@/lib/bindings.gen";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
 import { commandLabel, describeChange } from "./change-formatters";
-import { formatTimestamp } from "./format-time";
+import { formatRelative, formatTimestamp } from "./format-time";
 import type { HistoryNames } from "./use-history-names";
 
-const KIND_LABELS: Record<AuthorKind, string> = {
-  human: "Human",
-  agent: "Agent",
-  system: "System",
-  unknown: "Unknown",
-};
-
-const CLIENT_LABELS: Record<Client, string> = {
-  app: "app",
-  cli: "cli",
-  mcp: "mcp",
-  system: "system",
+/** The icon of an entry says what kind of change it is; every command that is none of these edits. */
+const COMMAND_ICONS: Record<string, LucideIcon> = {
+  create_item: PlusIcon,
+  move_item: MoveIcon,
+  reorder_item: MoveIcon,
+  delete_item: Trash2Icon,
+  restore_item: Undo2Icon,
 };
 
 /** Who made the change: the person's name, or what is known when the author was not established. */
@@ -25,10 +29,23 @@ export function authorName(entry: HistoryEntry_Serialize, names: HistoryNames): 
   return names.person(entry.author);
 }
 
+/** A change as the formatters word it, `Label: value`, with the label muted and the value not. */
+function ChangeLine({ text }: { text: string }) {
+  const at = text.indexOf(": ");
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      <span className="text-muted-foreground">{text.slice(0, at + 2)}</span>
+      {text.slice(at + 2)}
+    </>
+  );
+}
+
 /**
- * One entry of a history: who (name, kind, client), when (local time), which command and the
- * field changes it made. The item's History tab and the workspace activity feed show entries
- * through this component.
+ * One entry of a history, a line of a timeline: an icon for the kind of change on a hairline, then
+ * who (the name, and "agent" when an agent made it), when (relative; the exact time and the client
+ * in a tooltip and the exact time in `datetime`), which command and the field changes it made. The
+ * item's History tab and the workspace activity feed show entries through this component.
  */
 export function HistoryEntryView({
   entry,
@@ -37,28 +54,48 @@ export function HistoryEntryView({
   entry: HistoryEntry_Serialize;
   names: HistoryNames;
 }) {
+  const Icon = COMMAND_ICONS[entry.command] ?? PencilIcon;
   return (
-    <li className="flex flex-col gap-1 py-3" data-slot="history-entry">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-medium">{authorName(entry, names)}</span>
-        <Badge size="sm" variant="outline">
-          {KIND_LABELS[entry.author_kind]}
-        </Badge>
-        <Badge size="sm" variant="secondary">
-          {CLIENT_LABELS[entry.client]}
-        </Badge>
-        <time className="ml-auto text-muted-foreground text-xs" dateTime={new Date(entry.ts).toISOString()}>
-          {formatTimestamp(entry.ts)}
-        </time>
+    <li className="group/entry flex gap-2.5" data-slot="history-entry">
+      <div className="flex w-3.5 shrink-0 flex-col items-center pt-1">
+        <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span
+          aria-hidden
+          className="mt-1 w-px flex-1 bg-border group-last/entry:hidden"
+          data-slot="history-line"
+        />
       </div>
-      <p className="text-muted-foreground text-sm">{commandLabel(entry.command)}</p>
-      {entry.changes.length > 0 ? (
-        <ul className="flex list-disc flex-col gap-0.5 pl-5 text-sm">
-          {entry.changes.map((change, index) => (
-            <li key={`${change.field}:${index}`}>{describeChange(change, names)}</li>
-          ))}
-        </ul>
-      ) : null}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 pb-4 group-last/entry:pb-0">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span className="font-medium text-foreground text-ui">{authorName(entry, names)}</span>
+          {entry.author_kind === "agent" ? <Badge variant="outline">agent</Badge> : null}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <time
+                  className="ml-auto text-muted-foreground text-xs tabular-nums"
+                  dateTime={new Date(entry.ts).toISOString()}
+                />
+              }
+            >
+              {formatRelative(entry.ts)}
+            </TooltipTrigger>
+            <TooltipPopup>
+              {formatTimestamp(entry.ts)} · via {entry.client}
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+        <p className="text-muted-foreground text-xs leading-4">{commandLabel(entry.command)}</p>
+        {entry.changes.length > 0 ? (
+          <ul className="flex flex-col gap-0.5 text-foreground text-xs leading-4">
+            {entry.changes.map((change, index) => (
+              <li key={`${change.field}:${index}`}>
+                <ChangeLine text={describeChange(change, names)} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
     </li>
   );
 }

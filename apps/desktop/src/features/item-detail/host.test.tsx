@@ -28,7 +28,7 @@ afterEach(async () => {
 
 describe("the hierarchy section in the detail panel of the app", () => {
   const crumb = (name: string) =>
-    page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name, exact: true });
+    page.getByRole("navigation", { name: "Item path" }).getByRole("button", { name, exact: true });
 
   it("opens an ancestor by putting it in the URL", async () => {
     seed();

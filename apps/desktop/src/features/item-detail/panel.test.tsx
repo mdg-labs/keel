@@ -293,6 +293,7 @@ describe("the item detail panel", () => {
     await expect
       .element(page.getByText("This item no longer exists or is deleted.", { exact: true }))
       .toBeInTheDocument();
+    expect(document.querySelector("[data-slot=empty-state] svg")).not.toBeNull();
   });
 
   it("shows the error of a failed read and loads the item on retry", async () => {
@@ -361,6 +362,18 @@ describe("the item detail panel", () => {
     await page.getByRole("tab", { name: "History" }).click();
     await expect.element(page.getByText("The history goes here.", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("The tree goes here.", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("gives its tabs the metrics of a compact control: 28 px high, in UI size", async () => {
+    seed();
+    await renderWithCore(
+      <ItemDetailPanel itemId="i1" onClose={() => {}} slots={{ history: <p>The history goes here.</p> }} />,
+    );
+    for (const name of ["Details", "History"]) {
+      const tab = page.getByRole("tab", { name }).element();
+      await expect.poll(() => tab.getBoundingClientRect().height).toBe(28);
+      expect(getComputedStyle(tab).fontSize).toBe("13px");
+    }
   });
 
   it("gives a section that is a function of the item the item it is shown for", async () => {

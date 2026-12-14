@@ -7,9 +7,11 @@ import { cleanup } from "vitest-browser-react";
 import { installMatchMedia } from "@/test/match-media";
 import { openPanel, seed } from "./test-harness";
 
-/** The labels of the crumbs, in order. */
+/** The labels of the crumbs of the path in the panel's header bar, in order. */
 const crumbs = () =>
-  [...document.querySelectorAll("[data-slot=breadcrumb-link]")].map((link) => link.textContent);
+  [...document.querySelectorAll("[data-slot=item-panel-bar] nav li")].map((crumb) => crumb.textContent);
+
+const path = () => page.getByRole("navigation", { name: "Item path" });
 
 beforeEach(() => {
   installMatchMedia(false);
@@ -21,11 +23,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("the breadcrumb of an item", () => {
+describe("the path of an item in the header bar", () => {
   it("shows project, epic and task for a subtask", async () => {
     seed();
     await openPanel("s1");
     await expect.poll(crumbs).toEqual(["Keel", "Docs epic", "Write the docs"]);
+  });
+
+  it("shows the path once: the hierarchy section has no breadcrumb of its own", async () => {
+    seed();
+    await openPanel("s1");
+    await expect.poll(crumbs).toEqual(["Keel", "Docs epic", "Write the docs"]);
+    expect(document.querySelectorAll('nav[aria-label="Item path"]')).toHaveLength(1);
+    expect(document.querySelector("[data-slot=item-detail-hierarchy] nav")).toBeNull();
   });
 
   it("shows project and epic for a task, and only the project for an epic", async () => {
@@ -40,10 +50,10 @@ describe("the breadcrumb of an item", () => {
   it("opens an ancestor in the panel", async () => {
     seed();
     await openPanel("s1");
-    await page.getByRole("button", { name: "Write the docs", exact: true }).first().click();
+    await path().getByRole("button", { name: "Write the docs", exact: true }).click();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
     await expect.poll(crumbs).toEqual(["Keel", "Docs epic"]);
-    await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Docs epic" }).click();
+    await path().getByRole("button", { name: "Docs epic", exact: true }).click();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Docs epic");
   });
 
@@ -51,7 +61,7 @@ describe("the breadcrumb of an item", () => {
     seed();
     const onOpenProject = vi.fn();
     await openPanel("s1", onOpenProject);
-    await page.getByRole("navigation", { name: "breadcrumb" }).getByRole("button", { name: "Keel" }).click();
+    await path().getByRole("button", { name: "Keel", exact: true }).click();
     expect(onOpenProject).toHaveBeenCalledExactlyOnceWith("p1");
   });
 
@@ -69,7 +79,7 @@ describe("the breadcrumb of an item", () => {
     let release: () => void = () => {};
     core.state.gates.set("get_item:e1", new Promise<void>((resolve) => (release = resolve)));
     await openPanel("t1");
-    await expect.element(page.getByRole("status", { name: "Loading the place of the item" })).toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Loading the path of the item" })).toBeInTheDocument();
     release();
     await expect.poll(crumbs).toEqual(["Keel", "Docs epic"]);
   });

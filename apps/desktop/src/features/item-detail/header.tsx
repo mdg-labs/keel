@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, Trash2Icon, XIcon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  CopyIcon,
+  EllipsisIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { ItemKey, KindIcon, ShortcutHint } from "@/components/marks";
 import { Button } from "@/components/ui/button";
@@ -8,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DeleteItemDialog } from "@/features/items/delete-item";
+import { Delayed } from "@/features/shell/states";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
@@ -18,10 +27,9 @@ const MAX_DEPTH = 4;
 
 /**
  * The nodes above an item, from its project down to the node it is shown under. The key starts
- * with a `get_item` query so that a change to any item refreshes the chain (`core-events.ts`); it
- * is the key of the hierarchy section's chain, so the two share one read.
+ * with a `get_item` query so that a change to any item refreshes the chain (`core-events.ts`).
  */
-function useAncestors(detail: ItemDetail_Serialize) {
+export function useAncestors(detail: ItemDetail_Serialize) {
   const { parent, project } = detail;
   return useQuery<Node_Serialize[], CoreError>({
     queryKey: [
@@ -49,18 +57,39 @@ function useAncestors(detail: ItemDetail_Serialize) {
   });
 }
 
-function Path({ detail }: { detail: ItemDetail_Serialize }) {
+/** How the path of an item opens what it names: the project's page, or an item in the panel. */
+export type PathActions = {
+  onOpenItem: (id: NodeId) => void;
+  onOpenProject: (id: NodeId) => void;
+};
+
+/**
+ * The project and the epic or task an item is under. Each crumb opens its node when `actions` say
+ * how (the project through `onOpenProject`, an item in the panel through `onOpenItem`), and is
+ * plain text when they do not.
+ */
+function Path({ detail, actions }: { detail: ItemDetail_Serialize; actions?: PathActions }) {
   const ancestors = useAncestors(detail);
   if (ancestors.isError) {
-    // The hierarchy section reads the same chain and shows the core's message with a retry.
     return (
-      <span className="truncate text-destructive-foreground text-xs">
-        The path of the item could not be loaded
+      <span className="flex min-w-0 shrink items-center gap-1.5 text-xs" role="alert">
+        <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-destructive-foreground" />
+        <span className="shrink-0 text-foreground">The path of the item could not be loaded</span>
+        <span className="truncate text-muted-foreground" title={ancestors.error.message}>
+          {ancestors.error.message}
+        </span>
+        <Button className="shrink-0" onClick={() => void ancestors.refetch()} size="xs" variant="outline">
+          Try again
+        </Button>
       </span>
     );
   }
   if (ancestors.isPending) {
-    return <Skeleton aria-label="Loading the path of the item" className="h-4 w-32" role="status" />;
+    return (
+      <Delayed>
+        <Skeleton aria-label="Loading the path of the item" className="h-4 w-32" role="status" />
+      </Delayed>
+    );
   }
   return (
     <nav aria-label="Item path" className="min-w-0 shrink">
@@ -71,7 +100,19 @@ function Path({ detail }: { detail: ItemDetail_Serialize }) {
               <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
             ) : null}
             <li className="min-w-0 truncate" title={node.title}>
-              {node.title}
+              {actions ? (
+                <Button
+                  className="h-7 max-w-full gap-1 px-1.5 font-normal text-ui text-muted-foreground sm:h-7 sm:text-ui"
+                  onClick={() =>
+                    node.kind === "project" ? actions.onOpenProject(node.id) : actions.onOpenItem(node.id)
+                  }
+                  variant="ghost"
+                >
+                  <span className="truncate">{node.title}</span>
+                </Button>
+              ) : (
+                node.title
+              )}
             </li>
           </Fragment>
         ))}
@@ -141,16 +182,18 @@ export function PanelBar({ children, actions }: { children?: ReactNode; actions?
 }
 
 /**
- * The header bar of an open item: the path to it (its project and what it is under), its key,
- * which copies on click, and its kind; on the right a menu of what can be done with the item (so
- * far, delete it; `onDeleted` runs once it is) and close.
+ * The header bar of an open item: the path to it (its project and what it is under, each opening
+ * through `pathActions`), its key, which copies on click, and its kind; on the right a menu of
+ * what can be done with the item (so far, delete it; `onDeleted` runs once it is) and close.
  */
 export function ItemHeaderBar({
   detail,
   onDeleted,
+  pathActions,
 }: {
   detail: ItemDetail_Serialize;
   onDeleted?: () => void;
+  pathActions?: PathActions;
 }) {
   const { node } = detail;
   const [deleting, setDeleting] = useState(false);
@@ -173,7 +216,7 @@ export function ItemHeaderBar({
           </Menu>
         }
       >
-        <Path detail={detail} />
+        <Path actions={pathActions} detail={detail} />
         <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <CopyKey itemKey={node.key} />
         {node.kind === "project" ? null : <KindIcon kind={node.kind} />}

@@ -1,20 +1,29 @@
+import { HistoryIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HistoryEntryView } from "@/features/history/entry";
 import { useHistoryNames } from "@/features/history/use-history-names";
 import { useHistoryPages } from "@/features/history/use-history-pages";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 
+/** Entries as the timeline draws them: an icon, a line for who and when, a line for what. */
 function LoadingHistory() {
   return (
-    <div aria-label="Loading history" className="flex flex-col gap-3" role="status">
-      <Skeleton className="h-4 w-1/3" />
-      <Skeleton className="h-12 w-full" />
-      <Skeleton className="h-12 w-full" />
-    </div>
+    <Delayed>
+      <div aria-label="Loading history" className="flex flex-col gap-4" role="status">
+        {[0, 1, 2].map((entry) => (
+          <div className="flex gap-2.5" key={entry}>
+            <Skeleton className="mt-1 size-3.5 shrink-0 rounded-full" />
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <Skeleton className="h-4 w-1/3" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </Delayed>
   );
 }
 
@@ -39,12 +48,12 @@ export function HistoryTab({ itemId }: { itemId: NodeId }) {
   }
   if (history.entries.length === 0) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>No history yet</EmptyTitle>
-          <EmptyDescription>Changes to this item are listed here.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <EmptyState
+        description="Changes to this item are listed here."
+        icon={HistoryIcon}
+        size="compact"
+        title="No history yet"
+      />
     );
   }
 
@@ -58,7 +67,7 @@ export function HistoryTab({ itemId }: { itemId: NodeId }) {
           title="Names could not be loaded"
         />
       ) : null}
-      <ol className="flex flex-col divide-y">
+      <ol className="flex flex-col">
         {history.entries.map((entry) => (
           <HistoryEntryView
             entry={entry}

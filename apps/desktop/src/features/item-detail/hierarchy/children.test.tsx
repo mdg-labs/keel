@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { installMatchMedia } from "@/test/match-media";
-import { field } from "@/test/mock-core";
+import { field, PERSON } from "@/test/mock-core";
 import { openPanel, REFUSALS, seed } from "./test-harness";
 
 /** The keys of the child items shown, in order. */
@@ -61,6 +61,70 @@ describe("the children of an item", () => {
     await expect.element(page.getByText("The index is gone.", { exact: true })).toBeInTheDocument();
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+  });
+});
+
+describe("the sub-items section", () => {
+  const rect = (element: Element) => element.getBoundingClientRect();
+  const section = () => document.querySelector("[data-slot=item-detail-hierarchy]") as HTMLElement;
+
+  it("starts with a 28 px header: the name in weight 600, the count and the add action", async () => {
+    seed();
+    await openPanel("e1");
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    const header = section().querySelector("[data-slot=panel-section-header]") as HTMLElement;
+    expect(rect(header).height).toBe(28);
+    const heading = page.getByRole("heading", { name: "Sub-items" });
+    await expect.element(heading).toBeVisible();
+    expect(getComputedStyle(heading.element()).fontWeight).toBe("600");
+    expect(getComputedStyle(heading.element()).fontSize).toBe("13px");
+    expect(header.querySelector("[data-slot=count]")?.textContent).toBe("3");
+    const add = page.getByRole("button", { name: "Add child" });
+    expect(rect(add.element()).height).toBe(28);
+    await add.hover();
+    await expect.element(page.getByText("Add child", { exact: true }).last()).toBeVisible();
+  });
+
+  it("shows each child as a 32 px row with its status mark, key, kind icon, title and assignees", async () => {
+    const core = seed();
+    core.state.items.find((item) => item.id === "t2")!.assignees = [PERSON];
+    await openPanel("e1");
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    const second = section().querySelectorAll("ul li")[1] as HTMLElement;
+    expect(rect(second).height).toBe(32);
+    expect(second.querySelector("[data-slot=status-mark]")?.getAttribute("aria-label")).toBe("To do");
+    expect(second.querySelector("[data-slot=item-key]")?.textContent).toBe("KEEL-4");
+    expect(second.querySelector("[data-slot=kind-icon]")?.getAttribute("data-kind")).toBe("task");
+    expect(second.textContent).toContain("Second task");
+    expect(second.querySelector("[data-slot=avatar-mark]")?.getAttribute("aria-label")).toBe("Me");
+    expect(second.querySelector("[data-slot=badge]")).toBeNull();
+    const first = section().querySelectorAll("ul li")[0] as HTMLElement;
+    expect(first.querySelector("[data-slot=avatar-empty]")).not.toBeNull();
+    expect(rect(first).bottom).toBe(rect(second).top);
+  });
+
+  it("names the move buttons in a tooltip and shows them on hover", async () => {
+    seed();
+    await openPanel("e1");
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    const move = page.getByRole("button", { name: "Move KEEL-4 down" });
+    expect(getComputedStyle(move.element().parentElement!).opacity).toBe("0");
+    await page.getByRole("button", { name: "Task KEEL-4 Second task" }).hover();
+    await expect.poll(() => getComputedStyle(move.element().parentElement!).opacity).toBe("1");
+    await move.hover();
+    await expect.element(page.getByText("Move down", { exact: true })).toBeVisible();
+  });
+
+  it("shows the empty state as one muted line, not a boxed state", async () => {
+    seed();
+    await openPanel("t2");
+    const line = page.getByText("No child items", { exact: true });
+    await expect.element(line).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=empty-state], [data-slot=empty]")).toBeNull();
+    expect(getComputedStyle(line.element()).color).not.toBe(
+      getComputedStyle(page.getByRole("textbox", { name: "Title" }).element()).color,
+    );
+    await expect.element(page.getByRole("button", { name: "Add child" })).toBeVisible();
   });
 });
 

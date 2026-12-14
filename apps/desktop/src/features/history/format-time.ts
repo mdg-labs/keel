@@ -12,6 +12,27 @@ export function formatTimestamp(ts: number, options: TimeFormatOptions = {}): st
   }).format(new Date(ts));
 }
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * How long ago a timestamp is, in the shortest words (docs/design.md section 9): "just now",
+ * "5 min ago", "2 h ago" and "3 days ago" within a week, the date and time beyond. A time ahead
+ * of `now` (a clock that differs from the author's) reads "just now".
+ */
+export function formatRelative(ts: number, now: number = Date.now(), options: TimeFormatOptions = {}): string {
+  const elapsed = now - ts;
+  if (elapsed < MINUTE) return "just now";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min ago`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h ago`;
+  if (elapsed < 7 * DAY) {
+    const days = Math.floor(elapsed / DAY);
+    return days === 1 ? "1 day ago" : `${days} days ago`;
+  }
+  return formatTimestamp(ts, options);
+}
+
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**

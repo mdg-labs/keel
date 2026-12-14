@@ -1,7 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
+import { PanelSection } from "../panel-section";
 import { SAVE_DELAY_MS, useDescriptionSaver } from "./use-save";
 
 type EditorModule = typeof import("./editor");
@@ -61,9 +62,11 @@ function useEditorModule(load: LoadEditor): { editor: Editor; retry: () => void 
 
 function LoadingDescription() {
   return (
-    <div aria-label="Loading description" className="flex flex-col gap-2" role="status">
-      <Skeleton className="h-28 w-full" />
-    </div>
+    <Delayed>
+      <div aria-label="Loading description" className="flex flex-col gap-2" role="status">
+        <Skeleton className="h-28 w-full" />
+      </div>
+    </Delayed>
   );
 }
 
@@ -93,14 +96,13 @@ export function DescriptionSection({
   let body: ReactNode;
   if (editor.status === "failed") {
     return (
-      <div className="flex flex-col gap-2">
-        <h3 className="font-medium text-sm">Description</h3>
+      <PanelSection title="Description">
         <ErrorState
           error={{ message: editor.message }}
           onRetry={retry}
           title="The description editor could not be loaded"
         />
-      </div>
+      </PanelSection>
     );
   }
   if (editor.status === "loading") body = <LoadingDescription />;
@@ -108,7 +110,7 @@ export function DescriptionSection({
     const { DescriptionEditor } = editor.module;
     body = (
       <div
-        className="relative w-full rounded-lg border border-input bg-background not-dark:bg-clip-padding text-base shadow-xs/5 ring-ring/24 transition-shadow has-focus-visible:border-ring has-focus-visible:ring-[3px] has-[[aria-invalid]]:border-destructive/36 has-focus-visible:has-[[aria-invalid]]:border-destructive/64 has-focus-visible:has-[[aria-invalid]]:ring-destructive/16 has-focus-visible:shadow-none sm:text-sm dark:bg-input/32 dark:has-[[aria-invalid]]:ring-destructive/24"
+        className="relative w-full rounded-card border border-transparent bg-transparent text-sm ring-ring/24 transition-shadow has-focus-visible:border-ring has-focus-visible:bg-background has-focus-visible:ring-[3px] has-[[aria-invalid]]:border-destructive/36 has-focus-visible:has-[[aria-invalid]]:border-destructive/64 has-focus-visible:has-[[aria-invalid]]:ring-destructive/16 dark:has-focus-visible:bg-background dark:has-[[aria-invalid]]:ring-destructive/24"
         data-slot="description-frame"
       >
         <DescriptionEditor host={saver} initial={saver.held()} invalid={state.status === "failed"} />
@@ -117,8 +119,7 @@ export function DescriptionSection({
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <h3 className="font-medium text-sm">Description</h3>
+    <PanelSection title="Description">
       {body}
       {state.status === "failed" ? (
         <ErrorState
@@ -127,7 +128,7 @@ export function DescriptionSection({
           title="The description could not be saved"
         />
       ) : null}
-    </div>
+    </PanelSection>
   );
 }
 

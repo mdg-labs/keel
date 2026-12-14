@@ -1,12 +1,12 @@
+import { SearchXIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Drawer, DrawerPanel, DrawerPopup, DrawerTitle } from "@/components/ui/drawer";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
-import { ItemHeaderBar, ItemTitle, PanelBar } from "./header";
+import { ItemHeaderBar, ItemTitle, PanelBar, type PathActions } from "./header";
 import { ItemProperties } from "./properties";
 import { PropertyRowSkeleton } from "./property-row";
 import { useDetailLookups } from "./use-detail-lookups";
@@ -15,22 +15,34 @@ import { useItemEdits } from "./use-item-edits";
 /** The sections later items fill, in the order the panel shows them. */
 export const ITEM_DETAIL_SLOTS = ["hierarchy", "customFields", "description", "history"] as const;
 export type ItemDetailSlot = (typeof ITEM_DETAIL_SLOTS)[number];
-/** A section is its content, or a function of the item when the content depends on it. */
+type SlotFunction = (detail: ItemDetail_Serialize) => ReactNode;
+/**
+ * A section is its content, or a function of the item when the content depends on it. The
+ * hierarchy's function may also say how the path in the header bar opens the nodes it names
+ * (`pathActions`); without it the path is plain text.
+ */
 export type ItemDetailSlots = Partial<
-  Record<ItemDetailSlot, ReactNode | ((detail: ItemDetail_Serialize) => ReactNode)>
->;
+  Record<Exclude<ItemDetailSlot, "hierarchy">, ReactNode | SlotFunction>
+> & {
+  hierarchy?: ReactNode | (SlotFunction & { pathActions?: PathActions });
+};
+
+/** The tabs of the panel are compact controls: 28 px high, in UI size (docs/design.md sections 3 and 4). */
+const TAB = "h-7 text-ui sm:h-7 sm:text-ui";
 
 /** What the panel shows while it loads: the shape of the title and of the property rows. */
 function LoadingDetail() {
   return (
-    <div aria-label="Loading item" className="flex flex-col gap-4" role="status">
-      <Skeleton className="h-7 w-2/3" />
-      <div className="flex flex-col gap-1">
-        {[0, 1, 2, 3, 4].map((row) => (
-          <PropertyRowSkeleton key={row} />
-        ))}
+    <Delayed>
+      <div aria-label="Loading item" className="flex flex-col gap-4" role="status">
+        <Skeleton className="h-7 w-2/3" />
+        <div className="flex flex-col gap-1">
+          {[0, 1, 2, 3, 4].map((row) => (
+            <PropertyRowSkeleton key={row} />
+          ))}
+        </div>
       </div>
-    </div>
+    </Delayed>
   );
 }
 
@@ -76,6 +88,8 @@ function ItemBody({
     );
   }
 
+  const hierarchySlot = slots.hierarchy;
+  const pathActions = typeof hierarchySlot === "function" ? hierarchySlot.pathActions : undefined;
   const section = (slot: ItemDetailSlot) => {
     const given = slots[slot];
     const content = typeof given === "function" ? given(detail) : given;
@@ -127,9 +141,13 @@ function ItemBody({
   // (and so asks the core for nothing) until it is opened.
   const content = history ? (
     <Tabs defaultValue="details">
-      <TabsList variant="underline">
-        <TabsTab value="details">Details</TabsTab>
-        <TabsTab value="history">History</TabsTab>
+      <TabsList size="sm" variant="underline">
+        <TabsTab className={TAB} value="details">
+          Details
+        </TabsTab>
+        <TabsTab className={TAB} value="history">
+          History
+        </TabsTab>
       </TabsList>
       <TabsPanel className="flex flex-col gap-6 pt-4" value="details">
         {sections}
@@ -146,7 +164,7 @@ function ItemBody({
   // at its left; narrower they sit between the title and the content.
   return (
     <>
-      <ItemHeaderBar detail={detail} onDeleted={onClose} />
+      <ItemHeaderBar detail={detail} onDeleted={onClose} pathActions={pathActions} />
       <DrawerPanel className="min-h-0 flex-1 touch-auto overflow-y-auto p-0" scrollable={false}>
         <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_16rem] xl:grid-rows-[auto_1fr]">
           <div className="px-4 pt-4 pb-2 xl:col-start-1 xl:row-start-1">
@@ -202,12 +220,11 @@ function ItemContent({
   if (item.data === null) {
     return (
       <StateFrame>
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>Item not found</EmptyTitle>
-            <EmptyDescription>This item no longer exists or is deleted.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <EmptyState
+          description="This item no longer exists or is deleted."
+          icon={SearchXIcon}
+          title="Item not found"
+        />
       </StateFrame>
     );
   }

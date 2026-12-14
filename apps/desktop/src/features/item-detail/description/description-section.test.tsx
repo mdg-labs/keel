@@ -83,6 +83,31 @@ describe("the description section", () => {
     expect(page.getByRole("heading", { name: "Description" }).elements()).toHaveLength(1);
   });
 
+  it("starts with a 28 px section header with the name in weight 600 and no action", async () => {
+    seed();
+    await open();
+    await expect.element(editor()).toBeVisible();
+    const header = document.querySelector("[data-slot=item-detail-description] [data-slot=panel-section-header]");
+    expect(header?.getBoundingClientRect().height).toBe(28);
+    const heading = page.getByRole("heading", { name: "Description" }).element();
+    expect(getComputedStyle(heading).fontWeight).toBe("600");
+    expect(getComputedStyle(heading).fontSize).toBe("13px");
+    expect(header?.querySelector("button")).toBeNull();
+  });
+
+  it("has no box until it is focused, and sets its text in Body size", async () => {
+    seed();
+    await open();
+    await expect.element(editor()).toBeVisible();
+    const frame = () => document.querySelector("[data-slot=description-frame]") as HTMLElement;
+    expect(getComputedStyle(frame()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    const scroller = document.querySelector(".cm-scroller") as HTMLElement;
+    expect(getComputedStyle(scroller).fontSize).toBe("14px");
+    expect(getComputedStyle(scroller).lineHeight).toBe("22px");
+    await userEvent.click(editor());
+    await expect.poll(() => getComputedStyle(frame()).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
   it("invites a description when there is none", async () => {
     seed();
     await open();

@@ -1,3 +1,5 @@
+// The timeline line and the icons are laid out by the stylesheet.
+import "@/styles/globals.css";
 import { afterEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
@@ -33,21 +35,71 @@ async function show(item: HistoryEntry_Serialize, names: HistoryNames = readyNam
 const text = (value: string) => page.getByText(value, { exact: true });
 
 describe("a history entry", () => {
-  it("shows who, which client, when and which command", async () => {
+  it("shows who, which command and when, with the time relative", async () => {
     const item = entry("set_status", [change("status_id", TODO, DOING)], {
       author: ADA,
-      author_kind: "agent",
-      client: "mcp",
+      ts: Date.now() - 2 * 3_600_000 - 60_000,
     });
     await show(item);
     await expect.element(text("Ada Lovelace")).toBeInTheDocument();
-    await expect.element(text("Agent")).toBeInTheDocument();
-    await expect.element(text("mcp")).toBeInTheDocument();
     await expect.element(text("Changed the status")).toBeInTheDocument();
-    await expect.element(text(formatTimestamp(item.ts))).toBeInTheDocument();
+    await expect.element(text("2 h ago")).toBeInTheDocument();
     expect(document.querySelector("time")?.getAttribute("datetime")).toBe(
       new Date(item.ts).toISOString(),
     );
+  });
+
+  it("shows the exact time and the client in a tooltip on the time", async () => {
+    const item = entry("set_status", [change("status_id", TODO, DOING)], {
+      ts: Date.now() - 2 * 3_600_000,
+      client: "mcp",
+    });
+    await show(item);
+    await text("2 h ago").hover();
+    await expect.element(text(`${formatTimestamp(item.ts)} · via mcp`)).toBeVisible();
+  });
+
+  it("marks an agent's entry with one outline badge and a human's with none", async () => {
+    await show(entry("update_item", [], { author: ADA, author_kind: "agent", client: "mcp" }));
+    await expect.element(text("agent")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=badge]")).toHaveLength(1);
+    await cleanup();
+    await show(entry("update_item", [change("title", "A", "B")]));
+    await expect.element(text("Title: A → B")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=badge]")).toHaveLength(0);
+  });
+
+  it("draws an icon per kind of change, and the hairline only between entries", async () => {
+    const kinds = [
+      entry("create_item", [change("title", null, "Draft")]),
+      entry("update_item", [change("title", "A", "B")]),
+      entry("move_item", [change("parent", "e1", "e2")]),
+      entry("delete_item", [change("deleted", false, true)]),
+      entry("restore_item", [change("deleted", true, false)]),
+    ];
+    await render(
+      <ol>
+        {kinds.map((item) => (
+          <HistoryEntryView entry={item} key={item.command_id} names={readyNames()} />
+        ))}
+      </ol>,
+    );
+    const icons = [...document.querySelectorAll("[data-slot=history-entry] > div:first-child > svg")].map(
+      (icon) => icon.getAttribute("class")?.match(/lucide-([\w-]+)/)?.[1],
+    );
+    expect(icons).toEqual(["plus", "pencil", "move", "trash", "undo-2"]);
+    for (const icon of document.querySelectorAll("[data-slot=history-entry] svg")) {
+      expect(icon.getAttribute("aria-hidden")).toBe("true");
+      expect(icon.getBoundingClientRect().width).toBe(14);
+    }
+    const lines = [...document.querySelectorAll<HTMLElement>("[data-slot=history-line]")];
+    expect(lines.map((line) => getComputedStyle(line).display !== "none")).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it("shows a created item with its first values", async () => {
@@ -143,9 +195,8 @@ describe("a history entry", () => {
         client: "system",
       }),
     );
-    // The name and the kind badge both read "System".
-    await expect.element(text("System").first()).toBeInTheDocument();
-    await expect.element(text("System").nth(1)).toBeInTheDocument();
+    await expect.element(text("System")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=badge]")).toHaveLength(0);
     await expect.element(text("Repaired the order of items")).toBeInTheDocument();
     await expect.element(text("Order changed")).toBeInTheDocument();
   });

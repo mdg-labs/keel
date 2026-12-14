@@ -10,25 +10,27 @@ import { isCrlfOnly, normalizeBreaks } from "./text";
 import type { EditorHost, EditorPort } from "./use-save";
 
 // Every colour is a theme token, so toggling `.dark` on <html> restyles the editor without a remount.
+// The text is Body size (14 px, 22 px line height, docs/design.md section 3) in the app's sans-serif;
+// the selection is the brand's subtle surface and the cursor the brand's text colour.
 const highlight = HighlightStyle.define([
   { tag: tags.heading, fontWeight: "600", color: "var(--foreground)" },
   { tag: tags.strong, fontWeight: "600" },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
-  { tag: [tags.link, tags.url], color: "var(--info-foreground)" },
-  { tag: tags.monospace, color: "var(--success-foreground)" },
+  { tag: [tags.link, tags.url], color: "var(--brand-text)" },
+  { tag: tags.monospace, fontFamily: "var(--font-mono)", color: "var(--foreground)" },
   { tag: [tags.processingInstruction, tags.contentSeparator, tags.quote], color: "var(--muted-foreground)" },
 ]);
 
 const theme = EditorView.theme({
   "&": { color: "var(--foreground)", backgroundColor: "transparent", fontSize: "0.875rem", maxHeight: "28rem" },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5", minHeight: "7rem", overflow: "auto" },
-  ".cm-content": { padding: "0.5rem 0.75rem", caretColor: "var(--foreground)" },
+  ".cm-scroller": { fontFamily: "var(--font-sans)", lineHeight: "1.375rem", minHeight: "7rem", overflow: "auto" },
+  ".cm-content": { padding: "0.5rem 0.75rem", caretColor: "var(--brand-text)" },
   ".cm-placeholder": { color: "var(--muted-foreground)" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--foreground)" },
-  ".cm-selectionBackground": { background: "color-mix(in srgb, var(--info) 28%, transparent)" },
-  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "color-mix(in srgb, var(--info) 28%, transparent)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--brand-text)" },
+  ".cm-selectionBackground": { background: "var(--brand-subtle)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "var(--brand-subtle)" },
 });
 
 /** Marks a transaction that brings in a change of the core, which is not an edit of the user. */
