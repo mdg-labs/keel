@@ -91,6 +91,39 @@ afterEach(async () => {
 });
 
 describe("the filter bar on the list and the board", () => {
+  it("refuses an edit that would make the query larger than the core accepts, and applies one that fits", async () => {
+    const shell = seed();
+    // 250 title conditions are the most the core accepts next to the project and the kinds.
+    const many: Condition[] = Array.from({ length: 250 }, (_, index) => ({
+      field: "title",
+      contains: `t${index}`,
+    }));
+    await renderApp(filterUrl("/projects/p1/list", many));
+    const chip = page.getByRole("button", { name: "Title contains “t0”", exact: true });
+    await expect.element(chip).toBeInTheDocument();
+    const asked = queries(shell).length;
+
+    await chip.click();
+    await popup().getByRole("checkbox", { name: "Negate this condition" }).click();
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect
+      .element(popup().getByText("This change does not fit: the query would be larger than the core accepts."))
+      .toBeInTheDocument();
+    await expect.element(popup().getByLabelText("Title contains")).toBeInTheDocument();
+    await expect.element(chip).toBeInTheDocument();
+    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(250);
+    expect(queries(shell)).toHaveLength(asked);
+
+    await popup().getByRole("checkbox", { name: "Negate this condition" }).click();
+    await popup().getByLabelText("Title contains").fill("changed");
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Title contains “changed”", exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(250);
+    await expect.element(popup()).not.toBeInTheDocument();
+  });
+
   it("narrows the list query and every board column query, and restores them when cleared", async () => {
     const shell = seed();
     const { router } = await renderApp("/projects/p1/list");

@@ -19,7 +19,13 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
 import type { NodeId } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
-import { canAdd, CONDITION_FIELDS, type Condition, type ConditionField } from "./ast";
+import {
+  canAdd,
+  CONDITION_FIELDS,
+  type Condition,
+  type ConditionField,
+  fitsLimits,
+} from "./ast";
 import { ConditionEditor } from "./condition-editors";
 import { describeCondition, FIELD_LABELS, type FilterLookups } from "./describe";
 import { ToolbarButton, ToolbarControlContent, ToolbarTip } from "./toolbar-control";
@@ -39,6 +45,10 @@ const FIELD_ICONS: Record<ConditionField, ComponentType<{ className?: string }>>
 const CHIP_PART =
   "relative inline-flex h-full cursor-pointer items-center outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset after:absolute after:inset-x-0 after:-inset-y-1 after:content-['']";
 
+/**
+ * One condition as a chip. `onChange` returns false when it refused the edit; the editor then
+ * stays open and says why.
+ */
 function ConditionChip({
   condition,
   lookups,
@@ -47,15 +57,22 @@ function ConditionChip({
 }: {
   condition: Condition;
   lookups: FilterLookups;
-  onChange: (condition: Condition) => void;
+  onChange: (condition: Condition) => boolean;
   onRemove: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [refused, setRefused] = useState(false);
   const summary = describeCondition(condition, lookups);
   return (
     <li className="inline-flex max-w-full">
       <Chip className="max-w-full gap-0 px-0">
-        <Popover onOpenChange={setOpen} open={open}>
+        <Popover
+          onOpenChange={(next) => {
+            setOpen(next);
+            setRefused(false);
+          }}
+          open={open}
+        >
           <PopoverTrigger
             className={cn(CHIP_PART, "min-w-0 rounded-s-[5px] ps-1.5 pe-1")}
             title={summary}
@@ -68,10 +85,15 @@ function ConditionChip({
               initial={condition}
               lookups={lookups}
               onApply={(next) => {
-                onChange(next);
-                setOpen(false);
+                if (onChange(next)) setOpen(false);
+                else setRefused(true);
               }}
             />
+            {refused ? (
+              <p className="mt-2 text-muted-foreground text-xs" role="alert">
+                This change does not fit: the query would be larger than the core accepts.
+              </p>
+            ) : null}
           </PopoverPopup>
         </Popover>
         <Tooltip>
@@ -173,7 +195,8 @@ export function FilterControl({
  * The active conditions as a line of their own under the toolbar: one chip each, which opens the
  * condition's editor and has a button that removes it, and "Clear filters" at the end. The line is
  * not there without a condition. The conditions are the caller's; the control offers no more once
- * the query they make would outgrow the core's limits, and the line says so.
+ * the query they make would outgrow the core's limits, and the line says so. An edit that would
+ * make the query outgrow them is refused in the chip's editor, and nothing else is removed.
  */
 export function ActiveFilters({
   projectId,
@@ -206,9 +229,12 @@ export function ActiveFilters({
                 // The conditions have no identity of their own: the same one twice is allowed.
                 key={index}
                 lookups={lookups}
-                onChange={(next) =>
-                  onChange(conditions.map((candidate, at) => (at === index ? next : candidate)))
-                }
+                onChange={(next) => {
+                  const edited = conditions.map((candidate, at) => (at === index ? next : candidate));
+                  if (!fitsLimits(edited)) return false;
+                  onChange(edited);
+                  return true;
+                }}
                 onRemove={() => onChange(conditions.filter((_, at) => at !== index))}
               />
             ))}
