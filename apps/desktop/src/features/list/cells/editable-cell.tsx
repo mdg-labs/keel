@@ -15,10 +15,11 @@ export type CellEdit = {
 /**
  * A list cell whose value is edited in place. `children` is the cell's value (or its placeholder
  * when it has none); the cell is one button that opens the editor `editor` builds around it, so a
- * cell with no value opens it too. While a command is in flight the cell shows a spinner and does
- * not open, and neither does it in a read-only workspace, where the button is disabled and the
- * value stays readable; a refused command's message (`error`) stays under the value, which is the old one
- * until the list is refreshed.
+ * cell with no value opens it too. While `pending` (a command is in flight, and for the assignees
+ * until the row shows its result) the cell shows a spinner and does not open, and neither does it
+ * in a read-only workspace, where the button is disabled and the value stays readable; a refused
+ * command's message (`error`) stays under the value, which is the old one until the list is
+ * refreshed.
  *
  * With `chip` the button is a chip (a date); otherwise it is a quiet button around `children`.
  * A refused command's message is drawn in the row's error slot: a line of its own under the
@@ -52,8 +53,8 @@ export function EditableCell({
   const { open, onOpenChange } = edit;
   const readOnly = useReadOnly();
   const slot = useContext(ErrorSlot);
-  // A command in flight closes the editor and keeps it closed: its value is the old one until the
-  // list is refreshed, and a second edit from it would write over the first.
+  // A pending cell closes the editor and keeps it closed: its value is the old one until the list
+  // is refreshed, and a second edit from it would write over the first.
   useEffect(() => {
     if (pending && open) onOpenChange(false);
   }, [pending, open, onOpenChange]);

@@ -269,6 +269,39 @@ describe("the assignees cell", () => {
       .toBeInTheDocument();
   });
 
+  it("stays closed after the command is answered, until the refetch has brought the row", async () => {
+    const shell = seed();
+    await open();
+    await full().getByRole("button", { name: "Assignees: Ada Lovelace" }).click();
+    // The command is answered at once; the refetch that follows it is held open.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const before = shell.callsOf("core_query:items").length;
+    await page.getByRole("option", { name: "Bob Builder", exact: true }).click();
+    await expect.poll(() => commandsOf(shell, "set_assignees")).toHaveLength(1);
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(before);
+    await settle();
+
+    await expect.element(full().getByRole("status", { name: "Loading" })).toBeInTheDocument();
+    await full().getByRole("button", { name: "Assignees: Ada Lovelace" }).click();
+    await settle();
+    expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
+
+    release();
+    await expect
+      .element(full().getByRole("button", { name: "Assignees: Ada Lovelace, Bob Builder" }))
+      .toBeInTheDocument();
+    await expect.element(full().getByRole("status", { name: "Loading" })).not.toBeInTheDocument();
+    await full().getByRole("button", { name: "Assignees: Ada Lovelace, Bob Builder" }).click();
+    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeInTheDocument();
+    expect(commandsOf(shell, "set_assignees")).toHaveLength(1);
+  });
+
   it("restores the old assignees and shows the core's message when the edit is refused", async () => {
     const shell = seed();
     await open();
