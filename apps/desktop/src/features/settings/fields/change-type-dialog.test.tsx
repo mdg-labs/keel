@@ -1,6 +1,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -118,6 +118,66 @@ describe("the change type dialog", () => {
 
     release();
     await expect.element(page.getByText("Type changed to Text", { exact: true })).toBeInTheDocument();
+  });
+
+  it("cannot be dismissed while the command runs, and shows what was cleared once it is answered", async () => {
+    const shell = seed();
+    shell.state.items.push(node("i1", "task", "KEEL-1", "Fix the crash"));
+    shell.state.droppedValues = [{ item: "i1", field: "f2", reason: "not_convertible" }];
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:change_field_type",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/fields/f2");
+    await openDialog();
+    await chooseType("Text");
+    await confirm().click();
+
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(page.getByRole("dialog")).toBeInTheDocument();
+
+    release();
+    await expect.element(page.getByText("Type changed to Text", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText(/1 value was cleared/)).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "KEEL-1 Fix the crash" }))
+      .toBeInTheDocument();
+  });
+
+  it("can be dismissed again once the change is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:change_field_type",
+      refuse({ kind: "validation", message: "invalid: field f2 is deleted" }),
+    );
+    let release = () => {};
+    shell.state.gates.set(
+      "core_execute:change_field_type",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/fields/f2");
+    await openDialog();
+    await chooseType("Text");
+    await confirm().click();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(page.getByRole("dialog")).toBeInTheDocument();
+
+    release();
+    await expect
+      .element(page.getByRole("dialog").getByText("invalid: field f2 is deleted", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows a success message when the change cleared no value, and the field has the new type", async () => {

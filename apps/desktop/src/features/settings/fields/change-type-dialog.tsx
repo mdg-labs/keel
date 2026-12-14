@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormField } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,7 +26,9 @@ type Outcome = { type: FieldType; dropped: DroppedValue[] };
 /**
  * The "Change type" dialog; it is mounted while it is open, and `onClose` unmounts it. The
  * confirmation sends `ChangeFieldType`; once the core has run it the dialog reports what the
- * change cleared. The core's refusal is shown in the dialog and nothing else changes.
+ * change cleared. The core's refusal is shown in the dialog and nothing else changes. The dialog
+ * cannot be dismissed while the command runs, so that the report of a change that cannot be undone
+ * is always shown.
  */
 export function ChangeTypeDialog({
   field,
@@ -62,12 +65,12 @@ export function ChangeTypeDialog({
 
   return (
     <Dialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
-      <DialogPopup>
+      <DialogPopup closeProps={{ disabled: command.isPending }}>
         {outcome ? (
           <>
             <DialogHeader>
@@ -128,7 +131,9 @@ export function ChangeTypeDialog({
                 </FormField>
               </DialogPanel>
               <DialogFooter>
-                <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+                <DialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+                  Cancel
+                </DialogClose>
                 <Button
                   disabled={type === current || command.isPending}
                   loading={command.isPending}
