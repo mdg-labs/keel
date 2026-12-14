@@ -231,7 +231,7 @@ export function ItemHeaderBar({
 /**
  * The title of an item, a borderless field in Item title size that shows its border on focus. It
  * is edited in place: what is being typed stays when the item is refetched, and is sent when the
- * field loses focus or Enter is pressed.
+ * field loses focus or Enter is pressed (not an Enter that confirms an input method's candidate).
  */
 export function ItemTitle({
   node,
@@ -273,7 +273,7 @@ export function ItemTitle({
         onBlur={() => void commit()}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
           if (event.key === "Escape" && draft !== null) {
             event.stopPropagation();
             setDraft(null);

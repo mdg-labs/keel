@@ -5,6 +5,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { query } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
@@ -122,6 +123,23 @@ describe("the item detail panel", () => {
     ]);
     await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
     expect(core.state.items[0]?.title).toBe("Write better docs");
+  });
+
+  it("keeps focus and sends nothing for an Enter that confirms an input method's candidate", async () => {
+    const core = seed();
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("Write better docs");
+    title.element().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(title.element());
+    await query({ type: "list_people" });
+    expect(core.commandsOf("update_item")).toEqual([]);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => core.commandsOf("update_item")).toEqual([
+      { type: "update_item", id: "i1", title: "Write better docs" },
+    ]);
   });
 
   it("sends nothing for a title that was not changed", async () => {

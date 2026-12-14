@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType, JsonValue } from "@/lib/bindings.gen";
+import { query } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { field as plainField, node, PERSON, person, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
@@ -82,6 +83,11 @@ async function open() {
   );
 }
 
+/** The Enter that confirms a candidate of an input method: the browser marks it as composing. */
+function enterWhileComposing(element: Element) {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+}
+
 const sent = (core: Core) => core.commandsOf("set_field_value");
 const held = (core: Core, id: string) => core.state.items[0]?.field_values[id];
 
@@ -128,6 +134,21 @@ describe("a text field", () => {
     await expect.element(input).toHaveValue("");
   });
 
+  it("keeps focus and sends nothing for an Enter that confirms an input method's candidate", async () => {
+    const core = seed([notes]);
+    await open();
+    const input = page.getByRole("textbox", { name: "Notes", exact: true });
+    await input.fill("Needs review");
+    enterWhileComposing(input.element());
+    expect(document.activeElement).toBe(input.element());
+    await query({ type: "list_people" });
+    expect(sent(core)).toEqual([]);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => sent(core)).toEqual([
+      { type: "set_field_value", item: "i1", field: "f-notes", value: "Needs review" },
+    ]);
+  });
+
   it("sends nothing for text that was not changed", async () => {
     const core = seed([notes], { "f-notes": stored("text", "Needs review") });
     await open();
@@ -150,6 +171,21 @@ describe("a number field", () => {
       { type: "set_field_value", item: "i1", field: "f-est", value: 12.5 },
     ]);
     await expect.poll(() => held(core, "f-est")).toEqual(stored("number", 12.5));
+  });
+
+  it("keeps focus and sends nothing for an Enter that confirms an input method's candidate", async () => {
+    const core = seed([estimate]);
+    await open();
+    const input = page.getByRole("textbox", { name: "Estimate", exact: true });
+    await input.fill("12");
+    enterWhileComposing(input.element());
+    expect(document.activeElement).toBe(input.element());
+    await query({ type: "list_people" });
+    expect(sent(core)).toEqual([]);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => sent(core)).toEqual([
+      { type: "set_field_value", item: "i1", field: "f-est", value: 12 },
+    ]);
   });
 
   it("sets zero, which is a value", async () => {
