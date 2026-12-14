@@ -491,6 +491,23 @@ describe("the workflow page", () => {
     });
   });
 
+  it("closes an open status dialog when the route changes to another workflow", async () => {
+    seed();
+    const { router } = await renderApp("/settings/workflows/w1");
+    await pickFromMenu("In progress", "Rename");
+    await expect
+      .element(page.getByRole("textbox", { name: "Status name", exact: true }))
+      .toHaveValue("In progress");
+
+    await router.navigate({ to: "/settings/workflows/$workflowId", params: { workflowId: "w2" } });
+
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Bugs", exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByRole("dialog").elements()).toHaveLength(0);
+    expect(page.getByRole("textbox", { name: "Status name", exact: true }).elements()).toHaveLength(0);
+  });
+
   it("shows a duplicate name at the name of the rename dialog", async () => {
     const shell = seed();
     shell.state.failNext.set(

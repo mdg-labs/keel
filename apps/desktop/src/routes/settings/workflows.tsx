@@ -16,7 +16,10 @@ export const settingsWorkflowsRoute = createRoute({
   ),
 });
 
-/** The page of one workflow, named by the workflow in the header bar once the list has loaded. */
+/**
+ * The page of one workflow, named by the workflow in the header bar once the list has loaded. The
+ * page is keyed by the workflow so that an open dialog never outlives a change of workflow.
+ */
 function WorkflowRoute() {
   const { workflowId } = settingsWorkflowRoute.useParams();
   const { workflows } = useWorkflowData();
@@ -24,7 +27,7 @@ function WorkflowRoute() {
   return (
     <>
       <PageHeader name={name} parent={{ name: "Settings", to: "/settings" }} />
-      <WorkflowPage workflowId={workflowId} />
+      <WorkflowPage key={workflowId} workflowId={workflowId} />
     </>
   );
 }
