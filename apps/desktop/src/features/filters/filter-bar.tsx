@@ -35,9 +35,6 @@ const FIELD_ICONS: Record<ConditionField, ComponentType<{ className?: string }>>
   title: TypeIcon,
 };
 
-/** A menu item of the guide (section 6.7): 32 px high at every width, UI size, with a 14 px muted icon. */
-const MENU_ITEM = "text-ui sm:min-h-8 sm:text-ui [&>svg]:text-muted-foreground";
-
 /** The two halves of a condition's chip: the text that opens the editor and the button that removes it. */
 const CHIP_PART =
   "relative inline-flex h-full cursor-pointer items-center outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset after:absolute after:inset-x-0 after:-inset-y-1 after:content-['']";
@@ -140,12 +137,8 @@ export function FilterControl({
             {CONDITION_FIELDS.map((candidate) => {
               const Icon = FIELD_ICONS[candidate];
               return (
-                <MenuItem
-                  className={MENU_ITEM}
-                  key={candidate}
-                  onClick={() => setField(candidate)}
-                >
-                  <Icon className="size-3.5" />
+                <MenuItem key={candidate} onClick={() => setField(candidate)}>
+                  <Icon />
                   {FIELD_LABELS[candidate]}
                 </MenuItem>
               );

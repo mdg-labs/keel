@@ -2,7 +2,7 @@ import { ArrowDownIcon, ArrowUpIcon, ListIcon, PencilIcon, PlusIcon, Trash2Icon 
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { MenuItem } from "@/components/ui/menu";
+import { MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
@@ -174,6 +174,7 @@ function OptionRow({
             <PencilIcon />
             Rename…
           </MenuItem>
+          <MenuSeparator />
           <MenuItem onClick={() => onDelete(option)} variant="destructive">
             <Trash2Icon />
             Delete option

@@ -1,5 +1,11 @@
-import { Trash2Icon } from "lucide-react";
-import { type ReactElement, useRef, useState } from "react";
+import {
+  CalendarCheckIcon,
+  CircleDotIcon,
+  SignalIcon,
+  Trash2Icon,
+  UserIcon,
+} from "lucide-react";
+import { type ComponentType, type ReactElement, useRef, useState } from "react";
 import {
   ContextMenu,
   ContextMenuItem,
@@ -11,11 +17,11 @@ import { DeleteItemDialog } from "@/features/items/delete-item";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import type { EditableField } from "./columns";
 
-const ACTIONS: { field: EditableField; label: string }[] = [
-  { field: "status", label: "Change status" },
-  { field: "priority", label: "Change priority" },
-  { field: "assignees", label: "Change assignees" },
-  { field: "due", label: "Change due date" },
+const ACTIONS: { field: EditableField; label: string; Icon: ComponentType }[] = [
+  { field: "status", label: "Change status", Icon: CircleDotIcon },
+  { field: "priority", label: "Change priority", Icon: SignalIcon },
+  { field: "assignees", label: "Change assignees", Icon: UserIcon },
+  { field: "due", label: "Change due date", Icon: CalendarCheckIcon },
 ];
 
 /**
@@ -49,13 +55,14 @@ export function RowMenu({
       >
         <ContextMenuTrigger render={row} />
         <ContextMenuPopup align="start">
-          {ACTIONS.map(({ field, label }) => (
+          {ACTIONS.map(({ field, label, Icon }) => (
             <ContextMenuItem
               key={field}
               onClick={() => {
                 chosen.current = field;
               }}
             >
+              <Icon />
               {label}
             </ContextMenuItem>
           ))}

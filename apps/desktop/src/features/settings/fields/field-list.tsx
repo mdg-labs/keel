@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { ListPlusIcon, PencilIcon, PlusIcon, RepeatIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { MenuItem } from "@/components/ui/menu";
+import { MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
@@ -140,6 +140,7 @@ export function FieldList() {
                       <RepeatIcon />
                       Change type…
                     </MenuItem>
+                    <MenuSeparator />
                     <MenuItem onClick={() => setAction({ type: "delete", field })} variant="destructive">
                       <Trash2Icon />
                       Delete field

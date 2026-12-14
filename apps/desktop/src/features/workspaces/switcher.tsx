@@ -1,4 +1,4 @@
-import { ChevronsUpDownIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { BriefcaseIcon, ChevronsUpDownIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -34,6 +34,7 @@ function WorkspaceRow({
   const unusable = workspace.id == null || workspace.problem != null;
   return (
     <MenuItem closeOnClick={false} disabled={disabled || unusable} onClick={onChoose}>
+      <BriefcaseIcon />
       <span className="flex min-w-0 flex-col">
         <span className="flex items-center gap-2">
           <span className="truncate">{workspace.name ?? folderName(workspace.dir)}</span>

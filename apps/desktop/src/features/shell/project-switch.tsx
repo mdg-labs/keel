@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, FolderIcon } from "lucide-react";
 import { ItemKey } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuItem, MenuLinkItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
@@ -44,6 +44,7 @@ export function ProjectSwitch({ project, view }: { project: Node_Serialize; view
                 )
               }
             >
+              <FolderIcon />
               <ItemKey>{other.key}</ItemKey>
               <span className="truncate">{other.title}</span>
             </MenuLinkItem>

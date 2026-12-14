@@ -3,13 +3,29 @@
 //   path apps/ui/registry/default/ui/context-menu.tsx (registry item @coss/context-menu).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
 // Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+//   The popup takes the design guide's 10 px radius and 180 ms fade, items are 32 px in UI
+//   size with a 14 px muted icon, a chosen item shows its check at the right, and the shortcut is
+//   the guide's `ShortcutHint`.
 
 "use client";
 
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 import { ChevronRightIcon } from "lucide-react";
 import type * as React from "react";
+import { ShortcutHint } from "@/components/marks";
 import { cn } from "@/lib/utils";
+
+// The menu of docs/design.md section 6.7: a 10 px popup that fades in over 180 ms (instant under
+// reduced motion), 32 px items in UI size, a 14 px muted icon before the label, and the check of a
+// chosen item at the right.
+const POPUP_CLASS =
+  "relative flex not-[class*='w-']:min-w-32 origin-(--transform-origin) rounded-popup border bg-popover not-dark:bg-clip-padding shadow-lg/5 outline-none transition-opacity duration-(--motion-base) ease-(--ease-out-keel) before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-popup)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] focus:outline-none data-ending-style:opacity-0 data-starting-style:opacity-0 dark:before:shadow-[0_-1px_--theme(--color-white/6%)]";
+
+const ITEM_CLASS =
+  "flex min-h-8 cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-ui text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 [&>svg:not([class*='size-'])]:size-3.5 [&>svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:[&>svg:not([class*='text-'])]:text-destructive-foreground [&>svg]:pointer-events-none [&>svg]:shrink-0";
+
+const CHOICE_CLASS =
+  "grid min-h-8 in-data-[side=none]:min-w-[calc(var(--anchor-width)+1.25rem)] cursor-default items-center gap-2 rounded-sm py-1 ps-2 text-ui text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 [&_svg:not([class*='size-'])]:size-3.5 [&_svg:not([class*='text-'])]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0";
 
 export const ContextMenu: typeof ContextMenuPrimitive.Root =
   ContextMenuPrimitive.Root;
@@ -64,7 +80,7 @@ export function ContextMenuPopup({
       >
         <ContextMenuPrimitive.Popup
           className={cn(
-            "relative flex not-[class*='w-']:min-w-32 origin-(--transform-origin) rounded-lg border bg-popover not-dark:bg-clip-padding shadow-lg/5 outline-none before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] focus:outline-none dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
+            POPUP_CLASS,
             className,
           )}
           data-slot="context-menu-popup"
@@ -99,7 +115,7 @@ export function ContextMenuItem({
   return (
     <ContextMenuPrimitive.Item
       className={cn(
-        "flex min-h-8 cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg]:pointer-events-none [&>svg]:-mx-0.5 [&>svg]:shrink-0",
+        ITEM_CLASS,
         className,
       )}
       data-inset={inset}
@@ -123,7 +139,7 @@ export function ContextMenuLinkItem({
   return (
     <ContextMenuPrimitive.LinkItem
       className={cn(
-        "flex min-h-8 cursor-default select-none items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-inset:ps-8 data-[variant=destructive]:text-destructive-foreground data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not([class*='opacity-'])]:opacity-80 [&>svg:not([class*='size-'])]:size-4.5 sm:[&>svg:not([class*='size-'])]:size-4 [&>svg]:pointer-events-none [&>svg]:-mx-0.5 [&>svg]:shrink-0",
+        ITEM_CLASS,
         className,
       )}
       closeOnClick={closeOnClick}
@@ -148,10 +164,10 @@ export function ContextMenuCheckboxItem({
     <ContextMenuPrimitive.CheckboxItem
       checked={checked}
       className={cn(
-        "grid min-h-8 in-data-[side=none]:min-w-[calc(var(--anchor-width)+1.25rem)] cursor-default items-center gap-2 rounded-sm py-1 ps-2 text-base text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        CHOICE_CLASS,
         variant === "switch"
           ? "grid-cols-[1fr_auto] gap-4 pe-1.5"
-          : "grid-cols-[.75rem_1fr] pe-4",
+          : "grid-cols-[1fr_.875rem] pe-2",
         className,
       )}
       data-slot="context-menu-checkbox-item"
@@ -169,9 +185,11 @@ export function ContextMenuCheckboxItem({
         </>
       ) : (
         <>
-          <ContextMenuPrimitive.CheckboxItemIndicator className="col-start-1 -ms-0.5">
+          <span className="col-start-1 flex min-w-0 items-center gap-2">{children}</span>
+          <ContextMenuPrimitive.CheckboxItemIndicator className="col-start-2">
             <svg
               aria-hidden="true"
+              className="text-foreground"
               fill="none"
               height="24"
               stroke="currentColor"
@@ -185,7 +203,6 @@ export function ContextMenuCheckboxItem({
               <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
             </svg>
           </ContextMenuPrimitive.CheckboxItemIndicator>
-          <span className="col-start-2">{children}</span>
         </>
       )}
     </ContextMenuPrimitive.CheckboxItem>
@@ -211,15 +228,17 @@ export function ContextMenuRadioItem({
   return (
     <ContextMenuPrimitive.RadioItem
       className={cn(
-        "grid min-h-8 in-data-[side=none]:min-w-[calc(var(--anchor-width)+1.25rem)] cursor-default grid-cols-[.75rem_1fr] items-center gap-2 rounded-sm py-1 ps-2 pe-4 text-base text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+        `${CHOICE_CLASS} grid-cols-[1fr_.875rem] pe-2`,
         className,
       )}
       data-slot="context-menu-radio-item"
       {...props}
     >
-      <ContextMenuPrimitive.RadioItemIndicator className="col-start-1 -ms-0.5">
+      <span className="col-start-1 flex min-w-0 items-center gap-2">{children}</span>
+      <ContextMenuPrimitive.RadioItemIndicator className="col-start-2">
         <svg
           aria-hidden="true"
+          className="text-foreground"
           fill="none"
           height="24"
           stroke="currentColor"
@@ -233,7 +252,6 @@ export function ContextMenuRadioItem({
           <path d="M5.252 12.7 10.2 18.63 18.748 5.37" />
         </svg>
       </ContextMenuPrimitive.RadioItemIndicator>
-      <span className="col-start-2">{children}</span>
     </ContextMenuPrimitive.RadioItem>
   );
 }
@@ -276,14 +294,7 @@ export function ContextMenuShortcut({
   ...props
 }: React.ComponentProps<"kbd">): React.ReactElement {
   return (
-    <kbd
-      className={cn(
-        "ms-auto font-medium font-sans text-muted-foreground/72 text-xs tracking-widest",
-        className,
-      )}
-      data-slot="context-menu-shortcut"
-      {...props}
-    />
+    <ShortcutHint className={cn("ms-auto", className)} {...props} />
   );
 }
 
@@ -306,7 +317,7 @@ export function ContextMenuSubTrigger({
   return (
     <ContextMenuPrimitive.SubmenuTrigger
       className={cn(
-        "flex min-h-8 items-center gap-2 rounded-sm px-2 py-1 text-base text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-popup-open:bg-accent data-inset:ps-8 data-highlighted:text-accent-foreground data-popup-open:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm [&>svg:not(:last-child)]:-mx-0.5 [&_svg:not([class*='size-'])]:size-4.5 sm:[&_svg:not([class*='size-'])]:size-4 [&_svg]:pointer-events-none",
+        "flex min-h-8 items-center gap-2 rounded-sm px-2 py-1 text-ui text-foreground outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-popup-open:bg-accent data-inset:ps-8 data-highlighted:text-accent-foreground data-popup-open:text-accent-foreground data-disabled:opacity-64 [&>svg:not([class*='text-'])]:text-muted-foreground [&_svg:not([class*='size-'])]:size-3.5 [&_svg]:pointer-events-none",
         className,
       )}
       data-inset={inset}
@@ -314,7 +325,7 @@ export function ContextMenuSubTrigger({
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ms-auto -me-0.5 opacity-80 rtl:rotate-180" />
+      <ChevronRightIcon className="ms-auto -me-0.5 text-muted-foreground rtl:rotate-180" />
     </ContextMenuPrimitive.SubmenuTrigger>
   );
 }

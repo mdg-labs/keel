@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/marks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { MenuItem } from "@/components/ui/menu";
+import { MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { DeleteDialog } from "@/features/settings/fields/delete-dialog";
 import { RowsSkeleton } from "@/features/settings/settings-parts";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
@@ -114,6 +114,7 @@ export function PeopleList() {
                           <PencilIcon />
                           Edit…
                         </MenuItem>
+                        <MenuSeparator />
                         <MenuItem
                           onClick={() => setDialog({ type: "delete", person })}
                           variant="destructive"

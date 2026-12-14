@@ -6,6 +6,7 @@ import {
   ContextMenuItem,
   ContextMenuLinkItem,
   ContextMenuPopup,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -13,6 +14,7 @@ import {
   MenuItem,
   MenuLinkItem,
   MenuPopup,
+  MenuSeparator,
   MenuTrigger,
 } from "@/components/ui/menu";
 import { SidebarMenuAction, SidebarMenuItem } from "@/components/ui/sidebar";
@@ -28,6 +30,7 @@ type ProjectDialog = "rename" | "key-prefix" | "delete";
 function ProjectMenuItems({
   Item,
   LinkItem,
+  Separator,
   projectId,
   onChoose,
 }: {
@@ -37,6 +40,7 @@ function ProjectMenuItems({
     variant?: "default" | "destructive";
   }>;
   LinkItem: ComponentType<{ children: ReactNode; render: ReactElement }>;
+  Separator: ComponentType;
   projectId: string;
   onChoose: (dialog: ProjectDialog) => void;
 }) {
@@ -54,6 +58,7 @@ function ProjectMenuItems({
         <KeyRoundIcon />
         Change key prefix…
       </Item>
+      <Separator />
       <Item onClick={() => onChoose("delete")} variant="destructive">
         <Trash2Icon />
         Delete…
@@ -107,6 +112,7 @@ export function ProjectMenu({
                 LinkItem={MenuLinkItem}
                 onChoose={setDialog}
                 projectId={project.id}
+                Separator={MenuSeparator}
               />
             </MenuPopup>
           </Menu>
@@ -117,6 +123,7 @@ export function ProjectMenu({
             LinkItem={ContextMenuLinkItem}
             onChoose={setDialog}
             projectId={project.id}
+            Separator={ContextMenuSeparator}
           />
         </ContextMenuPopup>
       </ContextMenu>

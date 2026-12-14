@@ -259,9 +259,12 @@ gets drag and drop.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
   required custom fields follow as fields.
 - Menu items are 32 px with a 14 px muted icon and an optional shortcut hint on the right;
-  destructive items come last after a separator.
-- A toast is one line with an icon for its kind and at most one action. Refusals of the core are
-  shown where the user acted when there is such a place, and as a toast otherwise.
+  destructive items come last after a separator (a menu whose only item is destructive has no
+  separator). A chosen item of a radio or check group shows its check at the right. A menu fades in
+  over 180 ms, and appears at once under reduced motion.
+- A toast is a one-line title with an icon for its kind, at most one further line that gives a
+  reason, and at most one action. Refusals of the core are shown where the user acted when there is
+  such a place, and as a toast otherwise.
 
 ### 6.8 Controls
 

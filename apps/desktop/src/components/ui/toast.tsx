@@ -3,6 +3,10 @@
 //   path apps/ui/registry/default/ui/toast.tsx (registry item @coss/toast).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
 // Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+//   A toast follows the design guide (section 6.7): a 14 px icon for its kind (a toast without a
+//   kind shows the info icon), a one-line title in UI size, at most one further line that gives a
+//   reason in Small and muted, and at most one outline action; the popup has the 10 px radius and
+//   moves for 180 ms.
 
 "use client";
 
@@ -25,6 +29,20 @@ const TOAST_ICONS = {
   success: CircleCheckIcon,
   warning: TriangleAlertIcon,
 } as const;
+
+type ToastKind = keyof typeof TOAST_ICONS;
+
+const TOAST_ICON_COLOURS: Record<ToastKind, string> = {
+  error: "text-destructive-foreground",
+  info: "text-info",
+  loading: "text-muted-foreground",
+  success: "text-success",
+  warning: "text-warning",
+};
+
+function toastKind(type: string | undefined): ToastKind {
+  return type !== undefined && type in TOAST_ICONS ? (type as ToastKind) : "info";
+}
 
 type SwipeDirection = "up" | "down" | "left" | "right";
 
@@ -50,6 +68,49 @@ function getSwipeDirection(position: ToastPosition): SwipeDirection[] {
   }
 
   return ["right", verticalDirection];
+}
+
+type ToastItem = ReturnType<typeof Toast.useToastManager>["toasts"][number];
+
+/** The icon for the toast's kind, its title and reason (one line each), and its action, if any. */
+function ToastBody({ toast }: { toast: ToastItem }): React.ReactElement {
+  const kind = toastKind(toast.type);
+  const Icon = TOAST_ICONS[kind];
+
+  return (
+    <>
+      <div className="flex h-5 shrink-0 items-center self-start" data-slot="toast-icon">
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            "size-3.5 pointer-events-none",
+            TOAST_ICON_COLOURS[kind],
+            kind === "loading" && "animate-spin motion-reduce:animate-none",
+          )}
+        />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Toast.Title
+          className="truncate font-medium text-ui"
+          data-slot="toast-title"
+          title={typeof toast.title === "string" ? toast.title : undefined}
+        />
+        <Toast.Description
+          className="truncate text-muted-foreground text-xs"
+          data-slot="toast-description"
+          title={typeof toast.description === "string" ? toast.description : undefined}
+        />
+      </div>
+      {toast.actionProps && (
+        <Toast.Action
+          className={buttonVariants({ size: "xs", variant: "outline" })}
+          data-slot="toast-action"
+        >
+          {toast.actionProps.children}
+        </Toast.Action>
+      )}
+    </>
+  );
 }
 
 function upsertReplayClassName(toast: {
@@ -83,7 +144,7 @@ function Toasts({
     <Toast.Portal data-slot="toast-portal" {...portalProps}>
       <Toast.Viewport
         className={cn(
-          "fixed z-60 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          "fixed z-60 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-100 [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           // Vertical positioning
           "data-[position*=top]:top-(--toast-inset)",
           "data-[position*=bottom]:bottom-(--toast-inset)",
@@ -96,16 +157,13 @@ function Toasts({
         data-slot="toast-viewport"
       >
         {toasts.map((toast) => {
-          const Icon = toast.type
-            ? TOAST_ICONS[toast.type as keyof typeof TOAST_ICONS]
-            : null;
           const toastData = toast.data as ToastData | undefined;
 
           return (
             <Toast.Root
               key={toast.id}
               className={cn(
-                "absolute z-[calc(9999-var(--toast-index))] h-(--toast-calc-height) w-full select-none rounded-lg border bg-[color-mix(in_srgb,var(--popover),var(--color-black)_calc(1%*max(0,var(--toast-index,0))))] not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s,background-color_.5s] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-lg)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] data-expanded:bg-popover dark:bg-[color-mix(in_srgb,var(--popover),var(--color-black)_calc(6%*max(0,var(--toast-index,0))))] dark:data-expanded:bg-popover dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
+                "absolute z-[calc(9999-var(--toast-index))] h-(--toast-calc-height) w-full select-none rounded-popup border bg-[color-mix(in_srgb,var(--popover),var(--color-black)_calc(1%*max(0,var(--toast-index,0))))] not-dark:bg-clip-padding text-popover-foreground shadow-lg/5 [transition:transform_var(--motion-base)_var(--ease-out-keel),opacity_var(--motion-base),height_var(--motion-fast),background-color_var(--motion-base)] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-popup)-1px)] before:shadow-[0_1px_--theme(--color-black/4%)] data-expanded:bg-popover dark:bg-[color-mix(in_srgb,var(--popover),var(--color-black)_calc(6%*max(0,var(--toast-index,0))))] dark:data-expanded:bg-popover dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
                 // Base positioning using data-position
                 "data-[position*=right]:right-0 data-[position*=right]:left-auto",
                 "data-[position*=left]:right-auto data-[position*=left]:left-0",
@@ -134,7 +192,7 @@ function Toasts({
                 "motion-safe:data-[position*=bottom]:data-starting-style:transform-[translateY(calc(100%+var(--toast-inset)))]",
                 "data-ending-style:opacity-0",
                 // Reduced motion: no travel, fade in and out in place
-                "motion-reduce:data-starting-style:opacity-0 motion-reduce:[transition:opacity_.5s,height_.15s,background-color_.5s]",
+                "motion-reduce:data-starting-style:opacity-0 motion-reduce:[transition:opacity_var(--motion-base),height_var(--motion-fast),background-color_var(--motion-base)]",
                 // Ending animations (direction-aware)
                 "motion-safe:data-[position*=top]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(-100%-var(--toast-inset)))]",
                 "motion-safe:data-[position*=bottom]:data-ending-style:not-data-limited:not-data-swipe-direction:transform-[translateY(calc(100%+var(--toast-inset)))]",
@@ -154,36 +212,8 @@ function Toasts({
               swipeDirection={swipeDirection}
               toast={toast}
             >
-              <Toast.Content className="pointer-events-auto flex items-center justify-between gap-1.5 overflow-hidden px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:not-data-expanded:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100">
-                <div className="flex gap-2">
-                  {Icon && (
-                    <div
-                      className="[&>svg]:h-lh [&>svg]:w-4 [&_svg]:pointer-events-none [&_svg]:shrink-0"
-                      data-slot="toast-icon"
-                    >
-                      <Icon className="in-data-[type=loading]:animate-spin in-data-[type=error]:text-destructive in-data-[type=info]:text-info in-data-[type=success]:text-success in-data-[type=warning]:text-warning in-data-[type=loading]:opacity-80" />
-                    </div>
-                  )}
-
-                  <div className="flex flex-col gap-0.5">
-                    <Toast.Title
-                      className="font-medium"
-                      data-slot="toast-title"
-                    />
-                    <Toast.Description
-                      className="text-muted-foreground"
-                      data-slot="toast-description"
-                    />
-                  </div>
-                </div>
-                {toast.actionProps && (
-                  <Toast.Action
-                    className={buttonVariants({ size: "xs" })}
-                    data-slot="toast-action"
-                  >
-                    {toast.actionProps.children}
-                  </Toast.Action>
-                )}
+              <Toast.Content className="pointer-events-auto flex items-center gap-2 overflow-hidden px-3 py-2.5 text-ui transition-opacity duration-(--motion-base) data-behind:not-data-expanded:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100">
+                <ToastBody toast={toast} />
               </Toast.Content>
             </Toast.Root>
           );
@@ -207,9 +237,6 @@ function AnchoredToasts({
         data-slot="toast-viewport-anchored"
       >
         {toasts.map((toast) => {
-          const Icon = toast.type
-            ? TOAST_ICONS[toast.type as keyof typeof TOAST_ICONS]
-            : null;
           const toastData = toast.data as ToastData | undefined;
           const tooltipStyle = toastData?.tooltipStyle ?? false;
           const positionerProps = toast.positionerProps;
@@ -231,7 +258,7 @@ function AnchoredToasts({
                   "relative text-balance border bg-popover not-dark:bg-clip-padding text-popover-foreground text-xs transition-[scale,opacity] before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:opacity-0 data-starting-style:opacity-0 motion-safe:data-ending-style:scale-98 motion-safe:data-starting-style:scale-98 dark:before:shadow-[0_-1px_--theme(--color-white/6%)]",
                   tooltipStyle
                     ? "rounded-md shadow-md/5 before:rounded-[calc(var(--radius-md)-1px)]"
-                    : "rounded-lg shadow-lg/5 before:rounded-[calc(var(--radius-lg)-1px)]",
+                    : "rounded-popup shadow-lg/5 before:rounded-[calc(var(--radius-popup)-1px)]",
                   upsertReplayClassName(toast),
                 )}
                 {...toastData?.rootProps}
@@ -243,36 +270,8 @@ function AnchoredToasts({
                     <Toast.Title data-slot="toast-title" />
                   </Toast.Content>
                 ) : (
-                  <Toast.Content className="pointer-events-auto flex items-center justify-between gap-1.5 overflow-hidden px-3.5 py-3 text-sm">
-                    <div className="flex gap-2">
-                      {Icon && (
-                        <div
-                          className="[&>svg]:h-lh [&>svg]:w-4 [&_svg]:pointer-events-none [&_svg]:shrink-0"
-                          data-slot="toast-icon"
-                        >
-                          <Icon className="in-data-[type=loading]:animate-spin in-data-[type=error]:text-destructive in-data-[type=info]:text-info in-data-[type=success]:text-success in-data-[type=warning]:text-warning in-data-[type=loading]:opacity-80" />
-                        </div>
-                      )}
-
-                      <div className="flex flex-col gap-0.5">
-                        <Toast.Title
-                          className="font-medium"
-                          data-slot="toast-title"
-                        />
-                        <Toast.Description
-                          className="text-muted-foreground"
-                          data-slot="toast-description"
-                        />
-                      </div>
-                    </div>
-                    {toast.actionProps && (
-                      <Toast.Action
-                        className={buttonVariants({ size: "xs" })}
-                        data-slot="toast-action"
-                      >
-                        {toast.actionProps.children}
-                      </Toast.Action>
-                    )}
+                  <Toast.Content className="pointer-events-auto flex items-center gap-2 overflow-hidden px-3 py-2.5 text-ui">
+                    <ToastBody toast={toast} />
                   </Toast.Content>
                 )}
               </Toast.Root>
