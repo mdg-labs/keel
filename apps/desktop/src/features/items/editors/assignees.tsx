@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/combobox";
 import { DELETED_PERSON } from "@/features/items/assignees";
 import type { PersonId, Person_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 
 /** The name of a person, or "deleted person" for one that is deleted or unknown. */
 export function personName(person: Person_Serialize | undefined): string {
@@ -22,7 +23,7 @@ export function personName(person: Person_Serialize | undefined): string {
  * The people an item is assigned to. `people` are all the workspace's people, deleted ones
  * included: only live ones can be added, and an assigned person who was deleted is shown as one
  * and can still be removed. `startOpen` opens the list with the input focused, for an editor that
- * is itself shown on request (a list cell's popover).
+ * is itself shown on request (a list cell's popover). It is disabled in a read-only workspace.
  */
 export function AssigneesEditor({
   value,
@@ -35,10 +36,12 @@ export function AssigneesEditor({
   onChange: (persons: PersonId[]) => void;
   startOpen?: boolean;
 }) {
+  const readOnly = useReadOnly();
   const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
   return (
     <Combobox
-      defaultOpen={startOpen}
+      defaultOpen={startOpen && !readOnly}
+      disabled={readOnly}
       items={options}
       itemToStringLabel={(id: PersonId) => personName(people.get(id))}
       multiple

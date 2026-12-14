@@ -1,4 +1,3 @@
-import { toastManager } from "@/components/ui/toast";
 import type {
   Command_Deserialize,
   Executed_Serialize,
@@ -67,8 +66,8 @@ export function defaultWorkflow(workflows: readonly Workflow_Serialize[]): Workf
 
 /**
  * Runs the project commands of the dialogs and the trash. A workspace that is read-only refuses
- * every command: that is shown as a toast and the call gives `null`; any other failure is thrown
- * for the caller to place.
+ * every command: `execute` has shown the toast for it, and the call gives `null` so that the dialog
+ * stays open; any other failure is thrown for the caller to place.
  */
 export function useProjectCommand() {
   const command = useCoreCommand();
@@ -78,14 +77,7 @@ export function useProjectCommand() {
       try {
         return await command.mutateAsync(next);
       } catch (failure) {
-        if (failure instanceof CoreError && failure.readOnly) {
-          toastManager.add({
-            type: "error",
-            title: "This workspace is read-only",
-            description: failure.message,
-          });
-          return null;
-        }
+        if (failure instanceof CoreError && failure.readOnly) return null;
         throw failure;
       }
     },

@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toastManager } from "@/components/ui/toast";
 import {
   ask,
   CoreError,
@@ -9,12 +10,18 @@ import {
   openWorkspace,
   query,
   replay,
+  resetWorkspaceReadOnly,
   settle,
   workspaceInfo,
   workspaceSwitchUnderWay,
 } from "./core";
 
-afterEach(() => clearMocks());
+beforeEach(() => resetWorkspaceReadOnly());
+
+afterEach(() => {
+  clearMocks();
+  vi.restoreAllMocks();
+});
 
 /** Resolves to the `CoreError` a call rejects with. */
 async function failure(call: Promise<unknown>): Promise<CoreError> {
@@ -263,5 +270,210 @@ describe("workspaceInfo", () => {
     expect(raised.kind).toBe("keel");
     expect(raised.error).toEqual({ kind: "startup", message: "held by another process" });
     expect(asked).toEqual([{ retry: true }]);
+  });
+});
+
+describe("a read-only workspace", () => {
+  const command = { type: "rename_workspace", name: "Home" } as const;
+  const answer = { command_id: "c1", version: "01", inverse: null };
+  const info = (readOnly: boolean) => ({ workspace: { id: "w", name: "W" }, read_only: readOnly });
+  const message = "This workspace was written by a newer version of Keel and can only be read.";
+
+  /**
+   * A shell whose `workspace_info` and `workspace_open` answer what `open` says, whose
+   * `core_execute` answers `answer`, and that counts the `core_execute` calls it gets.
+   */
+  function shell() {
+    const state = {
+      sent: 0,
+      readOnly: false,
+      openFails: false,
+      holds: new Map<string, Promise<void>>(),
+    };
+    mockIPC(async (name) => {
+      if (name === "core_execute") {
+        state.sent += 1;
+        return answer;
+      }
+      await state.holds.get(name);
+      if (name === "workspace_open" && state.openFails) {
+        throw { kind: "storage", message: "the workspace is damaged" };
+      }
+      return info(state.readOnly);
+    });
+    return state;
+  }
+
+  /** Holds the answers of the call `name` until the returned function runs. */
+  function holdAnswers(state: ReturnType<typeof shell>, name: string) {
+    let release = () => {};
+    state.holds.set(
+      name,
+      new Promise<void>((resolve) => {
+        release = () => {
+          state.holds.delete(name);
+          resolve();
+        };
+      }),
+    );
+    return release;
+  }
+
+  it("refuses execute and replay without sending once workspaceInfo has said it is read-only", async () => {
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    for (const send of [execute, replay]) {
+      const refused = await failure(send(command));
+      expect(refused.readOnly).toBe(true);
+      expect(refused.kind).toBe("read_only");
+      expect(refused.message).toBe(message);
+    }
+    expect(state.sent).toBe(0);
+  });
+
+  it("refuses once openWorkspace has opened a read-only workspace, and sends again after a writable one", async () => {
+    const state = shell();
+    state.readOnly = true;
+    await openWorkspace("w2");
+    expect((await failure(execute(command))).readOnly).toBe(true);
+    expect((await failure(replay(command))).readOnly).toBe(true);
+    expect(state.sent).toBe(0);
+
+    state.readOnly = false;
+    await openWorkspace("w1");
+    expect(await execute(command)).toEqual(answer);
+    expect(await replay(command)).toEqual(answer);
+    expect(state.sent).toBe(2);
+  });
+
+  it("sends again once workspaceInfo answers writable after a read-only answer", async () => {
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    state.readOnly = false;
+    await workspaceInfo(true);
+    expect(await execute(command)).toEqual(answer);
+    expect(state.sent).toBe(1);
+  });
+
+  it("judges a command sent during a switch from a writable workspace by the workspace that is open, and refuses after the answer", async () => {
+    const state = shell();
+    state.readOnly = false;
+    await workspaceInfo(false);
+    state.readOnly = true;
+    const release = holdAnswers(state, "workspace_open");
+    const switching = openWorkspace("w2");
+    expect(workspaceSwitchUnderWay()).toBe(true);
+    expect(await execute(command)).toEqual(answer);
+    expect(state.sent).toBe(1);
+    release();
+    await switching;
+    expect((await failure(execute(command))).readOnly).toBe(true);
+    expect(state.sent).toBe(1);
+  });
+
+  it("refuses a command sent during a switch from a read-only workspace, and sends after the answer", async () => {
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    state.readOnly = false;
+    const release = holdAnswers(state, "workspace_open");
+    const switching = openWorkspace("w2");
+    expect((await failure(execute(command))).readOnly).toBe(true);
+    expect(state.sent).toBe(0);
+    release();
+    await switching;
+    expect(await execute(command)).toEqual(answer);
+    expect(state.sent).toBe(1);
+  });
+
+  it("keeps the old workspace's state when the switch fails", async () => {
+    const state = shell();
+    state.openFails = true;
+    state.readOnly = false;
+    await workspaceInfo(false);
+    state.readOnly = true;
+    await failure(openWorkspace("w2"));
+    expect(await execute(command)).toEqual(answer);
+    expect(state.sent).toBe(1);
+
+    state.readOnly = true;
+    state.openFails = false;
+    await openWorkspace("w3");
+    state.readOnly = false;
+    state.openFails = true;
+    await failure(openWorkspace("w4"));
+    expect((await failure(execute(command))).readOnly).toBe(true);
+    expect(state.sent).toBe(1);
+  });
+
+  it("does not take the answer of a workspaceInfo that was asked before a switch for the new workspace's", async () => {
+    const state = shell();
+    state.readOnly = false;
+    const release = holdAnswers(state, "workspace_info");
+    const asked = workspaceInfo(false);
+    state.readOnly = true;
+    await openWorkspace("w2");
+    release();
+    await asked;
+    expect((await failure(execute(command))).readOnly).toBe(true);
+    expect(state.sent).toBe(0);
+  });
+
+  it("shows one toast with the message for a refusal, early or answered by the core", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    await failure(execute(command));
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add).toHaveBeenLastCalledWith({
+      id: "workspace-read-only",
+      type: "error",
+      title: "This workspace is read-only",
+      description: message,
+    });
+
+    // A flag that is stale: the core is asked and refuses.
+    resetWorkspaceReadOnly();
+    const core = "the document has schema version 9; this Keel supports up to 2 and opens it read-only";
+    mockIPC(() => {
+      throw { kind: "read_only", doc_version: 9, supported: 2, message: core };
+    });
+    const refused = await failure(execute(command));
+    expect(refused.kind).toBe("keel");
+    expect(refused.readOnly).toBe(true);
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(add).toHaveBeenLastCalledWith({
+      id: "workspace-read-only",
+      type: "error",
+      title: "This workspace is read-only",
+      description: core,
+    });
+  });
+
+  it("shows no toast for another failure or for a replay", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    mockIPC(() => {
+      throw { kind: "conflict", message: "the command no longer fits" };
+    });
+    await failure(execute(command));
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    await failure(replay(command));
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("does not announce a command it refused", async () => {
+    const state = shell();
+    state.readOnly = true;
+    await workspaceInfo(false);
+    const seen: unknown[] = [];
+    const stop = onCommandExecuted((executed) => seen.push(executed));
+    await failure(execute(command));
+    stop();
+    expect(seen).toEqual([]);
   });
 });

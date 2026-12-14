@@ -1,5 +1,6 @@
 import { type ReactElement, type ReactNode, useEffect } from "react";
 import { Spinner } from "@/components/ui/spinner";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 
 /** What a row asks of one of its cells: whether the cell's editor is open, and to open or close it. */
@@ -12,7 +13,8 @@ export type CellEdit = {
  * A list cell whose value is edited in place. `children` is the cell's value (or its placeholder
  * when it has none); the cell is one button that opens the editor `editor` builds around it, so a
  * cell with no value opens it too. While a command is in flight the cell shows a spinner and does
- * not open; a refused command's message (`error`) stays under the value, which is the old one
+ * not open, and neither does it in a read-only workspace, where the button is disabled and the
+ * value stays readable; a refused command's message (`error`) stays under the value, which is the old one
  * until the list is refreshed.
  *
  * A click in the cell, or in the popup the editor opens (which bubbles through the portal), is not
@@ -38,6 +40,7 @@ export function EditableCell({
   children: ReactNode;
 }) {
   const { open, onOpenChange } = edit;
+  const readOnly = useReadOnly();
   // A command in flight closes the editor and keeps it closed: its value is the old one until the
   // list is refreshed, and a second edit from it would write over the first.
   useEffect(() => {
@@ -51,7 +54,9 @@ export function EditableCell({
       className={cn(
         "-mx-1 inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1 outline-none",
         "hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
+        "disabled:cursor-default disabled:hover:bg-transparent",
       )}
+      disabled={readOnly}
       type="button"
     >
       {children}
@@ -64,7 +69,7 @@ export function EditableCell({
       onClick={(event) => event.stopPropagation()}
     >
       {editor(trigger, {
-        open: open && !pending,
+        open: open && !pending && !readOnly,
         onOpenChange: (next) => {
           if (!(next && pending)) onOpenChange(next);
         },

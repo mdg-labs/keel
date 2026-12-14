@@ -436,3 +436,46 @@ describe("the theme", () => {
     await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
   });
 });
+
+describe("the read-only banner", () => {
+  const banner = () => page.getByText("This workspace is read-only", { exact: true });
+
+  it("is shown above the routed content of a read-only workspace", async () => {
+    installMockCore({ readOnly: true });
+    await renderApp();
+    await expect.element(banner()).toBeInTheDocument();
+    await expect
+      .element(page.getByText(/It was written by a newer version of Keel/))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+  });
+
+  it("is absent for a writable workspace", async () => {
+    installMockCore();
+    await renderApp();
+    await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+  });
+
+  it("is absent while the workspace is loading", async () => {
+    const shell = installMockCore({ readOnly: true });
+    const release = hold(shell, "workspace_info");
+    await renderApp();
+    await expect
+      .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+    release();
+    await expect.element(banner()).toBeInTheDocument();
+  });
+
+  it("is absent when the workspace could not be opened", async () => {
+    const shell = installMockCore({ readOnly: true });
+    shell.state.startupError = { kind: "startup", message: "the workspace is held by another process" };
+    await renderApp();
+    await expect
+      .element(page.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+  });
+});

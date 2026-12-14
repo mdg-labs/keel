@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { installMatchMedia } from "@/test/match-media";
-import { node, PERSON, person, workflow } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { installDetailCore } from "./detail-core";
 import { ItemDetailPanel } from "./panel";
@@ -50,9 +51,11 @@ function seed(): Core {
   return core;
 }
 
-async function open(itemId = "i1") {
+/** Opens the panel; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(itemId = "i1", options: { readOnly?: boolean } = {}) {
   const onClose = vi.fn();
-  await renderWithCore(<ItemDetailPanel itemId={itemId} onClose={onClose} />);
+  const { client } = await renderWithCore(<ItemDetailPanel itemId={itemId} onClose={onClose} />);
+  if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
   return onClose;
 }
 
@@ -364,5 +367,33 @@ describe("the item detail panel", () => {
       />,
     );
     await expect.element(page.getByText("Under p1.", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the properties in a read-only workspace", () => {
+  it("disables status, priority, both dates and assignees and keeps their values readable", async () => {
+    const core = seed();
+    await open("i1", { readOnly: true });
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Start date" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Due date" })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("To do");
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("Medium");
+    await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("Mar 10, 2026");
+    await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("Apr 2, 2026");
+    await expect.element(page.getByText("Ada Lovelace", { exact: true })).toBeInTheDocument();
+    expect(core.calls.filter((call) => call.command === "core_execute")).toEqual([]);
+  });
+
+  it("keeps them enabled in a writable workspace", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Start date" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Due date" })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeEnabled();
   });
 });

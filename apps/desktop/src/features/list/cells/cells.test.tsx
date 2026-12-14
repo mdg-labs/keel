@@ -6,7 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { ListView } from "../list-view";
 
@@ -53,17 +62,22 @@ function seed(): Shell {
   return shell;
 }
 
-async function open() {
+/** Renders the list; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(options: { readOnly?: boolean } = {}) {
   const onOpenItem = vi.fn();
-  await renderWithCore(
+  const { client } = await renderWithCore(
     <ListView onOpenItem={onOpenItem} onSortsChange={() => {}} projectId="p1" sorts={[]} />,
   );
+  if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
   await expect.element(page.getByRole("button", { name: "Full row" })).toBeInTheDocument();
   return onOpenItem;
 }
 
 const full = () => page.getByRole("row", { name: /KEEL-1/ });
 const bare = () => page.getByRole("row", { name: /KEEL-2/ });
+
+/** Lets a click that must open nothing have its chance to. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
 
 function commandsOf(shell: Shell, type: string) {
   return shell
@@ -305,6 +319,72 @@ describe("the due date cell", () => {
     await bare().getByRole("button", { name: "Due date: No due date" }).click();
     await expect.element(page.getByRole("grid")).toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Clear due date" })).not.toBeInTheDocument();
+  });
+});
+
+describe("in a read-only workspace", () => {
+  it("disables the status, priority and due date cells, keeps their values readable and does not open their editors", async () => {
+    const shell = seed();
+    await open({ readOnly: true });
+    const cells = [
+      full().getByRole("combobox", { name: "Status: To do" }),
+      full().getByRole("combobox", { name: "Priority: Medium" }),
+      full().getByRole("button", { name: "Due date: Apr 2, 2026" }),
+    ];
+    for (const cell of cells) {
+      await expect.element(cell).toBeDisabled();
+      await expect.element(cell).toBeVisible();
+      (cell.element() as HTMLElement).click();
+    }
+    await settle();
+    expect(page.getByRole("option").elements()).toEqual([]);
+    expect(page.getByRole("grid").elements()).toEqual([]);
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("does not open the assignee cell, and keeps its value readable", async () => {
+    const shell = seed();
+    await open({ readOnly: true });
+    const cell = full().getByRole("button", { name: "Assignees: Ada Lovelace" });
+    await expect.element(cell).toBeDisabled();
+    await expect.element(cell).toBeVisible();
+    (cell.element() as HTMLElement).click();
+    await settle();
+    expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
+    expect(page.getByRole("option").elements()).toEqual([]);
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("opens no editor when the row context menu asks for one", async () => {
+    const shell = seed();
+    await open({ readOnly: true });
+    for (const action of [
+      "Change status",
+      "Change priority",
+      "Change assignees",
+      "Change due date",
+    ]) {
+      await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
+      await page.getByRole("menuitem", { name: action, exact: true }).click();
+      await settle();
+      expect(page.getByRole("option").elements()).toEqual([]);
+      expect(page.getByRole("grid").elements()).toEqual([]);
+      expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
+    }
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("keeps the cells enabled, and opens the assignee cell, for a writable workspace", async () => {
+    seed();
+    await open();
+    await full().getByRole("button", { name: "Assignees: Ada Lovelace" }).click();
+    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(full().getByRole("combobox", { name: "Status: To do" })).toBeEnabled();
+    await expect.element(full().getByRole("combobox", { name: "Priority: Medium" })).toBeEnabled();
+    await expect
+      .element(full().getByRole("button", { name: "Due date: Apr 2, 2026" }))
+      .toBeEnabled();
   });
 });
 

@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Priority } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 
 const NONE = "none";
 
@@ -22,6 +23,7 @@ const ITEMS: { value: Priority | typeof NONE; label: string }[] = [
 /**
  * The priority of an item; choosing "No priority" clears it (`null`). `trigger`, `open` and
  * `onOpenChange` let a caller render its own trigger element (a list cell) and control the popup.
+ * The trigger is disabled, and the popup stays closed, in a read-only workspace.
  */
 export function PriorityEditor({
   value,
@@ -36,8 +38,10 @@ export function PriorityEditor({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
+  const readOnly = useReadOnly();
   return (
     <Select
+      disabled={readOnly}
       items={ITEMS}
       onOpenChange={onOpenChange}
       onValueChange={(next) => {
@@ -45,7 +49,7 @@ export function PriorityEditor({
         const priority = next === NONE ? null : (next as Priority);
         if (priority !== value) onChange(priority);
       }}
-      open={open}
+      open={readOnly ? false : open}
       value={value ?? NONE}
     >
       {trigger ? (

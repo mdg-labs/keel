@@ -507,3 +507,28 @@ describe("the name of the workspace", () => {
     ]);
   });
 });
+
+describe("a read-only workspace", () => {
+  it("records nothing for a command it refuses, and sends no undo or redo on Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z", async () => {
+    const shell = installMockCore({ readOnly: true });
+    shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    await renderApp();
+    await expect.element(page.getByText("This workspace is read-only", { exact: true })).toBeInTheDocument();
+
+    await expect(execute({ type: "rename_workspace", name: "Home" })).rejects.toMatchObject({
+      readOnly: true,
+    });
+    expect(undoStack.canUndo).toBe(false);
+    expect(undoStack.canRedo).toBe(false);
+    // The refusal is a toast of its own; nothing else follows from the keys.
+    await expect.element(page.getByText("Could not undo", { exact: false })).not.toBeInTheDocument();
+
+    await undoKey();
+    await redoKey();
+    await redoShiftKey();
+    await settle();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+    await expect.element(page.getByText("Could not undo", { exact: false })).not.toBeInTheDocument();
+    await expect.element(page.getByText("Could not redo", { exact: false })).not.toBeInTheDocument();
+  });
+});

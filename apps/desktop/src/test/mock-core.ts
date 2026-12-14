@@ -28,6 +28,7 @@ import type {
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
+import { resetWorkspaceReadOnly } from "@/lib/core";
 
 export const PERSON = "018f0000-0000-7000-8000-000000000001";
 const audit = { created_at: 0, created_by: PERSON, updated_at: 0, updated_by: PERSON };
@@ -587,9 +588,11 @@ function executed(
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
  * answer from `projects` and `items`, and a command that wrote something sends `core-changed`
  * with the entities it wrote, as the shell does. Install it after `clearMocks()` of the previous
- * test and before rendering.
+ * test and before rendering. With `readOnly` the workspace is read-only as the shell's is when a
+ * newer Keel wrote it: `workspace_info` says so and every `core_execute` is refused as `read_only`.
  */
 export function installMockCore(options: { readOnly?: boolean } = {}) {
+  resetWorkspaceReadOnly();
   const calls: Call[] = [];
   let version = 0;
   const state = {
@@ -721,6 +724,15 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       throw {
         kind: "workspace_closed",
         message: "the workspace was closed after a failed write and could not be opened again",
+      } satisfies CommandError;
+    }
+    if (command === "core_execute" && (options.readOnly || openWorkspace().read_only)) {
+      throw {
+        kind: "read_only",
+        doc_version: 9,
+        supported: 2,
+        message:
+          "the document has schema version 9; this Keel supports up to 2 and opens it read-only",
       } satisfies CommandError;
     }
     switch (key) {

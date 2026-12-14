@@ -1,3 +1,4 @@
+import { toastManager } from "@/components/ui/toast";
 import {
   type CommandError,
   commands,
@@ -11,21 +12,26 @@ import {
   type WorkspaceSummary_Serialize,
 } from "./bindings.gen";
 
+const READ_ONLY_MESSAGE = "This workspace was written by a newer version of Keel and can only be read.";
+
 /**
- * Why a request to the core gave no result. Two kinds, told apart by `kind` (ADR-0008):
+ * Why a request to the core gave no result. Three kinds, told apart by `kind` (ADR-0008):
  *
  * - `keel`: the core ran the request and refused it or failed; `error` is the shell's
  *   `CommandError`, an object with a `kind` and the `message` to show.
+ * - `read_only`: the app did not send the command because the open workspace is read-only (see
+ *   `execute`); `error` is `null`. A command the core refused for that reason is a `keel` error
+ *   whose `error.kind` is `read_only`; `readOnly` is true for both.
  * - `framework`: anything else. Tauri rejects an unknown command, an argument that does not
  *   deserialize or a lost webview with a plain string or an `Error`, and the core answering with
  *   another kind of result than the query is documented to give is one too. `error` is `null`.
  */
 export class CoreError extends Error {
-  readonly kind: "keel" | "framework";
+  readonly kind: "keel" | "read_only" | "framework";
   readonly error: CommandError | null;
 
   private constructor(
-    kind: "keel" | "framework",
+    kind: "keel" | "read_only" | "framework",
     message: string,
     error: CommandError | null,
     options?: ErrorOptions,
@@ -40,13 +46,18 @@ export class CoreError extends Error {
     return new CoreError("keel", error.message, error);
   }
 
+  /** The refusal of a command that was not sent, because the open workspace is read-only. */
+  static readOnlyWorkspace(): CoreError {
+    return new CoreError("read_only", READ_ONLY_MESSAGE, null);
+  }
+
   static framework(message: string, cause?: unknown): CoreError {
     return new CoreError("framework", message, null, { cause });
   }
 
   /** The workspace was written by a newer Keel: it can be read and not changed. */
   get readOnly(): boolean {
-    return this.error?.kind === "read_only";
+    return this.kind === "read_only" || this.error?.kind === "read_only";
   }
 
   /** The open workspace was closed by a failure; only opening it again helps. */
@@ -165,18 +176,72 @@ export function onCommandExecuted(listener: ExecutedListener): () => void {
   };
 }
 
-/** Runs a core command as the app's author and gives what the core answers. */
+/**
+ * Whether the open workspace is read-only, as the last answer of `workspaceInfo` or
+ * `openWorkspace` that describes it said. The rule: the flag is the open workspace's, so it
+ * changes only when the shell has answered that a workspace is open.
+ *
+ * - `openWorkspace` sets it from its answer, which is the new workspace, and leaves it alone when
+ *   it fails, since the old workspace stays open then. While a switch is under way it still holds
+ *   the old workspace's value: a command sent before the answer is judged by the workspace that
+ *   was open when it was sent, and the core stays the authority (a command it refuses as
+ *   read-only is shown as refused all the same).
+ * - `workspaceInfo` sets it too, unless a switch started, ended or was under way while it ran: its
+ *   answer may then describe either workspace.
+ */
+let workspaceReadOnly = false;
+
+/** Forgets what the answers said: the workspace is taken as writable, as before the first answer. */
+export function resetWorkspaceReadOnly(): void {
+  workspaceReadOnly = false;
+}
+
+const READ_ONLY_TOAST = "workspace-read-only";
+
+/**
+ * Tells the user that a command was refused because the workspace is read-only. The toast has a
+ * fixed ID, so refusals in a row keep one toast on screen instead of a pile of equal ones.
+ */
+function announceReadOnly(refused: CoreError): void {
+  toastManager.add({
+    id: READ_ONLY_TOAST,
+    type: "error",
+    title: "This workspace is read-only",
+    description: refused.message,
+  });
+}
+
+/**
+ * Runs a core command as the app's author and gives what the core answers. A command is not sent
+ * while the open workspace is read-only (`workspaceReadOnly`). A refusal as read-only, early or
+ * answered by the core, shows one toast and is thrown for the caller to place.
+ */
 export async function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
+  if (workspaceReadOnly) {
+    const refused = CoreError.readOnlyWorkspace();
+    announceReadOnly(refused);
+    throw refused;
+  }
   const asked = switches;
-  const executed = await settle(commands.coreExecute(command));
+  let executed: Executed_Serialize;
+  try {
+    executed = await settle(commands.coreExecute(command));
+  } catch (failure) {
+    if (failure instanceof CoreError && failure.readOnly) announceReadOnly(failure);
+    throw failure;
+  }
   if (asked === switches) {
     for (const listener of executedListeners) listener(executed, command);
   }
   return executed;
 }
 
-/** Runs a command that undoes or redoes an earlier one. It is not announced to `onCommandExecuted`. */
+/**
+ * Runs a command that undoes or redoes an earlier one. It is not announced to `onCommandExecuted`
+ * and refused without a toast while the workspace is read-only: an undo reports its own failure.
+ */
 export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
+  if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace());
   return settle(commands.coreExecute(command));
 }
 
@@ -212,8 +277,12 @@ export async function ask<K extends AnswerKind>(
  * The open workspace and the person the app acts as (`workspace_info`). With `retry` set, opening
  * runs once more when it has failed.
  */
-export function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Serialize> {
-  return settle(commands.workspaceInfo(retry));
+export async function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Serialize> {
+  const asked = switches;
+  const quiet = switchesUnderWay === 0;
+  const info = await settle(commands.workspaceInfo(retry));
+  if (quiet && switchesUnderWay === 0 && asked === switches) workspaceReadOnly = info.read_only === true;
+  return info;
 }
 
 /** The workspaces of the data folder, with their names and states (`workspaces_list`). */
@@ -242,6 +311,7 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
   try {
     const info = await settle(commands.workspaceOpen(id));
     switches += 1;
+    workspaceReadOnly = info.read_only === true;
     for (const listener of switchListeners) listener();
     return info;
   } finally {

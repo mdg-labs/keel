@@ -1,11 +1,11 @@
 import { Outlet } from "@tanstack/react-router";
 import { useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
 import { useUndo } from "@/features/undo/use-undo";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
+import { ReadOnlyBanner } from "./read-only-banner";
 import { AppSidebar } from "./sidebar";
 import { ErrorState, Loading } from "./states";
 import { SyncedFolderBanner } from "./synced-folder-banner";
@@ -29,15 +29,7 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
         </header>
         <div className="flex flex-1 flex-col gap-4 p-6">
           <SyncedFolderBanner />
-          {info.read_only ? (
-            <Alert variant="warning">
-              <AlertTitle>This workspace is read-only</AlertTitle>
-              <AlertDescription>
-                It was written by a newer version of Keel. You can read it here; changes are
-                refused.
-              </AlertDescription>
-            </Alert>
-          ) : null}
+          <ReadOnlyBanner />
           <Outlet />
         </div>
       </SidebarInset>

@@ -14,6 +14,7 @@ import type {
   QueryResult_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
+import { resetWorkspaceReadOnly } from "@/lib/core";
 import { node, workspaceInfo } from "@/test/mock-core";
 
 type Call = { command: string; payload: unknown };
@@ -27,6 +28,7 @@ type Call = { command: string; payload: unknown };
  * the previous test and before rendering.
  */
 export function installDetailCore() {
+  resetWorkspaceReadOnly();
   const calls: Call[] = [];
   let version = 0;
   const state = {

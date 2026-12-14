@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import type { LocalDate } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
@@ -35,7 +36,8 @@ export function formatLocalDate(value: LocalDate): string {
 /**
  * A date-only field of an item: a button that shows the day and opens a calendar; picking a day
  * sets it, "Clear" removes it (`null`). `trigger` renders a caller's own element as the button
- * (a list cell), and `open` and `onOpenChange` let the caller control the popover.
+ * (a list cell), and `open` and `onOpenChange` let the caller control the popover. The button is
+ * disabled, and the calendar stays closed, in a read-only workspace.
  */
 export function DateEditor({
   label,
@@ -52,8 +54,9 @@ export function DateEditor({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
+  const readOnly = useReadOnly();
   const [ownOpen, setOwnOpen] = useState(false);
-  const open = controlledOpen ?? ownOpen;
+  const open = !readOnly && (controlledOpen ?? ownOpen);
   const setOpen = (next: boolean) => {
     setOwnOpen(next);
     onOpenChange?.(next);
@@ -62,9 +65,10 @@ export function DateEditor({
   return (
     <Popover onOpenChange={setOpen} open={open}>
       {trigger ? (
-        <PopoverTrigger render={trigger} />
+        <PopoverTrigger disabled={readOnly} render={trigger} />
       ) : (
         <PopoverTrigger
+          disabled={readOnly}
           render={
             <Button
               aria-label={label}
