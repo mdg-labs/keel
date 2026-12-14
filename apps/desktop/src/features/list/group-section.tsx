@@ -193,7 +193,9 @@ export function GroupSection({
                   <ErrorState
                     error={items.error}
                     onRetry={() =>
-                      void (isFetchNextPageError ? fetchNextPage() : items.refetch())
+                      void (isFetchNextPageError
+                        ? fetchNextPage({ cancelRefetch: false })
+                        : items.refetch())
                     }
                     title={
                       isFetchNextPageError

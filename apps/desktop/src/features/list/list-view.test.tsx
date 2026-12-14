@@ -313,6 +313,43 @@ describe("paging", () => {
       .not.toBeInTheDocument();
   });
 
+  it("does not cancel a refresh that starts before the retry of a failed next page is pressed", async () => {
+    const shell = seed(250);
+    const { client } = await renderWithCore(
+      <Pane>
+        <ListView onOpenItem={() => {}} onSortsChange={() => {}} projectId="p1" sorts={[]} />
+      </Pane>,
+    );
+    await expect.poll(() => bodyRows().length).toBe(100);
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "the disk is gone" }),
+    );
+    scroller().scrollTop = scroller().scrollHeight;
+    await expect
+      .element(page.getByText("The next items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    const retry = page.getByRole("button", { name: "Try again" }).element() as HTMLElement;
+
+    // A refresh starts and is held open; the retry is pressed before the list draws that.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    shell.state.items.shift();
+    void client.invalidateQueries();
+    retry.click();
+    release();
+
+    await expect
+      .element(page.getByRole("button", { name: "Task 1", exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Task 2", exact: true })).toBeInTheDocument();
+  });
+
   it("restores the scroll position of the last visit", async () => {
     seed(250);
     window.localStorage.setItem("keel.list-scroll.p1", "1500");

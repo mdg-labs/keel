@@ -63,7 +63,7 @@ function created(shell: Shell): unknown[] {
 }
 
 async function renderBoard(options: { pageSize?: number; onOpenItem?: (id: string) => void } = {}) {
-  await renderWithCore(
+  return renderWithCore(
     <Board
       onOpenItem={options.onOpenItem ?? vi.fn()}
       pageSize={options.pageSize}
@@ -323,6 +323,49 @@ describe("the board", () => {
         (button) => button.textContent === "Task 1",
       ),
     ).toHaveLength(1);
+    await expect
+      .element(column("To do").getByRole("button", { name: "Task 1", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it("does not cancel a refresh that starts before the retry of a failed next page is pressed", async () => {
+    const shell = seed();
+    for (let index = 1; index <= 5; index += 1) task(shell, String(index), `Task ${index}`, TODO);
+    const { client } = await renderBoard({ pageSize: 2 });
+    await expect.element(page.getByRole("button", { name: "Task 2", exact: true })).toBeInTheDocument();
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "the disk is gone" }),
+    );
+    await column("To do").getByRole("button", { name: "Load more" }).click();
+    await expect
+      .element(column("To do").getByText("The next items could not be loaded", { exact: true }))
+      .toBeInTheDocument();
+    const retry = column("To do").getByRole("button", { name: "Try again" }).element() as HTMLElement;
+
+    // A refresh starts and is held open; the retry is pressed before the lane draws that.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const moved = shell.state.items.find((item) => item.id === "1");
+    if (moved) moved.status = DOING;
+    void client.invalidateQueries();
+    retry.click();
+    release();
+
+    await expect
+      .element(column("In progress").getByRole("button", { name: "Task 1", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(column("To do").getByRole("button", { name: "Task 1", exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(column("To do").getByText("4", { exact: true })).toBeInTheDocument();
+    await column("To do").getByRole("button", { name: "Load more" }).click();
+    await expect.element(page.getByRole("button", { name: "Task 4", exact: true })).toBeInTheDocument();
     await expect
       .element(column("To do").getByRole("button", { name: "Task 1", exact: true }))
       .not.toBeInTheDocument();

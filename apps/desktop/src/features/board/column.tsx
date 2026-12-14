@@ -147,7 +147,11 @@ export function Column({
         {items.isError ? (
           <ErrorState
             error={items.error}
-            onRetry={() => void (isFetchNextPageError ? fetchNextPage() : items.refetch())}
+            onRetry={() =>
+              void (isFetchNextPageError
+                ? fetchNextPage({ cancelRefetch: false })
+                : items.refetch())
+            }
             title={
               isFetchNextPageError
                 ? "The next items could not be loaded"
