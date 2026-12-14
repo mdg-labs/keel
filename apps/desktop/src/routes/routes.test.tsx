@@ -159,14 +159,14 @@ describe("the other routes", () => {
     await expect
       .element(page.getByRole("heading", { level: 1, name: title, exact: true }))
       .toBeInTheDocument();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 
   it("shows the not-found page for an unknown route, inside the shell", async () => {
     installMockCore();
     await renderApp("/no/such/page");
     await expect.element(page.getByText("Page not found", { exact: true })).toBeInTheDocument();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 });
 
@@ -258,6 +258,6 @@ describe("the error boundary", () => {
       .toBeInTheDocument();
     await expect.element(alert.getByText("the page broke", { exact: true })).toBeInTheDocument();
     // The shell around the page still works.
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 });

@@ -1,6 +1,7 @@
 import { Link, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import {
   ActivityIcon,
+  ChevronRightIcon,
   FolderIcon,
   PlusIcon,
   SearchIcon,
@@ -11,12 +12,15 @@ import {
 import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
 import { BrandPicker } from "@/components/brand-picker";
+import { ItemKey } from "@/components/marks";
 import { ThemeSwitch } from "@/components/theme-switch";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupAction,
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
@@ -25,6 +29,7 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { ProjectMenu } from "@/features/projects/project-menu";
@@ -39,12 +44,10 @@ type Destination = {
   icon: LucideIcon;
 };
 
-const DESTINATIONS: Destination[] = [
-  { to: "/search", label: "Search", icon: SearchIcon },
-  { to: "/activity", label: "Activity", icon: ActivityIcon },
-  { to: "/trash", label: "Trash", icon: Trash2Icon },
-  { to: "/settings", label: "Settings", icon: SettingsIcon },
-];
+const SEARCH: Destination = { to: "/search", label: "Search", icon: SearchIcon };
+const ACTIVITY: Destination = { to: "/activity", label: "Activity", icon: ActivityIcon };
+const TRASH: Destination = { to: "/trash", label: "Trash", icon: Trash2Icon };
+const SETTINGS: Destination = { to: "/settings", label: "Settings", icon: SettingsIcon };
 
 function Projects() {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
@@ -71,7 +74,7 @@ function Projects() {
     );
   }
   if (projects.data.length === 0) {
-    return <p className="px-2 text-muted-foreground text-sm">No projects yet</p>;
+    return <p className="px-2 text-muted-foreground text-ui">No projects yet</p>;
   }
   return (
     <>
@@ -97,8 +100,7 @@ function Projects() {
               >
                 <FolderIcon />
                 <span>
-                  <span className="font-mono text-muted-foreground text-xs">{project.key}</span>{" "}
-                  {project.title}
+                  <ItemKey>{project.key}</ItemKey> {project.title}
                   {duplicates.prefixes.has(project.id) ? (
                     <>
                       {" "}
@@ -120,11 +122,11 @@ function Projects() {
   );
 }
 
-function Destinations() {
+function Destinations({ items }: { items: Destination[] }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   return (
     <SidebarMenu>
-      {DESTINATIONS.map(({ to, label, icon: Icon }) => {
+      {items.map(({ to, label, icon: Icon }) => {
         const active = pathname === to || pathname.startsWith(`${to}/`);
         return (
           <SidebarMenuItem key={to}>
@@ -143,7 +145,38 @@ function Destinations() {
   );
 }
 
-/** The workspace switcher, the projects (with "New project" and a context menu on each) and the places outside a project, with the theme and version. */
+/** The projects as a collapsible group whose label carries the button that creates one. */
+function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
+  return (
+    <Collapsible defaultOpen render={<SidebarGroup />}>
+      <SidebarGroupLabel
+        className="group/label [&>svg]:size-3.5"
+        render={<CollapsibleTrigger />}
+      >
+        Projects
+        <ChevronRightIcon className="group-data-[panel-open]/label:rotate-90" />
+      </SidebarGroupLabel>
+      <Tooltip>
+        <TooltipTrigger
+          render={<SidebarGroupAction aria-label="New project" onClick={onAdd} />}
+        >
+          <PlusIcon />
+        </TooltipTrigger>
+        <TooltipPopup side="right">New project</TooltipPopup>
+      </Tooltip>
+      <CollapsiblePanel className="overflow-visible transition-none">
+        <SidebarGroupContent>
+          <Projects />
+        </SidebarGroupContent>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+/**
+ * The workspace switcher, then Search and Activity, the projects (a context menu and a "…" menu on
+ * each) and the trash; at the foot Settings, the theme, the brand colour and the version.
+ */
 export function AppSidebar({ workspaceName }: { workspaceName: string }) {
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
@@ -152,33 +185,26 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
       <SidebarHeader>
         <WorkspaceSwitcher workspaceName={workspaceName} />
       </SidebarHeader>
-      <SidebarContent>
+      <SidebarContent className="gap-0">
         <SidebarGroup>
-          <SidebarGroupLabel>Projects</SidebarGroupLabel>
           <SidebarGroupContent>
-            <Projects />
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton onClick={() => setCreating(true)}>
-                  <PlusIcon />
-                  <span>New project</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
+            <Destinations items={[SEARCH, ACTIVITY]} />
           </SidebarGroupContent>
         </SidebarGroup>
+        <ProjectsGroup onAdd={() => setCreating(true)} />
         <SidebarGroup>
           <SidebarGroupContent>
-            <Destinations />
+            <Destinations items={[TRASH]} />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
-        <div className="flex items-center justify-between gap-2 px-2">
-          <AppVersion />
-          <div className="flex items-center gap-1">
-            <BrandPicker />
-            <ThemeSwitch />
+        <Destinations items={[SETTINGS]} />
+        <div className="flex items-center gap-1 px-2">
+          <ThemeSwitch />
+          <BrandPicker />
+          <div className="ms-auto min-w-0 truncate">
+            <AppVersion />
           </div>
         </div>
       </SidebarFooter>

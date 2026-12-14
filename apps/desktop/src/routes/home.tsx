@@ -2,10 +2,12 @@ import { createRoute, redirect } from "@tanstack/react-router";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { readLastOpen } from "@/features/shell/device-state";
+import { PageHeader } from "@/features/shell/header-bar";
+import { ReadingPage } from "@/features/shell/reading-page";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
-function HomePage() {
+function HomeContent() {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
 
   if (projects.isPending) {
@@ -24,6 +26,15 @@ function HomePage() {
         </EmptyDescription>
       </EmptyHeader>
     </Empty>
+  );
+}
+
+function HomePage() {
+  return (
+    <ReadingPage>
+      <PageHeader name="Home" />
+      <HomeContent />
+    </ReadingPage>
   );
 }
 

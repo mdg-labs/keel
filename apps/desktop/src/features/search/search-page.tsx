@@ -131,7 +131,6 @@ export function SearchPage({
 
   return (
     <section className="flex flex-col gap-4">
-      <h1 className="font-heading font-semibold text-xl">Search</h1>
       <div className="flex flex-col gap-2">
         <div className="flex flex-col gap-2 sm:flex-row">
           <div className="relative flex-1">

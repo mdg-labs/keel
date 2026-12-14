@@ -94,7 +94,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
       </div>
     );
   } else if (workspaces.data.others.length === 0) {
-    others = <p className="px-2 py-1.5 text-muted-foreground text-sm">No other workspaces</p>;
+    others = <p className="px-2 py-1.5 text-muted-foreground text-ui">No other workspaces</p>;
   } else {
     others = workspaces.data.others.map((workspace) => (
       <WorkspaceRow
@@ -115,7 +115,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
         <SidebarMenuItem>
           <Menu onOpenChange={onOpenChange} open={open}>
             <MenuTrigger
-              render={<SidebarMenuButton className="font-semibold" title={workspaceName} />}
+              render={<SidebarMenuButton className="font-medium" title={workspaceName} />}
             >
               <span className="truncate">{workspaceName}</span>
               <ChevronsUpDownIcon className="ms-auto" />

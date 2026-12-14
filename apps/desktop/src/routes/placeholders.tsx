@@ -1,12 +1,14 @@
 import { createRoute } from "@tanstack/react-router";
+import { PageHeader } from "@/features/shell/header-bar";
+import { ReadingPage } from "@/features/shell/reading-page";
 import { rootRoute } from "./root";
 
 function Placeholder({ title }: { title: string }) {
   return (
-    <section>
-      <h1 className="font-heading font-semibold text-xl">{title}</h1>
+    <ReadingPage>
+      <PageHeader name={title} />
       <p className="text-muted-foreground text-sm">This page is not available yet.</p>
-    </section>
+    </ReadingPage>
   );
 }
 

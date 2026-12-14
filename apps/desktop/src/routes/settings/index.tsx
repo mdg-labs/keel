@@ -1,11 +1,13 @@
 import { createRoute, Link } from "@tanstack/react-router";
+import { PageHeader } from "@/features/shell/header-bar";
+import { ReadingPage } from "@/features/shell/reading-page";
 import { settingsRoute } from "../placeholders";
 
 /** The settings page: where each group of settings is reached from. */
 function SettingsIndex() {
   return (
-    <section className="flex flex-col gap-4">
-      <h1 className="font-heading font-semibold text-xl">Settings</h1>
+    <ReadingPage>
+      <PageHeader name="Settings" />
       <ul className="flex flex-col gap-2 text-sm">
         <li>
           <Link className="font-medium underline-offset-4 hover:underline" to="/settings/workflows">
@@ -28,7 +30,7 @@ function SettingsIndex() {
           <p className="text-muted-foreground">The people of the workspace, and who you are.</p>
         </li>
       </ul>
-    </section>
+    </ReadingPage>
   );
 }
 

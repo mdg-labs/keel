@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { SyncProvider } from "@/lib/bindings.gen";
 import { useDataDirHazard } from "@/lib/use-core";
 import { dismissSyncWarning, readDismissedSyncWarnings } from "./device-state";
+import { NoticeStrip } from "./notice-strip";
 
 const PROVIDER_NAMES: Record<SyncProvider, string> = {
   one_drive: "OneDrive",
@@ -29,30 +29,29 @@ export function SyncedFolderBanner() {
   const provider = PROVIDER_NAMES[folder.provider];
 
   return (
-    <Alert variant="warning">
-      <AlertTitle>Your data folder is in a synced folder</AlertTitle>
-      <AlertDescription>
-        <p>
-          Keel keeps its workspaces in a folder inside your {provider} folder, {folder.root}.{" "}
-          {provider} can corrupt or duplicate the workspace files while it syncs them.
-        </p>
-        <p>
-          To move the data, close Keel, move the data folder out of {provider}, and set the{" "}
-          <code>KEEL_DATA_DIR</code> environment variable to its new path.
-        </p>
-        <div>
-          <Button
-            onClick={() => {
-              dismissSyncWarning(folder.root);
-              setDismissed(readDismissedSyncWarnings());
-            }}
-            size="sm"
-            variant="outline"
-          >
-            Dismiss
-          </Button>
-        </div>
-      </AlertDescription>
-    </Alert>
+    <NoticeStrip
+      action={
+        <Button
+          onClick={() => {
+            dismissSyncWarning(folder.root);
+            setDismissed(readDismissedSyncWarnings());
+          }}
+          size="sm"
+          variant="outline"
+        >
+          Dismiss
+        </Button>
+      }
+    >
+      <strong className="font-medium">Your data folder is in a synced folder</strong>{" "}
+      <span className="text-muted-foreground">
+        Keel keeps its workspaces in a folder inside your {provider} folder, {folder.root}.{" "}
+        {provider} can corrupt or duplicate the workspace files while it syncs them.
+      </span>{" "}
+      <span className="text-muted-foreground">
+        To move the data, close Keel, move the data folder out of {provider}, and set the{" "}
+        <code>KEEL_DATA_DIR</code> environment variable to its new path.
+      </span>
+    </NoticeStrip>
   );
 }

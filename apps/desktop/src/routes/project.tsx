@@ -25,6 +25,8 @@ import {
   type ProjectView,
   storeLastOpen,
 } from "@/features/shell/device-state";
+import { PageHeader } from "@/features/shell/header-bar";
+import { ReadingPage } from "@/features/shell/reading-page";
 import { ErrorState, Loading } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
@@ -98,6 +100,7 @@ function ProjectPage({
   }
   return (
     <section className="flex flex-col gap-4">
+      <PageHeader heading={false} name={project.title} />
       <div className="flex items-center justify-between gap-3">
         <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
         <div className="flex items-center gap-2">
@@ -160,7 +163,11 @@ export const projectListRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/list",
   validateSearch: parseListSearch,
-  component: () => <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>,
+  component: () => (
+    <ReadingPage>
+      <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>
+    </ReadingPage>
+  ),
 });
 
 /** The board of a project: the filter and the open item are in the URL, as on the list. */
@@ -187,5 +194,9 @@ export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
   validateSearch: parseListSearch,
-  component: () => <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>,
+  component: () => (
+    <ReadingPage>
+      <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>
+    </ReadingPage>
+  ),
 });

@@ -30,7 +30,7 @@ afterEach(async () => {
 /** Renders the app once the workspace is open and the check of the data folder has ended. */
 async function renderChecked() {
   const app = await renderApp();
-  await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   await vi.waitFor(() => {
     expect(app.client.getQueryState(DATA_DIR_HAZARD_KEY)?.fetchStatus).toBe("idle");
     expect(app.client.getQueryState(DATA_DIR_HAZARD_KEY)?.status).not.toBe("pending");
@@ -85,7 +85,7 @@ describe("the synced folder banner", () => {
       }),
     );
     await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect
       .poll(() => shell.calls.filter((call) => call.command === "data_dir_hazard").length)
       .toBe(1);

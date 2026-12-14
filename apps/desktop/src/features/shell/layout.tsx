@@ -1,10 +1,11 @@
 import { Outlet } from "@tanstack/react-router";
 import { useState } from "react";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
 import { useUndo } from "@/features/undo/use-undo";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
+import { HeaderBarFrame } from "./header-bar";
 import { ReadOnlyBanner } from "./read-only-banner";
 import { AppSidebar } from "./sidebar";
 import { ErrorState, Loading } from "./states";
@@ -24,22 +25,20 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
     >
       <AppSidebar workspaceName={info.workspace.name} />
       <SidebarInset>
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-          <SidebarTrigger />
-        </header>
-        <div className="flex flex-1 flex-col gap-4 p-6">
+        <HeaderBarFrame workspaceName={info.workspace.name}>
           <SyncedFolderBanner />
           <ReadOnlyBanner />
           <Outlet />
-        </div>
+        </HeaderBarFrame>
       </SidebarInset>
     </SidebarProvider>
   );
 }
 
 /**
- * The frame of every route: the sidebar around the page. Nothing renders until the workspace is
- * open, and a workspace that cannot be opened is the whole window's error.
+ * The frame of every route: the sidebar, the header bar and the notices around the page. Nothing
+ * renders until the workspace is open, and a workspace that cannot be opened is the whole window's
+ * error.
  */
 export function Shell() {
   const workspace = useWorkspaceInfo();

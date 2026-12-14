@@ -56,7 +56,7 @@ describe("the workspace", () => {
       .toBeInTheDocument();
     expect(sidebar()).toBeNull();
     release();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByRole("status", { name: "Opening your workspace", exact: true }))
       .not.toBeInTheDocument();
@@ -91,7 +91,7 @@ describe("the workspace", () => {
 
     shell.state.startupFixed = true;
     await alert.getByRole("button", { name: "Try again", exact: true }).click();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 
     // The first load only asks; every later one asks for a new start.
@@ -269,7 +269,7 @@ describe("the sidebar projects", () => {
     const shell = installMockCore();
     withProjects(shell);
     await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     const keel = page.getByRole("link", { name: "KEEL Keel", exact: true });
     const website = page.getByRole("link", { name: "WEB Website", exact: true });
     await expect.element(keel).toBeInTheDocument();
@@ -400,7 +400,7 @@ describe("the collapse state", () => {
   it("starts expanded, collapses from the trigger and stays collapsed after a reload", async () => {
     installMockCore();
     const first = await renderApp();
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
     expect(sidebar()?.getAttribute("data-state")).toBe("expanded");
 
     await page.getByRole("button", { name: "Toggle Sidebar" }).click();
@@ -430,11 +430,11 @@ describe("the theme", () => {
 
     await group.getByRole("button", { name: "Dark theme" }).click();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
 
     await group.getByRole("button", { name: "Light theme" }).click();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
-    await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "My workspace", exact: true })).toBeInTheDocument();
   });
 });
 

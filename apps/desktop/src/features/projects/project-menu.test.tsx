@@ -81,6 +81,54 @@ describe("the context menu of a project", () => {
   });
 });
 
+describe("the actions menu of a project", () => {
+  const actions = (title: string) =>
+    page.getByRole("button", { name: `Actions for ${title}`, exact: true });
+
+  it("shows on hover and on keyboard focus of the row, not otherwise", async () => {
+    seed();
+    await renderApp();
+    await expect.element(actions("Keel")).toBeInTheDocument();
+    const opacity = (title: string) => getComputedStyle(actions(title).element()).opacity;
+    // The pointer stays where an earlier test left it: move it off the rows first.
+    await page.getByRole("link", { name: "Search", exact: true }).hover();
+    await expect.poll(() => opacity("Keel")).toBe("0");
+
+    keel().element().focus();
+    await expect.poll(() => opacity("Keel")).toBe("1");
+    expect(opacity("Website")).toBe("0");
+
+    (document.activeElement as HTMLElement).blur();
+    await expect.poll(() => opacity("Keel")).toBe("0");
+    await website().hover();
+    await expect.poll(() => opacity("Website")).toBe("1");
+  });
+
+  it("has a tooltip and offers what the context menu offers", async () => {
+    seed();
+    await renderApp();
+    await actions("Keel").hover();
+    await expect.element(page.getByText("Project actions", { exact: true })).toBeInTheDocument();
+
+    await actions("Keel").click();
+    for (const name of ["Project settings", "Rename…", "Change key prefix…", "Delete…"]) {
+      await expect.element(page.getByRole("menuitem", { name, exact: true })).toBeInTheDocument();
+    }
+    await page.getByRole("menuitem", { name: "Rename…", exact: true }).click();
+    await expect.element(nameInput()).toHaveValue("Keel");
+  });
+
+  it("opens the settings page of its own project", async () => {
+    seed();
+    await renderApp();
+    await actions("Website").click();
+    await page.getByRole("menuitem", { name: "Project settings", exact: true }).click();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Website settings", exact: true }))
+      .toBeInTheDocument();
+  });
+});
+
 describe("the project settings entry", () => {
   it("opens the settings page of the project it was opened on", async () => {
     seed();
