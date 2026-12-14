@@ -494,7 +494,7 @@ describe("a drop that is on its way", () => {
     tasks(shell, TODO, ["1", "2"]);
     tasks(shell, DOING, ["3"]);
     await renderBoard();
-    const release = gate(shell, "core_execute:batch");
+    const releaseCommand = gate(shell, "core_execute:batch");
     await drag("Card 1", [centre(card("Card 3"))]);
 
     // The core has not answered: the card is in the new column and counted there once.
@@ -509,7 +509,19 @@ describe("a drop that is on its way", () => {
     expect(executed(shell)).toHaveLength(1);
     expect(titles("To do")).toEqual(["Card 2"]);
 
-    release();
+    // The command is answered and the columns are being read again: the card is not free yet.
+    const releaseColumns = gate(shell, "core_query:items");
+    const asked = shell.callsOf("core_query:items").length;
+    releaseCommand();
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+    await settle();
+    expect(card("Card 3").className).not.toContain("cursor-grab");
+    await drag("Card 2", [centre(card("Card 3"))]);
+    expect(executed(shell)).toHaveLength(1);
+    expect(titles("To do")).toEqual(["Card 2"]);
+    expect(titles("In progress")).toContain("Card 1");
+
+    releaseColumns();
     await expect.poll(() => titles("To do")).toEqual(["Card 2"]);
     await expect.poll(() => titles("In progress").sort()).toEqual(["Card 1", "Card 3"]);
     expect([countOf("To do"), countOf("In progress")]).toEqual(["1", "2"]);
