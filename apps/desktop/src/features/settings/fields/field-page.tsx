@@ -1,14 +1,15 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeftIcon, PencilIcon, RepeatIcon, Trash2Icon } from "lucide-react";
+import { ListPlusIcon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
-import { ErrorState } from "@/features/shell/states";
+import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
+import { PageHeader } from "@/features/shell/header-bar";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize, FieldId } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
 import { ChangeTypeDialog } from "./change-type-dialog";
@@ -16,18 +17,32 @@ import { DeleteDialog } from "./delete-dialog";
 import { hasOptions, typeLabel, useFieldData } from "./field-data";
 import { OptionsEditor } from "./options-editor";
 import { RenameFieldDialog } from "./rename-field-dialog";
+import { RowsSkeleton } from "@/features/settings/settings-parts";
 
-function BackLink() {
+/** The confirmation that deletes a field; `onDone` runs once the core has deleted it. */
+export function DeleteFieldDialog({
+  field,
+  onClose,
+  onDone,
+}: {
+  field: FieldDef_Serialize;
+  onClose: () => void;
+  onDone?: () => void;
+}) {
   return (
-    <Button render={<Link to="/settings/fields" />} size="sm" variant="ghost">
-      <ArrowLeftIcon />
-      Custom fields
-    </Button>
+    <DeleteDialog
+      command={{ type: "delete_field", field: field.id }}
+      confirmLabel="Delete field"
+      description="Projects stop offering the field and items keep their values, and you can restore the field from the deleted fields."
+      onClose={onClose}
+      onDone={onDone}
+      title={`Delete field "${field.name}"?`}
+    />
   );
 }
 
-/** The switch that makes a field required or optional; the core's refusal is shown under it. */
-function RequiredToggle({ field }: { field: FieldDef_Serialize }) {
+/** The row with the switch that makes a field required or optional; a refusal shows under its note. */
+function RequiredRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
   const [error, setError] = useState<string | null>(null);
 
@@ -41,32 +56,35 @@ function RequiredToggle({ field }: { field: FieldDef_Serialize }) {
   }
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-3">
+    <SettingsRow
+      control={
         <Switch
           aria-label="Required"
           checked={field.required}
           disabled={command.isPending}
           onCheckedChange={(next) => void change(next)}
         />
-        <span className="font-medium text-sm">Required</span>
-      </div>
-      <p className="text-muted-foreground text-xs">
-        Items need a value for a required field. Existing items without a value are not changed;
-        they show as incomplete.
-      </p>
-      {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </div>
+      }
+      description={
+        <>
+          Items need a value for a required field. Existing items without a value are not changed;
+          they show as incomplete.
+          {error ? (
+            <span className="mt-0.5 block text-destructive-foreground" role="alert">
+              {error}
+            </span>
+          ) : null}
+        </>
+      }
+      name="Required"
+    />
   );
 }
 
 /**
- * The page of one live field: its name and type, the required switch, the options of a select
- * field, the change of its type and the deletion. A deleted field has no page; it is restored from the list.
+ * The page of one live field: its name, type and required switch, the options of a select field,
+ * the change of its type and the deletion. A deleted field has no page; it is restored from the
+ * list. The page names itself in the header bar, with the field's name once it is read.
  */
 export function FieldPage({ fieldId }: { fieldId: FieldId }) {
   const data = useFieldData();
@@ -76,71 +94,90 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
 
   if (data.isPending) {
     return (
-      <div aria-label="Loading the field" className="flex flex-col gap-3" role="status">
-        <Skeleton className="h-8 w-64" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
+      <>
+        <PageHeader name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
+        <Delayed>
+          <RowsSkeleton label="Loading the field" />
+        </Delayed>
+      </>
     );
   }
   if (data.error) {
     return (
-      <ErrorState
-        error={data.error}
-        onRetry={data.refetch}
-        title="The field could not be loaded"
-      />
+      <>
+        <PageHeader name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
+        <ErrorState
+          error={data.error}
+          onRetry={data.refetch}
+          title="The field could not be loaded"
+        />
+      </>
     );
   }
   const field = data.live.find((candidate) => candidate.id === fieldId);
   if (!field) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Field not found</EmptyTitle>
-          <EmptyDescription>This workspace has no such field.</EmptyDescription>
-        </EmptyHeader>
-        <BackLink />
-      </Empty>
+      <>
+        <PageHeader name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
+        <EmptyState
+          action={
+            <Button render={<Link to="/settings/fields" />} size="sm" variant="outline">
+              Custom fields
+            </Button>
+          }
+          description="This workspace has no such field."
+          icon={ListPlusIcon}
+          title="Field not found"
+        />
+      </>
     );
   }
 
   return (
-    <section className="flex flex-col gap-4">
-      <div>
-        <BackLink />
-      </div>
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h1 className="font-heading font-semibold text-xl">{field.name}</h1>
-          <Badge variant="outline">{typeLabel(field.field_type)}</Badge>
-          {duplicates.fields.has(field.id) ? <DuplicateBadge kind="name" /> : null}
-        </div>
-        <div className="flex items-center gap-2">
-          <Button onClick={() => setDialog("rename")} size="sm" variant="outline">
-            <PencilIcon />
-            Rename field
-          </Button>
-          <Button onClick={() => setDialog("type")} size="sm" variant="outline">
-            <RepeatIcon />
-            Change type…
-          </Button>
-          <Button onClick={() => setDialog("delete")} size="sm" variant="outline">
-            <Trash2Icon />
-            Delete field
-          </Button>
-        </div>
-      </div>
-      {duplicates.error ? (
-        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
-      ) : null}
-      <RequiredToggle field={field} />
-      {hasOptions(field.field_type) ? (
-        <div className="flex flex-col gap-3">
-          <h2 className="font-medium text-base">Options</h2>
-          <OptionsEditor field={field} />
-        </div>
-      ) : null}
+    <>
+      <PageHeader name={field.name} parent={{ name: "Settings", to: "/settings" }} />
+      <SettingsPage
+        description="Its name and type, whether items need a value, and its options."
+        title={field.name}
+      >
+        {duplicates.error ? (
+          <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+        ) : null}
+        <SettingsSection title="Field">
+          <SettingsRow
+            control={
+              <>
+                {duplicates.fields.has(field.id) ? <DuplicateBadge kind="name" /> : null}
+                <Button onClick={() => setDialog("rename")} size="sm" variant="outline">
+                  Rename field
+                </Button>
+              </>
+            }
+            description="What projects and items call this field."
+            name="Name"
+          />
+          <SettingsRow
+            control={
+              <Button onClick={() => setDialog("type")} size="sm" variant="outline">
+                Change type…
+              </Button>
+            }
+            description={typeLabel(field.field_type)}
+            name="Type"
+          />
+          <RequiredRow field={field} />
+          <SettingsRow
+            control={
+              <Button onClick={() => setDialog("delete")} size="sm" variant="destructive-outline">
+                Delete field
+              </Button>
+            }
+            description="Projects stop offering the field. Items keep their values."
+            name="Delete"
+          />
+        </SettingsSection>
+        {hasOptions(field.field_type) ? <OptionsEditor field={field} /> : null}
+      </SettingsPage>
       {dialog === "rename" ? (
         <RenameFieldDialog field={field} onClose={() => setDialog(null)} />
       ) : null}
@@ -148,15 +185,12 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
         <ChangeTypeDialog field={field} onClose={() => setDialog(null)} />
       ) : null}
       {dialog === "delete" ? (
-        <DeleteDialog
-          command={{ type: "delete_field", field: field.id }}
-          confirmLabel="Delete field"
-          description="Projects stop offering the field and items keep their values, and you can restore the field from the deleted fields."
+        <DeleteFieldDialog
+          field={field}
           onClose={() => setDialog(null)}
           onDone={() => void navigate({ to: "/settings/fields" })}
-          title={`Delete field "${field.name}"?`}
         />
       ) : null}
-    </section>
+    </>
   );
 }

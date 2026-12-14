@@ -124,8 +124,11 @@ describe("the actions menu of a project", () => {
     await actions("Website").click();
     await page.getByRole("menuitem", { name: "Project settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Website settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
       .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Website", exact: true }))
+      .toHaveAttribute("href", "/projects/p2/list");
   });
 });
 
@@ -137,8 +140,11 @@ describe("the project settings entry", () => {
     await website().click({ button: "right" });
     await page.getByRole("menuitem", { name: "Project settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Website settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
       .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Website", exact: true }))
+      .toHaveAttribute("href", "/projects/p2/list");
   });
 });
 

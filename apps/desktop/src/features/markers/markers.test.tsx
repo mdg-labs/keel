@@ -258,7 +258,7 @@ describe("a duplicate field name", () => {
     const shell = seed();
     await renderApp("/settings/fields");
     await expect.poll(() => nameBadges().elements().length).toBe(1);
-    const marked = page.getByRole("row", { name: /Duplicate name/ });
+    const marked = page.getByRole("listitem").filter({ hasText: "Duplicate name" });
     await expect.element(marked.getByText("severity", { exact: true })).toBeInTheDocument();
     await marked.getByRole("button", { name: "Rename…", exact: true }).click();
 

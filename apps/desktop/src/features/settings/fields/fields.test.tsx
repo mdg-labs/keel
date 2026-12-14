@@ -35,9 +35,24 @@ function lastCommand(shell: Shell, type: string): unknown {
 
 /** The names of the options on the field page, in the order shown. */
 function optionNames(): string[] {
-  return [...document.querySelectorAll("[data-slot=option-name]")].map(
-    (name) => name.textContent?.trim() ?? "",
+  const section = page.getByRole("region", { name: "Options", exact: true }).element();
+  return [...section.querySelectorAll("[data-slot=settings-row]")].map(
+    (row) => row.textContent?.trim() ?? "",
   );
+}
+
+/** The row of a list section (`Fields` or `Deleted fields`) that shows `text`. */
+function rowIn(section: string, text: string) {
+  return page
+    .getByRole("region", { name: section, exact: true })
+    .getByRole("listitem")
+    .filter({ hasText: text });
+}
+
+/** Opens the "…" menu of the row called `name` and chooses `item`. */
+async function chooseAction(name: string, item: string) {
+  await page.getByRole("button", { name: `${name} actions`, exact: true }).click();
+  await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
 
 const TAKEN_SEVERITY =
@@ -67,11 +82,11 @@ describe("the field list", () => {
   it("lists the live fields with their type and options, and the deleted ones apart", async () => {
     seed();
     await renderApp("/settings/fields");
-    const severity = page.getByRole("row", { name: /Severity/ });
+    const severity = rowIn("Fields", "Severity");
     await expect.element(severity.getByText("Single select", { exact: true })).toBeInTheDocument();
     await expect.element(severity.getByText("Low, Medium, High", { exact: true })).toBeInTheDocument();
     await expect
-      .element(page.getByRole("row", { name: /Estimate/ }).getByText("Number", { exact: true }))
+      .element(rowIn("Fields", "Estimate").getByText("Number", { exact: true }))
       .toBeInTheDocument();
 
     await expect
@@ -79,8 +94,52 @@ describe("the field list", () => {
       .toBeInTheDocument();
     const deleted = page.getByRole("region", { name: "Deleted fields" });
     await expect.element(deleted.getByText("Customer", { exact: true })).toBeInTheDocument();
-    expect(page.getByRole("row", { name: /Customer/ }).elements()).toHaveLength(0);
+    expect(rowIn("Fields", "Customer").elements()).toHaveLength(0);
     expect(page.getByRole("link", { name: "Customer", exact: true }).elements()).toHaveLength(0);
+  });
+
+  it("is a list of rows with the type and Required as text and no badge, and no table", async () => {
+    const shell = seed();
+    shell.state.fields[1]!.required = true;
+    await renderApp("/settings/fields");
+    await expect.element(page.getByRole("link", { name: "Severity", exact: true })).toBeInTheDocument();
+    expect(document.querySelector("table")).toBeNull();
+    const estimate = rowIn("Fields", "Estimate");
+    await expect.element(estimate.getByText("Required", { exact: true })).toBeInTheDocument();
+    for (const row of [rowIn("Fields", "Severity"), estimate]) {
+      expect(row.element().querySelectorAll("[data-slot=badge]")).toHaveLength(0);
+    }
+    expect(document.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("opens the rename, change type and delete dialogs from the menu of a row", async () => {
+    const shell = seed();
+    await renderApp("/settings/fields");
+    await expect.element(page.getByRole("link", { name: "Estimate", exact: true })).toBeInTheDocument();
+
+    await chooseAction("Estimate", "Rename…");
+    await page.getByRole("textbox", { name: "Field name", exact: true }).fill("Effort");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("link", { name: "Effort", exact: true })).toBeInTheDocument();
+    expect(lastCommand(shell, "rename_field")).toEqual({
+      type: "rename_field",
+      field: "f2",
+      name: "Effort",
+    });
+
+    await chooseAction("Effort", "Change type…");
+    await expect.element(page.getByRole("dialog", { name: 'Change type of "Effort"' })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(shell.callsOf("core_execute:change_field_type")).toHaveLength(0);
+
+    await chooseAction("Effort", "Delete field");
+    await expect.element(page.getByText('Delete field "Effort"?', { exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:delete_field")).toHaveLength(0);
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete field", exact: true }).click();
+    await expect
+      .element(page.getByRole("region", { name: "Deleted fields" }).getByText("Effort", { exact: true }))
+      .toBeInTheDocument();
+    expect(lastCommand(shell, "delete_field")).toEqual({ type: "delete_field", field: "f2" });
   });
 
   it("shows no deleted section when no field is deleted", async () => {
@@ -177,7 +236,7 @@ describe("the field list", () => {
       options: ["Backend", "Design"],
     });
     await expect
-      .element(page.getByRole("row", { name: /Team/ }).getByText("Backend, Design", { exact: true }))
+      .element(rowIn("Fields", "Team").getByText("Backend, Design", { exact: true }))
       .toBeInTheDocument();
   });
 
@@ -302,6 +361,19 @@ describe("the field page", () => {
       .toBeInTheDocument();
     await expect.element(page.getByText("Single select", { exact: true })).toBeInTheDocument();
     await expect.poll(optionNames).toEqual(["Low", "Medium", "High"]);
+    expect(document.querySelector("table")).toBeNull();
+    expect(document.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("says when a select field has no options yet, with the way to add one", async () => {
+    const shell = seed();
+    shell.state.fields.push(field("f4", "Team", "multi_select"));
+    await renderApp("/settings/fields/f4");
+    await expect.element(page.getByText("No options yet", { exact: true })).toBeInTheDocument();
+    await page.getByRole("textbox", { name: "New option name", exact: true }).fill("Backend");
+    await page.getByRole("button", { name: "Add option", exact: true }).click();
+    await expect.poll(optionNames).toEqual(["Backend"]);
+    expect(page.getByText("No options yet", { exact: true }).elements()).toHaveLength(0);
   });
 
   it("has no options section for a field without options", async () => {
@@ -544,7 +616,7 @@ describe("the field page", () => {
   it("renames an option", async () => {
     const shell = seed();
     await renderApp("/settings/fields/f1");
-    await page.getByRole("button", { name: "Rename Medium", exact: true }).click();
+    await chooseAction("Medium", "Rename…");
     const name = page.getByRole("textbox", { name: "Option name", exact: true });
     await expect.element(name).toHaveValue("Medium");
     await name.fill("Moderate");
@@ -566,7 +638,7 @@ describe("the field page", () => {
       refuse({ kind: "validation", message: "invalid: an option name is empty" }),
     );
     await renderApp("/settings/fields/f1");
-    await page.getByRole("button", { name: "Rename Medium", exact: true }).click();
+    await chooseAction("Medium", "Rename…");
     await page.getByRole("textbox", { name: "Option name", exact: true }).fill("");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -602,7 +674,7 @@ describe("the field page", () => {
   it("deletes an option after the confirmation", async () => {
     const shell = seed();
     await renderApp("/settings/fields/f1");
-    await page.getByRole("button", { name: "Delete Medium", exact: true }).click();
+    await chooseAction("Medium", "Delete option");
     await expect
       .element(page.getByText('Delete option "Medium"?', { exact: true }))
       .toBeInTheDocument();

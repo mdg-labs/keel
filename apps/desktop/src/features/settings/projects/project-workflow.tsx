@@ -1,23 +1,35 @@
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { LinkRow, RowsSkeleton } from "@/features/settings/settings-parts";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { useWorkflowData } from "@/features/settings/workflows/workflow-data";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { ChangeWorkflowDialog } from "./change-workflow-dialog";
 
 /**
- * The "Workflow" section of a project's settings: the workflow the project follows, with the
- * button that opens the dialog to switch to another one.
+ * The "Workflow" section of a project's settings: the workflow the project follows, linked to its
+ * page, with the button that opens the dialog to switch to another one.
  */
 export function ProjectWorkflow({ project }: { project: Node_Serialize }) {
   const data = useWorkflowData();
   const [open, setOpen] = useState(false);
 
+  const change = (
+    <Button onClick={() => setOpen(true)} size="sm" variant="outline">
+      Change workflow…
+    </Button>
+  );
+
   let body;
   if (data.isPending) {
-    body = <Skeleton aria-label="Loading the workflow" className="h-9 w-64" role="status" />;
+    body = (
+      <Delayed>
+        <RowsSkeleton label="Loading the workflow" rows={1} />
+      </Delayed>
+    );
   } else if (data.error) {
     body = (
       <ErrorState
@@ -29,37 +41,31 @@ export function ProjectWorkflow({ project }: { project: Node_Serialize }) {
   } else {
     const workflow = data.workflows.find((candidate) => candidate.id === project.workflow);
     body = (
-      <div className="flex items-center gap-3">
+      <SettingsSection
+        description="The statuses an item of this project can have, and the moves between them."
+        title="Workflow"
+      >
         {workflow ? (
-          <Link
-            className="font-medium text-sm underline-offset-4 hover:underline"
-            params={{ workflowId: workflow.id }}
-            to="/settings/workflows/$workflowId"
-          >
-            {workflow.name}
-          </Link>
+          <LinkRow
+            control={change}
+            link={(props) => (
+              <Link {...props} params={{ workflowId: workflow.id }} to="/settings/workflows/$workflowId">
+                {workflow.name}
+              </Link>
+            )}
+            name={workflow.name}
+          />
         ) : (
-          <span className="text-muted-foreground text-sm">No workflow</span>
+          <SettingsRow control={change} name="No workflow" />
         )}
-        <Button onClick={() => setOpen(true)} size="sm" variant="outline">
-          Change workflow…
-        </Button>
-      </div>
+      </SettingsSection>
     );
   }
 
   return (
-    <section aria-labelledby="project-workflow" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="font-medium text-base" id="project-workflow">
-          Workflow
-        </h2>
-        <p className="text-muted-foreground text-sm">
-          The statuses an item of this project can have, and the moves between them.
-        </p>
-      </div>
+    <>
       {body}
       {open ? <ChangeWorkflowDialog onClose={() => setOpen(false)} project={project} /> : null}
-    </section>
+    </>
   );
 }

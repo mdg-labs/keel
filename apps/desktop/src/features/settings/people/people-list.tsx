@@ -1,47 +1,29 @@
-import { PencilIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import { PencilIcon, PlusIcon, Trash2Icon, UsersIcon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar } from "@/components/marks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { MenuItem } from "@/components/ui/menu";
 import { DeleteDialog } from "@/features/settings/fields/delete-dialog";
+import { RowsSkeleton } from "@/features/settings/settings-parts";
+import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
-import { ErrorState } from "@/features/shell/states";
+import { HeaderActions } from "@/features/shell/header-bar";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { Person_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
 import { PersonDialog } from "./person-dialog";
 import { kindLabel, SYSTEM_PERSON, usePeople } from "./use-people";
 
-function initialsOf(name: string): string {
-  const letters = name
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .map((word) => [...word][0]);
-  return (letters.length > 1 ? letters[0] + letters[letters.length - 1] : letters[0] ?? "?").toUpperCase();
+/** The Small muted line of a person: their email, else what kind of person they are. */
+function detailOf(person: Person_Serialize): string {
+  if (person.id === SYSTEM_PERSON) return "System";
+  return person.email ? person.email : kindLabel(person.kind);
 }
 
-function Who({ person, isSelf }: { person: Person_Serialize; isSelf: boolean }) {
-  return (
-    <div className="flex items-center gap-2">
-      <Avatar className="[--avatar-size:--spacing(6)]">
-        <AvatarFallback>{initialsOf(person.display_name)}</AvatarFallback>
-      </Avatar>
-      <span className="font-medium">{person.display_name}</span>
-      {isSelf ? <Badge variant="secondary">you</Badge> : null}
-    </div>
-  );
-}
-
-/** A deleted person with the button that restores it; the core's refusal is shown under the row. */
+/** A deleted person with the button that restores it; the core's refusal is shown under the name. */
 function DeletedRow({ person }: { person: Person_Serialize }) {
   const command = useCoreCommand();
   const [error, setError] = useState<string | null>(null);
@@ -56,11 +38,8 @@ function DeletedRow({ person }: { person: Person_Serialize }) {
   }
 
   return (
-    <li className="flex flex-col gap-1 border-b px-3 py-2 last:border-b-0">
-      <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1 truncate font-medium text-sm">{person.display_name}</span>
-        <span className="text-muted-foreground text-sm">{person.email}</span>
-        <Badge variant="outline">{kindLabel(person.kind)}</Badge>
+    <SettingsRow
+      control={
         <Button
           aria-label={`Restore ${person.display_name}`}
           disabled={command.isPending}
@@ -71,13 +50,20 @@ function DeletedRow({ person }: { person: Person_Serialize }) {
           <Undo2Icon />
           Restore
         </Button>
-      </div>
-      {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </li>
+      }
+      description={
+        <>
+          {detailOf(person)}
+          {error ? (
+            <span className="mt-0.5 block text-destructive-foreground" role="alert">
+              {error}
+            </span>
+          ) : null}
+        </>
+      }
+      leading={<Avatar person={{ id: person.id, name: person.display_name }} />}
+      name={person.display_name}
+    />
   );
 }
 
@@ -94,11 +80,9 @@ export function PeopleList() {
   let body;
   if (data.isPending) {
     body = (
-      <div aria-label="Loading people" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
+      <Delayed>
+        <RowsSkeleton label="Loading people" />
+      </Delayed>
     );
   } else if (data.error) {
     body = (
@@ -108,99 +92,82 @@ export function PeopleList() {
     body = (
       <>
         {data.live.length > 0 ? (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Email</TableHead>
-                <TableHead>Kind</TableHead>
-                <TableHead className="w-0">
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.live.map((person) => {
-                const system = person.id === SYSTEM_PERSON;
-                return (
-                  <TableRow key={person.id}>
-                    <TableCell>
-                      <Who isSelf={person.id === data.self} person={person} />
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">{person.email}</TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {system ? "System" : kindLabel(person.kind)}
-                    </TableCell>
-                    <TableCell>
-                      {system ? null : (
-                        <div className="flex items-center gap-1">
-                          <Button
-                            aria-label={`Edit ${person.display_name}`}
-                            onClick={() => setDialog({ type: "edit", person })}
-                            size="icon"
-                            variant="ghost"
-                          >
-                            <PencilIcon />
-                          </Button>
-                          <Button
-                            aria-label={`Delete ${person.display_name}`}
-                            onClick={() => setDialog({ type: "delete", person })}
-                            size="icon"
-                            variant="ghost"
-                          >
-                            <Trash2Icon />
-                          </Button>
-                        </div>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+          <SettingsSection description="Everyone that items can be assigned to." title="People">
+            {data.live.map((person) => {
+              const system = person.id === SYSTEM_PERSON;
+              const badge =
+                person.id === data.self ? (
+                  <Badge variant="secondary">you</Badge>
+                ) : person.kind === "agent" ? (
+                  <Badge variant="outline">agent</Badge>
+                ) : null;
+              return (
+                <SettingsRow
+                  control={badge}
+                  description={detailOf(person)}
+                  key={person.id}
+                  leading={<Avatar person={{ id: person.id, name: person.display_name }} />}
+                  menu={
+                    system ? undefined : (
+                      <>
+                        <MenuItem onClick={() => setDialog({ type: "edit", person })}>
+                          <PencilIcon />
+                          Edit…
+                        </MenuItem>
+                        <MenuItem
+                          onClick={() => setDialog({ type: "delete", person })}
+                          variant="destructive"
+                        >
+                          <Trash2Icon />
+                          Delete person
+                        </MenuItem>
+                      </>
+                    )
+                  }
+                  name={person.display_name}
+                />
+              );
+            })}
+          </SettingsSection>
         ) : null}
         {alone ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>No one else yet</EmptyTitle>
-              <EmptyDescription>Add the people who work on the items of this workspace.</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
+          <EmptyState
+            action={
               <Button onClick={() => setDialog({ type: "add" })} size="sm">
                 <PlusIcon />
                 Add person
               </Button>
-            </EmptyContent>
-          </Empty>
+            }
+            description="Add the people who work on the items of this workspace."
+            icon={UsersIcon}
+            size="compact"
+            title="No one else yet"
+          />
         ) : null}
         {data.deleted.length > 0 ? (
-          <section aria-labelledby="deleted-people" className="flex flex-col gap-2">
-            <h2 className="font-medium text-base" id="deleted-people">
-              Deleted people
-            </h2>
-            <ul className="rounded-lg border">
-              {data.deleted.map((person) => (
-                <DeletedRow key={person.id} person={person} />
-              ))}
-            </ul>
-          </section>
+          <SettingsSection description="Restore a person to assign them again." title="Deleted people">
+            {data.deleted.map((person) => (
+              <DeletedRow key={person.id} person={person} />
+            ))}
+          </SettingsSection>
         ) : null}
       </>
     );
   }
 
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-heading font-semibold text-xl">People</h1>
-        {data.isPending || data.error || alone ? null : (
+    <>
+      {data.isPending || data.error || alone ? null : (
+        <HeaderActions>
           <Button onClick={() => setDialog({ type: "add" })} size="sm">
             <PlusIcon />
             Add person
           </Button>
-        )}
-      </div>
-      {body}
+        </HeaderActions>
+      )}
+      <SettingsPage description="Who works in this workspace, and who you are." title="People">
+        {body}
+      </SettingsPage>
       {dialog?.type === "add" ? <PersonDialog onClose={() => setDialog(null)} /> : null}
       {dialog?.type === "edit" ? (
         <PersonDialog onClose={() => setDialog(null)} person={dialog.person} />
@@ -214,6 +181,6 @@ export function PeopleList() {
           title={`Delete ${dialog.person.display_name}?`}
         />
       ) : null}
-    </section>
+    </>
   );
 }

@@ -1,8 +1,13 @@
-import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { ArrowDownIcon, ArrowUpIcon, ListIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { MenuItem } from "@/components/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
+import { EmptyState } from "@/features/shell/states";
 import type {
   Command_Deserialize,
   FieldDef_Serialize,
@@ -20,10 +25,42 @@ function Refusal({ text }: { text: string }) {
   );
 }
 
+/** A ghost icon button with the tooltip that names it. */
+function MoveButton({
+  label,
+  disabled,
+  onClick,
+  children,
+}: {
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+            size="icon-sm"
+            variant="ghost"
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 /**
- * One live option of a select field: its name, buttons to move it up and down, to rename it and
- * to delete it. `options` are all the live options in display order and `index` is this one's
- * place in them. A refusal of the core is shown under the row.
+ * One live option of a select field: its name, buttons to move it up and down and a "…" menu to
+ * rename or delete it. `options` are all the live options in display order and `index` is this
+ * one's place in them. A refusal of the core is shown under the name.
  */
 function OptionRow({
   field,
@@ -69,85 +106,87 @@ function OptionRow({
     }
   }
 
+  if (editing !== null) {
+    return (
+      <li className="flex min-h-11 flex-col justify-center gap-1 px-4 py-2">
+        <form className="flex items-center gap-2" onSubmit={(event) => void save(event)}>
+          <Input
+            aria-label="Option name"
+            autoFocus
+            onChange={(event) => setEditing(event.target.value)}
+            value={editing}
+          />
+          <Button disabled={command.isPending} size="sm" type="submit">
+            Save
+          </Button>
+          <Button
+            onClick={() => {
+              setError(null);
+              setEditing(null);
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Cancel
+          </Button>
+        </form>
+        {error ? <Refusal text={error} /> : null}
+      </li>
+    );
+  }
+
   return (
-    <li className="flex flex-col gap-1 border-b px-3 py-2 last:border-b-0">
-      <div className="flex items-center gap-3">
-        {editing === null ? (
-          <>
-            <span className="min-w-0 flex-1 truncate text-sm" data-slot="option-name">
-              {option.name}
-            </span>
-            <div className="flex items-center gap-1">
-              <Button
-                aria-label={`Move ${option.name} up`}
-                disabled={index === 0}
-                onClick={() => reorder([options[index - 2], options[index - 1]])}
-                size="icon-sm"
-                variant="ghost"
-              >
-                <ArrowUpIcon />
-              </Button>
-              <Button
-                aria-label={`Move ${option.name} down`}
-                disabled={index === options.length - 1}
-                onClick={() => reorder([options[index + 1], options[index + 2]])}
-                size="icon-sm"
-                variant="ghost"
-              >
-                <ArrowDownIcon />
-              </Button>
-              <Button
-                aria-label={`Rename ${option.name}`}
-                onClick={() => {
-                  setError(null);
-                  setEditing(option.name);
-                }}
-                size="icon-sm"
-                variant="ghost"
-              >
-                <PencilIcon />
-              </Button>
-              <Button
-                aria-label={`Delete ${option.name}`}
-                onClick={() => onDelete(option)}
-                size="icon-sm"
-                variant="ghost"
-              >
-                <Trash2Icon />
-              </Button>
-            </div>
-          </>
-        ) : (
-          <form className="flex flex-1 items-center gap-2" onSubmit={(event) => void save(event)}>
-            <Input
-              aria-label="Option name"
-              autoFocus
-              onChange={(event) => setEditing(event.target.value)}
-              value={editing}
-            />
-            <Button disabled={command.isPending} size="sm" type="submit">
-              Save
-            </Button>
-            <Button
-              onClick={() => {
-                setError(null);
-                setEditing(null);
-              }}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              Cancel
-            </Button>
-          </form>
-        )}
-      </div>
-      {error ? <Refusal text={error} /> : null}
-    </li>
+    <SettingsRow
+      control={
+        <>
+          <MoveButton
+            disabled={index === 0}
+            label={`Move ${option.name} up`}
+            onClick={() => reorder([options[index - 2], options[index - 1]])}
+          >
+            <ArrowUpIcon />
+          </MoveButton>
+          <MoveButton
+            disabled={index === options.length - 1}
+            label={`Move ${option.name} down`}
+            onClick={() => reorder([options[index + 1], options[index + 2]])}
+          >
+            <ArrowDownIcon />
+          </MoveButton>
+        </>
+      }
+      description={
+        error ? (
+          <span className="block text-destructive-foreground" role="alert">
+            {error}
+          </span>
+        ) : undefined
+      }
+      menu={
+        <>
+          <MenuItem
+            onClick={() => {
+              setError(null);
+              setEditing(option.name);
+            }}
+          >
+            <PencilIcon />
+            Rename…
+          </MenuItem>
+          <MenuItem onClick={() => onDelete(option)} variant="destructive">
+            <Trash2Icon />
+            Delete option
+          </MenuItem>
+        </>
+      }
+      name={option.name}
+    />
   );
 }
 
-function AddOption({ field }: { field: FieldDef_Serialize }) {
+/** The row that adds an option last; a refusal of the core shows under the input. */
+function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -164,45 +203,57 @@ function AddOption({ field }: { field: FieldDef_Serialize }) {
   }
 
   return (
-    <form className="flex flex-col gap-1" noValidate onSubmit={(event) => void submit(event)}>
-      <div className="flex items-center gap-2">
-        <Input
-          aria-invalid={error !== null}
-          aria-label="New option name"
-          onChange={(event) => setName(event.target.value)}
-          value={name}
-        />
-        <Button disabled={command.isPending} size="sm" type="submit">
-          <PlusIcon />
-          Add option
-        </Button>
-      </div>
-      {error ? <Refusal text={error} /> : null}
-    </form>
+    <li className="px-4 py-2">
+      <form className="flex flex-col gap-1" noValidate onSubmit={(event) => void submit(event)}>
+        <div className="flex items-center gap-2">
+          <Input
+            aria-invalid={error !== null}
+            aria-label="New option name"
+            onChange={(event) => setName(event.target.value)}
+            value={name}
+          />
+          <Button disabled={command.isPending} size="sm" type="submit" variant="outline">
+            <PlusIcon />
+            Add option
+          </Button>
+        </div>
+        {error ? <Refusal text={error} /> : null}
+      </form>
+    </li>
   );
 }
 
 /**
- * The options of a select field: the live ones in order, with the controls to rename, reorder
- * and delete them, and a form that adds one last. A deleted option stays on the items that hold
- * it and cannot be chosen again.
+ * The "Options" section of a select field: the live options in order, with the controls to
+ * rename, reorder and delete them, and a row that adds one last. A deleted option stays on the
+ * items that hold it and cannot be chosen again.
  */
 export function OptionsEditor({ field }: { field: FieldDef_Serialize }) {
   const options = liveOptions(field);
   const [deleting, setDeleting] = useState<FieldOption_Serialize | null>(null);
 
   return (
-    <div className="flex flex-col gap-3">
-      {options.length === 0 ? (
-        <p className="text-muted-foreground text-sm">This field has no options yet.</p>
-      ) : (
-        <ul className="rounded-lg border">
-          {options.map((option, index) => (
+    <>
+      <SettingsSection
+        description="Items choose from these, in this order. An option that is deleted stays on the items that hold it."
+        title="Options"
+      >
+        {options.length === 0 ? (
+          <li>
+            <EmptyState
+              description="Add the first option below."
+              icon={ListIcon}
+              size="compact"
+              title="No options yet"
+            />
+          </li>
+        ) : (
+          options.map((option, index) => (
             <OptionRow field={field} index={index} key={option.id} onDelete={setDeleting} options={options} />
-          ))}
-        </ul>
-      )}
-      <AddOption field={field} />
+          ))
+        )}
+        <AddOptionRow field={field} />
+      </SettingsSection>
       {deleting ? (
         <DeleteDialog
           command={{ type: "delete_field_option", field: field.id, option: deleting.id }}
@@ -212,6 +263,6 @@ export function OptionsEditor({ field }: { field: FieldDef_Serialize }) {
           title={`Delete option "${deleting.name}"?`}
         />
       ) : null}
-    </div>
+    </>
   );
 }

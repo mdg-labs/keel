@@ -126,8 +126,11 @@ describe("the project routes", () => {
     const { router } = await renderApp("/projects/p1/board");
     await page.getByRole("link", { name: "Project settings", exact: true }).click();
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Keel settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
       .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Keel", exact: true }))
+      .toHaveAttribute("href", "/projects/p1/list");
     expect(router.state.location.pathname).toBe("/projects/p1/settings");
     await expect.element(page.getByRole("switch", { name: "Enable Severity", exact: true })).toBeInTheDocument();
 
@@ -228,7 +231,7 @@ describe("the settings routes", () => {
     await expect
       .element(page.getByRole("heading", { level: 1, name: "People", exact: true }))
       .toBeInTheDocument();
-    await expect.element(page.getByRole("row", { name: /Ada Lovelace/ })).toBeInTheDocument();
+    await expect.element(page.getByRole("listitem").filter({ hasText: "Ada Lovelace" })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/settings/people");
   });
 });

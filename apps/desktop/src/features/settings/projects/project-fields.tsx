@@ -1,13 +1,13 @@
 import { Link } from "@tanstack/react-router";
+import { ListPlusIcon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { typeLabel } from "@/features/settings/fields/field-data";
+import { FieldFacts, RowsSkeleton } from "@/features/settings/settings-parts";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize, Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 
@@ -38,31 +38,34 @@ function FieldSwitch({
   }
 
   return (
-    <li className="flex flex-col gap-1 border-b px-3 py-2 last:border-b-0">
-      <div className="flex items-center gap-3">
+    <SettingsRow
+      control={
         <Switch
           aria-label={`Enable ${field.name}`}
           checked={enabled}
           disabled={command.isPending}
           onCheckedChange={(next) => void change(next)}
         />
-        <span className="min-w-0 flex-1 truncate font-medium text-sm">{field.name}</span>
-        <Badge variant="outline">{typeLabel(field.field_type)}</Badge>
-        {field.required ? <Badge variant="outline">Required</Badge> : null}
-      </div>
-      {error ? (
-        <p className="pl-1 text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </li>
+      }
+      description={
+        <>
+          <FieldFacts field={field} />
+          {error ? (
+            <span className="mt-0.5 block text-destructive-foreground" role="alert">
+              {error}
+            </span>
+          ) : null}
+        </>
+      }
+      name={field.name}
+    />
   );
 }
 
 /**
- * The "Fields" section of a project's settings: every live field of the workspace with a switch
- * for whether the project's items have it. Deleted fields are not listed; they are restored in
- * the workspace's field settings.
+ * The "Custom fields" section of a project's settings: every live field of the workspace with a
+ * switch for whether the project's items have it. Deleted fields are not listed; they are
+ * restored in the workspace's field settings.
  */
 export function ProjectFields({ project }: { project: Node_Serialize }) {
   const fields = useCoreQuery({ type: "list_fields" }, "fields");
@@ -70,63 +73,51 @@ export function ProjectFields({ project }: { project: Node_Serialize }) {
   // The project is read again here: the page's copy of it does not change when a switch does.
   const current = projects.data?.find((candidate) => candidate.id === project.id) ?? project;
 
-  let body;
   if (fields.isPending) {
-    body = (
-      <div aria-label="Loading the fields" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
+    return (
+      <Delayed>
+        <RowsSkeleton label="Loading the fields" rows={2} />
+      </Delayed>
     );
-  } else if (fields.error) {
-    body = (
+  }
+  if (fields.error) {
+    return (
       <ErrorState
         error={fields.error}
         onRetry={() => void fields.refetch()}
         title="The fields could not be loaded"
       />
     );
-  } else {
-    const live = fields.data.filter((field) => !field.tombstone);
-    body =
-      live.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>No custom fields yet</EmptyTitle>
-            <EmptyDescription>Create a field first, then enable it for this project.</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button render={<Link to="/settings/fields" />} size="sm">
-              Create a field
-            </Button>
-          </EmptyContent>
-        </Empty>
-      ) : (
-        <ul className="rounded-lg border">
-          {live.map((field) => (
-            <FieldSwitch
-              enabled={current.enabled_fields.includes(field.id)}
-              field={field}
-              key={field.id}
-              project={current}
-            />
-          ))}
-        </ul>
-      );
   }
-
+  const live = fields.data.filter((field) => !field.tombstone);
+  if (live.length === 0) {
+    return (
+      <EmptyState
+        action={
+          <Button render={<Link to="/settings/fields" />} size="sm">
+            Create a field
+          </Button>
+        }
+        description="Create a field first, then enable it for this project."
+        icon={ListPlusIcon}
+        size="compact"
+        title="No custom fields yet"
+      />
+    );
+  }
   return (
-    <section aria-labelledby="project-fields" className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h2 className="font-medium text-base" id="project-fields">
-          Fields
-        </h2>
-        <p className="text-muted-foreground text-sm">
-          A field is offered on the items of this project while it is enabled. Disabling a field
-          keeps the values the items hold; they show again when it is enabled again.
-        </p>
-      </div>
-      {body}
-    </section>
+    <SettingsSection
+      description="A field is offered on the items of this project while it is enabled. Disabling a field keeps the values the items hold; they show again when it is enabled again."
+      title="Custom fields"
+    >
+      {live.map((field) => (
+        <FieldSwitch
+          enabled={current.enabled_fields.includes(field.id)}
+          field={field}
+          key={field.id}
+          project={current}
+        />
+      ))}
+    </SettingsSection>
   );
 }

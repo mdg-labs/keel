@@ -9,19 +9,15 @@ export const settingsFieldsRoute = createRoute({
   path: "fields",
   component: () => (
     <>
-      <PageHeader heading={false} name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
+      <PageHeader name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
       <FieldList />
     </>
   ),
 });
 
+/** The field page names itself in the header bar: it reads the field the heading shows. */
 export const settingsFieldRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "fields/$fieldId",
-  component: () => (
-    <>
-      <PageHeader heading={false} name="Custom fields" parent={{ name: "Settings", to: "/settings" }} />
-      <FieldPage fieldId={settingsFieldRoute.useParams().fieldId} />
-    </>
-  ),
+  component: () => <FieldPage fieldId={settingsFieldRoute.useParams().fieldId} />,
 });

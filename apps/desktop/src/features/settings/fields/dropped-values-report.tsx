@@ -28,7 +28,7 @@ function DroppedItem({ itemId }: { itemId: NodeId }) {
   }
   if (item.error) {
     return (
-      <span className="flex items-center gap-2">
+      <span className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-muted-foreground">Item {itemId}</span>
         <span className="text-destructive-foreground" role="alert">
           could not be read: {item.error.message}
@@ -58,7 +58,7 @@ function DroppedItem({ itemId }: { itemId: NodeId }) {
   }
   return (
     <Link
-      className="underline-offset-4 hover:underline"
+      className="min-w-0 truncate underline-offset-4 hover:underline"
       params={{ projectId: project }}
       search={{ item: node.id }}
       to="/projects/$projectId/list"
@@ -69,8 +69,9 @@ function DroppedItem({ itemId }: { itemId: NodeId }) {
 }
 
 /**
- * The values a type change cleared, grouped by the reason, each with the key and title of its
- * item and a link to the item's detail panel. The list scrolls inside its own bounded region.
+ * The values a type change cleared, as one group of rows for each reason, each row with the key
+ * and title of its item and a link to the item's detail panel. The groups scroll inside their own
+ * bounded region.
  */
 export function DroppedValuesReport({ dropped }: { dropped: readonly DroppedValue[] }) {
   return (
@@ -85,13 +86,13 @@ export function DroppedValuesReport({ dropped }: { dropped: readonly DroppedValu
         const group = dropped.filter((value) => value.reason === reason);
         if (group.length === 0) return null;
         return (
-          <section aria-label={label} className="flex flex-col gap-1" key={reason}>
-            <h3 className="font-medium text-sm">
+          <section aria-label={label} className="flex flex-col gap-2" key={reason}>
+            <h3 className="font-medium text-foreground text-ui">
               {label} ({group.length})
             </h3>
-            <ul className="flex flex-col gap-1 text-sm">
+            <ul className="m-0 flex list-none flex-col divide-y overflow-hidden rounded-card border p-0 text-ui">
               {group.map((value) => (
-                <li key={value.item}>
+                <li className="flex min-h-9 items-center px-3 py-1.5" key={value.item}>
                   <DroppedItem itemId={value.item} />
                 </li>
               ))}

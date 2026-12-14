@@ -58,8 +58,13 @@ describe("the Fields section of the project settings", () => {
     seed();
     await renderApp("/projects/p1/settings");
     await expect
-      .element(page.getByRole("heading", { level: 1, name: "Keel settings", exact: true }))
+      .element(page.getByRole("heading", { level: 1, name: "Settings", exact: true }))
       .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Keel", exact: true }))
+      .toHaveAttribute("href", "/projects/p1/list");
+    expect(document.querySelectorAll("h1")).toHaveLength(1);
+    expect(document.querySelector("table")).toBeNull();
     await expect.element(toggle("Severity")).toBeChecked();
     await expect.element(toggle("Estimate")).not.toBeChecked();
     await expect.element(toggle("Link")).not.toBeChecked();

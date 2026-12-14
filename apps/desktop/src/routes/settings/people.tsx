@@ -8,7 +8,7 @@ export const settingsPeopleRoute = createRoute({
   path: "people",
   component: () => (
     <>
-      <PageHeader heading={false} name="People" parent={{ name: "Settings", to: "/settings" }} />
+      <PageHeader name="People" parent={{ name: "Settings", to: "/settings" }} />
       <PeopleList />
     </>
   ),

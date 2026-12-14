@@ -1,28 +1,25 @@
 import { Link } from "@tanstack/react-router";
-import { PlusIcon, Undo2Icon } from "lucide-react";
+import { ListPlusIcon, PencilIcon, PlusIcon, RepeatIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { MenuItem } from "@/components/ui/menu";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
-import { ErrorState } from "@/features/shell/states";
+import { SettingsPage } from "@/features/settings/layout/settings-page";
+import { SettingsRow } from "@/features/settings/layout/settings-row";
+import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
+import { HeaderActions } from "@/features/shell/header-bar";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
+import { ChangeTypeDialog } from "./change-type-dialog";
 import { CreateFieldDialog } from "./create-field-dialog";
-import { liveOptions, typeLabel, useFieldData } from "./field-data";
+import { useFieldData } from "./field-data";
+import { DeleteFieldDialog } from "./field-page";
 import { RenameFieldDialog } from "./rename-field-dialog";
+import { FieldFacts, LinkRow, RowsSkeleton } from "@/features/settings/settings-parts";
 
-/** A deleted field with the button that restores it; the core's refusal is shown under the row. */
+/** A deleted field with the button that restores it; the core's refusal is shown under its name. */
 function DeletedRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
   const [error, setError] = useState<string | null>(null);
@@ -37,10 +34,8 @@ function DeletedRow({ field }: { field: FieldDef_Serialize }) {
   }
 
   return (
-    <li className="flex flex-col gap-1 border-b px-3 py-2 last:border-b-0">
-      <div className="flex items-center gap-3">
-        <span className="min-w-0 flex-1 truncate font-medium text-sm">{field.name}</span>
-        <Badge variant="outline">{typeLabel(field.field_type)}</Badge>
+    <SettingsRow
+      control={
         <Button
           aria-label={`Restore ${field.name}`}
           disabled={command.isPending}
@@ -51,35 +46,41 @@ function DeletedRow({ field }: { field: FieldDef_Serialize }) {
           <Undo2Icon />
           Restore
         </Button>
-      </div>
-      {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
-          {error}
-        </p>
-      ) : null}
-    </li>
+      }
+      description={
+        <>
+          <FieldFacts field={field} />
+          {error ? (
+            <span className="mt-0.5 block text-destructive-foreground" role="alert">
+              {error}
+            </span>
+          ) : null}
+        </>
+      }
+      name={field.name}
+    />
   );
 }
 
+type Action = { type: "rename" | "type" | "delete"; field: FieldDef_Serialize };
+
 /**
- * The custom fields of the workspace, and in their own section the deleted ones. A field marked as
- * a duplicate name shows the badge and a "Rename…" button that opens the rename dialog of the
- * field page.
+ * The custom fields of the workspace, and in their own section the deleted ones. A field marked
+ * as a duplicate name shows the badge and a "Rename…" button that opens the rename dialog; every
+ * field has the same dialogs in its "…" menu as its own page.
  */
 export function FieldList() {
   const data = useFieldData();
   const duplicates = useDuplicateMarkers();
   const [creating, setCreating] = useState(false);
-  const [renaming, setRenaming] = useState<FieldDef_Serialize | null>(null);
+  const [action, setAction] = useState<Action | null>(null);
 
   let body;
   if (data.isPending) {
     body = (
-      <div aria-label="Loading fields" className="flex flex-col gap-2" role="status">
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-10 w-full" />
-      </div>
+      <Delayed>
+        <RowsSkeleton label="Loading fields" />
+      </Delayed>
     );
   } else if (data.error) {
     body = (
@@ -89,95 +90,105 @@ export function FieldList() {
     body = (
       <>
         {data.live.length === 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>No custom fields yet</EmptyTitle>
-              <EmptyDescription>
-                Custom fields add your own information to the items of a project.
-              </EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
-              <Button onClick={() => setCreating(true)} size="sm">
+          <EmptyState
+            action={
+              <Button onClick={() => setCreating(true)} size="sm" variant="outline">
                 <PlusIcon />
                 Create a field
               </Button>
-            </EmptyContent>
-          </Empty>
+            }
+            description="Custom fields add your own information to the items of a project."
+            icon={ListPlusIcon}
+            size="compact"
+            title="No custom fields yet"
+          />
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Field</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Required</TableHead>
-                <TableHead>Options</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.live.map((field) => (
-                <TableRow key={field.id}>
-                  <TableCell>
-                    <Link
-                      className="font-medium underline-offset-4 hover:underline"
-                      params={{ fieldId: field.id }}
-                      to="/settings/fields/$fieldId"
-                    >
-                      {field.name}
-                    </Link>
-                    {duplicates.fields.has(field.id) ? (
-                      <span className="ml-2 inline-flex items-center gap-2">
-                        <DuplicateBadge kind="name" />
-                        <Button onClick={() => setRenaming(field)} size="xs" variant="outline">
-                          Rename…
-                        </Button>
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {typeLabel(field.field_type)}
-                  </TableCell>
-                  <TableCell>{field.required ? <Badge variant="outline">Required</Badge> : null}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {liveOptions(field)
-                      .map((option) => option.name)
-                      .join(", ")}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <SettingsSection
+            description="Each project chooses which of these fields its items have."
+            title="Fields"
+          >
+            {data.live.map((field) => (
+              <LinkRow
+                control={
+                  duplicates.fields.has(field.id) ? (
+                    <>
+                      <DuplicateBadge kind="name" />
+                      <Button
+                        onClick={() => setAction({ type: "rename", field })}
+                        size="xs"
+                        variant="outline"
+                      >
+                        Rename…
+                      </Button>
+                    </>
+                  ) : null
+                }
+                description={<FieldFacts field={field} options />}
+                key={field.id}
+                link={(props) => (
+                  <Link {...props} params={{ fieldId: field.id }} to="/settings/fields/$fieldId">
+                    {field.name}
+                  </Link>
+                )}
+                menu={
+                  <>
+                    <MenuItem onClick={() => setAction({ type: "rename", field })}>
+                      <PencilIcon />
+                      Rename…
+                    </MenuItem>
+                    <MenuItem onClick={() => setAction({ type: "type", field })}>
+                      <RepeatIcon />
+                      Change type…
+                    </MenuItem>
+                    <MenuItem onClick={() => setAction({ type: "delete", field })} variant="destructive">
+                      <Trash2Icon />
+                      Delete field
+                    </MenuItem>
+                  </>
+                }
+                name={field.name}
+              />
+            ))}
+          </SettingsSection>
         )}
         {data.deleted.length > 0 ? (
-          <section aria-labelledby="deleted-fields" className="flex flex-col gap-2">
-            <h2 className="font-medium text-base" id="deleted-fields">
-              Deleted fields
-            </h2>
-            <ul className="rounded-lg border">
-              {data.deleted.map((field) => (
-                <DeletedRow field={field} key={field.id} />
-              ))}
-            </ul>
-          </section>
+          <SettingsSection description="Restore a field to use it again." title="Deleted fields">
+            {data.deleted.map((field) => (
+              <DeletedRow field={field} key={field.id} />
+            ))}
+          </SettingsSection>
         ) : null}
       </>
     );
   }
 
   return (
-    <section className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-heading font-semibold text-xl">Custom fields</h1>
+    <>
+      <HeaderActions>
         <Button onClick={() => setCreating(true)} size="sm">
           <PlusIcon />
           New field
         </Button>
-      </div>
-      {duplicates.error ? (
-        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
-      ) : null}
-      {body}
+      </HeaderActions>
+      <SettingsPage
+        description="Your own information on the items of a project."
+        title="Custom fields"
+      >
+        {duplicates.error ? (
+          <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+        ) : null}
+        {body}
+      </SettingsPage>
       <CreateFieldDialog onOpenChange={setCreating} open={creating} />
-      {renaming ? <RenameFieldDialog field={renaming} onClose={() => setRenaming(null)} /> : null}
-    </section>
+      {action?.type === "rename" ? (
+        <RenameFieldDialog field={action.field} onClose={() => setAction(null)} />
+      ) : null}
+      {action?.type === "type" ? (
+        <ChangeTypeDialog field={action.field} onClose={() => setAction(null)} />
+      ) : null}
+      {action?.type === "delete" ? (
+        <DeleteFieldDialog field={action.field} onClose={() => setAction(null)} />
+      ) : null}
+    </>
   );
 }
