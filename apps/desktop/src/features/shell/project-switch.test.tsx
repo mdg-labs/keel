@@ -1,11 +1,23 @@
 // The bars are sized by the stylesheet, and the sidebar is hidden below the `md` breakpoint.
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
+import {
+  createMemoryHistory,
+  createRoute,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import App from "@/App";
+import { coreQueryKey } from "@/lib/query-client";
+import { rootRouteOptions } from "@/routes/root";
+import { routerOptions } from "@/routes/router";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node } from "@/test/mock-core";
+import { installMockCore, node, refuse } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { ProjectSwitch } from "./project-switch";
 import { renderApp } from "./render-app";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -33,6 +45,22 @@ afterEach(async () => {
   vi.restoreAllMocks();
   window.localStorage.clear();
 });
+
+/** Renders the switch of the project p1 on a route tree of one test page, `/probe`. */
+async function renderProbe() {
+  const root = createRootRoute(rootRouteOptions);
+  const probe = createRoute({
+    getParentRoute: () => root,
+    path: "/probe",
+    component: () => <ProjectSwitch project={node("p1", "project", "KEEL", "Keel")} view="list" />,
+  });
+  const router = createRouter({
+    ...routerOptions,
+    routeTree: root.addChildren([probe]),
+    history: createMemoryHistory({ initialEntries: ["/probe"] }),
+  });
+  return renderWithCore(<App router={router} />);
+}
 
 const heading = () => page.getByRole("heading", { level: 1 });
 const switcher = (name = "Keel") => page.getByRole("button", { name, exact: true });
@@ -84,6 +112,61 @@ describe("the project switch in the header bar", () => {
     await renderApp("/projects/p1/list");
     await switcher().click();
     await expect.element(page.getByRole("menuitem", { name: "No other projects" })).toBeInTheDocument();
+  });
+
+  it("says the projects are loading, not that there are none, while the list has not answered", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_projects",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderProbe();
+    await switcher().click();
+    await expect.element(page.getByRole("menuitem", { name: "Loading projects" })).toBeInTheDocument();
+    expect(page.getByRole("menuitem", { name: "No other projects" }).elements()).toHaveLength(0);
+    release();
+    await expect.element(page.getByRole("menuitem", { name: /Website/ })).toBeInTheDocument();
+    expect(page.getByRole("menuitem", { name: "Loading projects" }).elements()).toHaveLength(0);
+  });
+
+  it("says the list failed to load and asks again from the menu, which stays open", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_query:list_projects",
+      refuse({ kind: "storage", message: "the index is gone" }),
+    );
+    await renderProbe();
+    await switcher().click();
+    await expect.element(page.getByRole("menuitem", { name: "Could not load projects" })).toBeInTheDocument();
+    expect(page.getByRole("menuitem", { name: "No other projects" }).elements()).toHaveLength(0);
+
+    await page.getByRole("menuitem", { name: "Try again" }).click();
+    await expect.element(page.getByRole("menuitem", { name: /Website/ })).toBeInTheDocument();
+    await expect.element(page.getByRole("menuitem", { name: /Operations/ })).toBeInTheDocument();
+    expect(page.getByRole("menuitem", { name: "Could not load projects" }).elements()).toHaveLength(0);
+    expect(
+      shell.calls.filter((call) => call.command === "core_query" && JSON.stringify(call.payload).includes("list_projects")),
+    ).toHaveLength(2);
+  });
+
+  it("keeps the projects that loaded when a later refresh fails", async () => {
+    const shell = seed();
+    const { client } = await renderProbe();
+    const key = coreQueryKey({ type: "list_projects" });
+    await expect.poll(() => client.getQueryState(key)?.status).toBe("success");
+    shell.state.failNext.set(
+      "core_query:list_projects",
+      refuse({ kind: "storage", message: "the index is gone" }),
+    );
+    await client.refetchQueries({ queryKey: key, exact: true });
+    expect(client.getQueryState(key)?.status).toBe("error");
+
+    await switcher().click();
+    await expect.element(page.getByRole("menuitem", { name: /Website/ })).toBeInTheDocument();
+    expect(page.getByRole("menuitem", { name: "Could not load projects" }).elements()).toHaveLength(0);
   });
 
   it("truncates a long name at 1024 px and keeps the bar's actions in view", async () => {
