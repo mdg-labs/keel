@@ -428,6 +428,31 @@ describe("loading, empty and error states", () => {
     await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
   });
 
+  it("keeps the error and the retry of a failed refresh of an empty list", async () => {
+    const shell = seed();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
+
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await shell.emitChange();
+    await expect
+      .element(page.getByText("The items could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("the index is unreadable", { exact: true })).toBeInTheDocument();
+
+    const item = node("i1", "task", "KEEL-1", "Task 1");
+    item.status = TODO;
+    shell.state.items.push(item);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByRole("button", { name: "Task 1" })).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The items could not be refreshed", { exact: true }))
+      .not.toBeInTheDocument();
+  });
+
   it("shows the error with a retry, never an empty list", async () => {
     const shell = seed(1);
     shell.state.failNext.set(

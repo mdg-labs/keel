@@ -464,26 +464,24 @@ export function ListView({
         <div aria-hidden className="h-px shrink-0" ref={sentinel} />
       </div>
       {hidden.notice ? <div className="px-3 py-2">{hidden.notice}</div> : null}
-      {empty ? null : (
-        <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
-          {isFetchingNextPage ? <span>Loading more&hellip;</span> : null}
-          {items.isError ? (
-            <ErrorState
-              error={items.error}
-              onRetry={() =>
-                void (isFetchNextPageError
-                  ? fetchNextPage({ cancelRefetch: false })
-                  : items.refetch())
-              }
-              title={
-                isFetchNextPageError
-                  ? "The next items could not be loaded"
-                  : "The items could not be refreshed"
-              }
-            />
-          ) : null}
-        </div>
-      )}
+      <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
+        {isFetchingNextPage && !empty ? <span>Loading more&hellip;</span> : null}
+        {items.isError ? (
+          <ErrorState
+            error={items.error}
+            onRetry={() =>
+              void (isFetchNextPageError
+                ? fetchNextPage({ cancelRefetch: false })
+                : items.refetch())
+            }
+            title={
+              isFetchNextPageError
+                ? "The next items could not be loaded"
+                : "The items could not be refreshed"
+            }
+          />
+        ) : null}
+      </div>
       <CreateItemDialog
         initialTitle={dialog?.title}
         onOpenChange={(open) => {
