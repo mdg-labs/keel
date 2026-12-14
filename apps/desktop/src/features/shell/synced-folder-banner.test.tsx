@@ -74,6 +74,19 @@ describe("the synced folder banner", () => {
     await expect.element(page.getByText(DROPBOX.root, { exact: false })).toBeInTheDocument();
   });
 
+  it("hides the banner for the current run when the browser refuses to store the dismissal", async () => {
+    const shell = installMockCore();
+    shell.state.dataDirHazard = ONE_DRIVE;
+    await renderApp();
+    await expect.element(page.getByText(TITLE, { exact: true })).toBeInTheDocument();
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "QuotaExceededError");
+    });
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+    expect(setItem).toHaveBeenCalledWith(DISMISSED_SYNC_WARNINGS_KEY, JSON.stringify([ONE_DRIVE.root]));
+    await expect.element(page.getByText(TITLE, { exact: true })).not.toBeInTheDocument();
+  });
+
   it("shows nothing while the check is pending, then the banner when it answers", async () => {
     const shell = installMockCore();
     shell.state.dataDirHazard = ONE_DRIVE;

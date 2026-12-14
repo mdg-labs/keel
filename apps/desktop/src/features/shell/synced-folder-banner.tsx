@@ -13,8 +13,9 @@ const PROVIDER_NAMES: Record<SyncProvider, string> = {
 /**
  * Warns that the data folder lies inside a OneDrive or Dropbox folder (open question Q22), where
  * the sync tool can corrupt or duplicate the workspace files. The warning can be dismissed for
- * that synced folder; it is remembered on this device. While the check runs, when it finds
- * nothing and when it fails (logged to the console), nothing is shown.
+ * that synced folder; it stays dismissed for the current run and, when storage works, is
+ * remembered on this device. While the check runs, when it finds nothing and when it fails
+ * (logged to the console), nothing is shown.
  */
 export function SyncedFolderBanner() {
   const hazard = useDataDirHazard();
@@ -34,7 +35,9 @@ export function SyncedFolderBanner() {
         <Button
           onClick={() => {
             dismissSyncWarning(folder.root);
-            setDismissed(readDismissedSyncWarnings());
+            setDismissed((current) =>
+              current.includes(folder.root) ? current : [...current, folder.root],
+            );
           }}
           size="sm"
           variant="outline"
