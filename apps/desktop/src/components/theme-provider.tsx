@@ -10,6 +10,12 @@ import {
 } from "react";
 import { toastManager } from "@/components/ui/toast";
 import {
+  applyBrand,
+  readStoredBrand,
+  storeBrand,
+  type Brand,
+} from "@/lib/brand";
+import {
   applyResolvedTheme,
   readStoredTheme,
   resolveTheme,
@@ -25,12 +31,16 @@ type ThemeContextValue = {
   resolvedTheme: ResolvedTheme;
   /** Applies the theme and persists it; warns with a toast when persisting fails. */
   setTheme: (theme: Theme) => void;
+  brand: Brand;
+  /** Applies the brand colour and persists it; warns with a toast when persisting fails. */
+  setBrand: (brand: Brand) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(readStoredTheme);
+  const [brand, setBrandState] = useState<Brand>(readStoredBrand);
   const prefersDark = useSyncExternalStore(
     subscribeToSystemTheme,
     systemPrefersDark,
@@ -41,6 +51,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     applyResolvedTheme(resolvedTheme);
   }, [resolvedTheme]);
+
+  useLayoutEffect(() => {
+    applyBrand(brand);
+  }, [brand]);
 
   const setTheme = useCallback((next: Theme) => {
     setThemeState(next);
@@ -53,9 +67,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const setBrand = useCallback((next: Brand) => {
+    setBrandState(next);
+    if (!storeBrand(next)) {
+      toastManager.add({
+        type: "warning",
+        title: "Brand colour not saved",
+        description: "The colour applies now but resets when Keel restarts.",
+      });
+    }
+  }, []);
+
   const value = useMemo(
-    () => ({ theme, resolvedTheme, setTheme }),
-    [theme, resolvedTheme, setTheme],
+    () => ({ theme, resolvedTheme, setTheme, brand, setBrand }),
+    [theme, resolvedTheme, setTheme, brand, setBrand],
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

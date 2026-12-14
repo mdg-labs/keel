@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
+import { BrandPicker } from "@/components/brand-picker";
 import { ThemeSwitch } from "@/components/theme-switch";
 import {
   Sidebar,
@@ -175,7 +176,10 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
       <SidebarFooter>
         <div className="flex items-center justify-between gap-2 px-2">
           <AppVersion />
-          <ThemeSwitch />
+          <div className="flex items-center gap-1">
+            <BrandPicker />
+            <ThemeSwitch />
+          </div>
         </div>
       </SidebarFooter>
       <CreateProjectDialog

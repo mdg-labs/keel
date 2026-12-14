@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
+import { applyBrand, BRANDS, DEFAULT_BRAND, type Brand } from "@/lib/brand";
 import globalsSource from "@/styles/globals.css?raw";
 import "@/styles/globals.css";
 
@@ -166,9 +167,24 @@ function declares(selector: ":root" | ".dark", token: string): boolean {
   return new RegExp(`^\\s*--${token}\\s*:`, "m").test(block[1]);
 }
 
+/** The declarations of the palette entry's block for a theme in globals.css. */
+function entryBlock(brand: Brand, theme: Theme): string {
+  const selector =
+    theme === "light"
+      ? `\\[data-brand="${brand}"\\]`
+      : `\\.dark\\[data-brand="${brand}"\\],\\s*\\.dark \\[data-brand="${brand}"\\]`;
+  const block = new RegExp(`^${selector}\\s*\\{([^}]*)\\}`, "m").exec(globalsSource);
+  if (!block) throw new Error(`globals.css has no ${theme} block for ${brand}`);
+  return block[1];
+}
+
+const BRAND_TOKENS = ["brand", "brand-foreground", "brand-text", "brand-subtle", "brand-ring"];
+
 afterEach(async () => {
   await cleanup();
   root.className = "";
+  root.removeAttribute("data-brand");
+  root.removeAttribute("style");
 });
 
 describe("design tokens", () => {
@@ -212,6 +228,70 @@ describe("design tokens", () => {
     } finally {
       root.style.removeProperty("--brand-text");
     }
+  });
+});
+
+describe("brand palette", () => {
+  const entries = BRANDS.flatMap((brand) => THEMES.map((theme) => [brand, theme] as const));
+
+  it.each(entries)("declares all five brand tokens for %s in the %s theme", (brand, theme) => {
+    const block = entryBlock(brand, theme);
+    const missing = BRAND_TOKENS.filter((token) => !new RegExp(`^\\s*--${token}\\s*:`, "m").test(block));
+    expect(missing).toEqual([]);
+  });
+
+  it.each(entries)("meets the contrast bars of the design guide with %s in the %s theme", async (brand, theme) => {
+    setTheme(theme);
+    applyBrand(brand);
+    expect(await contrastFailures()).toEqual([]);
+  });
+
+  it.each(entries)("makes the coss primary and ring tokens follow %s in the %s theme", (brand, theme) => {
+    setTheme(theme);
+    applyBrand(brand);
+    const sameColour = (a: string, b: string) => expect(toRgb(tokenValue(a))).toEqual(toRgb(tokenValue(b)));
+    sameColour("primary", "brand");
+    sameColour("primary-foreground", "brand-foreground");
+    sameColour("ring", "brand-ring");
+    sameColour("sidebar-primary", "brand");
+    sameColour("sidebar-ring", "brand-ring");
+  });
+
+  it.each(THEMES)("gives the entries of the palette different brand colours in the %s theme", (theme) => {
+    setTheme(theme);
+    const colours = BRANDS.map((brand) => {
+      applyBrand(brand);
+      const { r, g, b } = toRgb(tokenValue("brand"));
+      return `${r},${g},${b}`;
+    });
+    expect(new Set(colours).size).toBe(BRANDS.length);
+  });
+
+  it.each(THEMES)("keeps the default entry equal to the :root set in the %s theme", (theme) => {
+    setTheme(theme);
+    const resolved = () => BRAND_TOKENS.map((token) => toRgb(tokenValue(token)));
+    root.removeAttribute("data-brand");
+    const withoutAttribute = resolved();
+    root.setAttribute("data-brand", DEFAULT_BRAND);
+    expect(resolved()).toEqual(withoutAttribute);
+  });
+
+  it("gives Graphite the neutral primary the app had before the brand tokens", () => {
+    applyBrand("graphite");
+    setTheme("light");
+    expect(toRgb(tokenValue("primary"))).toEqual(toRgb("#262626"));
+    expect(toRgb(tokenValue("primary-foreground"))).toEqual(toRgb("#fafafa"));
+    setTheme("dark");
+    expect(toRgb(tokenValue("primary"))).toEqual(toRgb("#f5f5f5"));
+    expect(toRgb(tokenValue("primary-foreground"))).toEqual(toRgb("#262626"));
+  });
+
+  it("fails a palette entry that is below a bar", async () => {
+    setTheme("light");
+    applyBrand("amber");
+    root.style.setProperty("--brand-foreground", "#fcd34d");
+    const failures = await contrastFailures();
+    expect(failures.some((failure) => failure.startsWith("brand-foreground on brand"))).toBe(true);
   });
 });
 

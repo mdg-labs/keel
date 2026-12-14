@@ -43,6 +43,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   window.localStorage.clear();
   document.documentElement.classList.remove("dark");
+  document.documentElement.removeAttribute("data-brand");
 });
 
 describe("the workspace", () => {
@@ -434,6 +435,24 @@ describe("the theme", () => {
     await group.getByRole("button", { name: "Light theme" }).click();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     await expect.element(page.getByText("My workspace", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("the brand colour", () => {
+  it("is chosen from the picker beside the theme switch and applies to the whole window", async () => {
+    installMockCore();
+    await renderApp();
+    const picker = page.getByRole("button", { name: "Brand colour", exact: true });
+    await expect.element(picker).toBeInTheDocument();
+    const foot = sidebar()?.querySelector("[data-slot=sidebar-footer]");
+    expect(foot?.contains(picker.element())).toBe(true);
+    expect(foot?.contains(page.getByRole("group", { name: "Theme" }).element())).toBe(true);
+    expect(document.documentElement.hasAttribute("data-brand")).toBe(false);
+
+    await picker.click();
+    await page.getByRole("menuitemradio", { name: "Indigo", exact: true }).click();
+    expect(document.documentElement.getAttribute("data-brand")).toBe("indigo");
+    expect(window.localStorage.getItem("keel.brand")).toBe("indigo");
   });
 });
 

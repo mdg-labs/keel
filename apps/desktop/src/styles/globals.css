@@ -334,6 +334,146 @@
   --sidebar-ring: var(--brand-ring);
 }
 
+/* The palette of docs/design.md section 2.1: each entry sets the five brand tokens for light and for dark,
+   selected by `data-brand` on <html> (set by ThemeProvider). Keel teal is the default and the :root set above,
+   so <html> carries no attribute for it; its entry repeats those values so a picker swatch can show it. The
+   dark selectors also match descendants so a swatch shows its own colour in the dark theme. */
+[data-brand="teal"] {
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+.dark[data-brand="teal"],
+.dark [data-brand="teal"] {
+  --brand: #14b8a6;
+  --brand-foreground: #262626;
+  --brand-text: var(--color-teal-400);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+[data-brand="graphite"] {
+  --brand: var(--color-neutral-800);
+  --brand-foreground: var(--color-neutral-50);
+  --brand-text: var(--color-neutral-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: var(--color-neutral-500);
+}
+
+[data-brand="blue"] {
+  --brand: var(--color-blue-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-blue-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="indigo"] {
+  --brand: var(--color-indigo-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-indigo-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="violet"] {
+  --brand: var(--color-violet-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-violet-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="rose"] {
+  --brand: var(--color-rose-600);
+  --brand-foreground: var(--color-white);
+  --brand-text: var(--color-rose-700);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="amber"] {
+  --brand: var(--color-amber-500);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-amber-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+[data-brand="green"] {
+  --brand: var(--color-green-500);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-green-800);
+  --brand-subtle: color-mix(in srgb, var(--brand) 12%, var(--background));
+  --brand-ring: color-mix(in srgb, var(--brand) 80%, var(--color-black));
+}
+
+.dark[data-brand="graphite"],
+.dark [data-brand="graphite"] {
+  --brand: var(--color-neutral-100);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-neutral-200);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--color-neutral-400);
+}
+
+.dark[data-brand="blue"],
+.dark [data-brand="blue"] {
+  --brand: var(--color-blue-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-blue-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="indigo"],
+.dark [data-brand="indigo"] {
+  --brand: var(--color-indigo-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-indigo-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="violet"],
+.dark [data-brand="violet"] {
+  --brand: var(--color-violet-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-violet-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="rose"],
+.dark [data-brand="rose"] {
+  --brand: var(--color-rose-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-rose-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="amber"],
+.dark [data-brand="amber"] {
+  --brand: var(--color-amber-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-amber-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
+.dark[data-brand="green"],
+.dark [data-brand="green"] {
+  --brand: var(--color-green-400);
+  --brand-foreground: var(--color-neutral-800);
+  --brand-text: var(--color-green-300);
+  --brand-subtle: color-mix(in srgb, var(--brand) 16%, var(--background));
+  --brand-ring: var(--brand);
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-fast: 0.01ms;
