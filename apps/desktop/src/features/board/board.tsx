@@ -8,6 +8,7 @@ import { useItemPages } from "@/features/list/use-item-pages";
 import { ErrorState, Loading } from "@/features/shell/states";
 import type { NodeId, StatusId } from "@/lib/bindings.gen";
 import { Column } from "./column";
+import { BoardDnd } from "./dnd/board-dnd";
 import { PAGE_SIZE, useBoardColumns } from "./use-board-columns";
 
 const NO_CONDITIONS: readonly Condition[] = [];
@@ -103,22 +104,29 @@ export function Board({
         </Empty>
       ) : null}
       {hidden.notice}
-      <div className="flex items-start gap-3 overflow-x-auto pb-2" data-testid="board">
-        {board.columns.map((status) => (
-          <Column
-            conditions={conditions}
-            key={status.id}
-            onCreated={(id, title) => void hidden.onCreated(id, title)}
-            onNeedsFields={(title, at) => setDialog({ title, status: at })}
-            onOpenItem={onOpenItem}
-            pageSize={pageSize}
-            people={board.people}
-            projectId={projectId}
-            status={status}
-            today={day}
-          />
-        ))}
-      </div>
+      <BoardDnd
+        // The new status may make the filter bar's conditions hide the card, as for one just added.
+        onMoved={(move) => void hidden.onMoved(move.id, move.row.node.title)}
+        people={board.people}
+        transitions={board.transitions}
+      >
+        <div className="flex items-start gap-3 overflow-x-auto pb-2" data-testid="board">
+          {board.columns.map((status) => (
+            <Column
+              conditions={conditions}
+              key={status.id}
+              onCreated={(id, title) => void hidden.onCreated(id, title)}
+              onNeedsFields={(title, at) => setDialog({ title, status: at })}
+              onOpenItem={onOpenItem}
+              pageSize={pageSize}
+              people={board.people}
+              projectId={projectId}
+              status={status}
+              today={day}
+            />
+          ))}
+        </div>
+      </BoardDnd>
       <CreateItemDialog
         initialStatus={dialog?.status}
         initialTitle={dialog?.title}

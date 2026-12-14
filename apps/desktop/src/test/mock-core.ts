@@ -237,6 +237,8 @@ const COMMAND_FIELDS: {
     | "set_status"
     | "set_assignees"
     | "move_item"
+    | "reorder_item"
+    | "batch"
     | "rename_workspace"
     | "create_workflow"
     | "rename_workflow"
@@ -296,6 +298,9 @@ const COMMAND_FIELDS: {
   set_status: { type: true, id: true, status: true },
   set_assignees: { type: true, id: true, persons: { each: true } },
   move_item: { type: true, id: true, new_parent: true, place: PLACE },
+  reorder_item: { type: true, id: true, between: { each: true } },
+  // The commands inside are read one by one against this table (`read`).
+  batch: { type: true, commands: { each: true } as unknown as Shape<Command_Serialize[]> },
   create_workflow: {
     type: true,
     name: true,
@@ -384,6 +389,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     set_status: ["id", "status"],
     set_assignees: ["id", "persons"],
     move_item: ["id", "new_parent"],
+    reorder_item: ["id", "between"],
+    batch: ["commands"],
     create_workflow: ["name", "statuses"],
     rename_workflow: ["id", "name"],
     add_status: ["workflow", "name", "category", "color"],
@@ -482,6 +489,9 @@ function read(argument: unknown, name: "command" | "query"): Tagged {
   }
   const unknown = unknownField(value, { fields: known[value.type] }, "");
   if (unknown) throw `invalid args \`${name}\` for command: ${unknown}`;
+  if (value.type === "batch" && Array.isArray(value.commands)) {
+    for (const inner of value.commands) read({ command: inner }, "command");
+  }
   return value;
 }
 
@@ -1095,12 +1105,28 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           inverse,
         );
       }
-      case "core_execute:set_status": {
-        const { id, status } = tagged as unknown as { id: string; status: string };
-        const item = state.items.find((candidate) => candidate.id === id);
-        if (item) item.status = status;
-        state.shownStatus.delete(id);
-        return await sendChange([{ type: "item", id }]);
+      case "core_execute:set_status":
+      case "core_execute:reorder_item":
+        return await sendChange(applyItemCommand(tagged as Tagged));
+      case "core_execute:batch": {
+        // All or nothing: the items are as they were when a command of the batch is refused.
+        const { commands } = tagged as unknown as { commands: Tagged[] };
+        const before = {
+          items: [...state.items],
+          statuses: state.items.map((item) => [item, item.status] as const),
+          shown: new Map(state.shownStatus),
+        };
+        const changed: ChangedEntity[] = [];
+        try {
+          for (const inner of commands) changed.push(...applyItemCommand(inner));
+        } catch (failure) {
+          state.items.splice(0, state.items.length, ...before.items);
+          for (const [item, status] of before.statuses) item.status = status;
+          state.shownStatus.clear();
+          for (const [id, status] of before.shown) state.shownStatus.set(id, status);
+          throw failure;
+        }
+        return await sendChange(changed);
       }
       case "core_execute:set_assignees": {
         const { id, persons } = tagged as unknown as { id: string; persons: string[] };
@@ -1384,6 +1410,53 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       default:
         throw new Error(`unexpected command ${key}`);
     }
+  }
+
+  /**
+   * Applies a `set_status` or `reorder_item`, as the core does inside a batch too, and tells what it
+   * changed. A status change is checked against the allow-list of the project's workflow from the
+   * status the item is shown with; a reorder puts the item right before the neighbour above it, or
+   * right after the one below, and refuses a neighbour that is not another item.
+   */
+  function applyItemCommand(command: Tagged): ChangedEntity[] {
+    if (command.type === "set_status") {
+      const { id, status } = command as unknown as { id: string; status: string };
+      const item = state.items.find((candidate) => candidate.id === id);
+      const from = state.shownStatus.has(id) ? state.shownStatus.get(id) : item?.status;
+      const project = state.projects.find(
+        (candidate) => candidate.id === (state.itemProjects.get(id) ?? state.projects[0]?.id),
+      );
+      const transitions = state.workflows.find((candidate) => candidate.id === project?.workflow)?.transitions;
+      if (
+        transitions &&
+        from &&
+        from !== status &&
+        !transitions.some(([source, target]) => source === from && target === status)
+      ) {
+        throw refusal(`invalid: the workflow does not allow moving from ${from} to ${status}`);
+      }
+      if (item) item.status = status;
+      state.shownStatus.delete(id);
+      return [{ type: "item", id }];
+    }
+    if (command.type === "reorder_item") {
+      const { id, between } = command as unknown as { id: string; between: (string | null)[] };
+      const at = state.items.findIndex((candidate) => candidate.id === id);
+      if (at < 0) throw notFound("item", id);
+      for (const other of between) {
+        if (other !== null && (other === id || !state.items.some((item) => item.id === other))) {
+          throw refusal(`invalid: ${other} is not another item of the same project`);
+        }
+      }
+      const [lower, upper] = between;
+      const [item] = state.items.splice(at, 1);
+      let to = at;
+      if (upper) to = state.items.findIndex((candidate) => candidate.id === upper);
+      else if (lower) to = state.items.findIndex((candidate) => candidate.id === lower) + 1;
+      state.items.splice(to, 0, item);
+      return [{ type: "item", id }];
+    }
+    throw new Error(`unexpected command ${command.type} in a batch`);
   }
 
   /** Sends `core-changed` for a change the core made, and answers what `core_execute` answers. */

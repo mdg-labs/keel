@@ -1,7 +1,9 @@
+import { useDroppable } from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type Condition, itemsFilter } from "@/features/filters/ast";
-import { ItemCard } from "@/features/items/card";
 import { useItemPages } from "@/features/list/use-item-pages";
 import { ErrorState } from "@/features/shell/states";
 import type {
@@ -13,6 +15,9 @@ import type {
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { cn } from "@/lib/utils";
+import { type ColumnData, columnDropId, NO_SHIFT, SortableCard, useBoardDnd } from "./dnd/board-dnd";
+import { applyMove, countChange } from "./dnd/drop";
 import { QuickAdd } from "./quick-add";
 
 const SKELETON_CARDS = 3;
@@ -63,6 +68,16 @@ export function Column({
     fetchNextPage,
   } = items;
 
+  const dnd = useBoardDnd();
+  const shownRows = useMemo(() => applyMove(rows, status.id, dnd.move), [rows, status.id, dnd.move]);
+  const ids = useMemo(() => shownRows.map((row) => row.node.id), [shownRows]);
+  const shownTotal = total + countChange(rows, status.id, dnd.move);
+  const { setNodeRef } = useDroppable({
+    id: columnDropId(status.id),
+    data: { type: "column", status: status.id, ids } satisfies ColumnData,
+  });
+  const droppable = !dnd.dragging || dnd.canDrop(status.id);
+
   let body;
   if (items.isPending) {
     body = (
@@ -83,12 +98,22 @@ export function Column({
   } else {
     body = (
       <>
-        {rows.length === 0 ? (
+        {shownRows.length === 0 ? (
           <p className="px-1 py-2 text-muted-foreground text-sm">No items</p>
         ) : (
-          rows.map((row) => (
-            <ItemCard key={row.node.id} onOpen={onOpenItem} people={people} row={row} />
-          ))
+          <SortableContext id={status.id} items={ids}
+            strategy={dnd.move ? NO_SHIFT : verticalListSortingStrategy}
+          >
+            {shownRows.map((row) => (
+              <SortableCard
+                key={row.node.id}
+                onOpen={onOpenItem}
+                people={people}
+                row={row}
+                status={status.id}
+              />
+            ))}
+          </SortableContext>
         )}
         {items.isError ? (
           <ErrorState
@@ -121,7 +146,11 @@ export function Column({
   return (
     <section
       aria-label={status.name}
-      className="flex w-72 shrink-0 flex-col gap-2 rounded-2xl bg-muted/40 p-2"
+      className={cn(
+        "flex w-72 shrink-0 flex-col gap-2 rounded-2xl bg-muted/40 p-2",
+        !droppable && "opacity-50",
+      )}
+      data-droppable={dnd.dragging ? String(droppable) : undefined}
     >
       <header className="flex items-center gap-2 px-1">
         <span
@@ -132,14 +161,15 @@ export function Column({
         />
         <h2 className="truncate font-medium text-sm">{status.name}</h2>
         {items.isPending ? null : (
-          <span aria-label={`${total} items`} className="text-muted-foreground text-xs">
-            {total.toLocaleString()}
+          <span aria-label={`${shownTotal} items`} className="text-muted-foreground text-xs">
+            {shownTotal.toLocaleString()}
           </span>
         )}
       </header>
       <div
         className="flex flex-col gap-2"
         data-testid="column-cards"
+        ref={setNodeRef}
         // The cards scroll inside the column, so the column does not wait for a stylesheet.
         style={{ maxHeight: "calc(100svh - 17rem)", overflowY: "auto" }}
       >

@@ -9,10 +9,11 @@ import { type Condition, itemsFilter } from "./ast";
 const CHECK_LIMIT = 1000;
 
 /**
- * Tells the user when a quick add made an item that the filter bar's conditions hide. After each
- * create, `onCreated` asks the core whether the new item is among the matches of the conditions
- * (by its title, then by its ID); a check that fails counts as "hidden", because the item may well
- * be. The notice goes away when the conditions change.
+ * Tells the user when a quick add made an item, or a drop moved one, that the filter bar's
+ * conditions hide. After each, `onCreated` or `onMoved` asks the core whether the item is among
+ * the matches of the conditions (by its title, then by its ID); a check that fails counts as
+ * "hidden", because the item may well be. The notice says whether the item was added or moved, and
+ * goes away when the conditions change.
  */
 export function useHiddenNotice(
   projectId: NodeId,
@@ -20,12 +21,12 @@ export function useHiddenNotice(
   today: LocalDate,
   onClear: () => void,
 ) {
-  // The conditions the last create was hidden under: the notice is shown for those only, so it
-  // goes away when they change.
-  const [hiddenUnder, setHiddenUnder] = useState<string | null>(null);
+  // The conditions the last create or move was hidden under, and which of the two it was: the
+  // notice is shown for those conditions only, so it goes away when they change.
+  const [hidden, setHidden] = useState<{ under: string; how: "added" | "moved" } | null>(null);
   const conditionsKey = JSON.stringify(conditions);
 
-  async function onCreated(id: string, title: string) {
+  async function check(id: string, title: string, how: "added" | "moved") {
     if (conditions.length === 0) return;
     const raisedUnder = conditionsKey;
     let visible: boolean;
@@ -45,18 +46,21 @@ export function useHiddenNotice(
     } catch {
       visible = false;
     }
-    setHiddenUnder(visible ? null : raisedUnder);
+    setHidden(visible ? null : { under: raisedUnder, how });
   }
 
-  const notice = hiddenUnder === conditionsKey ? (
+  const onCreated = (id: string, title: string) => check(id, title, "added");
+  const onMoved = (id: string, title: string) => check(id, title, "moved");
+
+  const notice = hidden?.under === conditionsKey ? (
     <Alert variant="warning">
       <AlertDescription>
-        The item you added does not match the active filters, so it is not shown.
+        The item you {hidden.how} does not match the active filters, so it is not shown.
       </AlertDescription>
       <AlertAction>
         <Button
           onClick={() => {
-            setHiddenUnder(null);
+            setHidden(null);
             onClear();
           }}
           size="xs"
@@ -68,5 +72,5 @@ export function useHiddenNotice(
     </Alert>
   ) : null;
 
-  return { onCreated, notice };
+  return { onCreated, onMoved, notice };
 }
