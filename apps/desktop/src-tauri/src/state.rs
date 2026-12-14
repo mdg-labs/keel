@@ -207,7 +207,12 @@ pub struct Host {
 enum Phase {
     Starting,
     Ready(Arc<Session>),
-    Failed(CommandError),
+    /// Starting ended in `error`. `reopen` is the workspace the start was run for when a closed
+    /// workspace was being opened again, so that a retry opens that one and not another.
+    Failed {
+        error: CommandError,
+        reopen: Option<WorkspaceId>,
+    },
 }
 
 struct Shared {
@@ -268,7 +273,10 @@ impl AppState {
             });
         *self.phase() = match outcome {
             Ok(session) => Phase::Ready(Arc::new(session)),
-            Err(error) => Phase::Failed(error),
+            Err(error) => Phase::Failed {
+                error,
+                reopen: prefer,
+            },
         };
         self.0.changed.notify_all();
     }
@@ -300,9 +308,11 @@ impl AppState {
 
     /// [`retry`](Self::retry) for a caller that holds the lock of changes.
     fn retry_locked(&self) {
-        let seen = match &*self.phase() {
-            Phase::Failed(_) => None,
-            Phase::Ready(session) => Some(session.clone()),
+        // A closed workspace is opened again, not another one, and a reopen that failed is
+        // tried again for the same workspace.
+        let (seen, prefer) = match &*self.phase() {
+            Phase::Failed { reopen, .. } => (None, *reopen),
+            Phase::Ready(session) => (Some(session.clone()), Some(session.workspace_id())),
             Phase::Starting => return,
         };
         // Asked without the phase lock held: a command that is running holds the core, and
@@ -313,7 +323,7 @@ impl AppState {
         let replaced = {
             let mut phase = self.phase();
             let unchanged = match (&*phase, &seen) {
-                (Phase::Failed(_), None) => true,
+                (Phase::Failed { .. }, None) => true,
                 (Phase::Ready(now), Some(then)) => Arc::ptr_eq(now, then),
                 _ => false,
             };
@@ -322,8 +332,6 @@ impl AppState {
             }
             std::mem::replace(&mut *phase, Phase::Starting)
         };
-        // A closed workspace is opened again, not another one.
-        let prefer = seen.as_ref().map(|session| session.workspace_id());
         // The closed session lets go of the workspace before it is opened again.
         drop(seen);
         drop(replaced);
@@ -337,7 +345,7 @@ impl AppState {
         loop {
             match &*phase {
                 Phase::Ready(session) => return Ok(session.clone()),
-                Phase::Failed(error) => return Err(error.clone()),
+                Phase::Failed { error, .. } => return Err(error.clone()),
                 Phase::Starting => {
                     phase = self
                         .0
@@ -419,9 +427,12 @@ impl AppState {
     /// else holds it. For tests, which delete the folder afterwards.
     #[cfg(test)]
     pub fn close(&self) {
-        *self.phase() = Phase::Failed(CommandError::Startup {
-            message: "closed".to_owned(),
-        });
+        *self.phase() = Phase::Failed {
+            error: CommandError::Startup {
+                message: "closed".to_owned(),
+            },
+            reopen: None,
+        };
     }
 }
 
@@ -1461,6 +1472,47 @@ mod tests {
         fs::remove_file(data.path().join(REMEMBER_FILE)).unwrap();
 
         drop(session);
+        state.retry();
+        let reopened = state.session().unwrap();
+        assert_eq!(reopened.workspace_id(), second_id);
+        assert_ne!(reopened.workspace_id(), first);
+        drop(reopened);
+        state.close();
+    }
+
+    #[test]
+    fn a_retry_after_a_failed_reopen_opens_the_same_workspace_again() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let first = state.session().unwrap().workspace_id();
+        let second = state.create_workspace("Second").unwrap();
+        let second_id = second.id.unwrap();
+        let session = state.open_workspace(second_id).unwrap();
+
+        // Close the second workspace as a failed write does, and forget what was open last, so
+        // that nothing but the failed attempt says which workspace to open again.
+        let marker = second.dir.join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        session.core().unwrap().fail_next_command_after(1);
+        let failed = session.execute(Command::CreateProject {
+            name: "Lost".to_owned(),
+            key_prefix: "LOST".to_owned(),
+            workflow: None,
+        });
+        assert!(failed.is_err());
+        assert!(!session.is_usable());
+        fs::remove_file(data.path().join(REMEMBER_FILE)).unwrap();
+
+        // The workspace cannot be opened yet: the retry fails, and so does the next one.
+        drop(session);
+        state.retry();
+        assert!(state.session().is_err());
+        state.retry();
+        assert!(state.session().is_err());
+
+        fs::write(&marker, marker_bytes).unwrap();
         state.retry();
         let reopened = state.session().unwrap();
         assert_eq!(reopened.workspace_id(), second_id);
