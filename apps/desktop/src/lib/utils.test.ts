@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { twMerge } from "tailwind-merge";
 import { cn } from "@/lib/utils";
 
+const RADII = ["rounded-control", "rounded-card", "rounded-popup", "rounded-lane"];
+const BUILT_IN_RADII = ["rounded-full", "rounded-none", "rounded-md"];
+
 const ROLES = ["text-meta", "text-ui", "text-title", "text-item-title"];
 
 describe("cn", () => {
@@ -34,7 +37,26 @@ describe("cn", () => {
     expect(cn("text-meta", "leading-5")).toBe("text-meta leading-5");
   });
 
+  it.each(RADII)("lets a later guide radius replace %s", (radius) => {
+    for (const other of RADII) {
+      expect(cn(radius, other)).toBe(other);
+    }
+  });
+
+  it.each(BUILT_IN_RADII)("lets a later guide radius replace %s, and the reverse", (built) => {
+    for (const radius of RADII) {
+      expect(cn(built, radius)).toBe(radius);
+      expect(cn(radius, built)).toBe(built);
+    }
+  });
+
+  it("keeps a corner-specific radius next to a guide radius", () => {
+    expect(cn("rounded-card", "rounded-t-none")).toBe("rounded-card rounded-t-none");
+    expect(cn("rounded-t-none", "rounded-card")).toBe("rounded-card");
+  });
+
   it("is what the default tailwind-merge gets wrong", () => {
     expect(twMerge("text-muted-foreground text-meta")).toBe("text-meta");
+    expect(twMerge("rounded-card rounded-control")).toBe("rounded-card rounded-control");
   });
 });
