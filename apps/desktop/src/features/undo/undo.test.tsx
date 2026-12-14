@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
-import { openWorkspace } from "@/lib/core";
+import { execute, openWorkspace } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, person, PERSON, refuse, workflow } from "@/test/mock-core";
 import { announceDestructive } from "./announce";
-import { undoStack } from "./instance";
+import { undoSession, undoStack } from "./instance";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -353,6 +353,134 @@ describe("another workspace", () => {
       .element(page.getByRole("button", { name: "Undo", exact: true }))
       .not.toBeInTheDocument();
     await undoKey();
+    await settle();
+    expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
+  });
+});
+
+describe("a switch to another workspace that is under way", () => {
+  /** A workspace with a deleted project to undo, and a second workspace `w2` to switch to. */
+  async function withDeletion() {
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    await renderApp();
+    await deleteProject(website());
+    await expect.element(website()).not.toBeInTheDocument();
+    await expect.element(page.getByText("Deleted Website", { exact: true })).toBeInTheDocument();
+    return shell;
+  }
+
+  /** Starts a switch from code, as the menu does; the open menu would keep the keys of the test. */
+  async function startSwitch(shell: Shell) {
+    const switching = openWorkspace("w2");
+    await expect.poll(() => shell.callsOf("workspace_open")).toHaveLength(1);
+    return { switching };
+  }
+
+  async function pressEverything() {
+    await undoKey();
+    await redoKey();
+    await redoShiftKey();
+    await settle();
+  }
+
+  it("sends no undo and no redo until the switch has finished, and then has nothing to undo", async () => {
+    const shell = await withDeletion();
+    const release = hold(shell, "workspace_open");
+    const { switching } = await startSwitch(shell);
+
+    await pressEverything();
+    expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
+    expect(undoStack.canUndo).toBe(true);
+
+    release();
+    await switching;
+    expect(undoStack.canUndo).toBe(false);
+    expect(undoStack.canRedo).toBe(false);
+    await pressEverything();
+    expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
+  });
+
+  it("sends no undo from the toast while the switcher's switch is under way", async () => {
+    const shell = await withDeletion();
+    const release = hold(shell, "workspace_open");
+    await page.getByRole("button", { name: "My workspace", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Second", exact: true }).click();
+    await expect.poll(() => shell.callsOf("workspace_open")).toHaveLength(1);
+
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await settle();
+    expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
+    expect(undoStack.canUndo).toBe(true);
+
+    release();
+    await expect.element(page.getByRole("button", { name: "Second", exact: true })).toBeInTheDocument();
+    expect(undoStack.canUndo).toBe(false);
+  });
+
+  it("undoes again after a switch that failed, with the stacks as they were", async () => {
+    const shell = await withDeletion();
+    const release = hold(shell, "workspace_open");
+    shell.state.failNext.set(
+      "workspace_open",
+      refuse({ kind: "storage", message: "the workspace is damaged" }),
+    );
+    const { switching } = await startSwitch(shell);
+    const failed = expect(switching).rejects.toThrow("the workspace is damaged");
+
+    await pressEverything();
+    expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
+
+    release();
+    await failed;
+    expect(undoStack.canUndo).toBe(true);
+    await undoKey();
+    await expect.element(website()).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:restore_project")).toHaveLength(1);
+  });
+
+  it("does not keep the counter-entry of an undo that was sent before the switch and answered after it", async () => {
+    const shell = await withDeletion();
+    const release = hold(shell, "core_execute:restore_project");
+    await undoKey();
+    await expect.poll(() => shell.callsOf("core_execute:restore_project")).toHaveLength(1);
+
+    await openWorkspace("w2");
+    release();
+    await expect.poll(() => undoSession.busy).toBe(false);
+    expect(undoStack.canRedo).toBe(false);
+    expect(undoStack.canUndo).toBe(false);
+  });
+});
+
+describe("a workspace that was closed by a failure", () => {
+  it("holds nothing to undo when the retry opens it again, because the shell that held it was gone", async () => {
+    const shell = seed();
+    await renderApp();
+    await deleteProject(website());
+    await expect.element(page.getByText("Deleted Website", { exact: true })).toBeInTheDocument();
+    expect(undoStack.canUndo).toBe(true);
+
+    shell.state.closed = true;
+    await expect(
+      execute({ type: "create_project", name: "Docs", key_prefix: "DOCS", workflow: null }),
+    ).rejects.toMatchObject({ workspaceClosed: true });
+    await expect
+      .element(page.getByText("The workspace could not be opened", { exact: true }))
+      .toBeInTheDocument();
+    expect(undoStack.canUndo).toBe(false);
+    await undoKey();
+
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(keel()).toBeInTheDocument();
+    await undoKey();
+    await redoKey();
     await settle();
     expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
   });

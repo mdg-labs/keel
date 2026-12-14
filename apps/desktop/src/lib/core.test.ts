@@ -11,6 +11,7 @@ import {
   replay,
   settle,
   workspaceInfo,
+  workspaceSwitchUnderWay,
 } from "./core";
 
 afterEach(() => clearMocks());
@@ -186,6 +187,54 @@ describe("announcing commands", () => {
     stop();
     await openWorkspace("w2");
     expect(switched).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("workspaceSwitchUnderWay", () => {
+  it("is true from the call of openWorkspace until the shell has answered, whether it worked or not", async () => {
+    let answer: () => void = () => {};
+    let refuse = false;
+    mockIPC(
+      () =>
+        new Promise((resolve, reject) => {
+          answer = () =>
+            refuse
+              ? reject({ kind: "storage", message: "the workspace is damaged" })
+              : resolve({ workspace: { id: "w2", name: "Second" } });
+        }),
+    );
+    expect(workspaceSwitchUnderWay()).toBe(false);
+
+    const worked = openWorkspace("w2");
+    expect(workspaceSwitchUnderWay()).toBe(true);
+    answer();
+    await worked;
+    expect(workspaceSwitchUnderWay()).toBe(false);
+
+    refuse = true;
+    const failed = failure(openWorkspace("w2"));
+    expect(workspaceSwitchUnderWay()).toBe(true);
+    answer();
+    expect((await failed).message).toBe("the workspace is damaged");
+    expect(workspaceSwitchUnderWay()).toBe(false);
+  });
+
+  it("stays true until the last of two switches has settled", async () => {
+    const answers: (() => void)[] = [];
+    mockIPC(
+      () =>
+        new Promise((resolve) => {
+          answers.push(() => resolve({ workspace: { id: "w2", name: "Second" } }));
+        }),
+    );
+    const first = openWorkspace("w2");
+    const second = openWorkspace("w2");
+    answers[0]();
+    await first;
+    expect(workspaceSwitchUnderWay()).toBe(true);
+    answers[1]();
+    await second;
+    expect(workspaceSwitchUnderWay()).toBe(false);
   });
 });
 

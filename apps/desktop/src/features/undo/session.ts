@@ -11,12 +11,16 @@ export type UndoDeps = {
   failed: (direction: UndoDirection, error: unknown) => void;
   /** Called after an inverse has run, with what the core answered. */
   replayed: (executed: Executed_Serialize) => void;
+  /** Whether the app is switching to another workspace; nothing is sent until it has settled. */
+  switching: () => boolean;
 };
 
 /**
  * Runs undo and redo on a stack.
  *
- * One run at a time: a request that arrives while one is running is ignored. A command the user
+ * One run at a time: a request that arrives while one is running, or while the app is switching
+ * to another workspace (the stacks belong to the one that is left, or stay as they are when the
+ * switch fails), is ignored. A command the user
  * runs while a run is on its way is recorded in the stack as usual and clears the redo stack; the
  * counter-entry of the run (the redo of an undo, the undo of a redo) then no longer fits the state
  * and is dropped instead of being put in the stack. An entry that is refused or fails is dropped.
@@ -33,6 +37,10 @@ export class UndoSession {
     return this.running;
   }
 
+  private get blocked(): boolean {
+    return this.running || this.deps.switching();
+  }
+
   /** Records what a command that was run by the user left behind to undo it. */
   record(executed: Executed_Serialize): void {
     this.stack.record(executed.command_id, executed.inverse);
@@ -40,13 +48,13 @@ export class UndoSession {
 
   /** Undoes the last command; with `only`, only when it is the one of the execution `only`. */
   undo(only?: string): Promise<void> {
-    if (this.running || (only !== undefined && !this.stack.isNext(only))) return Promise.resolve();
+    if (this.blocked || (only !== undefined && !this.stack.isNext(only))) return Promise.resolve();
     return this.run("undo", this.stack.takeUndo());
   }
 
   /** Redoes the last undone command. */
   redo(): Promise<void> {
-    if (this.running) return Promise.resolve();
+    if (this.blocked) return Promise.resolve();
     return this.run("redo", this.stack.takeRedo());
   }
 

@@ -126,11 +126,19 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function session(replay: (command: Command_Deserialize) => Promise<Executed_Serialize>) {
+function session(
+  replay: (command: Command_Deserialize) => Promise<Executed_Serialize>,
+  switching: () => boolean = () => false,
+) {
   const stack = new UndoStack();
   const failed = vi.fn();
   const replayed = vi.fn();
-  return { stack, failed, replayed, session: new UndoSession(stack, { replay, failed, replayed }) };
+  return {
+    stack,
+    failed,
+    replayed,
+    session: new UndoSession(stack, { replay, failed, replayed, switching }),
+  };
 }
 
 describe("an undo session", () => {
@@ -173,6 +181,21 @@ describe("an undo session", () => {
     running.resolve(executed("r1", null));
     await first;
     expect(undoing.busy).toBe(false);
+  });
+
+  it("ignores a request, and keeps its entries, while the app is switching workspace", async () => {
+    let switching = true;
+    const replay = vi.fn(async () => executed("r1", restore("p1")));
+    const { stack, session: undoing } = session(replay, () => switching);
+    undoing.record(executed("c1", restore("p1")));
+    await undoing.undo();
+    await undoing.undo("c1");
+    await undoing.redo();
+    expect(replay).not.toHaveBeenCalled();
+    expect(stack.isNext("c1")).toBe(true);
+    switching = false;
+    await undoing.undo();
+    expect(replay).toHaveBeenCalledTimes(1);
   });
 
   it("does not keep the counter-entry of a run when a user command was recorded meanwhile", async () => {

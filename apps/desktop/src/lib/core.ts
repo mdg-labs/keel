@@ -65,6 +65,9 @@ const closedListeners = new Set<ClosedListener>();
  */
 let switches = 0;
 
+/** How many calls of `openWorkspace` have started and not yet settled. */
+let switchesUnderWay = 0;
+
 type SwitchListener = () => void;
 const switchListeners = new Set<SwitchListener>();
 
@@ -77,6 +80,16 @@ export function onWorkspaceSwitched(listener: SwitchListener): () => void {
   return () => {
     switchListeners.delete(listener);
   };
+}
+
+/**
+ * Whether a switch to another workspace is under way: `openWorkspace` has asked the shell and the
+ * shell has not answered. The shell may already have the new workspace open then, while the app
+ * still holds what belongs to the old one; a request that must not reach either (an undo) waits
+ * for the answer.
+ */
+export function workspaceSwitchUnderWay(): boolean {
+  return switchesUnderWay > 0;
 }
 
 /** The number of switches so far; a value read before a request and after it tells whether one happened. */
@@ -221,13 +234,19 @@ export function createWorkspace(name: string): Promise<WorkspaceSummary_Serializ
 /**
  * Opens the workspace `id` and gives what `workspace_info` gives for it. When it cannot be opened
  * the open workspace stays open and the call fails. Once it has worked, requests that were made
- * before are about the workspace that was left (see `workspaceSwitches`).
+ * before are about the workspace that was left (see `workspaceSwitches`). From the call until it
+ * has settled, `workspaceSwitchUnderWay` is true.
  */
 export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Serialize> {
-  const info = await settle(commands.workspaceOpen(id));
-  switches += 1;
-  for (const listener of switchListeners) listener();
-  return info;
+  switchesUnderWay += 1;
+  try {
+    const info = await settle(commands.workspaceOpen(id));
+    switches += 1;
+    for (const listener of switchListeners) listener();
+    return info;
+  } finally {
+    switchesUnderWay -= 1;
+  }
 }
 
 /**

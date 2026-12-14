@@ -1,6 +1,6 @@
 import { toastManager } from "@/components/ui/toast";
 import type { Executed_Serialize } from "@/lib/bindings.gen";
-import { replay } from "@/lib/core";
+import { replay, workspaceSwitchUnderWay } from "@/lib/core";
 import { type UndoDirection, UndoSession } from "./session";
 import { UndoStack } from "./stack";
 
@@ -31,4 +31,5 @@ export const undoSession = new UndoSession(undoStack, {
   replay,
   failed: showFailure,
   replayed: (executed) => replayedListener?.(executed),
+  switching: workspaceSwitchUnderWay,
 });
