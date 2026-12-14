@@ -1,0 +1,55 @@
+import { Link } from "@tanstack/react-router";
+import { ChevronDownIcon } from "lucide-react";
+import { ItemKey } from "@/components/marks";
+import { Button } from "@/components/ui/button";
+import { Menu, MenuItem, MenuLinkItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useCoreQuery } from "@/lib/use-core";
+import type { ProjectView } from "./device-state";
+
+/**
+ * The project's name in the header bar, as the button of a menu of the other live projects.
+ * Choosing one opens it in the view that is open now, without the filter and the sort of this
+ * project: they name statuses and people of its own workflow.
+ */
+export function ProjectSwitch({ project, view }: { project: Node_Serialize; view: ProjectView }) {
+  const projects = useCoreQuery({ type: "list_projects" }, "projects");
+  const others = (projects.data ?? []).filter((candidate) => candidate.id !== project.id);
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            className="-ms-2 max-w-full min-w-0 font-semibold text-title sm:text-title"
+            size="sm"
+            variant="ghost"
+          />
+        }
+      >
+        <span className="truncate">{project.title}</span>
+        <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+      </MenuTrigger>
+      <MenuPopup align="start">
+        {others.length === 0 ? (
+          <MenuItem disabled>No other projects</MenuItem>
+        ) : (
+          others.map((other) => (
+            <MenuLinkItem
+              key={other.id}
+              render={
+                view === "board" ? (
+                  <Link params={{ projectId: other.id }} to="/projects/$projectId/board" />
+                ) : (
+                  <Link params={{ projectId: other.id }} to="/projects/$projectId/list" />
+                )
+              }
+            >
+              <ItemKey>{other.key}</ItemKey>
+              <span className="truncate">{other.title}</span>
+            </MenuLinkItem>
+          ))
+        )}
+      </MenuPopup>
+    </Menu>
+  );
+}

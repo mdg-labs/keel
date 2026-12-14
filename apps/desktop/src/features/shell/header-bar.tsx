@@ -26,6 +26,8 @@ type Page = {
   name: string;
   /** Whether the name is the page's heading; false for a page that still draws its own. */
   heading: boolean;
+  /** Drawn in place of the name inside the heading, for a name that is also a control. */
+  control?: ReactNode;
 };
 
 type HeaderBarContextValue = {
@@ -87,7 +89,7 @@ function HeaderBar({
               <BreadcrumbItem className="min-w-0">
                 {page.heading ? (
                   <h1 aria-current="page" className={PAGE_NAME}>
-                    {page.name}
+                    {page.control ?? page.name}
                   </h1>
                 ) : (
                   <BreadcrumbPage className={PAGE_NAME}>{page.name}</BreadcrumbPage>
@@ -123,14 +125,24 @@ export function HeaderBarFrame({
 
 /**
  * Names the page in the header bar for as long as the route renders it. The name is the page's
- * heading unless `heading` is false, for a page that still draws its own.
+ * heading unless `heading` is false, for a page that still draws its own. A `control` (a menu
+ * that switches to another page, say) is drawn inside the heading in place of the plain name; keep
+ * its identity stable between renders, or the bar is told again each time.
  */
-export function PageHeader({ name, heading = true }: { name: string; heading?: boolean }) {
+export function PageHeader({
+  name,
+  heading = true,
+  control,
+}: {
+  name: string;
+  heading?: boolean;
+  control?: ReactNode;
+}) {
   const { setPage } = useContext(HeaderBarContext);
   useLayoutEffect(() => {
-    setPage({ name, heading });
+    setPage({ name, heading, control });
     return () => setPage(null);
-  }, [setPage, name, heading]);
+  }, [setPage, name, heading, control]);
   return null;
 }
 

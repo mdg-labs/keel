@@ -60,8 +60,8 @@ describe("/", () => {
       .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
       .toBeInTheDocument();
     await expect
-      .element(page.getByRole("tab", { name: "Board", exact: true }))
-      .toHaveAttribute("aria-selected", "true");
+      .element(page.getByRole("link", { name: "Board", exact: true }))
+      .toHaveAttribute("aria-current", "page");
     expect(router.state.location.pathname).toBe("/projects/p2/board");
   });
 

@@ -1,9 +1,11 @@
 import { createRoute, Link, useNavigate, useParams } from "@tanstack/react-router";
-import { SettingsIcon } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { PlusIcon, SettingsIcon } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { Count } from "@/components/marks";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { Board } from "@/features/board/board";
 import type { Condition } from "@/features/filters/ast";
 import { FilterBar } from "@/features/filters/filter-bar";
@@ -18,56 +20,79 @@ import {
   sortsOf,
 } from "@/features/list/list-search";
 import { ListView } from "@/features/list/list-view";
+import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { DuplicatePrefixAlert } from "@/features/markers/duplicate-prefix-alert";
-import {
-  forgetLastOpen,
-  isProjectView,
-  type ProjectView,
-  storeLastOpen,
-} from "@/features/shell/device-state";
+import { forgetLastOpen, type ProjectView, storeLastOpen } from "@/features/shell/device-state";
 import { PageHeader } from "@/features/shell/header-bar";
+import { ProjectSwitch } from "@/features/shell/project-switch";
 import { ReadingPage } from "@/features/shell/reading-page";
 import { ErrorState, Loading } from "@/features/shell/states";
+import { Toolbar } from "@/features/shell/toolbar";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
+/** The type of a toolbar control: UI size, and the 24 px items a 28 px segmented control is made of. */
+const SWITCH_ITEM = "h-6 text-ui sm:h-6 sm:text-ui";
+
 /** The switch between the views of a project: each is a route, and the open item, the filter and the sort stay. */
 function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView }) {
-  const navigate = useNavigate();
+  const search = (previous: ListSearch) => ({ ...previous });
   return (
-    <Tabs
-      onValueChange={(next) => {
-        if (!isProjectView(next) || next === view) return;
-        const search = (previous: ListSearch) => ({ ...previous });
-        void navigate(
-          next === "board"
-            ? { to: "/projects/$projectId/board", params: { projectId }, search }
-            : { to: "/projects/$projectId/list", params: { projectId }, search },
-        );
-      }}
-      value={view}
-    >
-      <TabsList>
-        <TabsTab value="list">List</TabsTab>
-        <TabsTab value="board">Board</TabsTab>
-      </TabsList>
-    </Tabs>
+    <SegmentedControl aria-label="View" className="rounded-md" render={<nav />} size="sm">
+      <SegmentedControlItem
+        className={SWITCH_ITEM}
+        render={
+          <Link
+            aria-current={view === "list" ? "page" : undefined}
+            params={{ projectId }}
+            search={search}
+            to="/projects/$projectId/list"
+          />
+        }
+      >
+        List
+      </SegmentedControlItem>
+      <SegmentedControlItem
+        className={SWITCH_ITEM}
+        render={
+          <Link
+            aria-current={view === "board" ? "page" : undefined}
+            params={{ projectId }}
+            search={search}
+            to="/projects/$projectId/board"
+          />
+        }
+      >
+        Board
+      </SegmentedControlItem>
+    </SegmentedControl>
   );
 }
 
-/** A project's page: its title, and `children` for the project once it is known to exist. */
+/**
+ * A project's page: the header bar names it, the toolbar carries the view switch, the count and
+ * the actions, and `children` draws the view once the project is known to exist. The view tells
+ * the toolbar how many items match through `onTotal`, or never does, and then no count is shown
+ * (never a zero in its place).
+ */
 function ProjectPage({
   view,
   children,
 }: {
   view: ProjectView;
-  children: (project: Node_Serialize) => ReactNode;
+  children: (project: Node_Serialize, onTotal: (total: number | null) => void) => ReactNode;
 }) {
   const { projectId } = useParams({ strict: false });
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
   const project = projects.data?.find((candidate) => candidate.id === projectId);
   const known = projects.isSuccess;
+  const [creating, setCreating] = useState(false);
+  const [total, setTotal] = useState<number | null>(null);
+  const switcher = useMemo(
+    () => (project ? <ProjectSwitch project={project} view={view} /> : null),
+    [project, view],
+  );
 
   useEffect(() => {
     if (!projectId || !known) return;
@@ -75,48 +100,85 @@ function ProjectPage({
     else forgetLastOpen(projectId);
   }, [projectId, known, project, view]);
 
-  if (projects.isPending) return <Loading label="Loading project" />;
+  if (projects.isPending) {
+    return (
+      <ReadingPage>
+        <Loading label="Loading project" />
+      </ReadingPage>
+    );
+  }
   if (projects.isError) {
     return (
-      <ErrorState
-        error={projects.error}
-        onRetry={() => void projects.refetch()}
-        title="The project could not be loaded"
-      />
+      <ReadingPage>
+        <ErrorState
+          error={projects.error}
+          onRetry={() => void projects.refetch()}
+          title="The project could not be loaded"
+        />
+      </ReadingPage>
     );
   }
   if (!project) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Project not found</EmptyTitle>
-          <EmptyDescription>This workspace has no such project.</EmptyDescription>
-        </EmptyHeader>
-        <Button render={<Link to="/" />} variant="outline">
-          Back to start
-        </Button>
-      </Empty>
+      <ReadingPage>
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>Project not found</EmptyTitle>
+            <EmptyDescription>This workspace has no such project.</EmptyDescription>
+          </EmptyHeader>
+          <Button render={<Link to="/" />} variant="outline">
+            Back to start
+          </Button>
+        </Empty>
+      </ReadingPage>
     );
   }
   return (
-    <section className="flex flex-col gap-4">
-      <PageHeader heading={false} name={project.title} />
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-heading font-semibold text-xl">{project.title}</h1>
-        <div className="flex items-center gap-2">
-          <ViewSwitch projectId={project.id} view={view} />
-          <Button
-            aria-label="Project settings"
-            render={<Link params={{ projectId: project.id }} to="/projects/$projectId/settings" />}
-            size="icon-sm"
-            variant="ghost"
-          >
-            <SettingsIcon />
-          </Button>
-        </div>
+    <section className="flex min-h-0 flex-1 flex-col">
+      <PageHeader control={switcher} name={project.title} />
+      <div className="px-3 pt-3 empty:hidden">
+        <DuplicatePrefixAlert project={project} />
       </div>
-      <DuplicatePrefixAlert project={project} />
-      {children(project)}
+      <Toolbar
+        aria-label="Project view"
+        end={
+          <>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    aria-label="Project settings"
+                    render={
+                      <Link params={{ projectId: project.id }} to="/projects/$projectId/settings" />
+                    }
+                    size="icon-sm"
+                    variant="ghost"
+                  />
+                }
+              >
+                <SettingsIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">Project settings</TooltipPopup>
+            </Tooltip>
+            <Button className="text-ui sm:text-ui" onClick={() => setCreating(true)} size="sm">
+              <PlusIcon className="size-3.5" />
+              New item
+            </Button>
+          </>
+        }
+        start={
+          <>
+            <ViewSwitch projectId={project.id} view={view} />
+            {total === null ? null : (
+              <Count aria-live="polite" className="whitespace-nowrap">
+                {total.toLocaleString()} {total === 1 ? "item" : "items"}
+              </Count>
+            )}
+          </>
+        }
+      />
+      {children(project, setTotal)}
+      <CreateItemDialog onOpenChange={setCreating} open={creating} projectId={project.id} />
     </section>
   );
 }
@@ -132,7 +194,13 @@ function useViewSearch(from: typeof projectListRoute.fullPath | typeof projectBo
 }
 
 /** The list of a project: the filter, the sort, the grouping and the open item are in the URL (`ListSearch`). */
-function ProjectList({ project }: { project: Node_Serialize }) {
+function ProjectList({
+  project,
+  onTotal,
+}: {
+  project: Node_Serialize;
+  onTotal: (total: number | null) => void;
+}) {
   const search = projectListRoute.useSearch();
   const navigate = useNavigate({ from: projectListRoute.fullPath });
   const update = useViewSearch(projectListRoute.fullPath);
@@ -141,17 +209,20 @@ function ProjectList({ project }: { project: Node_Serialize }) {
   const group: GroupBy | null = search.group ?? null;
   const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
   return (
-    <div className="flex flex-col gap-3">
-      <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id}>
-        <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
-        <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
-      </FilterBar>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="px-3 pt-3">
+        <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id}>
+          <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
+          <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
+        </FilterBar>
+      </div>
       <ListView
         conditions={conditions}
         group={group}
         onClearFilters={() => setConditions([])}
         onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
         onSortsChange={(next) => update(sortParams(next))}
+        onTotal={onTotal}
         projectId={project.id}
         sorts={sorts}
       />
@@ -163,12 +234,16 @@ export const projectListRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/list",
   validateSearch: parseListSearch,
-  component: () => (
-    <ReadingPage>
-      <ProjectPage view="list">{(project) => <ProjectList project={project} />}</ProjectPage>
-    </ReadingPage>
-  ),
+  component: ProjectListPage,
 });
+
+function ProjectListPage() {
+  return (
+    <ProjectPage view="list">
+      {(project, onTotal) => <ProjectList onTotal={onTotal} project={project} />}
+    </ProjectPage>
+  );
+}
 
 /** The board of a project: the filter and the open item are in the URL, as on the list. */
 function ProjectBoard({ project }: { project: Node_Serialize }) {
@@ -178,8 +253,10 @@ function ProjectBoard({ project }: { project: Node_Serialize }) {
   const conditions = conditionsOf(search.filter);
   const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
   return (
-    <div className="flex flex-col gap-3">
-      <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id} />
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="px-3 pt-3">
+        <FilterBar conditions={conditions} onChange={setConditions} projectId={project.id} />
+      </div>
       <Board
         conditions={conditions}
         onClearFilters={() => setConditions([])}
@@ -194,9 +271,9 @@ export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
   validateSearch: parseListSearch,
-  component: () => (
-    <ReadingPage>
-      <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>
-    </ReadingPage>
-  ),
+  component: ProjectBoardPage,
 });
+
+function ProjectBoardPage() {
+  return <ProjectPage view="board">{(project) => <ProjectBoard project={project} />}</ProjectPage>;
+}

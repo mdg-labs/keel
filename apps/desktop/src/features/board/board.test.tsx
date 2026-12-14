@@ -408,22 +408,22 @@ describe("the quick add of a column", () => {
 });
 
 describe("the board route", () => {
-  it("is reached from the project's Board tab, and the List tab goes back", async () => {
+  it("is reached from the project's Board link, and the List link goes back", async () => {
     const shell = seed();
     task(shell, "1", "On the board", TODO);
     const { router } = await renderApp("/projects/p1/list");
     await expect
-      .element(page.getByRole("tab", { name: "List", exact: true }))
-      .toHaveAttribute("aria-selected", "true");
+      .element(page.getByRole("link", { name: "List", exact: true }))
+      .toHaveAttribute("aria-current", "page");
 
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
+    await page.getByRole("link", { name: "Board", exact: true }).click();
     await expect.element(column("To do")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/projects/p1/board");
     await expect
-      .element(page.getByRole("tab", { name: "Board", exact: true }))
-      .toHaveAttribute("aria-selected", "true");
+      .element(page.getByRole("link", { name: "Board", exact: true }))
+      .toHaveAttribute("aria-current", "page");
 
-    await page.getByRole("tab", { name: "List", exact: true }).click();
+    await page.getByRole("link", { name: "List", exact: true }).click();
     await expect.element(page.getByRole("table")).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/projects/p1/list");
     expect(shell.callsOf("core_query:items").length).toBeGreaterThan(0);

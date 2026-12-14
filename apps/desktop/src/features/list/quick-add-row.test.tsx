@@ -164,28 +164,3 @@ describe("the quick add row", () => {
     expect(document.querySelector<HTMLInputElement>("input[aria-label='New task title']")?.value).toBe("");
   });
 });
-
-describe("the New item button", () => {
-  it("opens the dialog, and an item created there appears in the list", async () => {
-    const shell = seed(1);
-    shell.state.fields.push(REQUIRED_FIELD);
-    await renderList();
-    await page.getByRole("button", { name: "New item" }).click();
-    await expect.element(page.getByRole("dialog", { name: "New item" })).toBeInTheDocument();
-    await page.getByRole("textbox", { name: "Title", exact: true }).fill("From the dialog");
-    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Some notes");
-    await page.getByRole("button", { name: "Create item" }).click();
-    await expect.poll(() => created(shell)).toEqual([
-      {
-        type: "create_item",
-        kind: "task",
-        parent: "p1",
-        title: "From the dialog",
-        status: "s-todo",
-        fields: { f1: "Some notes" },
-      },
-    ]);
-    await expect.element(page.getByRole("button", { name: "From the dialog", exact: true })).toBeInTheDocument();
-    await expect.element(page.getByRole("dialog", { name: "New item" })).not.toBeInTheDocument();
-  });
-});

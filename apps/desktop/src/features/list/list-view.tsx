@@ -1,4 +1,4 @@
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -120,6 +120,7 @@ export function ListView({
   onClearFilters = () => {},
   today,
   onOpenItem,
+  onTotal,
   pageSize = PAGE_SIZE,
 }: {
   projectId: string;
@@ -131,6 +132,8 @@ export function ListView({
   /** The local calendar day the relative date conditions count from; now by default. */
   today?: string;
   onOpenItem: (id: string) => void;
+  /** Told how many items match the conditions once that is known, and `null` while it is not. */
+  onTotal?: (total: number | null) => void;
   pageSize?: number;
 }) {
   const day = today ?? localToday();
@@ -217,6 +220,12 @@ export function ListView({
   const [dialog, setDialog] = useState<{ title: string } | null>(null);
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
 
+  const matches = items.data === undefined ? null : total;
+  useEffect(() => {
+    onTotal?.(matches);
+    return () => onTotal?.(null);
+  }, [onTotal, matches]);
+
   const saveTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(saveTimer.current), []);
 
@@ -230,38 +239,46 @@ export function ListView({
   }
   if (items.isError && items.data === undefined) {
     return (
-      <ErrorState
-        error={items.error}
-        onRetry={() => void items.refetch()}
-        title="The items could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={items.error}
+          onRetry={() => void items.refetch()}
+          title="The items could not be loaded"
+        />
+      </div>
     );
   }
   if (lookups.error) {
     return (
-      <ErrorState
-        error={lookups.error}
-        onRetry={lookups.refetch}
-        title="The statuses and people could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={lookups.error}
+          onRetry={lookups.refetch}
+          title="The statuses and people could not be loaded"
+        />
+      </div>
     );
   }
   if (workflow.error) {
     return (
-      <ErrorState
-        error={workflow.error}
-        onRetry={workflow.refetch}
-        title="The project's workflow could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={workflow.error}
+          onRetry={workflow.refetch}
+          title="The project's workflow could not be loaded"
+        />
+      </div>
     );
   }
   if (candidates.isError) {
     return (
-      <ErrorState
-        error={candidates.error}
-        onRetry={() => void candidates.refetch()}
-        title="The parents to group by could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={candidates.error}
+          onRetry={() => void candidates.refetch()}
+          title="The parents to group by could not be loaded"
+        />
+      </div>
     );
   }
   const empty = total === 0 && rows.length === 0;
@@ -282,13 +299,7 @@ export function ListView({
   // One tree for the empty and the filled list: the first item added from the quick add row turns
   // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
-    <div className="flex min-h-0 flex-col gap-2">
-      <div className="flex justify-end">
-        <Button onClick={() => setDialog({ title: "" })} size="sm">
-          <PlusIcon />
-          New item
-        </Button>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
       {empty ? (
         conditions.length > 0 ? (
           <Empty>
@@ -311,18 +322,18 @@ export function ListView({
       ) : (
         <>
           {group === "assignee" ? (
-            <p className="text-muted-foreground text-xs">
+            <p className="px-3 text-muted-foreground text-xs">
               An item with several assignees is listed under each of them.
             </p>
           ) : null}
           {unlisted > 0 ? (
-            <p className="text-muted-foreground text-xs">
+            <p className="px-3 text-muted-foreground text-xs">
               Only the first {candidates.data?.rows.length.toLocaleString()} epics and tasks are
               offered as parents; the items under the others are not listed.
             </p>
           ) : null}
           <div
-            className="rounded-lg border"
+            className="border-y"
             data-testid="list-scroller"
             onScroll={(event) => {
               const top = event.currentTarget.scrollTop;
@@ -332,7 +343,7 @@ export function ListView({
             ref={scroller}
             // The list scrolls inside the page, and the scrolling is what loads the next page, so it
             // does not wait for a stylesheet.
-            style={{ maxHeight: "calc(100svh - 12rem)", overflow: "auto" }}
+            style={{ maxHeight: "calc(100svh - 14rem)", overflow: "auto" }}
           >
             <Table>
               <HeaderRow onSortsChange={onSortsChange} sorts={sorts} />
@@ -365,12 +376,14 @@ export function ListView({
           </div>
         </>
       )}
-      {hidden.notice}
-      <QuickAddRow
-        onCreated={(id, title) => void hidden.onCreated(id, title)}
-        onNeedsFields={(title) => setDialog({ title })}
-        projectId={projectId}
-      />
+      <div className="flex flex-col gap-2 px-3">
+        {hidden.notice}
+        <QuickAddRow
+          onCreated={(id, title) => void hidden.onCreated(id, title)}
+          onNeedsFields={(title) => setDialog({ title })}
+          projectId={projectId}
+        />
+      </div>
       <CreateItemDialog
         initialTitle={dialog?.title}
         onOpenChange={(open) => {
@@ -380,7 +393,7 @@ export function ListView({
         projectId={projectId}
       />
       {empty ? null : (
-        <div className="flex items-center gap-3 text-muted-foreground text-sm">
+        <div className="flex items-center gap-3 px-3 pb-2 text-muted-foreground text-sm">
           {grouped ? null : (
             <p aria-live="polite">
               {rows.length.toLocaleString()} of {total.toLocaleString()}

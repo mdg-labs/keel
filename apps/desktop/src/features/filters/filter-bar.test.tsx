@@ -106,7 +106,7 @@ describe("the filter bar on the list and the board", () => {
     });
 
     // The board keeps the conditions: each column asks for its own status and the condition.
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
+    await page.getByRole("link", { name: "Board", exact: true }).click();
     await expect.element(page.getByRole("region", { name: "In progress" })).toBeInTheDocument();
     await expect
       .poll(() => {
@@ -288,15 +288,15 @@ describe("the filter bar on the list and the board", () => {
   it("keeps the sort and the grouping of the list in the URL when the board is shown and back", async () => {
     seed();
     const { router } = await renderApp("/projects/p1/list?sort=title&dir=descending&group=status");
-    await expect.element(page.getByRole("tab", { name: "Board", exact: true })).toBeInTheDocument();
-    await page.getByRole("tab", { name: "Board", exact: true }).click();
+    await expect.element(page.getByRole("link", { name: "Board", exact: true })).toBeInTheDocument();
+    await page.getByRole("link", { name: "Board", exact: true }).click();
     await expect.element(page.getByRole("region", { name: "In progress" })).toBeInTheDocument();
     expect(router.state.location.search).toMatchObject({
       sort: "title",
       dir: "descending",
       group: "status",
     });
-    await page.getByRole("tab", { name: "List", exact: true }).click();
+    await page.getByRole("link", { name: "List", exact: true }).click();
     await expect.element(page.getByRole("heading", { name: "In progress" })).toBeInTheDocument();
   });
 

@@ -57,23 +57,33 @@ export function Board({
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
   const [dialog, setDialog] = useState<{ title: string; status: StatusId } | null>(null);
 
-  if (board.isPending || matches?.isPending) return <Loading label="Loading board" />;
+  if (board.isPending || matches?.isPending) {
+    return (
+      <div className="p-3">
+        <Loading label="Loading board" />
+      </div>
+    );
+  }
   if (board.error) {
     return (
-      <ErrorState
-        error={board.error}
-        onRetry={board.refetch}
-        title="The board could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={board.error}
+          onRetry={board.refetch}
+          title="The board could not be loaded"
+        />
+      </div>
     );
   }
   if (matches?.isError && matches.data === undefined) {
     return (
-      <ErrorState
-        error={matches.error}
-        onRetry={() => void matches.refetch()}
-        title="The board could not be loaded"
-      />
+      <div className="p-3">
+        <ErrorState
+          error={matches.error}
+          onRetry={() => void matches.refetch()}
+          title="The board could not be loaded"
+        />
+      </div>
     );
   }
   if (!board.hasWorkflow || board.columns.length === 0) {
@@ -103,14 +113,14 @@ export function Board({
           </Button>
         </Empty>
       ) : null}
-      {hidden.notice}
+      <div className="px-3 empty:hidden">{hidden.notice}</div>
       <BoardDnd
         // The new status may make the filter bar's conditions hide the card, as for one just added.
         onMoved={(move) => void hidden.onMoved(move.id, move.row.node.title)}
         people={board.people}
         transitions={board.transitions}
       >
-        <div className="flex items-start gap-3 overflow-x-auto pb-2" data-testid="board">
+        <div className="flex items-start gap-3 overflow-x-auto px-3 pt-3 pb-2" data-testid="board">
           {board.columns.map((status) => (
             <Column
               conditions={conditions}
