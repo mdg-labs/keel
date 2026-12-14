@@ -1,4 +1,4 @@
-# ADR-0011: Kaneo as visual reference, provenance for borrowed code
+# ADR-0011: Kaneo as visual inspiration, provenance for borrowed code
 
 - Status: accepted
 - Date: 2026-12-09
@@ -12,9 +12,11 @@ React 19 and TanStack Router/Query, which is close to Keel's stack.
 
 ## Decision
 
-1. Kaneo's **layout, navigation and board/list/task-detail views** may serve as a template for
-   Keel's UI (sidebar with workspace/project navigation, board columns and cards, list view with
-   keyboard focus, task detail as a side panel).
+1. Kaneo is an **inspiration for principles, not a template**: how it lays out navigation, boards,
+   lists and the task detail panel may inform Keel's UI, and Keel's layouts, marks and colours are
+   its own. The maintainer decided on 2026-12-14: "The goal is not to copy kaneo one-to-one, it
+   should be only an inspiration." The measure for every UI change is Keel's own design guide,
+   [`docs/design.md`](../design.md), not Kaneo.
 2. **Kaneo's data layer is not adopted:** no Hono API, Postgres/Drizzle, better-auth, websockets or
    server fetchers. Keel's views read through core queries and write through core commands.
 3. Code copied or adapted from Kaneo (or any other source) gets:
@@ -29,8 +31,8 @@ React 19 and TanStack Router/Query, which is close to Keel's stack.
 
 ## Consequences
 
-- UI items in M2 can cite Kaneo files as reference (`apps/web/src/components/kanban-board/`,
-  `list-view/`, `task/`, `app-sidebar.tsx`).
+- UI items can cite Kaneo files as inspiration (`apps/web/src/components/kanban-board/`,
+  `list-view/`, `task/`, `app-sidebar.tsx`) and are checked against `docs/design.md`.
 - Reviewers check provenance headers on every adapted file.
 
 ## References

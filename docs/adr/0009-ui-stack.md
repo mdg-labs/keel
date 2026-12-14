@@ -119,6 +119,8 @@ Set up by the M0 coss setup spike ([report](../spikes/coss-setup.md)); the decis
   `ReorderItem`; a drop in another column is one `Batch` of `SetStatus` and `ReorderItem`, so one
   undo takes it back. Columns the workflow's allow-list forbids are not drop targets. The keyboard
   way to change a status stays the detail panel's status control until #89.
+- **Design guide:** how Keel uses the tokens and primitives (colour and the brand colour, type, size,
+  marks, patterns) is specified in [`docs/design.md`](../design.md).
 
 ## Alternatives considered
 

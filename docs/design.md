@@ -1,0 +1,315 @@
+# Keel design guide
+
+How Keel looks and behaves on screen. It binds every surface of the desktop app, existing and new.
+A UI change that cannot follow it says so in its item and names the deviation; the guide is then
+changed first, not worked around.
+
+Keel is built on coss ui (Base UI) with Tailwind v4 (ADR-0009). This guide does not replace the
+coss rules in `.claude/skills/coss/`; it says how Keel uses those primitives. Kaneo
+(ADR-0011) was an inspiration for the principles below, not a template: Keel's layouts, marks and
+colours are its own.
+
+## 1. Character
+
+Keel is a tool people keep open all day and drive from the keyboard. Its look follows from that.
+
+1. **Calm.** Neutral surfaces, one brand colour, colour elsewhere only where it means something.
+   Nothing decorates.
+2. **Dense, not cramped.** Small type and compact controls so a list or a board shows real work;
+   space is spent on separating groups, not on padding every element.
+3. **Content first.** The work fills the pane. Chrome is thin bars and quiet controls that step
+   back until they are needed.
+4. **Legible at a glance.** Status, priority and people are small fixed marks in fixed places, so the
+   eye learns where to look.
+5. **Keyboard-visible.** Focus is always visible, shortcuts are shown where the action is, and
+   nothing is reachable by mouse only.
+6. **The same everywhere.** A row is a row in the list, in search and in the trash. A new surface
+   is assembled from the patterns in section 6, not drawn afresh.
+
+## 2. Colour
+
+All colour comes from CSS variables in `apps/desktop/src/styles/globals.css`, each defined for
+light (`:root`) and dark (`.dark`). Feature code uses the Tailwind classes generated from them and
+never a hex value, a Tailwind palette colour (`bg-blue-500`) or an opacity it invents.
+
+### 2.1 Brand colour
+
+coss already uses the name `accent` for the neutral hover surface, so Keel's own colour is called
+**brand**.
+
+| Token | Use |
+|-------|-----|
+| `--brand` | Filled things: primary buttons, the selected navigation marker, checked controls, progress |
+| `--brand-foreground` | Text and icons on `--brand` |
+| `--brand-text` | Text and icons in the brand colour on a surface: links, an active toolbar control |
+| `--brand-subtle` | Background of a selected row or card, the active navigation item |
+| `--brand-ring` | Focus rings |
+
+`--primary`, `--primary-foreground`, `--ring`, `--sidebar-primary` and `--sidebar-ring` are set
+from these, so coss primitives follow the brand without per-component overrides.
+
+The default brand is **Keel teal, the colour of the logo: `#14b8a6`** (`assets/keel-logo-transparent.svg`;
+Tailwind's `teal-500`). The logo's other two colours are the neutrals the app already uses,
+`#262626` and `#fafafa`.
+
+- `--brand` is `#14b8a6` in light and in dark, so a primary button is the logo's colour.
+- `--brand-foreground` is the logo's dark neutral, `#262626`, in both themes, as on the app icon:
+  white text on this teal does not have enough contrast.
+- `--brand-text` is a darker teal in light (`teal-700`) and a lighter one in dark (`teal-400`),
+  because the logo teal itself is too light for text on a white surface.
+- `--brand-subtle` and `--brand-ring` are mixes of `--brand` with the surface.
+
+The user can choose another brand colour from a fixed palette: Keel teal (default), Graphite
+(neutral, the look before this guide), Blue, Indigo, Violet, Rose, Amber, Green. A palette entry is
+one set of the five tokens for light and one for dark. Every entry meets the contrast rules of
+section 8; a colour that cannot is not in the palette. The choice is a device preference, like the
+theme, and applies to the whole app.
+
+A project is not a theme. A project's own colour and icon (when it has them) are an identity mark
+shown next to its name, never a recolouring of the interface.
+
+### 2.2 Surfaces
+
+Four levels, used consistently:
+
+| Token | Use |
+|-------|-----|
+| `--surface-canvas` | The window behind everything: the sidebar and the board's background |
+| `--background` | The content pane |
+| `--surface-sunken` | Recessed areas inside the pane: board lanes, group headers, code |
+| `--card` / `--popover` | Raised things: board cards, menus, dialogs, toasts |
+
+Borders are `--border` (hairline, 1 px). Shadows are only on raised things and stay faint
+(`shadow-xs/5` for cards, `shadow-lg/5` for popups). A surface never gets both a strong border and a
+shadow.
+
+### 2.3 Meaning
+
+| Colour | Tokens | Means |
+|--------|--------|-------|
+| Red | `--destructive`, `--overdue` | Destructive actions, refusals, overdue dates |
+| Amber | `--warning` | Warnings, markers that need attention (duplicate, misplaced, incomplete), read-only |
+| Green | `--success` | Success confirmations, the done category |
+| Blue | `--info` | Neutral information |
+| Priority | `--priority-urgent`, `--priority-high`, `--priority-medium`, `--priority-low` | Only inside the priority mark |
+
+A status's own colour (user data) appears only in its status mark, never as a background or text
+colour. No meaning is carried by colour alone: priority also has a shape per level, status a shape
+per category, and errors have text.
+
+### 2.4 Marks and chips
+
+| Token | Use |
+|-------|-----|
+| `--chip-border`, `--chip-foreground`, `--chip-icon` | The chip (section 5.3) |
+| `--avatar`, `--avatar-foreground`, `--avatar-border` | Initials avatars |
+| `--card-border`, `--card-border-hover` | Board cards |
+| `--lane` | Board lanes (an alias of `--surface-sunken` that can diverge) |
+
+## 3. Type
+
+Inter for text, Geist Mono for item keys and code (ADR-0009). Numbers that change or line up
+(counts, dates in columns) use tabular figures.
+
+| Role | Size / line | Weight | Where |
+|------|-------------|--------|-------|
+| Meta | 11 px / 16 | 400, mono for keys | Item keys, timestamps in dense rows, keyboard hints |
+| Small | 12 px / 16 | 400 or 500 | Chips, counts, property labels, table headers, help text |
+| **UI (default)** | **13 px / 20** | 400, 500 for names | Rows, cards, menus, toolbars, sidebar, property values |
+| Body | 14 px / 22 | 400 | Forms, dialogs, settings descriptions, the description editor |
+| Title | 15 px / 20 | 600 | The name in a header bar, dialog titles, settings section titles |
+| Item title | 20 px / 28 | 600 | The title of the open item in the detail panel |
+
+There is no page-level `h1` larger than Title: a page is named in its header bar. Text is sentence
+case everywhere, including buttons and menu items. Muted text is `--muted-foreground`; nothing is
+lighter than that.
+
+## 4. Space and size
+
+A 4 px grid. The sizes that recur:
+
+| Thing | Size |
+|-------|------|
+| Header bar | 44 px high, `border-b` |
+| Toolbar | 40 px high, `border-b` |
+| Row (list, search, trash, sidebar item, menu item) | **32 px** high; 36 px where a row holds editors (list) |
+| Compact control (toolbar buttons, chips' parents, segmented control) | 28 px high |
+| Default control (forms, dialogs) | 32 px high |
+| Chip | 22 px high |
+| Icon | 14 px in rows, cards, chips and toolbars; 16 px in the sidebar and in empty states' buttons |
+| Avatar | 20 px in rows and cards; 24 px in the detail panel |
+| Card padding | 12 px; gap between cards 6 px; gap between lanes 12 px |
+| Pane padding | 0 for lists and boards (they run edge to edge); 32 px for reading pages (settings) |
+| Radius | 6 px controls and chips, 8 px cards and inputs, 10 px popups and dialogs, 12 px lanes |
+
+Reading pages (settings, long forms) keep their text column to 720 px. Lists and boards use the
+whole pane and scroll inside it; no view sets a fixed pixel height on itself.
+
+## 5. Marks
+
+Small fixed-size elements that mean the same thing everywhere. They live in one place
+(`apps/desktop/src/components/marks/`) and features never draw their own.
+
+1. **Status mark.** A 14 px ring in the status's colour whose fill shows the category: empty for
+   to do, half for in progress, full with a check for done. Shown before a status name, alone on
+   cards and in group headers.
+2. **Priority mark.** Four short bars; none, one, two, three or all four are filled, in the
+   priority's colour; urgent is filled and uses `--priority-urgent`. "No priority" is four empty
+   bars in the muted colour. 14 px.
+3. **Chip.** 22 px, hairline border, 12 px text, optional 12 px icon. For secondary facts on a row
+   or card: due date, a custom field value, a count. A chip that can be edited is a button with the
+   same look. An overdue date chip uses `--overdue` for its text and icon.
+4. **Item key.** Mono, Meta size, muted, never wraps.
+5. **Kind icon.** One icon each for epic, task and subtask, muted, 14 px. There is no "kind" badge.
+6. **Avatar.** Initials on `--avatar`, 1 px `--avatar-border`. More than three people collapse into
+   "+n". Nobody assigned shows a dashed empty avatar.
+7. **Count.** Small, muted, tabular, directly after the name it counts.
+8. **Shortcut hint.** The coss `Kbd`, muted, Meta size.
+
+Badges (`Badge`) are for states of a thing that are not one of the marks above: "read-only",
+"deleted", "current", "agent". They are small and outlined; a row never has more than one.
+
+## 6. Patterns
+
+### 6.1 Frame
+
+- The sidebar sits on `--surface-canvas`, 240 px wide, collapsible. The content pane is
+  `--background` with a hairline on its left.
+- Every route renders a **header bar**: the sidebar toggle, then where you are (workspace, then
+  project or page, as a breadcrumb whose last part is the Title), then page-level actions on the
+  right.
+- A view with controls renders a **toolbar** under it: view switch on the left, count, then
+  filter, sort, group, and the primary action on the right.
+- Banners that concern the whole workspace (read-only, synced folder) are one-line strips under the
+  header bar, full width, tinted with the colour of their meaning, with at most one action.
+
+### 6.2 Sidebar
+
+Workspace switcher at the top; then Search, Activity; then Projects as a collapsible group with an
+add button in its label; then Trash; Settings, theme and version at the foot. Items are 32 px rows:
+icon, name, optional count or mark on the right. The current item has `--brand-subtle` behind it and
+a 2 px `--brand` marker at its left edge. Row actions ("…") appear on hover and on keyboard focus.
+
+### 6.3 Row
+
+The one pattern for an item in a list, in search results and in the trash:
+
+`[priority mark] [key] [kind icon] title ………… [chips] [status mark + name] [due chip] [avatars]`
+
+- Fixed-width slots for marks and for the right-hand cluster, so columns line up without a table
+  grid being drawn. The title takes the rest and truncates.
+- Hover: `--accent` background. Selected (its panel is open): `--brand-subtle`. Keyboard focus: an
+  inset 2 px `--brand-ring`. The three are distinguishable from each other.
+- Rows are separated by a hairline, not by gaps.
+- A group header is a 32 px row on `--surface-sunken`: collapse arrow, the group's mark, name,
+  count, and an add button at the right.
+- A list keeps a 28 px header line of column names in Small, muted; a sortable name is a button and
+  shows its direction.
+- "Add item" is a row in the same pattern (a plus icon and placeholder text), not an input with a
+  button.
+
+A `Table` is used only for data that is a real grid (the transition matrix). Lists of items,
+people, fields, workflows and deleted things are rows.
+
+### 6.4 Card and lane
+
+- A lane is `--lane` with a 12 px radius and fills the pane's height; its header is 32 px: status
+  mark, name, count, add button. An empty lane is just the lane; it does not say "No items".
+- A card is `--card`, hairline `--card-border`, 8 px radius, 12 px padding: first line key and
+  avatars, then the title (UI size, weight 500, up to three lines), then one line of marks and
+  chips. Hover changes the border to `--card-border-hover`; focus is the brand ring; a card of a
+  done status is dimmed.
+- While dragged, a card lifts (larger shadow, 2 degree tilt) and its place stays visible as a dashed
+  outline. A lane that cannot take it is dimmed.
+
+### 6.5 Detail panel
+
+- A side panel 720 px wide; from a window width of 1280 px it has two columns: the content on the
+  left and a 256 px **properties rail** on the right. Narrower, the properties sit above the
+  content.
+- Its header bar: project and key as a breadcrumb (the key copies on click), then actions and close.
+- The title is a borderless field in Item title size.
+- A property is a row: label in Small, muted, 96 px wide; value as a ghost button 28 px high that
+  opens its editor. An empty value reads "None" in muted text. Custom fields are properties like
+  the built-in ones.
+- Sections (Description, Sub-items, and others) start with a 28 px section header: Title-weight UI
+  text and the section's add action.
+- History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
+  hover), Small and muted except for the names and values.
+
+### 6.6 Settings
+
+Settings have their own navigation (a list of sections beside the page) and reading-width pages. A
+page is a Title and one sentence, then **settings sections**: a section title, a one-line
+description, and a bordered group of **settings rows** (name and description on the left, the
+control or a "…" menu on the right). Lists of workflows, statuses, fields, options and people are
+settings rows, reordered by a drag handle where order matters.
+
+### 6.7 Dialogs, menus, toasts
+
+- A dialog has a Title, at most one sentence of explanation, Body-size fields, and its actions at
+  the bottom right with the primary one last. Destructive confirmations name what is affected and
+  say whether it can be undone.
+- "New item" leads with the title field in Item title size; the properties are a row of chips;
+  required custom fields follow as fields.
+- Menu items are 32 px with a 14 px muted icon and an optional shortcut hint on the right;
+  destructive items come last after a separator.
+- A toast is one line with an icon for its kind and at most one action. Refusals of the core are
+  shown where the user acted when there is such a place, and as a toast otherwise.
+
+### 6.8 Controls
+
+- One primary (brand) button per view at most. Everything else is `outline` or `ghost`.
+- An icon-only button always has a tooltip naming it and showing its shortcut if it has one.
+- Toolbar controls are ghost, 28 px; one with an active setting shows a small count.
+- Switching between two or three views of the same thing uses the segmented control.
+
+### 6.9 Empty, loading, error
+
+- **Empty:** an icon, one line saying what is not there, one line or button saying how to add it.
+  "Nothing matches the filter" is different from "nothing here yet" and offers "Clear filters".
+- **Loading:** skeletons in the shape of what is coming (rows, cards, properties), shown only after
+  200 ms. A spinner only inside a button or for a whole-window start.
+- **Error:** in place of the content, an icon, what failed in plain words, the core's message, and
+  "Try again". An inline error under a control is text in `--destructive-foreground` with the
+  control marked invalid. A failed request is never shown as an empty state.
+
+## 7. Motion
+
+Hover and press respond within 120 ms; popups, the panel and toasts move for 180 ms with an
+ease-out curve; nothing else animates. Dragging follows the pointer without easing. With
+`prefers-reduced-motion`, movement is replaced by a fade or removed.
+
+## 8. Accessibility
+
+- Text has a contrast of at least 4.5:1 against its background, marks and control borders 3:1, in
+  both themes and for every palette entry. This is checked by a test over the token values.
+- Keyboard focus is always visible as the brand ring and is never removed for looks.
+- Pointer targets are at least 28 by 28 px; marks inside a row are not separate targets unless they
+  are buttons of that size.
+- Every control has a name: visible text, or a tooltip and an accessible label.
+- Disabled controls stay readable and say why when it is not obvious (read-only workspace).
+
+## 9. Writing
+
+Sentence case. Buttons are verbs ("Create project"). No full stop on single-sentence labels and
+toasts; full sentences in descriptions and dialogs. Destructive actions are named as what they do
+("Delete item"), and an ellipsis on a label means it opens something that needs more input.
+Dates are relative within a week ("Tomorrow", "3 days ago") and absolute beyond, always exact on
+hover.
+
+## 10. For a new surface
+
+Before building:
+
+1. Which pattern of section 6 is it? If none fits, the guide gets a new pattern first.
+2. Does it need the header bar's actions, a toolbar, both?
+3. What are its empty, loading and error states (6.9)?
+4. Which marks does it show (section 5)? None are redrawn.
+5. Does every colour, size and text style come from sections 2 to 4?
+6. Can everything be done from the keyboard, and is focus visible throughout?
+7. Does it hold in dark, with every brand colour, and at 1024 px window width?
+
+Not allowed in feature code: hex colours or palette classes, text sizes outside section 3, fixed
+pixel heights on views, a second way to show status or priority, `Table` for a list of things, an
+icon-only button without a tooltip, a page-level heading above Title size.

@@ -136,6 +136,8 @@ UI components without data logic are verified by Sonnet.
 - Theme tokens are CSS variables in the coss naming scheme, with light and dark sets, in
   `apps/desktop/src/styles/globals.css`; dark mode is class-based (`.dark` on `<html>`, set by
   `ThemeProvider` in `apps/desktop/src/components/theme-provider.tsx`).
+- Every UI change follows [`docs/design.md`](docs/design.md). A surface that cannot follow it says
+  so in its item, and the guide is changed first, not worked around.
 - Every view handles its loading, empty and error states.
 
 ## Commits and branches
@@ -170,6 +172,7 @@ server give agents the same commands. Development is native on Windows; scripts 
 - `docs/open-questions.md`: open questions numbered `Q1…`, each with a recommended default that
   applies until the maintainer decides.
 - `docs/roadmap.md`: milestones M0–M7.
+- `docs/design.md`: the design guide for every UI surface (colour, type, size, marks, patterns).
 - `docs/spikes/<name>.md`: spike reports (measurements, commands, verdict).
 - `CLAUDE.md` (this file): invariants that bind every change.
 
