@@ -45,8 +45,8 @@ coss already uses the name `accent` for the neutral hover surface, so Keel's own
 | `--brand-subtle` | Background of a selected row or card, the active navigation item |
 | `--brand-ring` | Focus rings |
 
-`--primary`, `--primary-foreground`, `--ring`, `--sidebar-primary` and `--sidebar-ring` are set
-from these, so coss primitives follow the brand without per-component overrides.
+`--primary`, `--primary-foreground`, `--ring`, `--sidebar-primary`, `--sidebar-primary-foreground`
+and `--sidebar-ring` are set from these, so coss primitives follow the brand without per-component overrides.
 
 The default brand is **Keel teal, the colour of the logo: `#14b8a6`** (`assets/keel-logo-transparent.svg`;
 Tailwind's `teal-500`). The logo's other two colours are the neutrals the app already uses,
@@ -57,7 +57,11 @@ Tailwind's `teal-500`). The logo's other two colours are the neutrals the app al
   white text on this teal does not have enough contrast.
 - `--brand-text` is a darker teal in light (`teal-700`) and a lighter one in dark (`teal-400`),
   because the logo teal itself is too light for text on a white surface.
-- `--brand-subtle` and `--brand-ring` are mixes of `--brand` with the surface.
+- `--brand-subtle` is a mix of `--brand` with `--background`: 12% brand in light, 16% in dark.
+- `--brand-ring` has to reach 3:1 on every surface (section 8), which a mix with the surface does
+  not: the logo teal is 2.5:1 on white. In light it is `--brand` darkened with 20% black; in dark
+  it is `--brand` itself. Graphite sets a neutral instead (`neutral-500` in light, `neutral-400`
+  in dark), because its `--brand` is a near-black or near-white.
 
 The user can choose another brand colour from a fixed palette: Keel teal (default), Graphite
 (neutral, the look before this guide), Blue, Indigo, Violet, Rose, Amber, Green. A palette entry is

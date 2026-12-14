@@ -315,7 +315,7 @@ describe("theme entries", () => {
       "11px / 16px",
       "12px / 16px",
       "13px / 20px",
-      "14px / 20px",
+      "14px / 22px",
       "15px / 20px",
       "20px / 28px",
     ]);

@@ -11,8 +11,9 @@
   --font-heading: var(--font-sans);
   --font-mono: "Geist Mono Variable", ui-monospace, monospace;
 
-  /* Type roles of docs/design.md section 3; `text-xs` (Small) and `text-sm` (Body) are the Tailwind
-     defaults and need no entry. */
+  /* Type roles of docs/design.md section 3; `text-xs` (Small) is the Tailwind default and needs no
+     entry. `text-sm` is Body, whose line height is 22 px where Tailwind's is 20 px. */
+  --text-sm--line-height: 1.375rem;
   --text-meta: 0.6875rem;
   --text-meta--line-height: 1rem;
   --text-ui: 0.8125rem;
