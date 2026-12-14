@@ -72,9 +72,9 @@ describe("the sub-items section", () => {
     seed();
     await openPanel("e1");
     await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
-    const header = section().querySelector("[data-slot=panel-section-header]") as HTMLElement;
-    expect(rect(header).height).toBe(28);
     const heading = page.getByRole("heading", { name: "Sub-items" });
+    const header = heading.element().closest("[data-slot=panel-section-header]") as HTMLElement;
+    expect(rect(header).height).toBe(28);
     await expect.element(heading).toBeVisible();
     expect(getComputedStyle(heading.element()).fontWeight).toBe("600");
     expect(getComputedStyle(heading.element()).fontSize).toBe("13px");

@@ -12,6 +12,7 @@ import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
 import { commandLabel, describeChange } from "./change-formatters";
 import { formatRelative, formatTimestamp } from "./format-time";
 import type { HistoryNames } from "./use-history-names";
+import { useNow } from "./use-now";
 
 /** The icon of an entry says what kind of change it is; every command that is none of these edits. */
 const COMMAND_ICONS: Record<string, LucideIcon> = {
@@ -44,7 +45,8 @@ function ChangeLine({ text }: { text: string }) {
 /**
  * One entry of a history, a line of a timeline: an icon for the kind of change on a hairline, then
  * who (the name, and "agent" when an agent made it), when (relative; the exact time and the client
- * in a tooltip and the exact time in `datetime`), which command and the field changes it made. The
+ * in a tooltip, in visually hidden text and the exact time in `datetime`), which command and the
+ * field changes it made. The relative time follows the clock while the entry is on screen. The
  * item's History tab and the workspace activity feed show entries through this component.
  */
 export function HistoryEntryView({
@@ -55,6 +57,7 @@ export function HistoryEntryView({
   names: HistoryNames;
 }) {
   const Icon = COMMAND_ICONS[entry.command] ?? PencilIcon;
+  const now = useNow();
   return (
     <li className="group/entry flex gap-2.5" data-slot="history-entry">
       <div className="flex w-3.5 shrink-0 flex-col items-center pt-1">
@@ -78,12 +81,15 @@ export function HistoryEntryView({
                 />
               }
             >
-              {formatRelative(entry.ts)}
+              {formatRelative(entry.ts, now)}
             </TooltipTrigger>
             <TooltipPopup>
               {formatTimestamp(entry.ts)} · via {entry.client}
             </TooltipPopup>
           </Tooltip>
+          <span className="sr-only">
+            {formatTimestamp(entry.ts)}, written by the {entry.client} client
+          </span>
         </div>
         <p className="text-muted-foreground text-xs leading-4">{commandLabel(entry.command)}</p>
         {entry.changes.length > 0 ? (

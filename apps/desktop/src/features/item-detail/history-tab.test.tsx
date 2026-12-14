@@ -82,6 +82,22 @@ describe("the history tab", () => {
     await expect.element(loadOlder()).not.toBeInTheDocument();
   });
 
+  it("refreshes the relative times of its entries while it is open and stops when it closes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const core = seed();
+      core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")], { ts: Date.now() })]);
+      await renderWithCore(<HistoryTab itemId="t1" />);
+      await expect.element(text("just now")).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await expect.element(text("5 min ago")).toBeInTheDocument();
+      await cleanup();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows an empty state when the item has no history", async () => {
     seed();
     await renderWithCore(<HistoryTab itemId="t1" />);

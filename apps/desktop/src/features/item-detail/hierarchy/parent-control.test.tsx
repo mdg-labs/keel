@@ -31,6 +31,16 @@ describe("the parent control", () => {
     await expect.element(parent()).toHaveValue("KEEL-1 Docs epic");
   });
 
+  it("sits under a Parent section header like Description and Sub-items", async () => {
+    seed();
+    await openPanel("t1");
+    const header = page.getByRole("heading", { name: "Parent", exact: true });
+    await expect.element(header).toBeInTheDocument();
+    const section = header.element().closest("[data-slot=panel-section]");
+    expect(section?.contains(parent().element())).toBe(true);
+    expect([...document.querySelectorAll("p")].some((line) => line.textContent === "Parent")).toBe(false);
+  });
+
   it("moves the item to the end of the parent that was chosen", async () => {
     const core = seed();
     await openPanel("t1");

@@ -1,5 +1,6 @@
 import { ParentPicker } from "@/features/items/parent-picker";
 import type { ItemDetail_Serialize } from "@/lib/bindings.gen";
+import { PanelSection } from "../panel-section";
 import { useItemEdits } from "../use-item-edits";
 
 /**
@@ -11,8 +12,7 @@ export function ParentControl({ detail }: { detail: ItemDetail_Serialize }) {
   const { node } = detail;
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <p className="text-muted-foreground text-sm">Parent</p>
+    <PanelSection title="Parent">
       <ParentPicker
         disabled={pending}
         invalid={errors.parent !== undefined}
@@ -33,6 +33,6 @@ export function ParentControl({ detail }: { detail: ItemDetail_Serialize }) {
           {errors.parent}
         </p>
       ) : null}
-    </div>
+    </PanelSection>
   );
 }
