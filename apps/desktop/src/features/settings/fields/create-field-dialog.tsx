@@ -1,6 +1,6 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { FormError, FormField, GROUP_LABEL } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -100,7 +100,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
             </Select>
           </FormField>
           {selecting ? (
-            <fieldset className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+            <fieldset className="flex flex-col gap-2">
               <legend className={cn("mb-1", GROUP_LABEL)}>Options</legend>
               {options.map((option, index) => (
                 <div className="flex items-center gap-2" key={option.key}>
