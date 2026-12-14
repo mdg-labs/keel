@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { FORM_CONTROL_RADIUS, FormError, FormField } from "@/components/form-field";
+import { FormError, FormField } from "@/components/form-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,7 +18,6 @@ import { liveStatuses, refusalOf, useWorkflowData } from "@/features/settings/wo
 import { ErrorState } from "@/features/shell/states";
 import type { Node_Serialize, StatusId, WorkflowId } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
-import { cn } from "@/lib/utils";
 import { suggestStatus, useStatusUsage } from "./status-usage";
 
 /** The status names of a workflow as the options of a select. */
@@ -152,7 +151,7 @@ export function ChangeWorkflowDialog({
             No item of this project has a status, so there is nothing to map.
           </p>
         ) : (
-          <ul className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+          <ul className="flex flex-col gap-2">
             {rows.map((row) => (
               <li className="flex items-center gap-3" key={row.status.id}>
                 <span className="min-w-0 flex-1 truncate text-sm">
