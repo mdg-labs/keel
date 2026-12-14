@@ -453,8 +453,10 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   query caching, TanStack Table v9 where coss table particles need it.
 - Generated bindings in `apps/desktop/src/lib/bindings.gen.ts`
   ([ADR-0008](docs/adr/0008-rust-to-typescript-types.md)).
-- Layout follows Kaneo's sidebar/board/list/detail structure as a visual reference
-  ([ADR-0011](docs/adr/0011-kaneo-visual-reference.md)).
+- The app's look and behaviour are specified in [docs/design.md](docs/design.md). Kaneo was an
+  inspiration for its principles, not a template
+  ([ADR-0011](docs/adr/0011-kaneo-visual-reference.md): Kaneo as visual inspiration, provenance
+  for borrowed code).
 - Keyboard first: command palette (coss `command`), shortcuts for navigation and editing; every
   action reachable without a mouse.
 - Views: List and Board (M2), Calendar and Gantt (M4, library per
