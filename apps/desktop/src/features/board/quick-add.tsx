@@ -1,5 +1,5 @@
 import { PlusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { type RefObject, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { readRequiredFields } from "@/features/items/required-fields";
@@ -8,8 +8,8 @@ import { CoreError } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
 
 /**
- * The end of a column: a button that opens a title input, and Enter creates a task under the
- * project in this column's status. The input is cleared and keeps focus for the next one; Escape
+ * The end of a column: a button that opens a title input (the column's header opens it too, through
+ * `open`), and Enter creates a task under the project in this column's status. The input is cleared and keeps focus for the next one; Escape
  * closes it. A project with required fields cannot be filled by a title alone, so the title is
  * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
  * creating anything. A failed create keeps the title and shows why. The caller learns of the
@@ -19,19 +19,24 @@ export function QuickAdd({
   projectId,
   status,
   statusName,
+  open,
+  onOpenChange,
+  inputRef,
   onNeedsFields,
   onCreated,
 }: {
   projectId: NodeId;
   status: StatusId;
   statusName: string;
+  /** Whether the title input is open; the column owns it, so that its header can open it. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  inputRef: RefObject<HTMLInputElement | null>;
   onNeedsFields: (title: string, status: StatusId) => void;
   /** Told the ID and the title of an item once it is created, for the caller to check it is shown. */
   onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
-  const input = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,7 +49,7 @@ export function QuickAdd({
     try {
       if ((await readRequiredFields(projectId)).length > 0) {
         setTitle("");
-        setOpen(false);
+        onOpenChange(false);
         onNeedsFields(typed, status);
         return;
       }
@@ -58,7 +63,7 @@ export function QuickAdd({
       const item = executed.created.find((entity) => entity.type === "item");
       if (item) onCreated?.(item.id, typed);
       setTitle("");
-      input.current?.focus();
+      inputRef.current?.focus();
     } catch (failure) {
       setError(failure instanceof CoreError ? failure.message : String(failure));
     } finally {
@@ -70,8 +75,8 @@ export function QuickAdd({
     return (
       <Button
         aria-label={`Add task to ${statusName}`}
-        className="justify-start"
-        onClick={() => setOpen(true)}
+        className="justify-start text-ui sm:text-ui"
+        onClick={() => onOpenChange(true)}
         size="sm"
         variant="ghost"
       >
@@ -97,12 +102,12 @@ export function QuickAdd({
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
           event.stopPropagation();
-          setOpen(false);
+          onOpenChange(false);
           setTitle("");
           setError(null);
         }}
         placeholder="Add a task and press Enter"
-        ref={input}
+        ref={inputRef}
         value={title}
       />
       {error ? (

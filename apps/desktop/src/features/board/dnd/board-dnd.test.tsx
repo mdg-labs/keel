@@ -69,7 +69,8 @@ async function renderBoard(
   );
   if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
   await expect.element(page.getByRole("region", { name: "To do" })).toBeInTheDocument();
-  await expect.poll(() => document.querySelectorAll("[aria-label^='Loading items']").length).toBe(0);
+  // A lane shows its count once its items have arrived (its skeleton cards wait 200 ms first).
+  await expect.poll(() => document.querySelectorAll("header span[aria-label$=' items']").length).toBe(3);
 }
 
 function column(name: string) {
@@ -300,7 +301,70 @@ describe("dropping a card in another column", () => {
   });
 });
 
+/** The card in the hand of the drag: the one the overlay draws, outside every lane. */
+function lifted(): HTMLElement | undefined {
+  return [...document.querySelectorAll<HTMLElement>("[data-slot=item-card]")].find(
+    (element) => !element.closest("[data-slot=board-card]"),
+  );
+}
+
+describe("a card in the hand", () => {
+  it("is lifted with a large faint shadow and a 2 degree tilt, and a dashed outline of its height marks where it will land", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2"]);
+    tasks(shell, DOING, ["3"]);
+    await renderBoard();
+    expect(lifted()).toBeUndefined();
+    expect(document.querySelector("[data-slot=card-placeholder]")).toBeNull();
+    const resting = card("Card 1").getBoundingClientRect();
+
+    await drag("Card 1", [centre(card("Card 3"))], false);
+    const hand = lifted() as HTMLElement;
+    expect(hand).toBeDefined();
+    expect(getComputedStyle(hand).rotate).toBe("2deg");
+    expect(getComputedStyle(hand).boxShadow).not.toBe(getComputedStyle(card("Card 3")).boxShadow);
+    expect(getComputedStyle(hand).boxShadow).not.toBe("none");
+
+    // The card is shown in the lane it is over, as a dashed outline as high as the card.
+    const placeholders = document.querySelectorAll<HTMLElement>("[data-slot=card-placeholder]");
+    expect(placeholders).toHaveLength(1);
+    const outline = placeholders[0] as HTMLElement;
+    expect(outline.closest("section")?.getAttribute("aria-label")).toBe("In progress");
+    expect(getComputedStyle(outline).borderTopStyle).toBe("dashed");
+    expect(outline.getBoundingClientRect().height).toBeCloseTo(resting.height, 0);
+    expect(outline.closest("[data-slot=board-card]")?.querySelector("[data-slot=item-card]")).not.toBeNull();
+    expect(getComputedStyle(outline.parentElement?.firstElementChild as Element).visibility).toBe(
+      "hidden",
+    );
+
+    fire(document, "pointerup", centre(card("Card 3")));
+    await settle();
+    expect(lifted()).toBeUndefined();
+    expect(document.querySelector("[data-slot=card-placeholder]")).toBeNull();
+  });
+});
+
 describe("the columns the workflow does not let a card move into", () => {
+  it("are dimmed while a card is dragged, and say why to assistive technology", async () => {
+    const shell = seed();
+    shell.state.workflows[0].transitions = [[TODO, DOING]];
+    tasks(shell, TODO, ["1"]);
+    await renderBoard();
+    const done = column("Done").element();
+    expect(getComputedStyle(done).opacity).toBe("1");
+    expect(done.getAttribute("aria-describedby")).toBeNull();
+
+    await drag("Card 1", [centre(card("Card 1"))], false);
+    expect(getComputedStyle(done).opacity).toBe("0.5");
+    expect(getComputedStyle(column("In progress").element()).opacity).toBe("1");
+    const reason = document.getElementById(done.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toBe("The workflow does not allow moving this card to Done.");
+    expect(column("In progress").element().getAttribute("aria-describedby")).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    await settle();
+    expect(getComputedStyle(done).opacity).toBe("1");
+  });
+
   it("are not droppable while a card is dragged, and a drop on one sends nothing", async () => {
     const shell = seed();
     shell.state.workflows[0].transitions = [

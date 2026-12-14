@@ -30,9 +30,12 @@ import { ItemCard } from "@/features/items/card";
 import { transitionAllowed } from "@/features/items/editors/status";
 import type {
   ItemRow_Serialize,
+  LocalDate,
   PersonId,
   Person_Serialize,
+  StatusCategory,
   StatusId,
+  Status_Serialize,
 } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import { useReadOnly } from "@/lib/read-only";
@@ -110,12 +113,18 @@ function targetOf(over: Over): { status: StatusId; ids: string[]; card: string |
  * drop is being sent.
  */
 export function BoardDnd({
+  columns,
   people,
+  today,
   transitions,
   onMoved,
   children,
 }: {
+  /** The statuses of the board's lanes, which tell the lifted card's category. */
+  columns: readonly Status_Serialize[];
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  /** The local calendar day a due date is overdue before. */
+  today: LocalDate;
   transitions: readonly (readonly [StatusId, StatusId])[] | null;
   /** Called once the core has moved a card to another column. */
   onMoved: (move: Move) => void;
@@ -268,7 +277,16 @@ export function BoardDnd({
       >
         {children}
         <DragOverlay dropAnimation={null}>
-          {drag ? <ItemCard onOpen={noop} people={people} row={drag.row} /> : null}
+          {drag ? (
+            <ItemCard
+              category={columns.find((status) => status.id === drag.from)?.category ?? "todo"}
+              lifted
+              onOpen={noop}
+              people={people}
+              row={drag.row}
+              today={today}
+            />
+          ) : null}
         </DragOverlay>
       </DndContext>
     </BoardDndContext.Provider>
@@ -277,17 +295,22 @@ export function BoardDnd({
 
 /**
  * A card a pointer can pick up and drop in a column, a sortable item of the column's
- * `SortableContext`. The card that is being dragged is faded where it would land.
+ * `SortableContext`. Where the card that is being dragged would land, a dashed outline of its
+ * height stands in for it.
  */
 export function SortableCard({
   row,
   status,
+  category,
   people,
+  today,
   onOpen,
 }: {
   row: ItemRow_Serialize;
   status: StatusId;
+  category: StatusCategory;
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  today: LocalDate;
   onOpen: (id: string) => void;
 }) {
   const { locked } = useBoardDnd();
@@ -298,7 +321,7 @@ export function SortableCard({
   });
   return (
     <div
-      className={cn(!locked && "cursor-grab", isDragging && "opacity-40")}
+      className={cn("relative", !locked && "cursor-grab")}
       data-slot="board-card"
       ref={setNodeRef}
       style={{
@@ -307,7 +330,16 @@ export function SortableCard({
       }}
       {...listeners}
     >
-      <ItemCard onOpen={onOpen} people={people} row={row} />
+      <div className={cn(isDragging && "invisible")}>
+        <ItemCard category={category} onOpen={onOpen} people={people} row={row} today={today} />
+      </div>
+      {isDragging ? (
+        <div
+          aria-hidden
+          className="absolute inset-0 rounded-card border border-card-border-hover border-dashed"
+          data-slot="card-placeholder"
+        />
+      ) : null}
     </div>
   );
 }

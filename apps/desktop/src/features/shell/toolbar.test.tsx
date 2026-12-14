@@ -148,7 +148,7 @@ describe("the toolbar of a project", () => {
     seed(2);
     await renderApp("/projects/p1/board");
     await expect.element(page.getByRole("region", { name: "To do", exact: true })).toBeInTheDocument();
-    expect(document.querySelector("[data-slot=count]")).toBeNull();
+    expect(document.querySelector("[data-slot=toolbar] [data-slot=count]")).toBeNull();
   });
 
   it("switches the view with the filter, the sort and the grouping kept, and remembers the view", async () => {

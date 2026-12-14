@@ -1,11 +1,14 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useMemo } from "react";
+import { PlusIcon } from "lucide-react";
+import { useId, useMemo, useRef, useState } from "react";
+import { Count, StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Condition, itemsFilter } from "@/features/filters/ast";
 import { useItemPages } from "@/features/list/use-item-pages";
-import { ErrorState } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type {
   LocalDate,
   NodeId,
@@ -23,10 +26,29 @@ import { QuickAdd } from "./quick-add";
 const SKELETON_CARDS = 3;
 const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
 
+/** A card's shape while its lane loads: the same border, padding and lines as `ItemCard`. */
+function SkeletonCard() {
+  return (
+    <div
+      aria-hidden
+      className="flex flex-col gap-1.5 rounded-card border border-card-border bg-card p-3"
+    >
+      <div className="flex h-5 items-center justify-between">
+        <Skeleton className="h-3 w-14" />
+        <Skeleton className="size-5 rounded-full" />
+      </div>
+      <Skeleton className="h-5 w-4/5" />
+      <Skeleton className="h-5.5 w-24" />
+    </div>
+  );
+}
+
 /**
- * One status of the workflow: its name and how many items are shown with it (and match the filter
- * bar's conditions), the cards in rank order, "Load more" while there are more, and a quick add.
- * The cards scroll inside the column. The column asks for the items of the project that are shown
+ * One status of the workflow as a lane (docs/design.md section 6.4): its status mark and name, how
+ * many items are shown with it (and match the filter bar's conditions), an add button that
+ * opens the quick add at the lane's end, the cards in rank order and "Load more" while there are
+ * more. The lane fills the height of the board and its cards scroll inside it; an empty lane is
+ * just the lane, and still takes a drop. The column asks for the items of the project that are shown
  * with its status, the `status` predicate working on the shown status, so an item whose stored
  * status was deleted is in the column of its fallback.
  */
@@ -77,15 +99,24 @@ export function Column({
     data: { type: "column", status: status.id, ids } satisfies ColumnData,
   });
   const droppable = !dnd.dragging || dnd.canDrop(status.id);
+  const refusal = useId();
+  const [adding, setAdding] = useState(false);
+  const addInput = useRef<HTMLInputElement>(null);
 
   let body;
   if (items.isPending) {
     body = (
-      <div aria-label={`Loading items in ${status.name}`} className="flex flex-col gap-2" role="status">
-        {Array.from({ length: SKELETON_CARDS }, (_, card) => (
-          <Skeleton className="h-16 w-full rounded-2xl" key={card} />
-        ))}
-      </div>
+      <Delayed>
+        <div
+          aria-label={`Loading items in ${status.name}`}
+          className="flex flex-col gap-1.5"
+          role="status"
+        >
+          {Array.from({ length: SKELETON_CARDS }, (_, card) => (
+            <SkeletonCard key={card} />
+          ))}
+        </div>
+      </Delayed>
     );
   } else if (items.isError && items.data === undefined) {
     body = (
@@ -98,23 +129,21 @@ export function Column({
   } else {
     body = (
       <>
-        {shownRows.length === 0 ? (
-          <p className="px-1 py-2 text-muted-foreground text-sm">No items</p>
-        ) : (
-          <SortableContext id={status.id} items={ids}
-            strategy={dnd.move ? NO_SHIFT : verticalListSortingStrategy}
-          >
-            {shownRows.map((row) => (
-              <SortableCard
-                key={row.node.id}
-                onOpen={onOpenItem}
-                people={people}
-                row={row}
-                status={status.id}
-              />
-            ))}
-          </SortableContext>
-        )}
+        <SortableContext id={status.id} items={ids}
+          strategy={dnd.move ? NO_SHIFT : verticalListSortingStrategy}
+        >
+          {shownRows.map((row) => (
+            <SortableCard
+              category={status.category}
+              key={row.node.id}
+              onOpen={onOpenItem}
+              people={people}
+              row={row}
+              status={status.id}
+              today={today}
+            />
+          ))}
+        </SortableContext>
         {items.isError ? (
           <ErrorState
             error={items.error}
@@ -145,43 +174,63 @@ export function Column({
 
   return (
     <section
+      aria-describedby={dnd.dragging && !droppable ? refusal : undefined}
       aria-label={status.name}
-      className={cn(
-        "flex w-72 shrink-0 flex-col gap-2 rounded-2xl bg-muted/40 p-2",
-        !droppable && "opacity-50",
-      )}
+      className={cn("flex w-72 shrink-0 flex-col rounded-lane bg-lane", !droppable && "opacity-50")}
       data-droppable={dnd.dragging ? String(droppable) : undefined}
     >
-      <header className="flex items-center gap-2 px-1">
-        <span
-          aria-hidden
-          className="size-2 shrink-0 rounded-full"
-          data-slot="status-color"
-          style={{ backgroundColor: status.color }}
-        />
-        <h2 className="truncate font-medium text-sm">{status.name}</h2>
+      <header className="flex h-8 shrink-0 items-center gap-2 px-3">
+        <span aria-hidden className="inline-flex shrink-0">
+          <StatusMark category={status.category} color={status.color} label={status.name} />
+        </span>
+        <h2 className="min-w-0 truncate font-medium text-ui">{status.name}</h2>
         {items.isPending ? null : (
-          <span aria-label={`${shownTotal} items`} className="text-muted-foreground text-xs">
-            {shownTotal.toLocaleString()}
-          </span>
+          <Count aria-label={`${shownTotal} items`}>{shownTotal.toLocaleString()}</Count>
         )}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                aria-label={`Add item to ${status.name}`}
+                className="-me-1 ms-auto"
+                onClick={() => {
+                  if (adding) addInput.current?.focus();
+                  else setAdding(true);
+                }}
+                size="icon-xs"
+                variant="ghost"
+              />
+            }
+          >
+            <PlusIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>Add item to {status.name}</TooltipPopup>
+        </Tooltip>
       </header>
+      {dnd.dragging && !droppable ? (
+        <p className="sr-only" id={refusal}>
+          The workflow does not allow moving this card to {status.name}.
+        </p>
+      ) : null}
       <div
-        className="flex flex-col gap-2"
+        className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-2"
         data-testid="column-cards"
         ref={setNodeRef}
-        // The cards scroll inside the column, so the column does not wait for a stylesheet.
-        style={{ maxHeight: "calc(100svh - 17rem)", overflowY: "auto" }}
       >
         {body}
       </div>
-      <QuickAdd
-        onCreated={onCreated}
-        onNeedsFields={onNeedsFields}
-        projectId={projectId}
-        status={status.id}
-        statusName={status.name}
-      />
+      <div className="shrink-0 px-2 pb-2">
+        <QuickAdd
+          inputRef={addInput}
+          onCreated={onCreated}
+          onNeedsFields={onNeedsFields}
+          onOpenChange={setAdding}
+          open={adding}
+          projectId={projectId}
+          status={status.id}
+          statusName={status.name}
+        />
+      </div>
     </section>
   );
 }
