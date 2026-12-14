@@ -630,11 +630,63 @@ describe("the chips", () => {
     await open();
     chip("Status").element().focus();
     await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("listbox")).toBeInTheDocument();
     await userEvent.keyboard("{ArrowDown}{Enter}");
     await expect.element(chip("Status")).toHaveAccessibleName("Status: In progress");
     dateChip("Due date").element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(page.getByRole("grid")).toBeInTheDocument();
+  });
+
+  it("search the people of the assignees chooser by name, from a field focused when it opens", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"), person("u4", "Alan Turing"));
+    await open();
+    await chip("Assignees").click();
+    const search = page.getByRole("combobox", { name: "Search people" });
+    await expect.element(search).toHaveFocus();
+    expect(listedOptions()).toEqual(["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
+
+    await search.fill("hop");
+    await expect.poll(listedOptions).toEqual(["Grace Hopper"]);
+    await search.fill("LOVE");
+    await expect.poll(listedOptions).toEqual(["Ada Lovelace"]);
+
+    await search.fill("nobody");
+    await expect.element(page.getByText("No people found.")).toBeInTheDocument();
+    expect(listedOptions()).toEqual([]);
+  });
+
+  it("add the person chosen from the filtered assignees list", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"));
+    await open();
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Pair on it");
+    await chip("Assignees").click();
+    await page.getByRole("combobox", { name: "Search people" }).fill("hop");
+    await page.getByRole("option", { name: "Grace Hopper", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Grace Hopper");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: { assignees: string[] } })
+        .command.assignees,
+    ).toEqual(["u3"]);
+  });
+
+  it("choose and remove an assignee from the keyboard alone", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"));
+    await open();
+    chip("Assignees").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("combobox", { name: "Search people" })).toHaveFocus();
+    await userEvent.keyboard("hop{ArrowDown}{Enter}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Grace Hopper");
+    // The filter is still "hop": the highlighted person is the one chosen, and Enter again removes them.
+    await userEvent.keyboard("{Enter}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: none");
   });
 
   it("are reached by Tab after the title, in order, ahead of the required fields and the buttons", async () => {

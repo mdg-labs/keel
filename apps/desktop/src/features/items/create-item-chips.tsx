@@ -1,7 +1,17 @@
+import { SearchIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useState } from "react";
 import { AvatarStack, ChipButton } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxTrigger,
+} from "@/components/ui/combobox";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectItem, SelectPopup, SelectPrimitive } from "@/components/ui/select";
 import type { LocalDate, PersonId, Person_Serialize } from "@/lib/bindings.gen";
@@ -95,8 +105,9 @@ export function personLabel(person: Person_Serialize | undefined): string {
 
 /**
  * The people of an item, as a chip that opens the list of the workspace's people, any number of
- * which can be ticked. The chip shows the avatar stack and the name (or the count); with nobody
- * chosen it reads "Assignees" in muted text.
+ * which can be ticked. A search field at the top of the list, focused when it opens, narrows the
+ * people by name the way the detail panel's assignee editor does. The chip shows the avatar stack
+ * and the name (or the count); with nobody chosen it reads "Assignees" in muted text.
  */
 export function AssigneesChip({
   value,
@@ -107,17 +118,18 @@ export function AssigneesChip({
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onChange: (people: PersonId[]) => void;
 }) {
-  const live = [...people.values()].filter((person) => !person.tombstone);
+  const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
   const names = value.map((id) => personLabel(people.get(id)));
   const summary = value.length > 1 ? `${value.length} people` : (names[0] ?? null);
   return (
-    <Select
-      items={live.map((person) => ({ value: person.id, label: person.display_name }))}
+    <Combobox
+      items={options}
+      itemToStringLabel={(id: PersonId) => personLabel(people.get(id))}
       multiple
-      onValueChange={(next: string[]) => onChange(next)}
+      onValueChange={(next: PersonId[]) => onChange(next)}
       value={[...value]}
     >
-      <SelectPrimitive.Trigger
+      <ComboboxTrigger
         render={
           <ChipButton
             aria-label={`Assignees: ${names.length > 0 ? names.join(", ") : "none"}`}
@@ -131,15 +143,26 @@ export function AssigneesChip({
         }
       >
         {summary ? <span className="min-w-0 truncate">{summary}</span> : <Empty property="Assignees" />}
-      </SelectPrimitive.Trigger>
-      <SelectPopup alignItemWithTrigger={false}>
-        {live.map((person) => (
-          <SelectItem key={person.id} value={person.id}>
-            {person.display_name}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
+      </ComboboxTrigger>
+      <ComboboxPopup aria-label="Assignees">
+        <div className="border-b p-2">
+          <ComboboxInput
+            aria-label="Search people"
+            placeholder="Search people"
+            showTrigger={false}
+            startAddon={<SearchIcon />}
+          />
+        </div>
+        <ComboboxEmpty>No people found.</ComboboxEmpty>
+        <ComboboxList>
+          {(id: PersonId) => (
+            <ComboboxItem key={id} value={id}>
+              {personLabel(people.get(id))}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
   );
 }
 
