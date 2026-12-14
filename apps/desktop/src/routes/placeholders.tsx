@@ -1,13 +1,19 @@
 import { createRoute } from "@tanstack/react-router";
+import { ConstructionIcon } from "lucide-react";
 import { PageHeader } from "@/features/shell/header-bar";
 import { ReadingPage } from "@/features/shell/reading-page";
+import { EmptyState } from "@/features/shell/states";
 import { rootRoute } from "./root";
 
 function Placeholder({ title }: { title: string }) {
   return (
     <ReadingPage>
       <PageHeader name={title} />
-      <p className="text-muted-foreground text-sm">This page is not available yet.</p>
+      <EmptyState
+        description="It will show up here once it is built."
+        icon={ConstructionIcon}
+        title="This page is not available yet"
+      />
     </ReadingPage>
   );
 }

@@ -115,7 +115,7 @@ describe("creating a project", () => {
     shell.state.workflows.push(named(OLD, "Original flow", 10));
     await renderApp();
     await expect.element(page.getByText("No projects yet", { exact: true })).toBeInTheDocument();
-    await page.getByRole("button", { name: "New project", exact: true }).click();
+    await page.elementLocator(document.querySelector("[data-slot=sidebar]") as HTMLElement).getByRole("button", { name: "New project", exact: true }).click();
     await expect.element(nameInput()).toBeInTheDocument();
   });
 });

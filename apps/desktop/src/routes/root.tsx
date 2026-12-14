@@ -1,10 +1,10 @@
 import { createRootRoute, Link, type ErrorComponentProps } from "@tanstack/react-router";
+import { CompassIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { ItemDetailHost } from "@/features/item-detail/host";
 import { Shell } from "@/features/shell/layout";
 import { ReadingPage } from "@/features/shell/reading-page";
-import { ErrorState } from "@/features/shell/states";
+import { EmptyState, ErrorState } from "@/features/shell/states";
 import { parseItemSearch } from "./item-search";
 
 /** What a route that throws renders instead of its page, in place of a blank window. */
@@ -14,6 +14,7 @@ export function RootError({ error, reset }: ErrorComponentProps) {
       <ErrorState
         error={{ message: error instanceof Error ? error.message : String(error) }}
         onRetry={reset}
+        size="view"
         title="Something went wrong"
       />
     </ReadingPage>
@@ -23,15 +24,16 @@ export function RootError({ error, reset }: ErrorComponentProps) {
 export function NotFound() {
   return (
     <ReadingPage>
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Page not found</EmptyTitle>
-          <EmptyDescription>There is nothing at this address.</EmptyDescription>
-        </EmptyHeader>
-        <Button render={<Link to="/" />} variant="outline">
-          Back to start
-        </Button>
-      </Empty>
+      <EmptyState
+        action={
+          <Button render={<Link to="/" />} variant="outline">
+            Back to start
+          </Button>
+        }
+        description="There is nothing at this address."
+        icon={CompassIcon}
+        title="Page not found"
+      />
     </ReadingPage>
   );
 }

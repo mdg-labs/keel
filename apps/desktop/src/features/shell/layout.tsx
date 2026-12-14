@@ -47,17 +47,18 @@ export function Shell() {
   // still shows the loading state until the retry ends.
   if (workspace.isPending || (workspace.isError && workspace.isFetching)) {
     return (
-      <main className="p-6">
+      <main className="flex min-h-svh items-center justify-center p-8">
         <Loading label="Opening your workspace" />
       </main>
     );
   }
   if (workspace.isError) {
     return (
-      <main className="p-6">
+      <main className="flex min-h-svh flex-col p-8">
         <ErrorState
           error={workspace.error}
           onRetry={() => void workspace.refetch()}
+          size="view"
           title="The workspace could not be opened"
         />
       </main>
