@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Drawer, DrawerPanel, DrawerPopup, DrawerTitle } from "@/components/ui/drawer";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
@@ -46,13 +47,18 @@ function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: Item
   }
   if (lookups.isPending) return <LoadingDetail />;
 
-  return (
-    <div className="flex flex-col gap-6">
-      <ItemHeader
-        error={errors.title}
-        node={node}
-        onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
-      />
+  const section = (slot: ItemDetailSlot) => {
+    const given = slots[slot];
+    const content = typeof given === "function" ? given(detail) : given;
+    return content ? (
+      <section data-slot={`item-detail-${slot}`} key={slot}>
+        {content}
+      </section>
+    ) : null;
+  };
+  const history = section("history");
+  const details = (
+    <>
       <ItemProperties
         detail={detail}
         errors={errors}
@@ -83,15 +89,33 @@ function ItemBody({ detail, slots }: { detail: ItemDetail_Serialize; slots: Item
         statuses={lookups.statuses}
         workflow={lookups.workflow}
       />
-      {ITEM_DETAIL_SLOTS.map((slot) => {
-        const given = slots[slot];
-        const content = typeof given === "function" ? given(detail) : given;
-        return content ? (
-          <section data-slot={`item-detail-${slot}`} key={slot}>
-            {content}
-          </section>
-        ) : null;
-      })}
+      {ITEM_DETAIL_SLOTS.filter((slot) => slot !== "history").map(section)}
+    </>
+  );
+
+  // The properties and the sections stay the default view; history is a second tab, whose
+  // content is not mounted (and so asks the core for nothing) until it is opened.
+  return (
+    <div className="flex flex-col gap-6">
+      <ItemHeader
+        error={errors.title}
+        node={node}
+        onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
+      />
+      {history ? (
+        <Tabs defaultValue="details">
+          <TabsList variant="underline">
+            <TabsTab value="details">Details</TabsTab>
+            <TabsTab value="history">History</TabsTab>
+          </TabsList>
+          <TabsPanel className="flex flex-col gap-6" value="details">
+            {details}
+          </TabsPanel>
+          <TabsPanel value="history">{history}</TabsPanel>
+        </Tabs>
+      ) : (
+        details
+      )}
     </div>
   );
 }

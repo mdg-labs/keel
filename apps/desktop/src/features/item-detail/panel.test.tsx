@@ -338,7 +338,7 @@ describe("the item detail panel", () => {
     await expect.poll(() => onClose.mock.calls.length).toBe(1);
   });
 
-  it("shows what later items fill into its sections", async () => {
+  it("shows what later items fill into its sections, the history in a tab of its own", async () => {
     seed();
     await renderWithCore(
       <ItemDetailPanel
@@ -347,9 +347,11 @@ describe("the item detail panel", () => {
         slots={{ history: <p>The history goes here.</p>, hierarchy: <p>The tree goes here.</p> }}
       />,
     );
+    await expect.element(page.getByText("The tree goes here.", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("The history goes here.", { exact: true })).not.toBeInTheDocument();
+    await page.getByRole("tab", { name: "History" }).click();
     await expect.element(page.getByText("The history goes here.", { exact: true })).toBeInTheDocument();
-    const text = document.body.textContent ?? "";
-    expect(text.indexOf("The tree goes here.")).toBeLessThan(text.indexOf("The history goes here."));
+    await expect.element(page.getByText("The tree goes here.", { exact: true })).not.toBeInTheDocument();
   });
 
   it("gives a section that is a function of the item the item it is shown for", async () => {

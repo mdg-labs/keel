@@ -6,6 +6,7 @@ import type {
   Command_Serialize,
   Executed_Serialize,
   FieldDef_Serialize,
+  HistoryEntry_Serialize,
   ItemRow_Serialize,
   Node_Serialize,
   Person_Serialize,
@@ -19,7 +20,7 @@ type Call = { command: string; payload: unknown };
 
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
- * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, and `update_item`,
+ * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, `history` (from `state.histories`) and `update_item`,
  * `set_status`, `set_assignees`, `set_field_value`, `move_item` and `create_item`, which change the fixtures and send
  * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
  * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
@@ -36,6 +37,8 @@ export function installDetailCore() {
     fields: [] as FieldDef_Serialize[],
     people: [] as Person_Serialize[],
     workflows: [] as Workflow_Serialize[],
+    /** The entries of the history of a node, by node ID, newest first; `history` pages through them. */
+    histories: new Map<string, HistoryEntry_Serialize[]>(),
     /** What the next command of this type is refused with, once. */
     refuseNext: new Map<string, CommandError>(),
     /** What the next `core_query` of this type fails with, once; `get_item:<id>` for that one's read only. */
@@ -119,6 +122,14 @@ export function installDetailCore() {
       }
       case "list_fields":
         return { type: "fields", value: state.fields };
+      case "history": {
+        const entries = query.entity.type === "node" ? (state.histories.get(query.entity.id) ?? []) : [];
+        const { limit, offset } = query.page ?? { limit: 50, offset: 0 };
+        return {
+          type: "history",
+          value: { entries: entries.slice(offset, offset + limit), total: entries.length },
+        };
+      }
       default:
         throw new Error(`unexpected query ${query.type}`);
     }

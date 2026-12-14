@@ -4,6 +4,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { change, entry } from "@/features/history/test-fixtures";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { field } from "@/test/mock-core";
@@ -82,5 +83,29 @@ describe("the custom fields section in the detail panel of the app", () => {
     await page.getByRole("button", { name: "Open project settings" }).click();
     await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/settings");
     expect(router.state.location.search).not.toHaveProperty("item", "t1");
+  });
+});
+
+describe("the history tab in the detail panel of the app", () => {
+  it("asks for the history only when the tab is opened and lists the entries of the item", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [
+      entry("set_status", [change("status_id", "s-todo", "s-done")]),
+      entry("create_item", [change("title", null, "Write the docs")]),
+    ]);
+    await renderApp("/projects/p1/list?item=t1");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
+    await expect.element(page.getByRole("tab", { name: "Details", selected: true })).toBeInTheDocument();
+    expect(core.queriesOf("history")).toEqual([]);
+
+    await page.getByRole("tab", { name: "History" }).click();
+    await expect.element(page.getByText("Title: Write the docs", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("Showing 2 of 2", { exact: true })).toBeInTheDocument();
+    expect(core.queriesOf("history")).toEqual([
+      { type: "history", entity: { type: "node", id: "t1" }, page: { limit: 25, offset: 0 } },
+    ]);
+
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
   });
 });

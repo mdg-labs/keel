@@ -1,0 +1,193 @@
+// The tab lays out under the app's stylesheet, as it does in the panel.
+import "@/styles/globals.css";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import {
+  ADA,
+  change,
+  DOING,
+  entry,
+  fields,
+  GONE,
+  LEGACY,
+  people,
+  TODO,
+  workflows,
+} from "@/features/history/test-fixtures";
+import { HISTORY_PAGE_SIZE } from "@/features/history/use-history-pages";
+import { installMatchMedia } from "@/test/match-media";
+import { node } from "@/test/mock-core";
+import { renderWithCore } from "@/test/render-core";
+import { installDetailCore } from "./detail-core";
+import { HistoryTab } from "./history-tab";
+
+type Core = ReturnType<typeof installDetailCore>;
+
+/** A core with the task `t1` and the names the history refers to. */
+function seed(): Core {
+  const core = installDetailCore();
+  core.state.items.push(node("t1", "task", "KEEL-1", "Write the docs"));
+  core.state.workflows.push(...workflows());
+  core.state.people.push(...people());
+  core.state.fields.push(...fields());
+  return core;
+}
+
+/** `count` renames of `t1`, newest first, numbered by their age. */
+function renames(count: number) {
+  return Array.from({ length: count }, (_, at) =>
+    entry("update_item", [change("title", `Title ${count - at - 1}`, `Title ${count - at}`)]),
+  );
+}
+
+const text = (value: string) => page.getByText(value, { exact: true });
+const loadOlder = () => page.getByRole("button", { name: "Load older" });
+
+beforeEach(() => {
+  installMatchMedia(false);
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("the history tab", () => {
+  it("shows a loading state, then the entries newest first", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [
+      entry("set_status", [change("status_id", TODO, LEGACY)], { author: ADA }),
+      entry("create_item", [change("title", null, "Write the docs")]),
+    ]);
+    let release = () => {};
+    core.state.gates.set("history", new Promise<void>((resolve) => (release = resolve)));
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(page.getByRole("status", { name: "Loading history" })).toBeInTheDocument();
+    release();
+    await expect.element(text("Status: To do → Legacy (deleted)")).toBeInTheDocument();
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+    expect(core.queriesOf("history")).toEqual([
+      { type: "history", entity: { type: "node", id: "t1" }, page: { limit: HISTORY_PAGE_SIZE, offset: 0 } },
+    ]);
+    const kinds = [...document.querySelectorAll("[data-slot=history-entry] p")].map(
+      (command) => command.textContent,
+    );
+    expect(kinds).toEqual(["Changed the status", "Created the item"]);
+    await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
+    await expect.element(loadOlder()).not.toBeInTheDocument();
+  });
+
+  it("shows an empty state when the item has no history", async () => {
+    seed();
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("No history yet")).toBeInTheDocument();
+  });
+
+  it("shows an error with a retry, never an empty history", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")])]);
+    core.state.failNextQuery.set("history", { kind: "storage", message: "The index is busy." });
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("The history could not be loaded")).toBeInTheDocument();
+    await expect.element(text("The index is busy.")).toBeInTheDocument();
+    await expect.element(text("No history yet")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+  });
+
+  it("loads the next page on 'Load older', appends it and shows the total", async () => {
+    const core = seed();
+    core.state.histories.set("t1", renames(HISTORY_PAGE_SIZE + 5));
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text(`Showing ${HISTORY_PAGE_SIZE} of ${HISTORY_PAGE_SIZE + 5}`)).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(HISTORY_PAGE_SIZE);
+    await loadOlder().click();
+    await expect
+      .element(text(`Showing ${HISTORY_PAGE_SIZE + 5} of ${HISTORY_PAGE_SIZE + 5}`))
+      .toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(HISTORY_PAGE_SIZE + 5);
+    expect(core.queriesOf("history").map((query) => (query as { page: unknown }).page)).toEqual([
+      { limit: HISTORY_PAGE_SIZE, offset: 0 },
+      { limit: HISTORY_PAGE_SIZE, offset: HISTORY_PAGE_SIZE },
+    ]);
+    await expect.element(loadOlder()).not.toBeInTheDocument();
+  });
+
+  it("keeps the loaded entries and offers a retry when an older page fails", async () => {
+    const core = seed();
+    core.state.histories.set("t1", renames(HISTORY_PAGE_SIZE + 1));
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(loadOlder()).toBeInTheDocument();
+    core.state.failNextQuery.set("history", { kind: "storage", message: "The index is busy." });
+    await loadOlder().click();
+    await expect.element(text("Older history could not be loaded")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(HISTORY_PAGE_SIZE);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect
+      .element(text(`Showing ${HISTORY_PAGE_SIZE + 1} of ${HISTORY_PAGE_SIZE + 1}`))
+      .toBeInTheDocument();
+  });
+
+  it("does not offer 'Load older' while the history is being refreshed", async () => {
+    const core = seed();
+    core.state.histories.set("t1", renames(HISTORY_PAGE_SIZE + 5));
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(loadOlder()).toBeInTheDocument();
+
+    let release = () => {};
+    core.state.gates.set("history", new Promise<void>((resolve) => (release = resolve)));
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await expect.poll(() => core.queriesOf("history")).toHaveLength(2);
+    await expect.element(loadOlder()).not.toBeInTheDocument();
+    release();
+    await expect.element(loadOlder()).toBeInTheDocument();
+  });
+
+  it("refreshes when the item changes", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [entry("create_item", [change("title", null, "Write the docs")])]);
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("Showing 1 of 1")).toBeInTheDocument();
+    core.state.histories.set("t1", [
+      entry("set_status", [change("status_id", TODO, DOING)]),
+      ...core.state.histories.get("t1")!,
+    ]);
+    await core.emitChange([{ type: "item", id: "t1" }]);
+    await expect.element(text("Status: To do → In progress")).toBeInTheDocument();
+    await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
+  });
+
+  it("shows deleted people and a placeholder while the names load", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [
+      entry("set_assignees", [change(`assignee_ids.${GONE}`, null, true)], { author: GONE }),
+    ]);
+    let release = () => {};
+    core.state.gates.set("list_people", new Promise<void>((resolve) => (release = resolve)));
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("Assigned …")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(GONE);
+    release();
+    await expect.element(text("Assigned Gone Person (deleted)")).toBeInTheDocument();
+    await expect.element(text("Gone Person (deleted)")).toBeInTheDocument();
+  });
+
+  it("still shows the entries, with unknown names, when a name list fails, and retries it", async () => {
+    const core = seed();
+    core.state.histories.set("t1", [
+      entry("set_assignees", [change(`assignee_ids.${ADA}`, null, true)]),
+    ]);
+    core.state.failNextQuery.set("list_people", { kind: "storage", message: "No people today." });
+    await renderWithCore(<HistoryTab itemId="t1" />);
+    await expect.element(text("Assigned unknown person")).toBeInTheDocument();
+    await expect.element(text("Names could not be loaded")).toBeInTheDocument();
+    await expect.element(text("No history yet")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(text("Assigned Ada Lovelace")).toBeInTheDocument();
+    await expect.element(text("Names could not be loaded")).not.toBeInTheDocument();
+  });
+});
