@@ -223,6 +223,32 @@ describe("saving", () => {
     expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
   });
 
+  it("sends the text typed while a save was running when that save fails", async () => {
+    const core = await openEditing("Start");
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "set_description",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+    await typeAtEnd("1");
+    blur();
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await userEvent.click(editor());
+    await userEvent.keyboard("2");
+    blur();
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    core.state.commandGates.delete("set_description");
+    release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(shownText()).toBe("Start12");
+  });
+
   it("sends the pending text when the panel is closed, for the item it belongs to", async () => {
     const core = await openEditing("Text");
     await typeAtEnd(" more");

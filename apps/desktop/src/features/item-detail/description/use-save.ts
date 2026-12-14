@@ -77,7 +77,8 @@ export type EditorHost = {
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
  * - A refused or failed command keeps the text, reports its message and sends nothing more until
- *   the text changes or the user retries.
+ *   the text changes or the user retries. A save that was asked for while it ran goes on when the
+ *   text is no longer the refused one.
  * - A text that is still unsent when the section goes away is sent for the item it belongs to.
  *   When that cannot be done (the command fails, or the workspace was switched meanwhile and the
  *   item is not in the one that is open) the text is offered to the user in a toast.
@@ -316,6 +317,8 @@ export class DescriptionSaver {
           const message = error instanceof Error ? error.message : String(error);
           this.failed = { text, message };
           this.state({ status: "failed", message });
+          // A save asked for while this one ran is for text that is not the refused text.
+          if (this.again && this.current !== text) continue;
           if (!this.mounted) this.offer(message);
           return;
         }
