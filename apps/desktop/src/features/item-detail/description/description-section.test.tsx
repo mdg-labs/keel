@@ -2,7 +2,7 @@
 // colours from the theme tokens it defines.
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
@@ -19,8 +19,17 @@ type Core = ReturnType<typeof seed>;
 /** Never fires in a test: a save in these tests comes from losing focus, or from the panel going away. */
 const NEVER = 3_600_000;
 
-function Harness({ itemId, load, delay }: { itemId: string; load?: LoadEditor; delay?: number }) {
+type HarnessProps = {
+  itemId: string;
+  load?: LoadEditor;
+  delay?: number;
+  /** Receives a function that closes the panel the way a parent does, without any input that moves focus. */
+  onCloser?: (close: () => void) => void;
+};
+
+function Harness({ itemId, load, delay, onCloser }: HarnessProps) {
   const [open, setOpen] = useState<string | undefined>(itemId);
+  useEffect(() => onCloser?.(() => setOpen(undefined)), [onCloser]);
   return (
     <ItemDetailPanel
       itemId={open}
@@ -30,7 +39,7 @@ function Harness({ itemId, load, delay }: { itemId: string; load?: LoadEditor; d
   );
 }
 
-async function open(options: { itemId?: string; load?: LoadEditor; delay?: number; strict?: boolean } = {}) {
+async function open(options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean } = {}) {
   const { itemId = "t1", strict = false, ...rest } = options;
   const panel = <Harness itemId={itemId} {...rest} />;
   await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
@@ -255,6 +264,32 @@ describe("saving", () => {
     await page.getByRole("button", { name: "Close" }).click();
     await expect.poll(() => described(core)).toHaveLength(1);
     expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text more" }]);
+  });
+
+  it("sends the pending text for its item when the section goes away without the editor being blurred", async () => {
+    let close = () => {};
+    const core = seed();
+    core.state.descriptions.set("t1", "Text");
+    await open({
+      delay: NEVER,
+      onCloser: (closer) => {
+        close = closer;
+      },
+    });
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" more");
+    // Removing a focused element blurs it before the section's cleanup runs, which would send the
+    // text by the blur path. The blur is held back from the editor, so only the cleanup can send.
+    const blurred = vi.fn();
+    const frame = document.querySelector("[data-slot=description-editor]") as HTMLElement;
+    frame.addEventListener("blur", (event) => event.stopPropagation(), true);
+    editorElement()?.addEventListener("blur", blurred);
+    expect(document.activeElement).toBe(editorElement());
+    close();
+    await expect.element(page.getByRole("textbox", { name: "Description" })).not.toBeInTheDocument();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Text more" }]);
+    expect(blurred).not.toHaveBeenCalled();
   });
 
   it("sends the pending text when the window is hidden for good", async () => {
