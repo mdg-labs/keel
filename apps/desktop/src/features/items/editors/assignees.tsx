@@ -93,12 +93,15 @@ export function PersonEditor({
   people,
   onChange,
   invalid = false,
+  className,
 }: {
   label: string;
   value: PersonId | null;
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onChange: (person: PersonId | null) => void;
   invalid?: boolean;
+  /** For the input's box, which a caller can give another look. */
+  className?: string;
 }) {
   const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
   if (value !== null && !options.includes(value)) options.push(value);
@@ -116,8 +119,9 @@ export function PersonEditor({
       <ComboboxInput
         aria-invalid={invalid}
         aria-label={label}
+        className={className}
         clearProps={{ "aria-label": `Clear ${label}` }}
-        placeholder="No person"
+        placeholder="None"
         showClear={value !== null}
         showTrigger={value === null}
       />

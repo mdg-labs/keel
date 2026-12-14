@@ -81,12 +81,12 @@ describe("the item detail panel", () => {
     await open();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
     await expect.element(page.getByRole("button", { name: "Copy key KEEL-1" })).toBeInTheDocument();
-    await expect.element(page.getByText("Task", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("img", { name: "Task", exact: true })).toBeInTheDocument();
     await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("To do");
     await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("Medium");
     await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("Mar 10, 2026");
     await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("Apr 2, 2026");
-    await expect.element(page.getByText("Ada Lovelace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
     await expect.element(page.getByText(/Created by Me on/)).toBeInTheDocument();
     await expect.element(page.getByText(/Updated by Me on/)).toBeInTheDocument();
   });
@@ -196,7 +196,7 @@ describe("the item detail panel", () => {
     expect(core.commandsOf("update_item")).toEqual([
       { type: "update_item", id: "i1", priority: { type: "clear" } },
     ]);
-    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("No priority");
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("None");
   });
 
   it("sends the start date and shows it after the refetch", async () => {
@@ -218,7 +218,7 @@ describe("the item detail panel", () => {
     expect(core.commandsOf("update_item")).toEqual([
       { type: "update_item", id: "i1", start_date: { type: "clear" } },
     ]);
-    await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("No date");
+    await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("None");
   });
 
   it("sends the due date and shows it after the refetch", async () => {
@@ -240,12 +240,13 @@ describe("the item detail panel", () => {
     expect(core.commandsOf("update_item")).toEqual([
       { type: "update_item", id: "i1", due_date: { type: "clear" } },
     ]);
-    await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("No date");
+    await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("None");
   });
 
   it("adds an assignee and shows it after the refetch", async () => {
     const core = seed();
     await open();
+    await page.getByRole("button", { name: "Assignees: Ada Lovelace" }).click();
     const input = page.getByRole("combobox", { name: "Add assignee" });
     await input.click();
     await expect.element(page.getByRole("option", { name: "Gone Person" })).not.toBeInTheDocument();
@@ -255,7 +256,9 @@ describe("the item detail panel", () => {
     ]);
     await expect
       .poll(() =>
-        [...document.querySelectorAll("[data-slot=combobox-chip]")].map((chip) => chip.textContent),
+        [...document.querySelectorAll("[data-slot=avatar-mark]")].map((avatar) =>
+          avatar.getAttribute("aria-label"),
+        ),
       )
       .toEqual(["Ada Lovelace", "Bob Builder"]);
   });
@@ -264,7 +267,10 @@ describe("the item detail panel", () => {
     const core = seed();
     core.state.items[0]!.assignees = ["u1", "u3"];
     await open();
+    await page.getByRole("button", { name: "Assignees: Ada Lovelace, deleted person" }).click();
     await expect.element(page.getByText("deleted person", { exact: true })).toBeInTheDocument();
+    // The list opens with the editor and hides the chips from assistive technology; closing it brings them back.
+    await userEvent.keyboard("{Escape}");
     await page.getByRole("button", { name: "Remove deleted person" }).click();
     expect(core.commandsOf("set_assignees")).toEqual([
       { type: "set_assignees", id: "i1", persons: ["u1"] },
@@ -378,12 +384,12 @@ describe("the properties in a read-only workspace", () => {
     await expect.element(page.getByRole("combobox", { name: "Priority" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Start date" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Due date" })).toBeDisabled();
-    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace" })).toBeDisabled();
     await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("To do");
     await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("Medium");
     await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("Mar 10, 2026");
     await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("Apr 2, 2026");
-    await expect.element(page.getByText("Ada Lovelace", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
     expect(core.calls.filter((call) => call.command === "core_execute")).toEqual([]);
   });
 
@@ -394,6 +400,179 @@ describe("the properties in a read-only workspace", () => {
     await expect.element(page.getByRole("combobox", { name: "Priority" })).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Start date" })).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Due date" })).toBeEnabled();
-    await expect.element(page.getByRole("combobox", { name: "Add assignee" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace" })).toBeEnabled();
+  });
+});
+
+const rect = (element: Element) => element.getBoundingClientRect();
+const popup = () => document.querySelector("[data-slot=drawer-popup]") as HTMLElement;
+const properties = () => document.querySelector("[data-slot=item-detail-properties]") as HTMLElement;
+const titleField = () => document.querySelector("[aria-label=Title]") as HTMLInputElement;
+
+describe("the panel's frame", () => {
+  afterEach(async () => {
+    await page.viewport(414, 896);
+  });
+
+  it("is 720 px wide, and the whole window when the window is narrower", async () => {
+    seed();
+    await page.viewport(1280, 800);
+    await open();
+    await expect.poll(() => rect(popup()).width).toBe(720);
+    await page.viewport(600, 800);
+    await expect.poll(() => rect(popup()).width).toBe(600);
+  });
+
+  it("puts the properties in a 256 px rail at the right from a window width of 1280 px", async () => {
+    seed();
+    await page.viewport(1280, 800);
+    await open();
+    await expect.element(page.getByRole("complementary", { name: "Properties" })).toBeVisible();
+    await expect.poll(() => rect(properties()).width).toBe(256);
+    expect(rect(properties()).right).toBeCloseTo(rect(popup()).right, 0);
+    expect(rect(titleField()).right).toBeLessThanOrEqual(rect(properties()).left);
+    expect(getComputedStyle(properties()).borderInlineStartWidth).toBe("1px");
+  });
+
+  it("puts the properties between the title and the content below a window width of 1280 px", async () => {
+    seed();
+    await renderWithCore(
+      <ItemDetailPanel itemId="i1" onClose={() => {}} slots={{ description: <p>The description.</p> }} />,
+    );
+    await page.viewport(1024, 768);
+    await expect.element(page.getByRole("complementary", { name: "Properties" })).toBeVisible();
+    // The popup's own hairline takes 1 px of the 720.
+    await expect.poll(() => rect(properties()).width).toBeGreaterThanOrEqual(719);
+    expect(rect(properties()).width).toBeLessThanOrEqual(720);
+    const description = page.getByText("The description.").element();
+    expect(rect(properties()).top).toBeGreaterThanOrEqual(rect(titleField()).bottom);
+    expect(rect(description).top).toBeGreaterThanOrEqual(rect(properties()).bottom);
+  });
+
+  it("has a 44 px header bar with the path, the key, the kind and the actions", async () => {
+    const core = seed();
+    core.state.items.push(node("e1", "epic", "KEEL-9", "Docs epic"));
+    core.state.parents.set("i1", "e1");
+    await open();
+    const bar = () => document.querySelector("[data-slot=item-panel-bar]") as HTMLElement;
+    await expect.poll(() => rect(bar()).height).toBe(44);
+    await expect
+      .poll(() => [...bar().querySelectorAll("nav li")].map((crumb) => crumb.textContent))
+      .toEqual(["Keel", "Docs epic"]);
+    await expect.element(page.getByRole("navigation", { name: "Item path" })).toBeVisible();
+    await expect.element(page.getByRole("img", { name: "Task", exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Item actions" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Close" })).toBeVisible();
+    expect(bar().textContent).not.toContain("Task");
+  });
+
+  it("names the icon buttons of the header bar in a tooltip", async () => {
+    seed();
+    await open();
+    await page.getByRole("button", { name: "Item actions" }).hover();
+    await expect.element(page.getByText("Item actions", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).hover();
+    await expect.element(page.getByText("Esc", { exact: true })).toBeVisible();
+  });
+
+  it("shows the title in Item title size with a border only on focus", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toBeVisible();
+    const box = () => titleField().closest("[data-slot=input-control]") as HTMLElement;
+    const style = getComputedStyle(titleField());
+    expect(style.fontSize).toBe("20px");
+    expect(style.lineHeight).toBe("28px");
+    expect(style.fontWeight).toBe("600");
+    expect(getComputedStyle(box()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    await page.getByRole("textbox", { name: "Title" }).click();
+    expect(getComputedStyle(box()).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  it("lays every property out as a 96 px label and a 28 px value button, and reads an empty one as None", async () => {
+    const core = seed();
+    core.state.items[0]!.priority = null;
+    core.state.items[0]!.start_date = null;
+    await open();
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("None");
+    const rows = [...document.querySelectorAll("[data-slot=property-row]")];
+    expect(rows.map((row) => row.querySelector("dt")?.textContent)).toEqual([
+      "Status",
+      "Priority",
+      "Start date",
+      "Due date",
+      "Assignees",
+    ]);
+    for (const row of rows) {
+      expect(rect(row.querySelector("dt")!).width).toBe(96);
+      expect(rect(row.querySelector("dd button")!).height).toBe(28);
+    }
+    await expect.element(page.getByRole("button", { name: "Start date" })).toHaveTextContent("None");
+  });
+
+  it("shows the status and the priority as a mark and a name, and the assignees as 24 px avatars", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("To do");
+    expect(document.querySelector("[aria-label=Status] [data-slot=status-mark]")).not.toBeNull();
+    expect(document.querySelector("[aria-label=Priority] [data-slot=priority-mark]")).not.toBeNull();
+    // The marks beside a name are decorative, so the name is read once.
+    expect(document.querySelector("[aria-label=Status] [data-slot=status-mark]")?.closest("[aria-hidden=true]")).not.toBeNull();
+    const avatar = document.querySelector("[data-slot=avatar-mark]") as HTMLElement;
+    expect(rect(avatar).width).toBe(24);
+  });
+
+  it("shows an overdue due date in the overdue colour, and a done item's due date in the normal one", async () => {
+    const core = seed();
+    const colour = (className: string) => {
+      const probe = document.createElement("span");
+      probe.className = className;
+      document.body.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    const dueColour = () => getComputedStyle(page.getByRole("button", { name: "Due date" }).element().querySelector("time")!).color;
+    await open();
+    await expect.element(page.getByRole("button", { name: "Due date" })).toHaveTextContent("Apr 2, 2026");
+    expect(dueColour()).toBe(colour("text-overdue"));
+    expect(dueColour()).not.toBe(colour("text-foreground"));
+    core.state.items[0]!.status = DONE;
+    await core.emitChange([{ type: "item", id: "i1" }]);
+    await expect.poll(dueColour).toBe(colour("text-foreground"));
+  });
+
+  it("shows a focus ring on every value button reached by keyboard", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toBeVisible();
+    for (const name of ["Status", "Priority", "Start date", "Due date", "Assignees: Ada Lovelace"]) {
+      const target = page.getByRole(name === "Status" || name === "Priority" ? "combobox" : "button", { name }).element() as HTMLElement;
+      for (let tabs = 0; tabs < 30 && document.activeElement !== target; tabs += 1) {
+        await userEvent.keyboard("{Tab}");
+      }
+      expect(document.activeElement).toBe(target);
+      expect(getComputedStyle(target).boxShadow).not.toBe("none");
+    }
+  });
+
+  it("shows the bar with close, and a skeleton in the shape of the title and the property rows, while the item loads", async () => {
+    const core = seed();
+    let release: () => void = () => {};
+    core.state.gates.set("get_item", new Promise<void>((resolve) => (release = resolve)));
+    await open();
+    const loading = page.getByRole("status", { name: "Loading item" });
+    await expect.element(loading).toBeInTheDocument();
+    expect(loading.element().querySelectorAll("[data-slot=skeleton]")).toHaveLength(1 + 5 * 2);
+    await expect.element(page.getByRole("button", { name: "Close" })).toBeVisible();
+    release();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toBeVisible();
+  });
+
+  it("closes from the bar of a state that is not an item", async () => {
+    seed();
+    const onClose = await open("gone");
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
   });
 });

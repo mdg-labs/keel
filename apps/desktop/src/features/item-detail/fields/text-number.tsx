@@ -6,7 +6,12 @@ import {
   NumberFieldIncrement,
   NumberFieldInput,
 } from "@/components/ui/number-field";
+import { cn } from "@/lib/utils";
+import { GHOST_FIELD, WithTooltip } from "../property-row";
 import { type EditorProps, useDraft } from "./field-value";
+
+/** The steppers of a number field, narrow so that the number keeps its room in the rail. */
+const STEP = "px-1.5 in-data-[size=sm]:px-1.5";
 
 /**
  * A text field (or, with `type="url"`, the address of a URL field): what is typed is sent when
@@ -31,6 +36,7 @@ export function TextEditor({
     <Input
       aria-invalid={invalid}
       aria-label={field.name}
+      className={GHOST_FIELD}
       onBlur={() => void commit()}
       onChange={(event) => draft.edit(event.target.value)}
       onKeyDown={(event) => {
@@ -40,6 +46,8 @@ export function TextEditor({
           draft.reset();
         }
       }}
+      placeholder="None"
+      size="sm"
       type={type}
       value={draft.value}
     />
@@ -65,18 +73,25 @@ export function NumberEditor({ field, value, onSet, invalid }: EditorProps<numbe
     <NumberField
       onValueChange={(next) => draft.edit(next)}
       onValueCommitted={(next) => void commit(next)}
+      size="sm"
       value={draft.value}
     >
-      <NumberFieldGroup>
-        <NumberFieldDecrement aria-label={`Decrease ${field.name}`} />
+      <NumberFieldGroup className={cn(GHOST_FIELD, "focus-within:bg-background")}>
+        <WithTooltip label={`Decrease ${field.name}`}>
+          <NumberFieldDecrement aria-label={`Decrease ${field.name}`} className={STEP} />
+        </WithTooltip>
         <NumberFieldInput
           aria-invalid={invalid}
           aria-label={field.name}
+          className="px-0 text-left placeholder:text-muted-foreground"
           onKeyDown={(event) => {
             if (event.key === "Enter") event.currentTarget.blur();
           }}
+          placeholder="None"
         />
-        <NumberFieldIncrement aria-label={`Increase ${field.name}`} />
+        <WithTooltip label={`Increase ${field.name}`}>
+          <NumberFieldIncrement aria-label={`Increase ${field.name}`} className={STEP} />
+        </WithTooltip>
       </NumberFieldGroup>
     </NumberField>
   );

@@ -225,7 +225,7 @@ describe("a date field", () => {
     ]);
     await expect
       .element(page.getByRole("button", { name: "Due by", exact: true }))
-      .toHaveTextContent("No date");
+      .toHaveTextContent("None");
   });
 });
 
@@ -245,17 +245,17 @@ describe("a single select field", () => {
       .toHaveTextContent("UI");
   });
 
-  it("clears the value with the No value choice", async () => {
+  it("clears the value with the None choice", async () => {
     const core = seed([component], { "f-comp": stored("single_select", opt("f-comp", 1)) });
     await open();
     const trigger = page.getByRole("combobox", { name: "Component", exact: true });
     await expect.element(trigger).toHaveTextContent("Core");
     await trigger.click();
-    await page.getByRole("option", { name: "No value", exact: true }).click();
+    await page.getByRole("option", { name: "None", exact: true }).click();
     await expect.poll(() => sent(core)).toEqual([
       { type: "set_field_value", item: "i1", field: "f-comp", value: null },
     ]);
-    await expect.element(trigger).toHaveTextContent("No value");
+    await expect.element(trigger).toHaveTextContent("None");
   });
 
   it("shows a held option that was deleted as deleted, and removes it", async () => {
@@ -269,11 +269,11 @@ describe("a single select field", () => {
     await expect
       .element(page.getByRole("option", { name: "Core (deleted)", exact: true }))
       .toHaveAttribute("aria-disabled", "true");
-    await page.getByRole("option", { name: "No value", exact: true }).click();
+    await page.getByRole("option", { name: "None", exact: true }).click();
     await expect.poll(() => sent(core)).toEqual([
       { type: "set_field_value", item: "i1", field: "f-comp", value: null },
     ]);
-    await expect.element(trigger).toHaveTextContent("No value");
+    await expect.element(trigger).toHaveTextContent("None");
   });
 });
 
@@ -395,7 +395,11 @@ describe("a checkbox field", () => {
       { type: "set_field_value", item: "i1", field: "f-bill", value: null },
     ]);
     await expect.poll(() => held(core, "f-bill")).toBeUndefined();
-    await expect.element(page.getByText("Not set")).toBeInTheDocument();
+    await expect
+      .element(page
+          .elementLocator(document.querySelector("[data-field=f-bill]")!)
+          .getByText("None", { exact: true }))
+      .toBeInTheDocument();
   });
 });
 
@@ -601,7 +605,7 @@ describe("a value that is not readable for the field's type", () => {
     );
     await open();
     await expect.element(page.getByRole("textbox", { name: "Alpha", exact: true })).toHaveValue("");
-    await expect.element(page.getByRole("combobox", { name: "Beta", exact: true })).toHaveTextContent("No value");
+    await expect.element(page.getByRole("combobox", { name: "Beta", exact: true })).toHaveTextContent("None");
     expect(page.getByText(/does not fit this field's type/).elements()).toHaveLength(2);
   });
 });

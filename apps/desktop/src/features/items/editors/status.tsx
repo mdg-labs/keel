@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { StatusMark } from "@/components/marks";
 import {
   Select,
   SelectItem,
@@ -74,11 +75,9 @@ export function StatusEditor({
             value={status.id}
           >
             <span className="flex items-center gap-2">
-              <span
-                aria-hidden
-                className="size-2 shrink-0 rounded-full"
-                style={{ backgroundColor: status.color }}
-              />
+              <span aria-hidden className="inline-flex shrink-0">
+                <StatusMark category={status.category} color={status.color} label={status.name} />
+              </span>
               {status.name}
             </span>
           </SelectItem>

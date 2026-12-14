@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { PersonEditor } from "@/features/items/editors/assignees";
 import type { PersonId, Person_Serialize } from "@/lib/bindings.gen";
+import { GHOST_FIELD } from "../property-row";
 import type { EditorProps } from "./field-value";
 
 /** A person field: the person the value names, or none. */
@@ -14,6 +15,7 @@ export function PersonFieldEditor({
 }: EditorProps<PersonId | null> & { people: ReadonlyMap<PersonId, Person_Serialize> }) {
   return (
     <PersonEditor
+      className={GHOST_FIELD}
       invalid={invalid}
       label={field.name}
       onChange={(person) => void onSet(person)}
@@ -29,7 +31,7 @@ export function PersonFieldEditor({
  */
 export function CheckboxEditor({ field, value, onSet, invalid }: EditorProps<boolean | null>) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex min-h-7 items-center gap-2">
       <Checkbox
         aria-invalid={invalid}
         aria-label={field.name}
@@ -41,7 +43,7 @@ export function CheckboxEditor({ field, value, onSet, invalid }: EditorProps<boo
           Clear {field.name}
         </Button>
       ) : (
-        <span className="text-muted-foreground text-sm">Not set</span>
+        <span className="text-muted-foreground text-ui">None</span>
       )}
     </div>
   );

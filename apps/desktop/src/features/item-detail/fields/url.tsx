@@ -2,6 +2,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLinkIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { WithTooltip } from "../property-row";
 import { type EditorProps, isOpenableUrl } from "./field-value";
 import { TextEditor } from "./text-number";
 
@@ -37,14 +38,16 @@ export function UrlEditor({ field, value, onSet, invalid }: EditorProps<string>)
       <div className="flex items-center gap-1">
         <TextEditor field={field} invalid={invalid} onSet={onSet} type="url" value={value} />
         {isOpenableUrl(value) ? (
-          <Button
-            aria-label={`Open ${field.name} in the browser`}
-            onClick={() => void open()}
-            size="icon-sm"
-            variant="outline"
-          >
-            <ExternalLinkIcon />
-          </Button>
+          <WithTooltip label="Open in the browser">
+            <Button
+              aria-label={`Open ${field.name} in the browser`}
+              onClick={() => void open()}
+              size="icon-sm"
+              variant="ghost"
+            >
+              <ExternalLinkIcon />
+            </Button>
+          </WithTooltip>
         ) : null}
       </div>
       {openError ? (

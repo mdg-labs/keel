@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { PriorityMark } from "@/components/marks";
 import {
   Select,
   SelectItem,
@@ -62,7 +63,12 @@ export function PriorityEditor({
       <SelectPopup>
         {ITEMS.map((item) => (
           <SelectItem key={item.value} value={item.value}>
-            {item.label}
+            <span className="flex items-center gap-2">
+              <span aria-hidden className="inline-flex shrink-0">
+                <PriorityMark priority={item.value === NONE ? null : item.value} />
+              </span>
+              {item.label}
+            </span>
           </SelectItem>
         ))}
       </SelectPopup>

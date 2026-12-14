@@ -1,37 +1,105 @@
-import { CheckIcon, CopyIcon, EllipsisIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { useQuery } from "@tanstack/react-query";
+import { CheckIcon, ChevronRightIcon, CopyIcon, EllipsisIcon, Trash2Icon, XIcon } from "lucide-react";
+import { Fragment, type ReactNode, useState } from "react";
+import { ItemKey, KindIcon, ShortcutHint } from "@/components/marks";
 import { Button } from "@/components/ui/button";
+import { DrawerClose } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import { Skeleton } from "@/components/ui/skeleton";
 import { DeleteItemDialog } from "@/features/items/delete-item";
-import type { NodeKind, Node_Serialize } from "@/lib/bindings.gen";
+import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
+import { ask, type CoreError } from "@/lib/core";
+import { CORE_QUERY_KEY } from "@/lib/query-client";
+import { WithTooltip } from "./property-row";
 
-const KINDS: Record<NodeKind, string> = {
-  project: "Project",
-  epic: "Epic",
-  task: "Task",
-  subtask: "Subtask",
-};
+/** The tree has four levels, so a chain longer than this is not one. */
+const MAX_DEPTH = 4;
+
+/**
+ * The nodes above an item, from its project down to the node it is shown under. The key starts
+ * with a `get_item` query so that a change to any item refreshes the chain (`core-events.ts`); it
+ * is the key of the hierarchy section's chain, so the two share one read.
+ */
+function useAncestors(detail: ItemDetail_Serialize) {
+  const { parent, project } = detail;
+  return useQuery<Node_Serialize[], CoreError>({
+    queryKey: [
+      CORE_QUERY_KEY,
+      { type: "get_item", id: parent, include_deleted: false },
+      "ancestors",
+      project,
+    ],
+    queryFn: async () => {
+      const chain: Node_Serialize[] = [];
+      let id: NodeId = parent;
+      for (let depth = 0; depth < MAX_DEPTH; depth += 1) {
+        if (id === project) {
+          const root = await ask({ type: "get_project", id }, "project");
+          if (root === null) throw new Error("This item's project no longer exists.");
+          return [root, ...chain];
+        }
+        const ancestor = await ask({ type: "get_item", id, include_deleted: false }, "item");
+        if (ancestor === null) throw new Error(`An ancestor of this item (${id}) no longer exists.`);
+        chain.unshift(ancestor.node);
+        id = ancestor.parent;
+      }
+      throw new Error("This item's parents do not lead to its project.");
+    },
+  });
+}
+
+function Path({ detail }: { detail: ItemDetail_Serialize }) {
+  const ancestors = useAncestors(detail);
+  if (ancestors.isError) {
+    // The hierarchy section reads the same chain and shows the core's message with a retry.
+    return (
+      <span className="truncate text-destructive-foreground text-xs">
+        The path of the item could not be loaded
+      </span>
+    );
+  }
+  if (ancestors.isPending) {
+    return <Skeleton aria-label="Loading the path of the item" className="h-4 w-32" role="status" />;
+  }
+  return (
+    <nav aria-label="Item path" className="min-w-0 shrink">
+      <ol className="flex min-w-0 items-center gap-1 text-muted-foreground text-ui">
+        {ancestors.data.map((node, index) => (
+          <Fragment key={node.id}>
+            {index > 0 ? (
+              <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
+            ) : null}
+            <li className="min-w-0 truncate" title={node.title}>
+              {node.title}
+            </li>
+          </Fragment>
+        ))}
+      </ol>
+    </nav>
+  );
+}
 
 function CopyKey({ itemKey }: { itemKey: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   return (
-    <span className="flex items-center gap-1">
-      <Button
-        aria-label={`Copy key ${itemKey}`}
-        onClick={() => {
-          navigator.clipboard.writeText(itemKey).then(
-            () => setState("copied"),
-            () => setState("failed"),
-          );
-        }}
-        size="xs"
-        variant="ghost"
-      >
-        <span className="font-mono">{itemKey}</span>
-        {state === "copied" ? <CheckIcon /> : <CopyIcon />}
-      </Button>
+    <span className="flex shrink-0 items-center gap-1">
+      <WithTooltip label="Copy key">
+        <Button
+          aria-label={`Copy key ${itemKey}`}
+          className="h-7 gap-1 px-1.5 sm:h-7"
+          onClick={() => {
+            navigator.clipboard.writeText(itemKey).then(
+              () => setState("copied"),
+              () => setState("failed"),
+            );
+          }}
+          variant="ghost"
+        >
+          <ItemKey>{itemKey}</ItemKey>
+          {state === "copied" ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+        </Button>
+      </WithTooltip>
       <span aria-live="polite" className="text-muted-foreground text-xs">
         {state === "copied" ? "Copied" : state === "failed" ? "Could not copy" : ""}
       </span>
@@ -39,25 +107,100 @@ function CopyKey({ itemKey }: { itemKey: string }) {
   );
 }
 
+/** The close button of the panel: 28 px, ghost, named, and showing Esc, which closes it too. */
+export function CloseButton() {
+  return (
+    <WithTooltip
+      label={
+        <>
+          Close <ShortcutHint>Esc</ShortcutHint>
+        </>
+      }
+    >
+      <DrawerClose render={<Button aria-label="Close" size="icon-sm" variant="ghost" />}>
+        <XIcon />
+      </DrawerClose>
+    </WithTooltip>
+  );
+}
+
+/** The panel's header bar, 44 px: `children` on the left, `actions` and the close button on the right. */
+export function PanelBar({ children, actions }: { children?: ReactNode; actions?: ReactNode }) {
+  return (
+    <header
+      className="flex h-11 shrink-0 items-center gap-2 border-b ps-4 pe-2"
+      data-slot="item-panel-bar"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
+      <div className="flex shrink-0 items-center gap-1">
+        {actions}
+        <CloseButton />
+      </div>
+    </header>
+  );
+}
+
 /**
- * The key, the kind and the title of an item, and a menu of what can be done with the item (so
- * far, delete it; `onDeleted` runs once it is). The title is edited in place: what is being typed
- * stays when the item is refetched, and is sent when the field loses focus or Enter is pressed.
+ * The header bar of an open item: the path to it (its project and what it is under), its key,
+ * which copies on click, and its kind; on the right a menu of what can be done with the item (so
+ * far, delete it; `onDeleted` runs once it is) and close.
  */
-export function ItemHeader({
+export function ItemHeaderBar({
+  detail,
+  onDeleted,
+}: {
+  detail: ItemDetail_Serialize;
+  onDeleted?: () => void;
+}) {
+  const { node } = detail;
+  const [deleting, setDeleting] = useState(false);
+  return (
+    <>
+      <PanelBar
+        actions={
+          <Menu>
+            <WithTooltip label="Item actions">
+              <MenuTrigger render={<Button aria-label="Item actions" size="icon-sm" variant="ghost" />}>
+                <EllipsisIcon />
+              </MenuTrigger>
+            </WithTooltip>
+            <MenuPopup align="end">
+              <MenuItem onClick={() => setDeleting(true)} variant="destructive">
+                <Trash2Icon />
+                Delete…
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        }
+      >
+        <Path detail={detail} />
+        <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
+        <CopyKey itemKey={node.key} />
+        {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+      </PanelBar>
+      {deleting ? (
+        <DeleteItemDialog item={node} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The title of an item, a borderless field in Item title size that shows its border on focus. It
+ * is edited in place: what is being typed stays when the item is refetched, and is sent when the
+ * field loses focus or Enter is pressed.
+ */
+export function ItemTitle({
   node,
   onRename,
-  onDeleted,
   error,
 }: {
   node: Node_Serialize;
   /** Sends the new title; false when the core refused it. */
   onRename: (title: string) => Promise<boolean>;
-  onDeleted?: () => void;
   error?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
   const [submitted, setSubmitted] = useState<{ title: string; updatedAt: number } | null>(null);
 
   // A sent title is shown until the refetch brings it (or any later change of the item).
@@ -79,34 +222,11 @@ export function ItemHeader({
   }
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <CopyKey itemKey={node.key} />
-        <Badge variant="outline">{KINDS[node.kind]}</Badge>
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                aria-label="Item actions"
-                className="ms-auto me-6"
-                size="icon-sm"
-                variant="ghost"
-              />
-            }
-          >
-            <EllipsisIcon />
-          </MenuTrigger>
-          <MenuPopup align="end">
-            <MenuItem onClick={() => setDeleting(true)} variant="destructive">
-              <Trash2Icon />
-              Delete…
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
-      </div>
+    <div className="flex flex-col gap-1">
       <Input
+        aria-invalid={error ? true : undefined}
         aria-label="Title"
-        className="font-heading font-semibold text-lg"
+        className="border-transparent bg-transparent text-item-title leading-7 shadow-none before:hidden has-focus-visible:border-ring has-focus-visible:bg-background sm:text-item-title dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:font-semibold [&_input]:leading-7"
         onBlur={() => void commit()}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
@@ -119,12 +239,9 @@ export function ItemHeader({
         value={draft ?? pending ?? node.title}
       />
       {error ? (
-        <p className="text-destructive-foreground text-xs" role="alert">
+        <p className="px-2 text-destructive-foreground text-xs" role="alert">
           {error}
         </p>
-      ) : null}
-      {deleting ? (
-        <DeleteItemDialog item={node} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
       ) : null}
     </div>
   );

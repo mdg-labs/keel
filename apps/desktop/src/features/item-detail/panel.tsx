@@ -6,8 +6,9 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
-import { ItemHeader } from "./header";
+import { ItemHeaderBar, ItemTitle, PanelBar } from "./header";
 import { ItemProperties } from "./properties";
+import { PropertyRowSkeleton } from "./property-row";
 import { useDetailLookups } from "./use-detail-lookups";
 import { useItemEdits } from "./use-item-edits";
 
@@ -19,15 +20,27 @@ export type ItemDetailSlots = Partial<
   Record<ItemDetailSlot, ReactNode | ((detail: ItemDetail_Serialize) => ReactNode)>
 >;
 
+/** What the panel shows while it loads: the shape of the title and of the property rows. */
 function LoadingDetail() {
   return (
-    <div aria-label="Loading item" className="flex flex-col gap-3" role="status">
-      <Skeleton className="h-4 w-24" />
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-9 w-full" />
+    <div aria-label="Loading item" className="flex flex-col gap-4" role="status">
+      <Skeleton className="h-7 w-2/3" />
+      <div className="flex flex-col gap-1">
+        {[0, 1, 2, 3, 4].map((row) => (
+          <PropertyRowSkeleton key={row} />
+        ))}
+      </div>
     </div>
+  );
+}
+
+/** The panel's frame around a state that is not an open item: the bar with close, and the state. */
+function StateFrame({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <PanelBar />
+      <DrawerPanel className="min-h-0 flex-1 touch-auto p-4">{children}</DrawerPanel>
+    </>
   );
 }
 
@@ -46,14 +59,22 @@ function ItemBody({
 
   if (lookups.error) {
     return (
-      <ErrorState
-        error={lookups.error}
-        onRetry={lookups.refetch}
-        title="The item's properties could not be loaded"
-      />
+      <StateFrame>
+        <ErrorState
+          error={lookups.error}
+          onRetry={lookups.refetch}
+          title="The item's properties could not be loaded"
+        />
+      </StateFrame>
     );
   }
-  if (lookups.isPending) return <LoadingDetail />;
+  if (lookups.isPending) {
+    return (
+      <StateFrame>
+        <LoadingDetail />
+      </StateFrame>
+    );
+  }
 
   const section = (slot: ItemDetailSlot) => {
     const given = slots[slot];
@@ -65,67 +86,87 @@ function ItemBody({
     ) : null;
   };
   const history = section("history");
-  const details = (
-    <>
-      <ItemProperties
-        detail={detail}
-        errors={errors}
-        onEdit={{
-          status: (status) => void run("status", { type: "set_status", id: node.id, status }),
-          priority: (priority) =>
-            void run("priority", {
-              type: "update_item",
-              id: node.id,
-              priority: priority === null ? { type: "clear" } : { type: "set", value: priority },
-            }),
-          startDate: (date) =>
-            void run("start_date", {
-              type: "update_item",
-              id: node.id,
-              start_date: date === null ? { type: "clear" } : { type: "set", value: date },
-            }),
-          dueDate: (date) =>
-            void run("due_date", {
-              type: "update_item",
-              id: node.id,
-              due_date: date === null ? { type: "clear" } : { type: "set", value: date },
-            }),
-          assignees: (persons) =>
-            void run("assignees", { type: "set_assignees", id: node.id, persons }),
-        }}
-        people={lookups.people}
-        statuses={lookups.statuses}
-        workflow={lookups.workflow}
-      />
-      {ITEM_DETAIL_SLOTS.filter((slot) => slot !== "history").map(section)}
-    </>
+  const properties = (
+    <ItemProperties
+      detail={detail}
+      errors={errors}
+      fields={section("customFields")}
+      onEdit={{
+        status: (status) => void run("status", { type: "set_status", id: node.id, status }),
+        priority: (priority) =>
+          void run("priority", {
+            type: "update_item",
+            id: node.id,
+            priority: priority === null ? { type: "clear" } : { type: "set", value: priority },
+          }),
+        startDate: (date) =>
+          void run("start_date", {
+            type: "update_item",
+            id: node.id,
+            start_date: date === null ? { type: "clear" } : { type: "set", value: date },
+          }),
+        dueDate: (date) =>
+          void run("due_date", {
+            type: "update_item",
+            id: node.id,
+            due_date: date === null ? { type: "clear" } : { type: "set", value: date },
+          }),
+        assignees: (persons) =>
+          void run("assignees", { type: "set_assignees", id: node.id, persons }),
+      }}
+      people={lookups.people}
+      statuses={lookups.statuses}
+      workflow={lookups.workflow}
+    />
+  );
+  const sections = ITEM_DETAIL_SLOTS.filter(
+    (slot) => slot !== "history" && slot !== "customFields",
+  ).map(section);
+
+  // The sections stay the default view; history is a second tab, whose content is not mounted
+  // (and so asks the core for nothing) until it is opened.
+  const content = history ? (
+    <Tabs defaultValue="details">
+      <TabsList variant="underline">
+        <TabsTab value="details">Details</TabsTab>
+        <TabsTab value="history">History</TabsTab>
+      </TabsList>
+      <TabsPanel className="flex flex-col gap-6 pt-4" value="details">
+        {sections}
+      </TabsPanel>
+      <TabsPanel className="pt-4" value="history">
+        {history}
+      </TabsPanel>
+    </Tabs>
+  ) : (
+    <div className="flex flex-col gap-6">{sections}</div>
   );
 
-  // The properties and the sections stay the default view; history is a second tab, whose
-  // content is not mounted (and so asks the core for nothing) until it is opened.
+  // From a window width of 1280 px the properties are a 256 px rail at the right with a hairline
+  // at its left; narrower they sit between the title and the content.
   return (
-    <div className="flex flex-col gap-6">
-      <ItemHeader
-        error={errors.title}
-        node={node}
-        onDeleted={onClose}
-        onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
-      />
-      {history ? (
-        <Tabs defaultValue="details">
-          <TabsList variant="underline">
-            <TabsTab value="details">Details</TabsTab>
-            <TabsTab value="history">History</TabsTab>
-          </TabsList>
-          <TabsPanel className="flex flex-col gap-6" value="details">
-            {details}
-          </TabsPanel>
-          <TabsPanel value="history">{history}</TabsPanel>
-        </Tabs>
-      ) : (
-        details
-      )}
-    </div>
+    <>
+      <ItemHeaderBar detail={detail} onDeleted={onClose} />
+      <DrawerPanel className="min-h-0 flex-1 touch-auto overflow-y-auto p-0" scrollable={false}>
+        <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_16rem] xl:grid-rows-[auto_1fr]">
+          <div className="px-4 pt-4 pb-2 xl:col-start-1 xl:row-start-1">
+            <ItemTitle
+              error={errors.title}
+              node={node}
+              onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
+            />
+          </div>
+          <aside
+            aria-label="Properties"
+            className="border-b px-4 py-3 xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:border-s xl:border-b-0 xl:px-3"
+            data-slot="item-detail-properties"
+          >
+            {properties}
+          </aside>
+          <div className="px-4 pt-2 pb-4 xl:col-start-1 xl:row-start-2">{content}</div>
+        </div>
+      </DrawerPanel>
+    </>
   );
 }
 
@@ -140,32 +181,43 @@ function ItemContent({
 }) {
   const item = useCoreQuery({ type: "get_item", id: itemId, include_deleted: false }, "item");
 
-  if (item.isPending) return <LoadingDetail />;
+  if (item.isPending) {
+    return (
+      <StateFrame>
+        <LoadingDetail />
+      </StateFrame>
+    );
+  }
   if (item.isError) {
     return (
-      <ErrorState
-        error={item.error}
-        onRetry={() => void item.refetch()}
-        title="The item could not be loaded"
-      />
+      <StateFrame>
+        <ErrorState
+          error={item.error}
+          onRetry={() => void item.refetch()}
+          title="The item could not be loaded"
+        />
+      </StateFrame>
     );
   }
   if (item.data === null) {
     return (
-      <Empty>
-        <EmptyHeader>
-          <EmptyTitle>Item not found</EmptyTitle>
-          <EmptyDescription>This item no longer exists or is deleted.</EmptyDescription>
-        </EmptyHeader>
-      </Empty>
+      <StateFrame>
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>Item not found</EmptyTitle>
+            <EmptyDescription>This item no longer exists or is deleted.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </StateFrame>
     );
   }
   return <ItemBody detail={item.data} key={item.data.node.id} onClose={onClose} slots={slots} />;
 }
 
 /**
- * The side panel of an item: open while `itemId` is set, closed by Esc, the close button or a
- * click outside (`onClose`). `slots` fill the sections other features own.
+ * The side panel of an item, 720 px wide: open while `itemId` is set, closed by Esc, the close
+ * button or a click outside (`onClose`). `slots` fill the sections other features own; the custom
+ * fields join the properties, the others are the content.
  */
 export function ItemDetailPanel({
   itemId,
@@ -184,13 +236,11 @@ export function ItemDetailPanel({
       open={itemId !== undefined}
       position="right"
     >
-      <DrawerPopup className="max-w-xl" showCloseButton>
+      <DrawerPopup className="w-full max-w-[720px]">
         <DrawerTitle className="sr-only">Item details</DrawerTitle>
-        <DrawerPanel>
-          {itemId !== undefined ? (
-            <ItemContent itemId={itemId} key={itemId} onClose={onClose} slots={slots} />
-          ) : null}
-        </DrawerPanel>
+        {itemId !== undefined ? (
+          <ItemContent itemId={itemId} key={itemId} onClose={onClose} slots={slots} />
+        ) : null}
       </DrawerPopup>
     </Drawer>
   );
