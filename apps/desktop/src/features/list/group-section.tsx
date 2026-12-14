@@ -13,7 +13,7 @@ import { Delayed, ErrorState } from "@/features/shell/states";
 import type { NodeId, Filter_Deserialize, SortSpec_Deserialize } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import type { CellContext } from "./columns";
-import { type Group, type GroupMark } from "./groups";
+import { type CreatePreset, type Group, type GroupMark } from "./groups";
 import { ListRow } from "./list-row";
 import { QuickAddRow } from "./quick-add-row";
 import { LINE_GRID } from "./row-layout";
@@ -24,7 +24,7 @@ import { useItemPages } from "./use-item-pages";
 export type GroupAdd = {
   projectId: NodeId;
   onCreated: (id: string, title: string) => void;
-  onNeedsFields: (title: string) => void;
+  onNeedsFields: (title: string, preset?: CreatePreset) => void;
 };
 
 function MarkOf({ mark }: { mark: GroupMark }) {

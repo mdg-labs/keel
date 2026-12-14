@@ -14,8 +14,8 @@ import type { CreatePreset } from "./groups";
  * plus icon (the button that adds, for a pointer) and a field in the row's metrics. A title and Enter create a task under the project
  * in the workflow's initial status, with what `preset` (a group's value) puts on top of that, and
  * the field is cleared and keeps focus for the next one. A project with required fields cannot be
- * filled by a title alone, so the title is handed to `onNeedsFields` (which opens the "New item"
- * dialog with it) instead of creating anything. A failed create keeps the title and shows why. The
+ * filled by a title alone, so the title and `preset` are handed to `onNeedsFields` (which opens the
+ * "New item" dialog with them) instead of creating anything. A failed create keeps the title and shows why. The
  * caller learns of the created item through `onCreated`.
  */
 export function QuickAddRow({
@@ -35,7 +35,7 @@ export function QuickAddRow({
   submitLabel?: string;
   /** Lets the caller focus the field (the empty state's action, a group's add button). */
   inputRef?: RefObject<HTMLInputElement | null>;
-  onNeedsFields: (title: string) => void;
+  onNeedsFields: (title: string, preset?: CreatePreset) => void;
   /** Told the ID and the title of an item once it is created, for the caller to check it is shown. */
   onCreated?: (id: string, title: string) => void;
 }) {
@@ -54,7 +54,7 @@ export function QuickAddRow({
     try {
       if ((await readRequiredFields(projectId)).length > 0) {
         setTitle("");
-        onNeedsFields(typed);
+        onNeedsFields(typed, preset);
         return;
       }
       const executed = await command.mutateAsync({

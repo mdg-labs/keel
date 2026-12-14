@@ -1,10 +1,11 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { GroupBy } from "@/features/filters/url";
+import type { FieldDef_Serialize } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, person, workflow } from "@/test/mock-core";
+import { installMockCore, node, PERSON, person, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
 import { ListView } from "./list-view";
@@ -12,6 +13,17 @@ import { ListView } from "./list-view";
 type Shell = ReturnType<typeof installMockCore>;
 type Wire = { type: string; value?: unknown } & Record<string, unknown>;
 type ItemsQuery = { filter: Wire; sort: unknown[]; page: { limit: number; offset: number } };
+
+const audit = { created_at: 0, created_by: PERSON, updated_at: 0, updated_by: PERSON };
+const REQUIRED_FIELD: FieldDef_Serialize = {
+  id: "f1",
+  name: "Notes",
+  field_type: "text",
+  options: [],
+  required: true,
+  audit,
+  tombstone: null,
+};
 
 const TODO = "s-todo";
 const DOING = "s-doing";
@@ -314,5 +326,62 @@ describe("the add row of a group", () => {
     await expect.element(page.getByRole("heading", { name: "KEEL-50 Big epic" })).toBeInTheDocument();
     await expect.element(addRow("No parent")).toBeInTheDocument();
     await expect.element(addButton("KEEL-50 Big epic")).toBeInTheDocument();
+  });
+});
+
+describe("the add row of a group in a project with required fields", () => {
+  const created = (shell: Shell) =>
+    shell
+      .callsOf("core_execute:create_item")
+      .map((call) => (call.payload as { command: unknown }).command);
+
+  it("opens the New item dialog in the status of the group", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList("status", 10);
+    await page.getByRole("textbox", { name: "New task title in In progress" }).fill("Needs notes");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Needs notes");
+    expect(created(shell)).toEqual([]);
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "p1",
+        title: "Needs notes",
+        status: DOING,
+        fields: { f1: "Because" },
+      },
+    ]);
+  });
+
+  it("opens it on the kind and the parent of a parent group", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    shell.state.items.push(node("e1", "epic", "KEEL-50", "Big epic"));
+    await renderList("parent", 10);
+    await page.getByRole("textbox", { name: "New task title in KEEL-50 Big epic" }).fill("Under it");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Under it");
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "e1",
+        title: "Under it",
+        status: TODO,
+        fields: { f1: "Because" },
+      },
+    ]);
   });
 });
