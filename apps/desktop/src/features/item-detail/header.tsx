@@ -8,7 +8,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { ItemKey, KindIcon, ShortcutHint } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { DrawerClose } from "@/components/ui/drawer";
@@ -245,6 +245,8 @@ export function ItemTitle({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<{ title: string; updatedAt: number } | null>(null);
+  // Counts the edits of the field, so that a refusal can tell whether the user typed since a title was sent.
+  const edits = useRef(0);
 
   // A sent title is shown until the refetch brings it (or any later change of the item).
   const pending =
@@ -257,10 +259,13 @@ export function ItemTitle({
     const title = draft.trim();
     setDraft(null);
     if (title === node.title) return;
-    setSubmitted({ title, updatedAt: node.audit.updated_at });
+    const sent = { title, updatedAt: node.audit.updated_at };
+    const editsAtSend = edits.current;
+    setSubmitted(sent);
     if (!(await onRename(title))) {
-      setSubmitted(null);
-      setDraft(title);
+      setSubmitted((current) => (current === sent ? null : current));
+      // A title that was typed or reverted since is what the user wants to see, not the refused one.
+      if (edits.current === editsAtSend) setDraft(title);
     }
   }
 
@@ -271,11 +276,15 @@ export function ItemTitle({
         aria-label="Title"
         className="border-transparent bg-transparent text-item-title leading-7 shadow-none before:hidden has-focus-visible:border-ring has-focus-visible:bg-background sm:text-item-title dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:font-semibold [&_input]:leading-7"
         onBlur={() => void commit()}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          edits.current += 1;
+          setDraft(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
           if (event.key === "Escape" && draft !== null) {
             event.stopPropagation();
+            edits.current += 1;
             setDraft(null);
           }
         }}

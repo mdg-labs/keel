@@ -162,6 +162,51 @@ describe("the item detail panel", () => {
     await expect.element(title).toHaveValue("");
   });
 
+  it("shows the refused title again when nothing was typed since it was sent", async () => {
+    const core = seed();
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "update_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    core.state.refuseNext.set("update_item", { kind: "validation", message: "The title is too long." });
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("A refused title");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await expect.element(title).toHaveValue("A refused title");
+    core.state.commandGates.delete("update_item");
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("The title is too long.");
+    await expect.element(title).toHaveValue("A refused title");
+  });
+
+  it("keeps a correction typed while the title was being sent when the title is refused", async () => {
+    const core = seed();
+    let release: () => void = () => {};
+    core.state.commandGates.set(
+      "update_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    core.state.refuseNext.set("update_item", { kind: "validation", message: "The title is too long." });
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("A refused title");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => core.calls.filter((call) => call.command === "core_execute")).toHaveLength(1);
+    await title.fill("The correction");
+    core.state.commandGates.delete("update_item");
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("The title is too long.");
+    await expect.element(title).toHaveValue("The correction");
+    expect(core.commandsOf("update_item")).toHaveLength(1);
+  });
+
   it("sends the status and shows it after the refetch", async () => {
     const core = seed();
     await open();
