@@ -622,7 +622,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     itemProjects: new Map<string, string>(),
     /** The status an item is shown with when that is not its stored one, by item ID. */
     shownStatus: new Map<string, string | null>(),
-    /** The node an item is under, by item ID; `list_children` and `delete_item` read the tree from it. */
+    /**
+     * The node an item is under, by item ID. `list_children` and `delete_item` read the tree from
+     * it, and `create_item` and `move_item` write it; `get_item` answers the item's project for
+     * an item that is not here.
+     */
     parents: new Map<string, string>(),
     /** The time `delete_item` stamps its tombstones with. */
     now: 1_700_000_000_000,
@@ -712,6 +716,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
 
   /** The project an item is in: the one set in `itemProjects`, else the first project. */
   const projectOf = (id: string) => state.itemProjects.get(id) ?? state.projects[0]?.id ?? "";
+  /** The project of a node: a project is its own. */
+  const projectOfNode = (id: string) =>
+    state.projects.some((project) => project.id === id) ? id : projectOf(id);
+  /** The node an item is under: the one set in `parents`, else its project. */
+  const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
 
   mockIPC(
     async (command, payload) => {
@@ -828,7 +837,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           type: "item",
           value:
             found && (include_deleted || !found.tombstone)
-              ? { node: found, parent: project, shown_status: found.status, project, description: "" }
+              ? { node: found, parent: parentOf(id), shown_status: found.status, project, description: "" }
               : null,
         } satisfies QueryResult_Serialize;
       }
@@ -961,7 +970,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             node: item,
             shown_status: item.status,
             shown_parent: parent,
-            project: "p1",
+            project: projectOf(item.id),
           }));
         return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
       }
@@ -1039,6 +1048,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         item.due_date = created.due_date ?? null;
         item.field_values = created.fields ?? {};
         state.items.push(item);
+        state.parents.set(id, created.parent);
+        state.itemProjects.set(id, projectOfNode(created.parent));
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:update_item": {
@@ -1117,6 +1128,63 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           [{ type: "item", id }, ...unmarked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
           inverse,
         );
+      }
+      case "core_execute:move_item": {
+        // The core's checks that the mock models, in its order and with its texts
+        // (`crates/keel-core/src/commands/item.rs`); which kind may go under which is not one.
+        const { id, new_parent, place } = tagged as unknown as {
+          id: string;
+          new_parent: string;
+          place: Place;
+        };
+        const item = state.items.find((candidate) => candidate.id === id && !candidate.tombstone);
+        if (!item) throw notFound("item", id);
+        const isNode = (candidate: string) =>
+          state.projects.some((project) => project.id === candidate) ||
+          state.items.some((entry) => entry.id === candidate);
+        if (!isNode(new_parent)) throw notFound("parent", new_parent);
+        for (let above: string | undefined = new_parent; above !== undefined; above = state.parents.get(above)) {
+          if (above === id) {
+            throw refusal(`invalid: moving ${id} under ${new_parent} would put it inside its own subtree`);
+          }
+        }
+        if (projectOf(id) !== projectOfNode(new_parent)) {
+          throw refusal(`invalid: ${id} is not in the same project as ${new_parent}`);
+        }
+        if (place.type === "after" && (place.value === id || parentOf(place.value) !== new_parent)) {
+          throw refusal(`invalid: ${place.value} is not a child of ${new_parent}`);
+        }
+        const siblingsOf = (parent: string) => state.items.filter((entry) => parentOf(entry.id) === parent);
+        // The inverse moves the item back under its parent, after the sibling before it or first.
+        const oldParent = parentOf(id);
+        const before = siblingsOf(oldParent);
+        const at = before.indexOf(item);
+        const others = siblingsOf(new_parent).filter((entry) => entry !== item);
+        const index =
+          place.type === "first"
+            ? 0
+            : place.type === "last"
+              ? others.length
+              : others.findIndex((entry) => entry.id === place.value) + 1;
+        const inverse: Command_Serialize | null =
+          oldParent === new_parent && index === at
+            ? null
+            : {
+                type: "move_item",
+                id,
+                new_parent: oldParent,
+                place: at > 0 ? { type: "after", value: before[at - 1].id } : { type: "first" },
+              };
+        // The order of the fixtures is the order of the siblings: the item takes its place among them.
+        state.items.splice(state.items.indexOf(item), 1);
+        const previous = others[index - 1];
+        const following = others[index];
+        if (previous) state.items.splice(state.items.indexOf(previous) + 1, 0, item);
+        else if (following) state.items.splice(state.items.indexOf(following), 0, item);
+        else state.items.push(item);
+        state.parents.set(id, new_parent);
+        state.itemProjects.set(id, projectOfNode(new_parent));
+        return await sendChange([{ type: "item", id }], inverse);
       }
       case "core_execute:set_status":
       case "core_execute:reorder_item":

@@ -233,3 +233,81 @@ describe("the search query of the mock core", () => {
     expect(idsOf(onlyDeleted)).toEqual(["i2"]);
   });
 });
+
+describe("the hierarchy of the mock core", () => {
+  const children = async (parent: string) =>
+    (
+      (await query({ type: "list_children", parent })) as { value: { rows: { node: { id: string } }[] } }
+    ).value.rows.map((row) => row.node.id);
+  const read = async (id: string) =>
+    (await query({ type: "get_item", id })) as { value: { parent: string; project: string } };
+
+  function seedTwoProjects() {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"), node("p2", "project", "WEB", "Website"));
+    core.state.items.push(node("t2", "task", "WEB-1", "Task of the second"), node("t3", "task", "WEB-2", "Another task"));
+    for (const id of ["t2", "t3"]) {
+      core.state.parents.set(id, "p2");
+      core.state.itemProjects.set(id, "p2");
+    }
+  }
+
+  it("finds an item that was created under a task of the second project there, with its parent and project", async () => {
+    seedTwoProjects();
+    await execute({ type: "create_item", kind: "subtask", parent: "t2", title: "Child", place: { type: "last" } });
+    const created = core.state.items.at(-1)?.id as string;
+
+    expect(await children("t2")).toEqual([created]);
+    expect((await read(created)).value).toMatchObject({ parent: "t2", project: "p2" });
+    await execute({ type: "create_item", kind: "task", parent: "p2", title: "Top", place: { type: "last" } });
+    const top = core.state.items.at(-1)?.id as string;
+    expect((await read(top)).value).toMatchObject({ parent: "p2", project: "p2" });
+  });
+
+  it("keeps the parent and the project of a fixture that sets none, as the project", async () => {
+    seedTwoProjects();
+    expect((await read("i1")).value).toMatchObject({ parent: "p1", project: "p1" });
+  });
+
+  it("moves an item under another node, so that the children and the item follow, and answers the move back", async () => {
+    seedTwoProjects();
+    await execute({ type: "create_item", kind: "subtask", parent: "t2", title: "Child", place: { type: "last" } });
+    const child = core.state.items.at(-1)?.id as string;
+
+    const moved = await execute({ type: "move_item", id: child, new_parent: "t3", place: { type: "first" } });
+    expect(await children("t2")).toEqual([]);
+    expect(await children("t3")).toEqual([child]);
+    expect((await read(child)).value).toMatchObject({ parent: "t3", project: "p2" });
+    expect(moved.inverse).toEqual({
+      type: "move_item",
+      id: child,
+      new_parent: "t2",
+      place: { type: "first" },
+    });
+
+    await execute(moved.inverse as Command_Deserialize);
+    expect(await children("t2")).toEqual([child]);
+    expect(await children("t3")).toEqual([]);
+  });
+
+  it("refuses a move into the item's own subtree, into another project, and after a node that is not a child", async () => {
+    seedTwoProjects();
+    await execute({ type: "create_item", kind: "subtask", parent: "t2", title: "Child", place: { type: "last" } });
+    const child = core.state.items.at(-1)?.id as string;
+    const refused = (command: unknown) =>
+      execute(command).then(
+        () => "accepted",
+        (error: unknown) => (error as CoreError).message,
+      );
+
+    expect(await refused({ type: "move_item", id: "t2", new_parent: child, place: { type: "first" } })).toBe(
+      `invalid: moving t2 under ${child} would put it inside its own subtree`,
+    );
+    expect(await refused({ type: "move_item", id: child, new_parent: "p1", place: { type: "first" } })).toBe(
+      `invalid: ${child} is not in the same project as p1`,
+    );
+    expect(
+      await refused({ type: "move_item", id: child, new_parent: "t3", place: { type: "after", value: "t2" } }),
+    ).toBe("invalid: t2 is not a child of t3");
+    expect(await children("t2")).toEqual([child]);
+  });
+});
