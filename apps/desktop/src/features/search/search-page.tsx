@@ -105,7 +105,10 @@ export function SearchPage({
         title="The statuses could not be loaded"
       />
     );
-  } else if (search.isError && search.data === undefined) {
+  } else if (
+    search.isError &&
+    (search.data === undefined || (search.rows.length === 0 && search.total === 0))
+  ) {
     results = (
       <ErrorState
         error={search.error}

@@ -6,6 +6,7 @@ import { cleanup } from "vitest-browser-react";
 import { formatRelative, formatTimestamp } from "@/features/history/format-time";
 import { renderApp } from "@/features/shell/render-app";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, PERSON, person, refuse } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
@@ -289,6 +290,34 @@ describe("the states of the deleted items", () => {
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
     await expect
       .element(page.getByText("The deleted items could not be loaded", { exact: true }))
+      .not.toBeInTheDocument();
+  });
+});
+
+describe("a failed refresh of an empty list of deleted items", () => {
+  it("shows the error with a retry and keeps the section, and the retry loads the list again", async () => {
+    const shell = seed();
+    shell.state.items = [node("i0", "task", "KEEL-1", "Still here")];
+    const { client } = await renderApp("/trash");
+    await expect.element(page.getByText("Nothing deleted", { exact: true })).toBeInTheDocument();
+
+    shell.state.failNext.set(
+      "core_query:items",
+      refuse({ kind: "storage", message: "storage: the index is not readable" }),
+    );
+    await client.invalidateQueries({ queryKey: [CORE_QUERY_KEY] });
+    await expect
+      .element(page.getByText("The deleted items could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("storage: the index is not readable")).toBeInTheDocument();
+    expect(page.getByText("Nothing deleted", { exact: true }).elements()).toEqual([]);
+    await expect.element(page.getByText("No deleted projects", { exact: true })).toBeInTheDocument();
+
+    shell.state.items.push(deleted("i5", "KEEL-6", "Fresh removal", T0, T0 + DAY));
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(restoreButton("Fresh removal")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The deleted items could not be refreshed", { exact: true }))
       .not.toBeInTheDocument();
   });
 });

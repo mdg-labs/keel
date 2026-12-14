@@ -142,7 +142,7 @@ function LoadingItems() {
  * because an item above it was deleted is restored by restoring that item, and its row says so and
  * links to it. A restored item leaves the list once the core reports the change; a refused
  * restore is shown under the list. The section tells `onEmpty` whether it has nothing to show
- * (`null` while that is not known, and when its read failed), and draws nothing while `hidden`
+ * (`null` while that is not known, and when its read failed, also a refresh of a list that was empty), and draws nothing while `hidden`
  * (the trash page says so when it shows its own empty state), without ending its queries.
  */
 export function DeletedItems({
@@ -173,7 +173,8 @@ export function DeletedItems({
   const [requests, setRequests] = useState(0);
   const { rows, total, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = items;
   const known = !items.isPending && items.data !== undefined;
-  const empty = known ? total === 0 && rows.length === 0 : null;
+  const cachedEmpty = known && total === 0 && rows.length === 0;
+  const empty = known && !items.isError ? cachedEmpty : null;
   useEffect(() => {
     onEmpty?.(empty);
   }, [onEmpty, empty]);
@@ -206,12 +207,16 @@ export function DeletedItems({
   let body;
   if (items.isPending) {
     body = <LoadingItems />;
-  } else if (items.isError && items.data === undefined) {
+  } else if (items.isError && (items.data === undefined || cachedEmpty)) {
     body = (
       <ErrorState
         error={items.error}
         onRetry={() => void items.refetch()}
-        title="The deleted items could not be loaded"
+        title={
+          items.data === undefined
+            ? "The deleted items could not be loaded"
+            : "The deleted items could not be refreshed"
+        }
       />
     );
   } else if (empty) {

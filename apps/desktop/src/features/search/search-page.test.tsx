@@ -7,6 +7,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { applyBrand, BRANDS } from "@/lib/brand";
+import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
 import { clipSearchText, MAX_SEARCH_TEXT_CHARS } from "./search-params";
@@ -268,6 +269,22 @@ describe("the states", () => {
 
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    await expect.element(page.getByText("The search failed", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("shows a failed refresh of an empty result as an error with a retry, never as nothing found", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage"));
+    const { client } = await renderApp("/search?q=zzz");
+    await expect.element(page.getByText("Nothing found", { exact: true })).toBeInTheDocument();
+
+    shell.state.failNext.set("core_query:search", refuse({ kind: "storage", message: "the index is gone" }));
+    await client.invalidateQueries({ queryKey: [CORE_QUERY_KEY] });
+    await expect.element(page.getByText("The search failed", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("the index is gone", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("Nothing found", { exact: true })).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(page.getByText("Nothing found", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("The search failed", { exact: true })).not.toBeInTheDocument();
   });
 
