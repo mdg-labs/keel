@@ -1088,46 +1088,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_execute:delete_item":
       case "core_execute:restore_item": {
         const { type, id } = tagged as unknown as { type: string; id: string };
-        const target = state.items.find((candidate) => candidate.id === id);
-        if (!target) throw notFound("item", id);
-        // What the core's deletion marks: every live node below the item, with the item as the root.
-        const below = (root: string): Node_Serialize[] =>
-          state.items
-            .filter((item) => state.parents.get(item.id) === root)
-            .flatMap((item) => [item, ...below(item.id)]);
-        if (type === "delete_item") {
-          if (target.tombstone) throw refusal(`invalid: item ${id} is already deleted`);
-          const marked = below(id).filter((item) => !item.tombstone);
-          target.tombstone = { deleted_at: state.now, deleted_by: PERSON };
-          for (const item of marked) {
-            item.tombstone = { deleted_at: state.now, deleted_by: PERSON, cascaded_from: id };
-          }
-          // The core's inverse of a deletion is the restore of the item.
-          return await sendChange(
-            [{ type: "item", id }, ...marked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
-            { type: "restore_item", id },
-          );
-        }
-        if (!target.tombstone) throw refusal(`invalid: item ${id} is not deleted`);
-        // A restore brings back the item and exactly the nodes its deletion marked.
-        const unmarked = state.items.filter((item) => item.tombstone?.cascaded_from === id);
-        target.tombstone = null;
-        for (const item of unmarked) item.tombstone = null;
-        // The core's inverse deletes the item again, and restores what was live below it.
-        const inverse: Command_Serialize =
-          unmarked.length === 0
-            ? { type: "delete_item", id }
-            : {
-                type: "batch",
-                commands: [
-                  { type: "delete_item", id },
-                  ...unmarked.map((item): Command_Serialize => ({ type: "restore_item", id: item.id })),
-                ],
-              };
-        return await sendChange(
-          [{ type: "item", id }, ...unmarked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
-          inverse,
-        );
+        const { changed, inverse } = deleteOrRestore(type, id);
+        return await sendChange(changed, inverse);
       }
       case "core_execute:move_item": {
         // The core's checks that the mock models, in its order and with its texts
@@ -1195,6 +1157,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const before = {
           items: [...state.items],
           statuses: state.items.map((item) => [item, item.status] as const),
+          tombstones: state.items.map((item) => [item, item.tombstone] as const),
           shown: new Map(state.shownStatus),
         };
         const changed: ChangedEntity[] = [];
@@ -1203,6 +1166,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         } catch (failure) {
           state.items.splice(0, state.items.length, ...before.items);
           for (const [item, status] of before.statuses) item.status = status;
+          for (const [item, tombstone] of before.tombstones) item.tombstone = tombstone;
           state.shownStatus.clear();
           for (const [id, status] of before.shown) state.shownStatus.set(id, status);
           throw failure;
@@ -1493,6 +1457,58 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     }
   }
 
+  /** The nodes below an item in the tree, at any depth, deleted or not. */
+  const below = (root: string): Node_Serialize[] =>
+    state.items
+      .filter((item) => state.parents.get(item.id) === root)
+      .flatMap((item) => [item, ...below(item.id)]);
+
+  /** `delete_item` and `restore_item`: what they changed, and the command the core answers to undo them. */
+  function deleteOrRestore(type: string, id: string): { changed: ChangedEntity[]; inverse: Command_Serialize | null } {
+    const target = state.items.find((candidate) => candidate.id === id);
+    if (!target) throw notFound("item", id);
+    if (type === "delete_item") {
+      // What the core's deletion marks: every live node below the item, with the item as the root.
+      if (target.tombstone) throw refusal(`invalid: item ${id} is already deleted`);
+      const marked = below(id).filter((item) => !item.tombstone);
+      target.tombstone = { deleted_at: state.now, deleted_by: PERSON };
+      for (const item of marked) {
+        item.tombstone = { deleted_at: state.now, deleted_by: PERSON, cascaded_from: id };
+      }
+      // The core's inverse of a deletion is the restore of the item.
+      return {
+        changed: [{ type: "item", id }, ...marked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+        inverse: { type: "restore_item", id },
+      };
+    }
+    if (!target.tombstone) throw refusal(`invalid: item ${id} is not deleted`);
+    // A restore brings back the item and exactly the nodes its deletion marked.
+    const subtree = below(id);
+    const liveBelow = subtree.filter((item) => !item.tombstone);
+    const unmarked = state.items.filter((item) => item.tombstone?.cascaded_from === id);
+    target.tombstone = null;
+    for (const item of unmarked) item.tombstone = null;
+    // The core's inverse deletes the item again, and restores the nodes that were live below it
+    // before, since that deletion marks them. It has none when a node the restore unmarked is not
+    // below the item, as a deletion would not mark it again.
+    const allBelow = unmarked.every((item) => subtree.includes(item));
+    const inverse: Command_Serialize | null = !allBelow
+      ? null
+      : liveBelow.length === 0
+        ? { type: "delete_item", id }
+        : {
+            type: "batch",
+            commands: [
+              { type: "delete_item", id },
+              ...liveBelow.map((item): Command_Serialize => ({ type: "restore_item", id: item.id })),
+            ],
+          };
+    return {
+      changed: [{ type: "item", id }, ...unmarked.map((item): ChangedEntity => ({ type: "item", id: item.id }))],
+      inverse,
+    };
+  }
+
   /**
    * Applies a `set_status` or `reorder_item`, as the core does inside a batch too, and tells what it
    * changed. A status change is checked against the allow-list of the project's workflow from the
@@ -1500,6 +1516,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    * right after the one below, and refuses a neighbour that is not another item.
    */
   function applyItemCommand(command: Tagged): ChangedEntity[] {
+    if (command.type === "delete_item" || command.type === "restore_item") {
+      return deleteOrRestore(command.type, (command as unknown as { id: string }).id).changed;
+    }
     if (command.type === "set_status") {
       const { id, status } = command as unknown as { id: string; status: string };
       const item = state.items.find((candidate) => candidate.id === id);

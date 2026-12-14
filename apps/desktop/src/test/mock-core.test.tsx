@@ -311,3 +311,42 @@ describe("the hierarchy of the mock core", () => {
     expect(await children("t2")).toEqual([child]);
   });
 });
+
+describe("the inverse of a restore in the mock core", () => {
+  const deletedBy = (id: string) => core.state.items.find((item) => item.id === id)?.tombstone;
+
+  it("deletes the item and the children its restore brought back again, with the item as their cause", async () => {
+    core.state.items.push(node("i2", "subtask", "KEEL-2", "Child"));
+    core.state.parents.set("i2", "i1");
+    await execute({ type: "delete_item", id: "i1" });
+    expect(deletedBy("i2")).toMatchObject({ cascaded_from: "i1" });
+
+    const restored = await execute({ type: "restore_item", id: "i1" });
+    expect(deletedBy("i1")).toBeNull();
+    expect(deletedBy("i2")).toBeNull();
+    expect(restored.inverse).toEqual({ type: "delete_item", id: "i1" });
+
+    await execute(restored.inverse as Command_Deserialize);
+    expect(deletedBy("i1")).toBeTruthy();
+    expect(deletedBy("i2")).toMatchObject({ cascaded_from: "i1" });
+  });
+
+  it("restores what was live below the item before, in the same batch, and undoes to that state", async () => {
+    core.state.items.push(node("i2", "subtask", "KEEL-2", "Live child"));
+    core.state.parents.set("i2", "i1");
+    core.state.items[0].tombstone = { deleted_at: 1, deleted_by: "u0" };
+
+    const restored = await execute({ type: "restore_item", id: "i1" });
+    expect(restored.inverse).toEqual({
+      type: "batch",
+      commands: [
+        { type: "delete_item", id: "i1" },
+        { type: "restore_item", id: "i2" },
+      ],
+    });
+
+    await execute(restored.inverse as Command_Deserialize);
+    expect(deletedBy("i1")).toBeTruthy();
+    expect(deletedBy("i2")).toBeNull();
+  });
+});
