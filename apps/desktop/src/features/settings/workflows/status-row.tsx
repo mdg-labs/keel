@@ -1,6 +1,7 @@
 import { ArrowDownIcon, ArrowUpIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { DuplicateBadge } from "@/features/markers/workspace-markers";
 import type { Command_Deserialize, Status_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
 import { CategorySelect } from "./status-controls";
@@ -9,16 +10,20 @@ import { refusalOf } from "./workflow-data";
 /**
  * One live status of a workflow: its name and colour, its category, buttons to move it up and
  * down, to rename it and to delete it. `statuses` are all the live statuses in display order and
- * `index` is this one's place in them. A refusal of the core is shown under the row.
+ * `index` is this one's place in them. A status marked as a duplicate name (`duplicate`) shows the
+ * badge and a "Rename…" button that opens the same rename as the pencil button. A refusal of the
+ * core is shown under the row.
  */
 export function StatusRow({
   statuses,
   index,
+  duplicate,
   onRename,
   onDelete,
 }: {
   statuses: readonly Status_Serialize[];
   index: number;
+  duplicate: boolean;
   onRename: (status: Status_Serialize) => void;
   onDelete: (status: Status_Serialize) => void;
 }) {
@@ -53,6 +58,14 @@ export function StatusRow({
           style={{ backgroundColor: status.color }}
         />
         <span className="min-w-0 flex-1 truncate font-medium text-sm">{status.name}</span>
+        {duplicate ? (
+          <>
+            <DuplicateBadge kind="name" />
+            <Button onClick={() => onRename(status)} size="xs" variant="outline">
+              Rename…
+            </Button>
+          </>
+        ) : null}
         <div className="w-40">
           <CategorySelect
             invalid={error !== null}

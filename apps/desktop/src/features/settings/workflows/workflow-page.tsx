@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { ErrorState } from "@/features/shell/states";
 import type { Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
 import { DeleteStatusDialog } from "./delete-status-dialog";
@@ -35,6 +36,7 @@ function BackLink() {
  */
 export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   const data = useWorkflowData();
+  const duplicates = useDuplicateMarkers();
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
   if (data.isPending) {
@@ -103,9 +105,13 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
           Add status
         </Button>
       </div>
+      {duplicates.error ? (
+        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+      ) : null}
       <ul className="rounded-lg border">
         {statuses.map((status, index) => (
           <StatusRow
+            duplicate={duplicates.statuses.has(status.id)}
             index={index}
             key={status.id}
             onDelete={(target) => setDialog({ kind: "delete-status", status: target })}

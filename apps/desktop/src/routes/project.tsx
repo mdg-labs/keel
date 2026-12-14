@@ -18,6 +18,7 @@ import {
   sortsOf,
 } from "@/features/list/list-search";
 import { ListView } from "@/features/list/list-view";
+import { DuplicatePrefixAlert } from "@/features/markers/duplicate-prefix-alert";
 import {
   forgetLastOpen,
   isProjectView,
@@ -111,6 +112,7 @@ function ProjectPage({
           </Button>
         </div>
       </div>
+      <DuplicatePrefixAlert project={project} />
       {children(project)}
     </section>
   );

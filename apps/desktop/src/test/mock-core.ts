@@ -11,6 +11,7 @@ import type {
   FieldDef_Serialize,
   FieldType,
   Filter_Serialize,
+  Marker,
   NodeKind,
   Node_Serialize,
   Patch,
@@ -227,6 +228,7 @@ const COMMAND_FIELDS: {
     | "rename_project"
     | "delete_project"
     | "restore_project"
+    | "set_project_key_prefix"
     | "create_item"
     | "update_item"
     | "set_status"
@@ -264,6 +266,7 @@ const COMMAND_FIELDS: {
   rename_project: { type: true, id: true, name: true },
   delete_project: { type: true, id: true },
   restore_project: { type: true, id: true },
+  set_project_key_prefix: { type: true, project: true, key_prefix: true },
   create_item: {
     type: true,
     kind: true,
@@ -330,6 +333,7 @@ const QUERY_FIELDS: {
     | "list_fields"
     | "items"
     | "search"
+    | "markers"
     | "list_children"]: Variant<
     Query_Serialize,
     T
@@ -355,6 +359,7 @@ const QUERY_FIELDS: {
     page: { fields: { limit: true, offset: true } },
     include_deleted: true,
   },
+  markers: { type: true, nodes: { each: true } },
   list_children: { type: true, parent: true, include_deleted: true },
 };
 
@@ -366,6 +371,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     rename_project: ["id", "name"],
     delete_project: ["id"],
     restore_project: ["id"],
+    set_project_key_prefix: ["project", "key_prefix"],
     create_item: ["kind", "parent", "title"],
     update_item: ["id"],
     set_status: ["id", "status"],
@@ -406,6 +412,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     list_fields: [],
     items: [],
     search: ["text"],
+    markers: [],
     list_children: ["parent"],
   },
 };
@@ -535,6 +542,11 @@ function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
+/** The core's order of two entities created at the same time or not: by creation time, then by ID. */
+function byCreation(a: { id: string; audit: { created_at: number } }, b: { id: string; audit: { created_at: number } }) {
+  return a.audit.created_at - b.audit.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** What the core answers after a command that wrote `changed`, with the command that undoes it, if any. */
 function executed(
   version: number,
@@ -618,6 +630,42 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     /** The synced folder `data_dir_hazard` reports, or `null` for none. */
     dataDirHazard: null as SyncedFolder | null,
   };
+
+  /**
+   * The duplicate markers of the fixtures, as the core derives them (`crates/keel-domain/src/normalize.rs`):
+   * of two live projects with a prefix, the later by creation is marked; of two live statuses of a
+   * workflow or two live fields whose names are equal ignoring case and surrounding spaces, the later one
+   * (by rank for statuses, by creation for fields). The earlier one is not marked.
+   */
+  function duplicateMarkers(): Marker[] {
+    const found: Marker[] = [];
+    const prefixes = new Set<string>();
+    for (const project of state.projects.filter((candidate) => !candidate.tombstone).sort(byCreation)) {
+      if (prefixes.has(project.key)) found.push({ type: "duplicate_prefix", project: project.id });
+      prefixes.add(project.key);
+    }
+    const nameKey = (name: string) => name.trim().toLowerCase();
+    for (const owner of state.workflows.filter((candidate) => !candidate.tombstone)) {
+      const names = new Set<string>();
+      const live = owner.statuses
+        .filter((status) => !status.tombstone)
+        .sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.id < b.id ? -1 : 1));
+      for (const status of live) {
+        if (names.has(nameKey(status.name))) {
+          found.push({ type: "duplicate_name", entity: { type: "status", workflow: owner.id, status: status.id } });
+        }
+        names.add(nameKey(status.name));
+      }
+    }
+    const fieldNames = new Set<string>();
+    for (const candidate of state.fields.filter((entry) => !entry.tombstone).sort(byCreation)) {
+      if (fieldNames.has(nameKey(candidate.name))) {
+        found.push({ type: "duplicate_name", entity: { type: "field", field: candidate.id } });
+      }
+      fieldNames.add(nameKey(candidate.name));
+    }
+    return found;
+  }
 
   const openWorkspace = () =>
     state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
@@ -821,6 +869,15 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           },
         } satisfies QueryResult_Serialize;
       }
+      case "core_query:markers": {
+        // As in the core, the markers of statuses and fields and of projects are in the answer
+        // without `nodes`; with `nodes` they are those of the items named, and the mock has none.
+        const { nodes } = tagged as unknown as { nodes?: string[] | null };
+        return {
+          type: "markers",
+          value: nodes ? [] : duplicateMarkers(),
+        } satisfies QueryResult_Serialize;
+      }
       // The mock keeps no tree: no item has children.
       case "core_query:list_children":
         return { type: "items", value: { rows: [], total: 0 } } satisfies QueryResult_Serialize;
@@ -851,6 +908,26 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
                 ? null
                 : { type: "rename_project", id: edit.id, name: was };
         return await sendChange([{ type: "project", id: edit.id }], inverse);
+      }
+      case "core_execute:set_project_key_prefix": {
+        // The core's checks, in its order and with its texts (`crates/keel-core/src/commands/project.rs`).
+        const { project: id, key_prefix } = tagged as unknown as { project: string; key_prefix: string };
+        const target = state.projects.find((candidate) => candidate.id === id);
+        if (!target) throw notFound("project", id);
+        if (target.tombstone) throw refusal(`invalid: project ${id} is deleted`);
+        const wanted = key_prefix.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        if (!/^[A-Z]{2,10}$/.test(wanted)) {
+          throw refusal(`invalid: not a project key (2 to 10 uppercase ASCII letters): ${JSON.stringify(wanted)}`);
+        }
+        // The prefix the project has changes nothing. A prefix of another project, live or deleted, is taken.
+        if (target.key === wanted) return executed(version, []);
+        if (state.projects.some((candidate) => candidate.id !== id && candidate.key === wanted)) {
+          throw refusal(`invalid: the key prefix ${wanted} is already used by a project`);
+        }
+        // The core also rewrites the key of every item of the project; the mock does not model that.
+        target.key = wanted;
+        // No inverse: the command rewrites the key of every item and adds aliases that nothing removes.
+        return await sendChange([{ type: "project", id }]);
       }
       case "core_execute:create_item": {
         const created = tagged as unknown as {

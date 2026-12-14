@@ -24,6 +24,7 @@ import {
   SidebarMenuItem,
   SidebarMenuSkeleton,
 } from "@/components/ui/sidebar";
+import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { ProjectMenu } from "@/features/projects/project-menu";
 import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
@@ -48,6 +49,7 @@ function Projects() {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
   const { projectId: activeProjectId } = useParams({ strict: false });
   const navigate = useNavigate();
+  const duplicates = useDuplicateMarkers();
 
   if (projects.isPending) {
     return (
@@ -71,36 +73,49 @@ function Projects() {
     return <p className="px-2 text-muted-foreground text-sm">No projects yet</p>;
   }
   return (
-    <SidebarMenu>
-      {projects.data.map((project) => {
-        const active = project.id === activeProjectId;
-        return (
-          <ProjectMenu
-            key={project.id}
-            onDeleted={() => {
-              // The page of a project that no longer exists would only say so: leave it, and do not
-              // let the start page return to it.
-              if (!active) return;
-              forgetLastOpen(project.id);
-              void navigate({ to: "/" });
-            }}
-            project={project}
-          >
-            <SidebarMenuButton
-              aria-current={active ? "page" : undefined}
-              isActive={active}
-              render={<Link params={{ projectId: project.id }} to="/projects/$projectId/list" />}
+    <>
+      <SidebarMenu>
+        {projects.data.map((project) => {
+          const active = project.id === activeProjectId;
+          return (
+            <ProjectMenu
+              key={project.id}
+              onDeleted={() => {
+                // The page of a project that no longer exists would only say so: leave it, and do not
+                // let the start page return to it.
+                if (!active) return;
+                forgetLastOpen(project.id);
+                void navigate({ to: "/" });
+              }}
+              project={project}
             >
-              <FolderIcon />
-              <span>
-                <span className="font-mono text-muted-foreground text-xs">{project.key}</span>{" "}
-                {project.title}
-              </span>
-            </SidebarMenuButton>
-          </ProjectMenu>
-        );
-      })}
-    </SidebarMenu>
+              <SidebarMenuButton
+                aria-current={active ? "page" : undefined}
+                isActive={active}
+                render={<Link params={{ projectId: project.id }} to="/projects/$projectId/list" />}
+              >
+                <FolderIcon />
+                <span>
+                  <span className="font-mono text-muted-foreground text-xs">{project.key}</span>{" "}
+                  {project.title}
+                  {duplicates.prefixes.has(project.id) ? (
+                    <>
+                      {" "}
+                      <DuplicateBadge kind="prefix" />
+                    </>
+                  ) : null}
+                </span>
+              </SidebarMenuButton>
+            </ProjectMenu>
+          );
+        })}
+      </SidebarMenu>
+      {duplicates.error ? (
+        <div className="px-2">
+          <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+        </div>
+      ) : null}
+    </>
   );
 }
 

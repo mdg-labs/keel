@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { ErrorState } from "@/features/shell/states";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { FieldDef_Serialize, FieldId } from "@/lib/bindings.gen";
@@ -69,6 +70,7 @@ function RequiredToggle({ field }: { field: FieldDef_Serialize }) {
  */
 export function FieldPage({ fieldId }: { fieldId: FieldId }) {
   const data = useFieldData();
+  const duplicates = useDuplicateMarkers();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<"rename" | "type" | "delete" | null>(null);
 
@@ -112,6 +114,7 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
         <div className="flex items-center gap-3">
           <h1 className="font-heading font-semibold text-xl">{field.name}</h1>
           <Badge variant="outline">{typeLabel(field.field_type)}</Badge>
+          {duplicates.fields.has(field.id) ? <DuplicateBadge kind="name" /> : null}
         </div>
         <div className="flex items-center gap-2">
           <Button onClick={() => setDialog("rename")} size="sm" variant="outline">
@@ -128,6 +131,9 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
           </Button>
         </div>
       </div>
+      {duplicates.error ? (
+        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+      ) : null}
       <RequiredToggle field={field} />
       {hasOptions(field.field_type) ? (
         <div className="flex flex-col gap-3">

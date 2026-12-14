@@ -13,12 +13,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { ErrorState } from "@/features/shell/states";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
 import { CreateFieldDialog } from "./create-field-dialog";
 import { liveOptions, typeLabel, useFieldData } from "./field-data";
+import { RenameFieldDialog } from "./rename-field-dialog";
 
 /** A deleted field with the button that restores it; the core's refusal is shown under the row. */
 function DeletedRow({ field }: { field: FieldDef_Serialize }) {
@@ -59,10 +61,16 @@ function DeletedRow({ field }: { field: FieldDef_Serialize }) {
   );
 }
 
-/** The custom fields of the workspace, and in their own section the deleted ones. */
+/**
+ * The custom fields of the workspace, and in their own section the deleted ones. A field marked as
+ * a duplicate name shows the badge and a "Rename…" button that opens the rename dialog of the
+ * field page.
+ */
 export function FieldList() {
   const data = useFieldData();
+  const duplicates = useDuplicateMarkers();
   const [creating, setCreating] = useState(false);
+  const [renaming, setRenaming] = useState<FieldDef_Serialize | null>(null);
 
   let body;
   if (data.isPending) {
@@ -116,6 +124,14 @@ export function FieldList() {
                     >
                       {field.name}
                     </Link>
+                    {duplicates.fields.has(field.id) ? (
+                      <span className="ml-2 inline-flex items-center gap-2">
+                        <DuplicateBadge kind="name" />
+                        <Button onClick={() => setRenaming(field)} size="xs" variant="outline">
+                          Rename…
+                        </Button>
+                      </span>
+                    ) : null}
                   </TableCell>
                   <TableCell className="text-muted-foreground">
                     {typeLabel(field.field_type)}
@@ -156,8 +172,12 @@ export function FieldList() {
           New field
         </Button>
       </div>
+      {duplicates.error ? (
+        <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+      ) : null}
       {body}
       <CreateFieldDialog onOpenChange={setCreating} open={creating} />
+      {renaming ? <RenameFieldDialog field={renaming} onClose={() => setRenaming(null)} /> : null}
     </section>
   );
 }
