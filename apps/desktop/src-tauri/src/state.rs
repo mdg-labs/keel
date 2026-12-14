@@ -368,19 +368,21 @@ impl AppState {
     }
 
     /// Opens the workspace `id` and lets go of the open one, which is when its locks are
-    /// released, once no call is still running on it. When opening `id` fails, the open
-    /// workspace stays open and usable. When starting had failed, there is none to keep and a
-    /// successful open makes `id` the open workspace.
+    /// released, once no call is still running on it, and gives the workspace as it is then.
+    /// What the new workspace answers is read before anything is published, so a switch either
+    /// has happened, remembered and announced, or has not: when opening `id` or reading it
+    /// fails, the open workspace stays open and usable. When starting had failed, there is none
+    /// to keep and a successful open makes `id` the open workspace.
     ///
     /// Asking for the open workspace changes nothing, unless a failure closed it: it is then
     /// opened again, as [`retry`](Self::retry) does.
-    pub fn open_workspace(&self, id: WorkspaceId) -> Result<Arc<Session>, CommandError> {
+    pub fn open_workspace(&self, id: WorkspaceId) -> Result<WorkspaceInfo, CommandError> {
         let _one_change = self.changing();
         let current = self.open_session();
         let reopen = match &current {
             Some(open) if open.workspace_id() == id => {
                 if open.is_usable() {
-                    return Ok(open.clone());
+                    return open.info();
                 }
                 true
             }
@@ -390,18 +392,30 @@ impl AppState {
             // The closed session lets go of the workspace before it is opened again.
             drop(current);
             self.retry_locked();
-            return self.session();
+            return self.session()?.info();
         }
         let data_dir = self.data_dir()?;
         let listed = list_workspaces(data_dir)?;
         let dir = usable_workspace(&listed, id)?.dir.clone();
         let (session, changes) = open_existing(&dir)?;
+        let info = self.switch_to(session, changes)?;
+        drop(current);
+        Ok(info)
+    }
+
+    /// Makes `session`, just opened, the open workspace and gives what it answers about itself.
+    /// That is read first: when it fails, nothing is attached, remembered or replaced.
+    fn switch_to(
+        &self,
+        session: Session,
+        changes: Subscription,
+    ) -> Result<WorkspaceInfo, CommandError> {
+        let info = session.info()?;
         let session = Arc::new(self.opened(session, changes)?);
-        let previous = std::mem::replace(&mut *self.phase(), Phase::Ready(session.clone()));
+        let previous = std::mem::replace(&mut *self.phase(), Phase::Ready(session));
         self.0.changed.notify_all();
         drop(previous);
-        drop(current);
-        Ok(session)
+        Ok(info)
     }
 
     /// Creates a workspace named `name` in a new folder of the data directory, with the app
@@ -1409,8 +1423,12 @@ mod tests {
         assert_eq!(state.session().unwrap().summary().unwrap().dir, folder);
 
         let other = state.create_workspace("Other").unwrap().id.unwrap();
-        assert_eq!(state.open_workspace(other).unwrap().workspace_id(), other);
-        let back = state.open_workspace(left_over).unwrap();
+        assert_eq!(state.open_workspace(other).unwrap().workspace.id, other);
+        assert_eq!(
+            state.open_workspace(left_over).unwrap().workspace.id,
+            left_over
+        );
+        let back = state.session().unwrap();
         assert_eq!(back.workspace_id(), left_over);
         assert_eq!(back.summary().unwrap().dir, folder);
         drop(back);
@@ -1438,8 +1456,8 @@ mod tests {
         );
         assert!(state.session().is_err());
 
-        let opened = state.open_workspace(other).unwrap();
-        assert!(Arc::ptr_eq(&opened, &state.session().unwrap()));
+        assert_eq!(state.open_workspace(other).unwrap().workspace.id, other);
+        let opened = state.session().unwrap();
         assert_eq!(opened.summary().unwrap().name.as_deref(), Some("Other"));
         drop(opened);
         state.close();
@@ -1453,7 +1471,8 @@ mod tests {
         let first = state.session().unwrap().workspace_id();
         let second = state.create_workspace("Second").unwrap();
         let second_id = second.id.unwrap();
-        let session = state.open_workspace(second_id).unwrap();
+        state.open_workspace(second_id).unwrap();
+        let session = state.session().unwrap();
 
         // Close the second workspace as a failed write does, and forget what was open last, so
         // that only the closed session says which workspace to open again.
@@ -1488,7 +1507,8 @@ mod tests {
         let first = state.session().unwrap().workspace_id();
         let second = state.create_workspace("Second").unwrap();
         let second_id = second.id.unwrap();
-        let session = state.open_workspace(second_id).unwrap();
+        state.open_workspace(second_id).unwrap();
+        let session = state.session().unwrap();
 
         // Close the second workspace as a failed write does, and forget what was open last, so
         // that nothing but the failed attempt says which workspace to open again.
@@ -1518,6 +1538,66 @@ mod tests {
         assert_eq!(reopened.workspace_id(), second_id);
         assert_ne!(reopened.workspace_id(), first);
         drop(reopened);
+        state.close();
+    }
+
+    #[test]
+    fn a_switch_whose_info_cannot_be_read_leaves_the_open_workspace_open() {
+        let data = Dir::new();
+        let (state, attached) = counting_state(data.path());
+        state.run_start();
+        let first = state.session().unwrap();
+        let first_id = first.workspace_id();
+        let second = state.create_workspace("Second").unwrap();
+        assert_eq!(attached.load(Ordering::SeqCst), 1);
+
+        // The second workspace opens, and then its core closes, as a failed write closes it.
+        let (broken, changes) = open_existing(&second.dir).unwrap();
+        let marker = second.dir.join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        broken.with_core(|core| core.fail_next_command_after(1));
+        let failed = broken.execute(Command::CreateProject {
+            name: "Lost".to_owned(),
+            key_prefix: "LOST".to_owned(),
+            workflow: None,
+        });
+        assert!(failed.is_err());
+        assert!(broken.info().is_err());
+        fs::write(&marker, marker_bytes).unwrap();
+
+        assert!(state.switch_to(broken, changes).is_err());
+
+        // Nothing was attached, remembered or replaced.
+        assert_eq!(attached.load(Ordering::SeqCst), 1);
+        assert_eq!(remembered(data.path()), Some(first_id));
+        assert!(Arc::ptr_eq(&first, &state.session().unwrap()));
+        assert_eq!(first.info().unwrap().workspace.id, first_id);
+        first
+            .execute(Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            })
+            .unwrap();
+        assert_eq!(project_titles(&first), ["Alpha"]);
+        drop(first);
+        state.close();
+    }
+
+    #[test]
+    fn a_switch_remembers_and_announces_the_workspace_it_answers_for() {
+        let data = Dir::new();
+        let (state, attached) = counting_state(data.path());
+        state.run_start();
+        let second = state.create_workspace("Second").unwrap();
+        let second_id = second.id.unwrap();
+
+        let info = state.open_workspace(second_id).unwrap();
+        assert_eq!(info.workspace.id, second_id);
+        assert_eq!(attached.load(Ordering::SeqCst), 2);
+        assert_eq!(remembered(data.path()), Some(second_id));
+        assert_eq!(state.session().unwrap().workspace_id(), second_id);
         state.close();
     }
 

@@ -54,7 +54,7 @@ pub async fn workspace_open(
     state: State<'_, AppState>,
     id: WorkspaceId,
 ) -> Result<WorkspaceInfo, CommandError> {
-    run(state, move |state| state.open_workspace(id)?.info()).await
+    run(state, move |state| state.open_workspace(id)).await
 }
 
 /// The open workspace as `workspaces_list` lists it, once the workspace is open, or the error
