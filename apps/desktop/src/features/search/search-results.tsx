@@ -129,7 +129,7 @@ export function SearchResults({
         {search.isError ? (
           <ErrorState
             error={search.error}
-            onRetry={() => void (isFetchNextPageError ? fetchNextPage() : search.refetch())}
+            onRetry={() => void (isFetchNextPageError ? fetchNextPage({ cancelRefetch: false }) : search.refetch())}
             title={
               isFetchNextPageError
                 ? "The next results could not be loaded"

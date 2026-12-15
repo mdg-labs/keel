@@ -656,4 +656,30 @@ describe("paging", () => {
       .element(page.getByText("The next results could not be loaded", { exact: true }))
       .not.toBeInTheDocument();
   });
+
+  it("does not cancel a refresh that starts before the retry of a failed next page is pressed", async () => {
+    const shell = seed(...storageTasks(120));
+    const { client } = await renderApp("/search?q=storage");
+    await expect.element(page.getByText("50 of 120", { exact: true })).toBeInTheDocument();
+    shell.state.failNext.set("core_query:search", refuse({ kind: "storage", message: "the disk is gone" }));
+    scroller().scrollTop = scroller().scrollHeight;
+    await expect.element(page.getByText("The next results could not be loaded", { exact: true })).toBeInTheDocument();
+    const retry = page.getByRole("button", { name: "Try again" }).element() as HTMLElement;
+
+    // A refresh starts and is held open; the retry is pressed before the results draw that.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:search",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    shell.state.items.shift();
+    void client.invalidateQueries();
+    retry.click();
+    release();
+
+    await expect.element(rowOf("KEEL-1\\b")).not.toBeInTheDocument();
+    await expect.element(rowOf("KEEL-2\\b")).toBeInTheDocument();
+  });
 });
