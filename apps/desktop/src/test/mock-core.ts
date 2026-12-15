@@ -888,10 +888,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
-        // Only an order by the last change is read; any other keeps the order of the fixtures.
+        // Only an order by the last change or by rank is read; any other keeps the order of the fixtures.
+        // Ranks are numbers here, and items of one rank stay in the order of the fixtures (the core
+        // orders them by ID).
+        const sign = sort?.[0]?.direction === "descending" ? -1 : 1;
         if (sort?.[0]?.key.type === "updated_at") {
-          const sign = sort[0].direction === "descending" ? -1 : 1;
           matching.sort((a, b) => sign * (a.audit.updated_at - b.audit.updated_at));
+        } else if (sort?.[0]?.key.type === "rank") {
+          matching.sort((a, b) => sign * (Number(a.rank) - Number(b.rank)));
         }
         const limit = page?.limit ?? matching.length;
         return {
@@ -1055,6 +1059,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         item.start_date = created.start_date ?? null;
         item.due_date = created.due_date ?? null;
         item.field_values = created.fields ?? {};
+        // A new item is last, as the core ranks it after the last one.
+        item.rank = String(Math.max(0, ...state.items.map((entry) => Number(entry.rank))) + 1);
         state.items.push(item);
         state.parents.set(id, created.parent);
         state.itemProjects.set(id, projectOfNode(created.parent));
@@ -1171,6 +1177,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           items: [...state.items],
           statuses: state.items.map((item) => [item, item.status] as const),
           audits: state.items.map((item) => [item, item.audit] as const),
+          ranks: state.items.map((item) => [item, item.rank] as const),
           tombstones: state.items.map((item) => [item, item.tombstone] as const),
           shown: new Map(state.shownStatus),
         };
@@ -1181,6 +1188,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.items.splice(0, state.items.length, ...before.items);
           for (const [item, status] of before.statuses) item.status = status;
           for (const [item, audit] of before.audits) item.audit = audit;
+          for (const [item, rank] of before.ranks) item.rank = rank;
           for (const [item, tombstone] of before.tombstones) item.tombstone = tombstone;
           state.shownStatus.clear();
           for (const [id, status] of before.shown) state.shownStatus.set(id, status);
@@ -1539,8 +1547,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    * Applies a `set_status`, `reorder_item`, `delete_item` or `restore_item`, as the core does inside
    * a batch too, and tells what it changed. A status change is checked against the allow-list of the
    * project's workflow from the status the item is shown with; a reorder puts the item right before
-   * the neighbour above it, or right after the one below, and refuses a neighbour that is not
-   * another item of the same project.
+   * the neighbour above it, or right after the one below, gives it a rank as the core does (so an
+   * item that is between its neighbours by rank already stays, and one put after a neighbour alone
+   * is ranked one past it, whatever follows), and refuses a neighbour that is not another item of
+   * the same project.
    */
   function applyItemCommand(command: Tagged): ChangedEntity[] {
     if (command.type === "delete_item" || command.type === "restore_item") {
@@ -1583,11 +1593,31 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         }
       }
       const [lower, upper] = between;
+      const rankOf = (other: string | null) =>
+        other === null ? null : Number(state.items.find((candidate) => candidate.id === other)?.rank);
+      const [lowerRank, upperRank] = [rankOf(lower), rankOf(upper)];
+      const held = Number(state.items[at].rank);
+      // As in the core, an item that is between its neighbours by rank already is not written.
+      if ((lowerRank === null || lowerRank < held) && (upperRank === null || held < upperRank)) {
+        return [{ type: "item", id }];
+      }
       const [item] = state.items.splice(at, 1);
       let to = at;
       if (upper) to = state.items.findIndex((candidate) => candidate.id === upper);
       else if (lower) to = state.items.findIndex((candidate) => candidate.id === lower) + 1;
       state.items.splice(to, 0, item);
+      // The rank the core gives: halfway between two neighbours, one past the lower one, or one
+      // before the upper one. Past a lower neighbour it takes no account of the items after it,
+      // so the rank can be that of the next one. Neighbours of one rank leave no room: the ranks
+      // of the fixtures are given again in their order.
+      if (lowerRank !== null && upperRank !== null) {
+        if (lowerRank < upperRank) item.rank = String((lowerRank + upperRank) / 2);
+        else state.items.forEach((entry, index) => (entry.rank = String(80 + index)));
+      } else if (lowerRank !== null) {
+        item.rank = String(lowerRank + 1);
+      } else if (upperRank !== null) {
+        item.rank = String(upperRank - 1);
+      }
       return [{ type: "item", id }];
     }
     throw new Error(`unexpected command ${command.type} in a batch`);

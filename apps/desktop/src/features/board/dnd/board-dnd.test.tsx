@@ -558,14 +558,14 @@ describe("a drop that is on its way", () => {
 });
 
 describe("a column whose next page is not loaded", () => {
-  it("is dropped on between the last loaded card and nothing", async () => {
+  it("is dropped on between the last loaded card and the first one that is not loaded", async () => {
     const shell = seed();
     tasks(shell, TODO, ["1", "2", "3", "4"]);
     await renderBoard({ pageSize: 2 });
     await expect.element(page.getByRole("button", { name: "Load more" })).toBeInTheDocument();
     await drag("Card 1", [centre(card("Card 2"))]);
 
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["2", null] }]);
+    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["2", "3"] }]);
     await expect.poll(() => titles("To do")).toEqual(["Card 2", "Card 1"]);
     await expect.element(page.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
@@ -582,7 +582,7 @@ describe("a column whose next page is not loaded", () => {
         type: "batch",
         commands: [
           { type: "set_status", id: "5", status: TODO },
-          { type: "reorder_item", id: "5", between: ["2", null] },
+          { type: "reorder_item", id: "5", between: ["2", "3"] },
         ],
       },
     ]);
@@ -592,6 +592,58 @@ describe("a column whose next page is not loaded", () => {
     expect(countOf("To do")).toBe("5");
     await page.getByRole("button", { name: "Load more" }).click();
     await expect.poll(() => titles("To do")).toEqual(["Card 1", "Card 2", "Card 5", "Card 3"]);
+  });
+
+  it("names nothing below the last card once the last page is loaded", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2", "3"]);
+    await renderBoard({ pageSize: 2 });
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect.poll(() => titles("To do")).toEqual(["Card 1", "Card 2", "Card 3"]);
+    await drag("Card 1", [centre(card("Card 3"))]);
+    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["3", null] }]);
+  });
+
+  describe("whose cards after the loaded ones rank directly after them", () => {
+    // The cards 1 to 4 of To do rank one after the other; the card 5 of In progress was created
+    // later and ranks after all of them.
+    function ranked(): Shell {
+      const shell = seed();
+      tasks(shell, TODO, ["1", "2", "3", "4"]);
+      task(shell, "5", DOING);
+      shell.state.items.forEach((item, index) => (item.rank = String(81 + index)));
+      return shell;
+    }
+
+    it("keeps a card of another column directly after the last loaded card, before the first one that is not", async () => {
+      const shell = ranked();
+      await renderBoard({ pageSize: 2 });
+      await drag("Card 5", [within(card("Card 2"), 0.9), below("Card 2")]);
+      await expect.poll(() => executed(shell)).toHaveLength(1);
+
+      await expect.poll(() => countOf("To do")).toBe("5");
+      await page.getByRole("button", { name: "Load more" }).click();
+      await expect
+        .poll(() => titles("To do"))
+        .toEqual(["Card 1", "Card 2", "Card 5", "Card 3"]);
+      await page.getByRole("button", { name: "Load more" }).click();
+      await expect
+        .poll(() => titles("To do"))
+        .toEqual(["Card 1", "Card 2", "Card 5", "Card 3", "Card 4"]);
+    });
+
+    it("keeps a card of the same column directly after the last loaded card, before the first one that is not", async () => {
+      const shell = ranked();
+      await renderBoard({ pageSize: 2 });
+      await drag("Card 1", [centre(card("Card 2"))]);
+      await expect.poll(() => executed(shell)).toHaveLength(1);
+
+      await expect.poll(() => titles("To do")).toEqual(["Card 2", "Card 1"]);
+      await page.getByRole("button", { name: "Load more" }).click();
+      await expect
+        .poll(() => titles("To do"))
+        .toEqual(["Card 2", "Card 1", "Card 3", "Card 4"]);
+    });
   });
 });
 

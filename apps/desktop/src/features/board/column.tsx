@@ -14,13 +14,21 @@ import type {
   NodeId,
   PersonId,
   Person_Serialize,
+  Query_Deserialize,
   SortSpec_Deserialize,
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { ask } from "@/lib/core";
 import { cn } from "@/lib/utils";
-import { type ColumnData, columnDropId, NO_SHIFT, SortableCard, useBoardDnd } from "./dnd/board-dnd";
-import { applyMove, countChange } from "./dnd/drop";
+import {
+  type ColumnData,
+  columnDropId,
+  NO_SHIFT,
+  SortableCard,
+  useBoardDnd,
+} from "./dnd/board-dnd";
+import { applyMove, countChange, type Following } from "./dnd/drop";
 import { QuickAdd } from "./quick-add";
 
 const SKELETON_CARDS = 3;
@@ -73,13 +81,10 @@ export function Column({
   onNeedsFields: (title: string, status: StatusId) => void;
   onCreated: (id: string, title: string) => void;
 }) {
-  const items = useItemPages(
-    itemsFilter(projectId, conditions, today, [
-      { type: "predicate", value: { type: "status", statuses: [status.id] } },
-    ]),
-    RANK_ORDER,
-    pageSize,
-  );
+  const filter = itemsFilter(projectId, conditions, today, [
+    { type: "predicate", value: { type: "status", statuses: [status.id] } },
+  ]);
+  const items = useItemPages(filter, RANK_ORDER, pageSize);
   const {
     rows,
     total,
@@ -90,13 +95,29 @@ export function Column({
     fetchNextPage,
   } = items;
 
+  // The first card that is not loaded, read when a card is dropped at the end of the loaded ones:
+  // the card is put before it, since naming only the last loaded one could leave the dropped card
+  // behind the cards that are not loaded.
+  const loaded = items.data?.pages.reduce((count, loadedPage) => count + loadedPage.rows.length, 0) ?? 0;
+  const following: Following = hasNextPage
+    ? async () => {
+        const question: Query_Deserialize = {
+          type: "items",
+          filter,
+          sort: RANK_ORDER,
+          page: { limit: 1, offset: loaded },
+        };
+        return (await ask(question, "items")).rows[0]?.node.id ?? null;
+      }
+    : null;
+
   const dnd = useBoardDnd();
   const shownRows = useMemo(() => applyMove(rows, status.id, dnd.move), [rows, status.id, dnd.move]);
   const ids = useMemo(() => shownRows.map((row) => row.node.id), [shownRows]);
   const shownTotal = total + countChange(rows, status.id, dnd.move);
   const { setNodeRef } = useDroppable({
     id: columnDropId(status.id),
-    data: { type: "column", status: status.id, ids } satisfies ColumnData,
+    data: { type: "column", status: status.id, ids, following } satisfies ColumnData,
   });
   const droppable = !dnd.dragging || dnd.canDrop(status.id);
   const refusal = useId();
@@ -136,6 +157,7 @@ export function Column({
             <SortableCard
               category={status.category}
               key={row.node.id}
+              following={following}
               onOpen={onOpenItem}
               people={people}
               row={row}

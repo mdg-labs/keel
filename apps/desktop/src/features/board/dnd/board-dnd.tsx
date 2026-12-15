@@ -39,14 +39,19 @@ import type {
 } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import { useReadOnly } from "@/lib/read-only";
-import { arrayMove, type Move, neighbours } from "./drop";
+import { arrayMove, type Following, type Move, neighbours } from "./drop";
 import { useMoveCard } from "./use-move-card";
 
 /** What a card tells the drag: the item as the column shows it, and the column it is drawn in. */
-type CardData = { type: "card"; row: ItemRow_Serialize; status: StatusId };
+type CardData = { type: "card"; row: ItemRow_Serialize; status: StatusId; following: Following };
 
-/** What a column tells the drag: its status and the cards it shows, in order. */
-export type ColumnData = { type: "column"; status: StatusId; ids: string[] };
+/** What a column tells the drag: its status, the cards it shows in order and how to read the card after them. */
+export type ColumnData = {
+  type: "column";
+  status: StatusId;
+  ids: string[];
+  following: Following;
+};
 
 /** The drop id of a column, which no item ID can be. */
 export function columnDropId(status: StatusId) {
@@ -88,17 +93,27 @@ function cardOf(active: Active | Over): CardData | null {
 }
 
 /** The column an `over` belongs to, the cards it shows, and the card that is over (none for the column itself). */
-function targetOf(over: Over): { status: StatusId; ids: string[]; card: string | null } | null {
+function targetOf(
+  over: Over,
+): { status: StatusId; ids: string[]; following: Following; card: string | null } | null {
   const data = over.data.current as CardData | ColumnData | undefined;
-  if (data?.type === "column") return { status: data.status, ids: data.ids, card: null };
+  if (data?.type === "column") {
+    return { status: data.status, ids: data.ids, following: data.following, card: null };
+  }
   if (data?.type === "card") {
     const sortable = (over.data.current as { sortable?: SortableData }).sortable;
     return sortable
-      ? { status: data.status, ids: sortable.items.map(String), card: String(over.id) }
+      ? {
+          status: data.status,
+          ids: sortable.items.map(String),
+          following: data.following,
+          card: String(over.id),
+        }
       : null;
   }
   return null;
 }
+
 
 /**
  * Drag and drop for the board (open question Q18: `@dnd-kit/core` and `@dnd-kit/sortable`). The
@@ -217,7 +232,10 @@ export function BoardDnd({
       // card in the order the target column draws it.
       const at = target.ids.indexOf(current.id);
       if (at < 0) return;
-      void moving.send({ ...current, before: target.ids[at + 1] ?? null }, neighbours(target.ids, at));
+      void moving.send(
+        { ...current, before: target.ids[at + 1] ?? null },
+        neighbours(target.ids, at, target.following),
+      );
       return;
     }
     // In its own column the sortable items have made room: the card goes to the place of the card
@@ -228,7 +246,10 @@ export function BoardDnd({
     const landing = target.card === null ? shown.length - 1 : shown.indexOf(target.card);
     if (at < 0 || landing < 0 || landing === at) return;
     const ids = arrayMove(shown, at, landing);
-    void moving.send({ ...current, before: ids[landing + 1] ?? null }, neighbours(ids, landing));
+    void moving.send(
+      { ...current, before: ids[landing + 1] ?? null },
+      neighbours(ids, landing, target.following),
+    );
   }
 
   const move = moving.pending ?? (drag && drag.to !== drag.from ? drag : null);
@@ -301,6 +322,7 @@ export function BoardDnd({
 export function SortableCard({
   row,
   status,
+  following,
   category,
   people,
   today,
@@ -308,6 +330,8 @@ export function SortableCard({
 }: {
   row: ItemRow_Serialize;
   status: StatusId;
+  /** Reads the first card of the column that is not loaded. */
+  following: Following;
   category: StatusCategory;
   people: ReadonlyMap<PersonId, Person_Serialize>;
   today: LocalDate;
@@ -316,7 +340,7 @@ export function SortableCard({
   const { locked } = useBoardDnd();
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
     id: row.node.id,
-    data: { type: "card", row, status } satisfies CardData,
+    data: { type: "card", row, status, following } satisfies CardData,
     disabled: locked,
   });
   return (

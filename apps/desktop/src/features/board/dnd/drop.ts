@@ -56,14 +56,29 @@ export function arrayMove<T>(ids: readonly T[], from: number, to: number): T[] {
 }
 
 /**
+ * Reads the first card of a column that is not loaded; `null` for a column that has no more
+ * cards. The card is read when it is needed, so that it is the one the column has now.
+ */
+export type Following = (() => Promise<string | null>) | null;
+
+/**
  * The neighbours of the card at `index` in a column's cards as they are shown, itself included.
  * Ranks belong to the whole project, so naming the cards that are shown next to it puts the card
  * between them whatever else lies in between (cards another filter hides, items of other
- * columns). At the end of a column whose next page is not loaded the card has no card below it,
- * and the core puts it after the last loaded one.
+ * columns). At the end of the loaded cards of a column that has more, the card below it is the
+ * first one that is not loaded (`following`): a card put after the last loaded one alone could
+ * end up behind the ones that follow it, since a rank put after a card takes no account of them.
+ * That card has to be read, so the neighbours are then a function that reads it.
  */
-export function neighbours(ids: readonly string[], index: number): Between {
-  return [ids[index - 1] ?? null, ids[index + 1] ?? null];
+export function neighbours(
+  ids: readonly string[],
+  index: number,
+  following: Following,
+): Between | (() => Promise<Between>) {
+  const above = ids[index - 1] ?? null;
+  const below = ids[index + 1];
+  if (below !== undefined || following === null) return [above, below ?? null];
+  return async () => [above, await following()];
 }
 
 /**

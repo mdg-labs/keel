@@ -378,6 +378,64 @@ describe("the reorder of the mock core", () => {
     await reorder("i1", ["i2", null]);
     expect(order()).toEqual(["i2", "i1", "w1"]);
   });
+
+  describe("with ranks", () => {
+    const rankOf = (id: string) => core.state.items.find((item) => item.id === id)?.rank;
+    const ranked = (...ranks: [string, string][]) => {
+      core.state.items.splice(0);
+      for (const [id, rank] of ranks) {
+        core.state.items.push({ ...node(id, "task", `KEEL-${id}`, `Card ${id}`), rank });
+      }
+    };
+    const listed = async () =>
+      (
+        (await query({
+          type: "items",
+          sort: [{ key: { type: "rank" }, direction: "ascending" }],
+          filter: { type: "and", value: [] },
+          page: { limit: 10, offset: 0 },
+        })) as { value: { rows: { node: { id: string } }[] } }
+      ).value.rows.map((row) => row.node.id);
+
+    it("puts an item for (x, null) one rank past x, whatever ranks after x", async () => {
+      core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+      ranked(["1", "81"], ["2", "82"], ["3", "83"], ["4", "84"]);
+      await reorder("1", ["2", null]);
+      // As in the core, the new rank is the one the next item has.
+      expect(rankOf("1")).toBe("83");
+      expect(rankOf("3")).toBe("83");
+    });
+
+    it("leaves an item that is after x already where it is for (x, null)", async () => {
+      core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+      ranked(["1", "81"], ["2", "82"], ["3", "83"], ["4", "84"]);
+      await reorder("4", ["2", null]);
+      expect(rankOf("4")).toBe("84");
+      expect(await listed()).toEqual(["1", "2", "3", "4"]);
+    });
+
+    it("puts an item between two neighbours halfway between their ranks", async () => {
+      core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+      ranked(["1", "81"], ["2", "82"], ["3", "83"], ["4", "84"]);
+      await reorder("4", ["2", "3"]);
+      expect(rankOf("4")).toBe("82.5");
+      expect(await listed()).toEqual(["1", "2", "4", "3"]);
+    });
+
+    it("restores the ranks and the order of the batch it is in when the batch is refused", async () => {
+      core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+      ranked(["1", "81"], ["2", "82"], ["3", "83"]);
+      await execute({
+        type: "batch",
+        commands: [
+          { type: "reorder_item", id: "3", between: ["1", "2"] },
+          { type: "reorder_item", id: "1", between: ["gone", null] },
+        ],
+      }).catch(() => undefined);
+      expect(rankOf("3")).toBe("83");
+      expect(await listed()).toEqual(["1", "2", "3"]);
+    });
+  });
 });
 
 describe("the stamp of an edit in the mock core", () => {

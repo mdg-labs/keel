@@ -14,7 +14,8 @@ function readsItems(key: readonly unknown[]): boolean {
  * Sends a drop to the core, one command for it (so that one undo takes it back), and keeps what
  * the board shows of it. `pending` is the move from the moment it is sent until the columns have
  * been read again, or until the core refused it: the columns show the card in its new place for
- * that long and in its old one after a refusal, with `error` holding the core's message.
+ * that long and in its old one after a refusal, with `error` holding the core's message. The
+ * neighbours may be a function that reads them (`neighbours`); a read that fails is a refusal.
  * `onMoved` runs once the core has made a move to another column, for what depends on the new
  * status (the filters may hide the card now).
  */
@@ -24,12 +25,13 @@ export function useMoveCard(onMoved: (move: Move) => void) {
   const [pending, setPending] = useState<Move | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function send(move: Move, between: Between) {
+  async function send(move: Move, between: Between | (() => Promise<Between>)) {
     if (pending !== null) return;
     setError(null);
     setPending(move);
     try {
-      await command.mutateAsync(dropCommand(move, between));
+      const named = typeof between === "function" ? await between() : between;
+      await command.mutateAsync(dropCommand(move, named));
     } catch (failure) {
       setPending(null);
       // A read-only refusal has its own toast (`execute`).
@@ -52,5 +54,10 @@ export function useMoveCard(onMoved: (move: Move) => void) {
     }
   }
 
-  return { pending, error, send, dismissError: () => setError(null) };
+  return {
+    pending,
+    error,
+    send,
+    dismissError: () => setError(null),
+  };
 }
