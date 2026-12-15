@@ -4,6 +4,8 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
+import { expectNeverShown } from "@/test/toast-absence";
 import { field, installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import type { Condition } from "./ast";
 import { toFilterParam } from "./url";
@@ -768,9 +770,7 @@ describe("a quick add under a filter", () => {
 
     await page.getByRole("alert").getByRole("button", { name: "Clear filters" }).click();
     await expect.element(page.getByRole("button", { name: "Brand new" })).toBeInTheDocument();
-    await expect
-      .element(page.getByText("The item you added does not match the active filters"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByText("The item you added does not match the active filters, so it is not shown.")).not.toBeInTheDocument();
     expect(router.state.location.search.filter).toBeUndefined();
   });
 
@@ -789,14 +789,19 @@ describe("a quick add under a filter", () => {
   });
 
   it("says nothing when the new item is shown", async () => {
-    seed();
+    const shell = seed();
     await renderApp(filterUrl("/projects/p1/list", [{ field: "priority", is: ["urgent"] }]));
     await expect.element(page.getByRole("button", { name: "Fix login" })).toBeInTheDocument();
     await quickAdd("Visible one");
     await expect.element(page.getByRole("button", { name: "Visible one" })).toBeInTheDocument();
+    // The notice is drawn from the answer of a request the list does not wait for (it is not a
+    // query of the client, so there is no state to wait on): wait for the request, then watch.
+    // The text has to be given whole: a part of it does not match the notice, whose "added" is a
+    // text of its own.
     await expect
-      .element(page.getByText("The item you added does not match the active filters"))
-      .not.toBeInTheDocument();
+      .poll(() => parts(last(shell)))
+      .toContainEqual(predicate({ type: "title", op: "equals", value: "Visible one" }));
+    await expectNeverShown(page.getByText("The item you added does not match the active filters, so it is not shown."));
   });
 
   it("says so on the board when the new item does not match", async () => {
@@ -940,14 +945,17 @@ describe("custom fields in the filter bar", () => {
 
   it("offers the built-in conditions only when no custom field is enabled", async () => {
     seedFields([]);
-    await renderApp("/projects/p1/list");
+    const { client } = await renderApp("/projects/p1/list");
     await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
     await filterControl().click();
     await expect.element(page.getByRole("menuitem", { name: "Title", exact: true })).toBeInTheDocument();
+    // The menus show the custom fields once the read of them is answered, and say so until then.
+    await answersDrawn(client);
     expect(page.getByRole("menuitem").elements()).toHaveLength(8);
     expect(page.getByText("Custom fields").elements()).toHaveLength(0);
     await userEvent.keyboard("{Escape}");
     await page.getByRole("button", { name: "Sort", exact: true }).click();
+    await expect.element(popup().getByText("Add a sort key")).toBeInTheDocument();
     expect(page.getByText("Custom fields").elements()).toHaveLength(0);
   });
 

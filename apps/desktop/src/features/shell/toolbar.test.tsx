@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
 import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { renderApp } from "./render-app";
@@ -145,8 +146,12 @@ describe("the toolbar of a project", () => {
 
   it("shows no count on the board", async () => {
     seed(2);
-    await renderApp("/projects/p1/board");
+    const { client } = await renderApp("/projects/p1/board");
     await expect.element(page.getByRole("region", { name: "To do", exact: true })).toBeInTheDocument();
+    // The count of a list comes with the items; the board shows its items too, so none is shown
+    // once they are drawn.
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    await answersDrawn(client);
     expect(document.querySelector("[data-slot=toolbar] [data-slot=count]")).toBeNull();
   });
 

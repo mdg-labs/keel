@@ -71,6 +71,9 @@ describe("the projects section of the trash", () => {
     const shell = seed();
     await renderApp("/trash");
     const restored = page.getByRole("link", { name: "WEB Website", exact: true });
+    // The sidebar lists its projects from one answer: once Keel is there, a Website that was
+    // going to be there is too.
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
     expect(restored.elements()).toEqual([]);
     await restoreButton("Website").click();
 

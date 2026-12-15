@@ -6,7 +6,9 @@ import type { Locator } from "vitest/browser";
  * browser mode it keeps retrying for as long as the test may run. A toast closes by itself after
  * five seconds, so that assertion passes while the toast it rules out is on screen, after waiting
  * for the toast to leave, and it passes at once when it runs before the toast has mounted (a toast
- * appears a tick after `toastManager.add`). These helpers do not retry towards success.
+ * appears a tick after `toastManager.add`). The same holds for anything that mounts when an answer
+ * arrives, such as a row of an older search that is shown after a newer one. These helpers do not
+ * retry towards success.
  */
 
 /** How long a toast may take to leave after the app closed it: its exit transition, with room. */
@@ -20,7 +22,7 @@ const INTERVAL_MS = 25;
 /**
  * Fails when `target` is on the page at any moment of the next 250 ms: a text that appears in what
  * the user reads (`document.body.innerText`), or an element a locator finds. Use it for a toast
- * that must not appear at all.
+ * that must not appear at all, toast or not.
  */
 export async function expectNeverShown(target: string | Locator, watchMs = WATCH_MS): Promise<void> {
   const shown = () =>

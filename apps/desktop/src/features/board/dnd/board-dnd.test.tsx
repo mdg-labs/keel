@@ -728,7 +728,9 @@ describe("a card moved under a filter", () => {
         page.getByText("The item you moved does not match the active filters, so it is not shown."),
       )
       .toBeInTheDocument();
-    await expect.element(page.getByText("The item you added")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("The item you added does not match the active filters, so it is not shown."))
+      .not.toBeInTheDocument();
   });
 
   it("says nothing for a card that stays visible, or moves inside its column", async () => {

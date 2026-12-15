@@ -6,6 +6,7 @@ import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
 import { field, installMockCore, node, refuse, workflow } from "@/test/mock-core";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -164,13 +165,15 @@ describe("a duplicate prefix", () => {
 
   it("shows no badge and no alert in a workspace without duplicates", async () => {
     const shell = seedWithoutDuplicates();
-    await renderApp("/projects/p2/list");
+    const { client } = await renderApp("/projects/p2/list");
     await expect.element(website()).toBeInTheDocument();
     await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(1);
     await expect.element(page.getByRole("heading", { level: 1, name: "Website" })).toBeInTheDocument();
-    await expect.element(prefixBadges()).not.toBeInTheDocument();
-    await expect.element(page.getByText("Duplicate key prefix", { exact: true })).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    // The request is out; what its answer would draw is ruled out once the answer is drawn.
+    await answersDrawn(client);
+    expect(prefixBadges().elements()).toHaveLength(0);
+    expect(page.getByText("Duplicate key prefix", { exact: true }).elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
   });
 
   it("keeps the pages working when the markers fail, says so, and marks the project once a retry succeeds", async () => {
@@ -229,12 +232,14 @@ describe("a duplicate status name", () => {
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
 
-    seedWithoutDuplicates();
-    await renderApp("/settings/workflows/w1");
+    const plain = seedWithoutDuplicates();
+    const second = await renderApp("/settings/workflows/w1");
     await expect.element(toDo()).toBeInTheDocument();
     await expect.element(page.getByText("Archived", { exact: true })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    await expect.poll(() => plain.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(second.client);
+    expect(nameBadges().elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
     await cleanup();
 
     const failing = seed();
@@ -277,14 +282,16 @@ describe("a duplicate field name", () => {
   });
 
   it("is marked on the page of the later field, and not on the other one", async () => {
-    seed();
+    const shell = seed();
     await renderApp("/settings/fields/f2");
     await expect.element(page.getByRole("heading", { level: 1, name: "severity" })).toBeInTheDocument();
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
-    await renderApp("/settings/fields/f1");
+    const { client } = await renderApp("/settings/fields/f1");
     await expect.element(page.getByRole("heading", { level: 1, name: "Severity" })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
+    await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(2);
+    await answersDrawn(client);
+    expect(nameBadges().elements()).toHaveLength(0);
   });
 
   it("shows no badge while the markers load, none without duplicates, and a hint when they fail", async () => {
@@ -297,11 +304,13 @@ describe("a duplicate field name", () => {
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
 
-    seedWithoutDuplicates();
-    await renderApp("/settings/fields");
+    const plain = seedWithoutDuplicates();
+    const second = await renderApp("/settings/fields");
     await expect.element(page.getByRole("link", { name: "Estimate", exact: true })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    await expect.poll(() => plain.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(second.client);
+    expect(nameBadges().elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
     await cleanup();
 
     const failing = seed();

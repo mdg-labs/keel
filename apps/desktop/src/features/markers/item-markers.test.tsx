@@ -9,6 +9,7 @@ import { ItemDetailPanel } from "@/features/item-detail/panel";
 import { ListView } from "@/features/list/list-view";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
 import { field, installMockCore, node, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 
@@ -160,11 +161,12 @@ describe("the badges on list rows", () => {
   it("are not drawn, and no hint is shown, when no item is marked", async () => {
     const shell = seed();
     shell.state.items.splice(1, 2);
-    await renderList();
+    const { client } = await renderList();
     await expect.element(page.getByRole("button", { name: "Fine task", exact: true })).toBeInTheDocument();
     await expect.poll(() => markerCalls(shell).length).toBeGreaterThan(0);
+    await answersDrawn(client);
     expect(document.querySelector("[data-slot=marker-badges]")).toBeNull();
-    await expect.element(hint()).not.toBeInTheDocument();
+    expect(hint().elements()).toHaveLength(0);
   });
 
   it("leave the rows as they are and say so when the markers cannot be read, and read them on retry", async () => {
@@ -372,9 +374,10 @@ describe("the panel of a marked item", () => {
 
   it("shows no alert and no badge for an item that is in place and complete", async () => {
     const core = seed();
-    await renderApp("/projects/p1/list?item=t1");
+    const { client } = await renderApp("/projects/p1/list?item=t1");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Fine task");
     await expect.poll(() => markerCalls(core).some((nodes) => nodes?.join() === "t1")).toBe(true);
+    await answersDrawn(client);
     expect(document.querySelector("[data-slot=item-marker-alerts]")).toBeNull();
     expect(document.querySelector("[data-slot=item-panel-bar] [data-slot=marker-badges]")).toBeNull();
   });

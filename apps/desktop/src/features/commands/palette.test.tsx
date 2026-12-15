@@ -451,13 +451,19 @@ describe("a text search", () => {
   });
 
   it("does not show the matches of the text before while the new text waits", async () => {
-    seed(task("i1", "KEEL-1", "Storage layer"));
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
     await open("/");
     await openPalette();
     await userEvent.keyboard("storage");
     await expect.element(option(/Storage layer/)).toBeInTheDocument();
+    // The search for the new text is held, so only the palette itself can take the old matches
+    // off the screen: an answer for "storagex" would take them off too.
+    let release: () => void = () => {};
+    shell.state.gates.set("core_query:search", new Promise<void>((resolve) => (release = resolve)));
     await userEvent.keyboard("x");
-    await expect.element(option(/Storage layer/)).not.toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Searching items" })).toBeInTheDocument();
+    expect(option(/Storage layer/).elements()).toHaveLength(0);
+    release();
   });
 
   it("shows a loading state while the core searches", async () => {

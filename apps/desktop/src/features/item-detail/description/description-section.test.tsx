@@ -9,6 +9,7 @@ import { toastManager } from "@/components/ui/toast";
 import { query } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { workspaceInfo } from "@/test/mock-core";
+import { expectNeverShown } from "@/test/toast-absence";
 import { installMatchMedia } from "@/test/match-media";
 import { renderWithCore } from "@/test/render-core";
 import { seed } from "../hierarchy/test-harness";
@@ -182,7 +183,8 @@ describe("saving", () => {
     expect(described(core)).toEqual([
       { type: "set_description", id: "t1", text: "First line\n\nSecond line\nThird" },
     ]);
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    // A save is a command, not a query of the client: there is no state to wait on for its answer.
+    await expectNeverShown(page.getByRole("alert"));
   });
 
   it("sends nothing when the typed text is typed away again", async () => {
@@ -261,7 +263,8 @@ describe("saving", () => {
     release();
     await expect.poll(() => described(core)).toHaveLength(2);
     expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    // The answer of the second save is a command's, not a query of the client: nothing to wait on.
+    await expectNeverShown(page.getByRole("alert"));
     expect(shownText()).toBe("Start12");
   });
 

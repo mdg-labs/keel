@@ -9,6 +9,7 @@ import { applyBrand, BRANDS } from "@/lib/brand";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
+import { expectNeverShown } from "@/test/toast-absence";
 import { clipSearchText, MAX_SEARCH_TEXT_CHARS } from "./search-params";
 import { SEARCH_PAGE_SIZE } from "./use-search";
 
@@ -158,8 +159,9 @@ describe("typing", () => {
     releaseBeta();
     await expect.element(rowOf("KEEL-2")).toBeInTheDocument();
     releaseAlpha();
-    await expect.poll(() => bodyRows().length).toBe(1);
-    await expect.element(rowOf("KEEL-1")).not.toBeInTheDocument();
+    // The older answer is only now on its way to the page: watch for its row.
+    await expectNeverShown(rowOf("KEEL-1"));
+    expect(bodyRows()).toHaveLength(1);
     await expect.element(rowOf("KEEL-2")).toBeInTheDocument();
   });
 });
