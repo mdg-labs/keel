@@ -677,13 +677,15 @@ describe("the reorder of the mock core", () => {
     it("restores the ranks and the order of the batch it is in when the batch is refused", async () => {
       core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
       ranked(["1", "81"], ["2", "82"], ["3", "83"]);
-      await execute({
-        type: "batch",
-        commands: [
-          { type: "reorder_item", id: "3", between: ["1", "2"] },
-          { type: "reorder_item", id: "1", between: ["gone", null] },
-        ],
-      }).catch(() => undefined);
+      await expect(
+        execute({
+          type: "batch",
+          commands: [
+            { type: "reorder_item", id: "3", between: ["1", "2"] },
+            { type: "reorder_item", id: "1", between: ["gone", null] },
+          ],
+        }),
+      ).rejects.toMatchObject({ message: "invalid: gone is not another item of the same project" });
       expect(rankOf("3")).toBe("83");
       expect(await listed()).toEqual(["1", "2", "3"]);
     });
