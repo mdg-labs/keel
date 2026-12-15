@@ -266,12 +266,14 @@ describe("the actions", () => {
     await open("/projects/p1/list");
     await openPalette();
     await userEvent.keyboard("new item{Enter}");
-    await expect
-      .element(page.getByRole("dialog", { name: "New item", exact: true }))
-      .toBeInTheDocument();
+    const dialog = page.getByRole("dialog", { name: "New item", exact: true });
+    await expect.element(dialog).toBeInTheDocument();
     await expect.element(palette()).not.toBeInTheDocument();
-    const dialog = document.querySelector<HTMLElement>("[role=dialog]");
-    await expect.poll(() => dialog?.contains(document.activeElement)).toBe(true);
+    // The form mounts when its queries have answered, and the title takes the focus then; until
+    // then the focus is on the dialog's close button. The palette's own dialog can still be on the
+    // page while it closes, so the dialog is the one named "New item".
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveFocus();
+    expect(dialog.element().contains(document.activeElement)).toBe(true);
   });
 
   it("opens the dialog of a new project", async () => {

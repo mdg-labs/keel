@@ -100,16 +100,31 @@ async function choose(property: string, option: string) {
 
 async function parentOptions(): Promise<string[]> {
   await chip("Parent").click();
-  // A popup that was just closed can still be leaving the page: the one opened last is the parent's.
-  return listedOptions();
+  return openedOptions("Parent");
 }
 
-/** The names of the options of the list opened last. */
-function listedOptions(): string[] {
-  const popup = [...document.querySelectorAll("[role=listbox]")].at(-1);
-  return [...(popup?.querySelectorAll("[role=option]") ?? [])].map((option) =>
+/** The list a chip has open, or `null` while it has none: a chip names its list in `aria-controls` only while it is open. */
+function listOf(property: string): Element | null {
+  const id = chip(property).element().getAttribute("aria-controls");
+  return id === null ? null : document.getElementById(id);
+}
+
+/**
+ * The names of the options of the list a chip has open. Another chooser's list can still be on the
+ * page (the one that was just closed, or the one that stays mounted hidden), and a list opens a
+ * moment after the click that opened it, so the list is the one the chip names.
+ */
+function listedOptions(property: string): string[] {
+  const list = listOf(property);
+  return [...(list?.querySelectorAll("[role=option]") ?? [])].map((option) =>
     (option.textContent ?? "").trim(),
   );
+}
+
+/** Waits for the chip's list to be open, then reads its options. */
+async function openedOptions(property: string): Promise<string[]> {
+  await expect.poll(() => listOf(property)).not.toBeNull();
+  return listedOptions(property);
 }
 
 function parentKindsAsked(shell: Shell): unknown[] {
@@ -772,10 +787,10 @@ describe("the chips", () => {
     seed();
     await open();
     await chip("Status").click();
-    expect(listedOptions()).toEqual(["To do", "In progress"]);
+    expect(await openedOptions("Status")).toEqual(["To do", "In progress"]);
     await userEvent.keyboard("{Escape}");
     await chip("Assignees").click();
-    expect(listedOptions()).toEqual(["Ada Lovelace"]);
+    expect(await openedOptions("Assignees")).toEqual(["Ada Lovelace"]);
   });
 
   it("open their chooser from the keyboard", async () => {
@@ -783,7 +798,8 @@ describe("the chips", () => {
     await open();
     chip("Status").element().focus();
     await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByRole("listbox")).toBeInTheDocument();
+    // The list takes the focus a moment after it appears, and a key sent before that goes to the chip.
+    await expect.poll(() => document.activeElement?.closest("[role=listbox]")).not.toBeNull();
     await userEvent.keyboard("{ArrowDown}{Enter}");
     await expect.element(chip("Status")).toHaveAccessibleName("Status: In progress");
     dateChip("Due date").element().focus();
@@ -798,16 +814,16 @@ describe("the chips", () => {
     await chip("Assignees").click();
     const search = page.getByRole("combobox", { name: "Search people" });
     await expect.element(search).toHaveFocus();
-    expect(listedOptions()).toEqual(["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
+    expect(await openedOptions("Assignees")).toEqual(["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
 
     await search.fill("hop");
-    await expect.poll(listedOptions).toEqual(["Grace Hopper"]);
+    await expect.poll(() => listedOptions("Assignees")).toEqual(["Grace Hopper"]);
     await search.fill("LOVE");
-    await expect.poll(listedOptions).toEqual(["Ada Lovelace"]);
+    await expect.poll(() => listedOptions("Assignees")).toEqual(["Ada Lovelace"]);
 
     await search.fill("nobody");
     await expect.element(page.getByText("No people found.")).toBeInTheDocument();
-    expect(listedOptions()).toEqual([]);
+    expect(listedOptions("Assignees")).toEqual([]);
   });
 
   it("add the person chosen from the filtered assignees list", async () => {
