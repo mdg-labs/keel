@@ -15,7 +15,7 @@ import type {
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
 import { resetWorkspaceReadOnly } from "@/lib/core";
-import { itemMarkers, node, workspaceInfo } from "@/test/mock-core";
+import { itemMarkers, node, unreadableFields, workspaceInfo } from "@/test/mock-core";
 
 type Call = { command: string; payload: unknown };
 
@@ -53,6 +53,11 @@ export function installDetailCore() {
     ackGates: new Map<string, Promise<void>>(),
     /** A `get_item` read computes its answer at once and waits for this gate before it gives it: a read that finishes late. */
     lateGates: new Map<string, Promise<void>>(),
+    /**
+     * The `unreadable_fields` `get_item` answers for an item, by item ID, in place of the mock's
+     * reading of its values (`unreadableFields`): the core's answer, which a test sets by hand.
+     */
+    unreadable: new Map<string, string[]>(),
     /** The `updated_at` a write of a description gives the item: a clock a test moves, back as well. */
     updatedAt: 1_000,
     /** No `core-changed` is sent while this is set. */
@@ -123,6 +128,7 @@ export function installDetailCore() {
                   shown_status: item.status ?? null,
                   project: "p1",
                   description: state.descriptions.get(item.id) ?? "",
+                  unreadable_fields: state.unreadable.get(item.id) ?? unreadableFields(item, state.fields),
                 }),
               )
             : null,

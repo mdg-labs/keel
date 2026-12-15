@@ -8,10 +8,11 @@ import { type EditorProps, isOpenableUrl } from "./field-value";
 import { TextEditor } from "./text-number";
 
 /**
- * Opens `url` in the system browser. The value comes from the document, so it is opened only when
- * the core reads it as a URL and it starts with a lower-case `http://` or `https://`, which is
- * what the capability of the window lets through (`capabilities/default.json`, matched
- * case-sensitively); it is sent exactly as it was checked. The webview itself never navigates to it.
+ * Opens `url` in the system browser. The value comes from the document, and it is opened only
+ * when `isOpenableUrl` accepts it (a lower-case `http://` or `https://` prefix with a host, and
+ * no whitespace or control character, which the capability of the window would let through,
+ * `capabilities/default.json`); it is sent exactly as it was checked. The webview itself never
+ * navigates to it.
  */
 export async function openInBrowser(url: string): Promise<void> {
   if (!isOpenableUrl(url)) throw new Error("Only http and https addresses are opened.");

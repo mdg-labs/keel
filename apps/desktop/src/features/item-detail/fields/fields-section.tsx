@@ -13,7 +13,7 @@ import type {
 import { useCoreQuery } from "@/lib/use-core";
 import { NoValue, PropertyList, PropertyRow, PropertyRowSkeleton, ValueButton } from "../property-row";
 import { useItemEdits } from "../use-item-edits";
-import { type Held, readHeld } from "./field-value";
+import { type Held, heldOf } from "./field-value";
 import { CheckboxEditor, PersonFieldEditor } from "./person-checkbox";
 import { MultiSelectEditor, SingleSelectEditor } from "./select";
 import { NumberEditor, TextEditor } from "./text-number";
@@ -104,7 +104,8 @@ function FieldEditor({
 /**
  * The custom fields enabled for the item's project, each with the editor of its type. An edit
  * sends `SetFieldValue`; a refusal of the core is shown at the editor and the value the item holds
- * stays.
+ * stays. A stored value the core does not read for the field's type (`unreadable_fields` of the
+ * item) is shown as empty with a hint.
  */
 export function ItemFields({
   detail,
@@ -144,10 +145,11 @@ export function ItemFields({
   }
 
   const personById = new Map(people.data.map((person) => [person.id, person]));
+  const unreadable = new Set(detail.unreadable_fields);
   return (
     <PropertyList>
       {fields.data.map((field) => {
-        const held = readHeld(field, node.field_values[field.id]);
+        const held = heldOf(node.field_values[field.id], unreadable.has(field.id));
         const key = `field:${field.id}` as const;
         return (
           <PropertyRow

@@ -1,9 +1,10 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId, NodeKey,
-    NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp, UnreadableView,
-    ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page, search_terms,
+    FieldDef, FieldId, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId,
+    NodeKey, NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp,
+    UnreadableView, ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page,
+    search_terms,
 };
 use keel_index::{
     Found, HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
@@ -67,7 +68,8 @@ pub enum Query {
     /// nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
     /// `include_deleted`; a project is never an item. `parent` is the node the item is shown
     /// under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
-    /// with `include_deleted` it is the parent in the tree.
+    /// with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+    /// whose stored value the core does not read for the field's current type.
     GetItem {
         id: NodeId,
         #[serde(default)]
@@ -251,6 +253,13 @@ pub struct ItemDetail {
     pub project: NodeId,
     /// The Markdown description, empty when none was written.
     pub description: String,
+    /// The fields the item holds a stored value for that the core does not read for the field's
+    /// current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+    /// that is not absolute `http` or `https`, an option the field never had), in field ID order.
+    /// Such a value reads as empty and stays in the document. A field with no stored value, or
+    /// `null`, is not listed, and neither is a stored value of a field the document has no
+    /// definition for.
+    pub unreadable_fields: Vec<FieldId>,
 }
 
 /// A node of a listing with the facts a client shows it by, so that it applies no rule of its

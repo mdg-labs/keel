@@ -1284,6 +1284,15 @@ export type ItemDetail_Deserialize = {
 	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
+	/**
+	 *  The fields the item holds a stored value for that the core does not read for the field's
+	 *  current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+	 *  that is not absolute `http` or `https`, an option the field never had), in field ID order.
+	 *  Such a value reads as empty and stays in the document. A field with no stored value, or
+	 *  `null`, is not listed, and neither is a stored value of a field the document has no
+	 *  definition for.
+	 */
+	unreadable_fields: FieldId[],
 };
 
 /**  An item with the parts that are not on its node row. */
@@ -1305,6 +1314,15 @@ export type ItemDetail_Serialize = {
 	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
+	/**
+	 *  The fields the item holds a stored value for that the core does not read for the field's
+	 *  current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+	 *  that is not absolute `http` or `https`, an option the field never had), in field ID order.
+	 *  Such a value reads as empty and stays in the document. A field with no stored value, or
+	 *  `null`, is not listed, and neither is a stored value of a field the document has no
+	 *  definition for.
+	 */
+	unreadable_fields: FieldId[],
 };
 
 /**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
@@ -1820,7 +1838,8 @@ export type Query_Deserialize =
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
  *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree.
+ *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+ *  whose stored value the core does not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2002,7 +2021,8 @@ export type Query_Serialize =
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
  *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree.
+ *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+ *  whose stored value the core does not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**

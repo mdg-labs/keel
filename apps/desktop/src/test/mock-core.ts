@@ -718,6 +718,60 @@ function hasFieldValue(raw: unknown) {
   return raw !== undefined && raw !== null && raw !== "" && !(Array.isArray(raw) && raw.length === 0);
 }
 
+const MOCK_DATE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const MOCK_URL = /^https?:\/\/[^\s/?#:@]+(:[0-9]+)?([/?#]\S*)?$/i;
+
+/**
+ * The fields of `item` whose stored value the mock does not read, as `ItemDetail.unreadable_fields`
+ * answers it (`crates/keel-core/src/commands/item.rs`, by `read_value` of `keel-domain`): the
+ * stored form must be `{type, value}` with the type of the field's definition and a payload of
+ * that type, a select's options must be ones the definition has had (and a multi select's
+ * distinct), a date `YYYY-MM-DD` and a URL absolute `http` or `https`. It is a coarser copy of the
+ * core's rule and can drift from it: it does not check that a date exists, that an option or
+ * person ID has the core's form, or that a URL has a host and port of the core's form (a bracketed
+ * IPv6 host is refused here and read by the core, `http://example.com:` is refused in both). A
+ * test that depends on one of those sets the answer by hand.
+ */
+export function unreadableFields(item: Node_Serialize, fields: readonly FieldDef_Serialize[]): string[] {
+  const unreadable: string[] = [];
+  for (const [id, raw] of Object.entries(item.field_values)) {
+    const def = fields.find((candidate) => candidate.id === id);
+    if (!def || raw === null || raw === undefined) continue;
+    if (!mockReads(def, raw)) unreadable.push(id);
+  }
+  return unreadable.sort();
+}
+
+function mockReads(def: FieldDef_Serialize, raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  const stored = raw as Record<string, unknown>;
+  if (Object.keys(stored).length !== 2 || stored.type !== def.field_type) return false;
+  const payload = stored.value;
+  const known = (option: unknown) => def.options.some((candidate) => candidate.id === option);
+  switch (def.field_type) {
+    case "text":
+    case "person":
+      return typeof payload === "string";
+    case "number":
+      return typeof payload === "number";
+    case "checkbox":
+      return typeof payload === "boolean";
+    case "date":
+      return typeof payload === "string" && MOCK_DATE.test(payload);
+    case "url":
+      return typeof payload === "string" && MOCK_URL.test(payload);
+    case "single_select":
+      return known(payload);
+    case "multi_select":
+      return (
+        Array.isArray(payload) &&
+        payload.every((option, at) => known(option) && !payload.slice(0, at).includes(option))
+      );
+    default:
+      return false;
+  }
+}
+
 /**
  * The markers on the items `nodes` names, as the core reads them for a list of nodes
  * (`crates/keel-core/src/normalize/check.rs`), in the order of `nodes`: `misplaced` when the kind
@@ -1107,7 +1161,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           type: "item",
           value:
             found && (include_deleted || !found.tombstone)
-              ? { node: found, parent: parentOf(id), shown_status: found.status, project, description: "" }
+              ? {
+                  node: found,
+                  parent: parentOf(id),
+                  shown_status: found.status,
+                  project,
+                  description: "",
+                  unreadable_fields: unreadableFields(found, state.fields),
+                }
               : null,
         } satisfies QueryResult_Serialize;
       }

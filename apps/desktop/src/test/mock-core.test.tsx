@@ -2,7 +2,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Command_Deserialize, Query_Deserialize } from "@/lib/bindings.gen";
 import { CoreError, execute as run, openWorkspace, query as ask, workspaceInfo } from "@/lib/core";
-import { installMockCore, node, workflow } from "./mock-core";
+import { field, installMockCore, node, workflow } from "./mock-core";
 
 let core: ReturnType<typeof installMockCore>;
 
@@ -436,6 +436,24 @@ describe("where the search of the mock core says it matched", () => {
       title: [],
       excerpt: { text: "😀 the budget line", ranges: [{ start: 7, end: 13 }], cut_before: false, cut_after: false },
     });
+  });
+});
+
+describe("the unreadable fields get_item answers", () => {
+  it("names the fields whose stored value the mock does not read for the field's type, in ID order", async () => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    core.state.fields.push(field("f-b", "Estimate", "number"), field("f-a", "Notes", "text"), field("f-c", "Flag", "checkbox"));
+    const task = node("t1", "task", "KEEL-1", "Task");
+    task.field_values = {
+      "f-a": { type: "number", value: 4 },
+      "f-b": { type: "text", value: "about ten" },
+      "f-c": { type: "checkbox", value: true },
+      "f-gone": { type: "text", value: "no definition" },
+    };
+    core.state.items.push(task);
+
+    const answer = (await query({ type: "get_item", id: "t1" })) as { value: { unreadable_fields: string[] } };
+    expect(answer.value.unreadable_fields).toEqual(["f-a", "f-b"]);
   });
 });
 
