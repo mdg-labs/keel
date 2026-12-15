@@ -1,62 +1,43 @@
 import { Fragment, type ReactNode } from "react";
+import type { TextRange } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 /**
- * The stretches of `text` a search for `query` matches: each word of the query, at the start of a
- * word of the text and without regard to case, as the core matches (every word, by prefix).
- * Overlapping stretches are merged.
- */
-export function matchedRanges(text: string, query: string): [number, number][] {
-  const found: [number, number][] = [];
-  for (const word of new Set(query.split(/\s+/).filter((part) => part !== ""))) {
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escape(word)}`, "giu");
-    for (const match of text.matchAll(pattern)) {
-      found.push([match.index, match.index + match[0].length]);
-    }
-  }
-  found.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const merged: [number, number][] = [];
-  for (const range of found) {
-    const last = merged.at(-1);
-    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
-    else merged.push([...range]);
-  }
-  return merged;
-}
-
-/**
- * `text` with what a search for `query` matches marked: `--brand-subtle` behind it, and the
- * text colour unchanged. On a selected row, whose own background is `--brand-subtle`, the mark is
- * underlined in the brand ring colour as well, so that it still shows.
+ * `text` with the stretches the core says a search matched marked: `--brand-subtle` behind them,
+ * and the text colour unchanged. On a selected row, whose own background is `--brand-subtle`, the
+ * mark is underlined in the brand ring colour as well, so that it still shows.
+ *
+ * `ranges` are the core's (`SearchMatch`): in order, apart from each other, and in UTF-16 code
+ * units of `text`, which is what `String.prototype.slice` takes. The page marks nothing of its own,
+ * so a mark is where the index matched (accents folded, `foo-bar` as two words). A range that
+ * does not fit `text` is not marked.
  */
 export function MarkedText({
   text,
-  query,
+  ranges,
   selected = false,
 }: {
   text: string;
-  query: string;
+  ranges: readonly TextRange[];
   selected?: boolean;
 }) {
-  const ranges = matchedRanges(text, query);
   const parts: ReactNode[] = [];
   let at = 0;
-  for (const [from, to] of ranges) {
-    if (from > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, from)}</Fragment>);
+  for (const { start, end } of ranges) {
+    if (start < at || end <= start || end > text.length) continue;
+    if (start > at) parts.push(<Fragment key={`t${at}`}>{text.slice(at, start)}</Fragment>);
     parts.push(
       <mark
         className={cn(
           "rounded-xs bg-brand-subtle text-foreground",
           selected && "underline decoration-brand-ring underline-offset-2",
         )}
-        key={`m${from}`}
+        key={`m${start}`}
       >
-        {text.slice(from, to)}
+        {text.slice(start, end)}
       </mark>,
     );
-    at = to;
+    at = end;
   }
   if (at < text.length) parts.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>);
   return <>{parts}</>;

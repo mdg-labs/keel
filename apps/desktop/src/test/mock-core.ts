@@ -24,6 +24,7 @@ import type {
   QueryResult_Serialize,
   Query_Serialize,
   SavedView_Serialize,
+  SearchMatch_Serialize,
   SortKey,
   StatusCategory,
   Status_Serialize,
@@ -655,6 +656,23 @@ function searchTerms(text: string): string[] {
   return text.split(/[\s\p{Cc}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
 }
 
+/**
+ * Where the terms of a search match `text`, as the core reports it: the words (runs of letters,
+ * digits and combining marks) that a term is the start of, in UTF-16 code units of `text`. The
+ * core's index folds the accents of Latin letters and finds `foo-bar` as two words, which the mock
+ * does not.
+ */
+function matchedWords(text: string, terms: string[]) {
+  const ranges: { start: number; end: number }[] = [];
+  for (const word of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+    const lower = word[0].toLowerCase();
+    if (terms.some((term) => lower.startsWith(term))) {
+      ranges.push({ start: word.index, end: word.index + word[0].length });
+    }
+  }
+  return ranges;
+}
+
 /** The statuses a filter leaves out through a `not` of a `status` predicate (a group of "no status"). */
 function excludedStatusesOf(filter: Filter_Serialize | undefined): string[] {
   if (!filter || filter.type === "predicate") return [];
@@ -825,6 +843,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     itemsTotal: null as number | null,
     /** The match count the `search` answers report instead of the number of rows. */
     searchTotal: null as number | null,
+    /** The descriptions a `search` looks in beside the titles, by item ID; an item without one has none. */
+    descriptions: new Map<string, string>(),
     /**
      * What the next call answers instead, once, by command name; `core_query` and `core_execute`
      * are told apart by the type of the query or command (`core_query:items`).
@@ -1157,28 +1177,42 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (terms.length > MAX_SEARCH_TERMS) {
           throw refusal(`invalid: the search text has more than ${MAX_SEARCH_TERMS} terms`);
         }
-        // Every term has to begin a word of the title; the order is the order of `items`. As in the core, a
-        // deleted item is a candidate only with `include_deleted`, and a `deleted` predicate only picks among
-        // the candidates.
+        // Every term has to begin a word of the title or of the description; the order is the order of
+        // `items`. As in the core, a deleted item is a candidate only with `include_deleted`, and a
+        // `deleted` predicate only picks among the candidates.
         const projects = projectsOf(filter);
         const deleted = deletedOf(filter);
-        const matching = state.items.filter((item) => {
-          const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-          return (
+        const matching = state.items.flatMap((item) => {
+          const description = state.descriptions.get(item.id) ?? "";
+          const inTitle = matchedWords(item.title, terms);
+          const inDescription = matchedWords(description, terms);
+          const found = (term: string) =>
+            matchedWords(item.title, [term]).length > 0 || matchedWords(description, [term]).length > 0;
+          const wanted =
             terms.length > 0 &&
             (include_deleted || !item.tombstone) &&
             (deleted === null || (item.tombstone !== null) === deleted) &&
-            terms.every((term) => words.some((word) => word.startsWith(term))) &&
-            (projects === null || projects.includes(projectOf(item.id)))
-          );
+            terms.every(found) &&
+            (projects === null || projects.includes(projectOf(item.id)));
+          if (!wanted) return [];
+          // The core cuts a long description around the first match; the mock keeps all of it.
+          const search: SearchMatch_Serialize = {
+            title: inTitle,
+            excerpt:
+              inDescription.length === 0
+                ? null
+                : { text: description, ranges: inDescription, cut_before: false, cut_after: false },
+          };
+          return [{ item, search }];
         });
         const offset = page?.offset ?? 0;
         const limit = page?.limit ?? matching.length;
         return {
           type: "items",
           value: {
-            rows: matching.slice(offset, offset + limit).map((item) => ({
+            rows: matching.slice(offset, offset + limit).map(({ item, search }) => ({
               node: item,
+              search,
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,

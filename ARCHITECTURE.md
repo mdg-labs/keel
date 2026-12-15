@@ -166,6 +166,15 @@ found, the accents of Latin letters are ignored, nothing typed is query syntax, 
 script without spaces is not split into words. The best match comes first, then `rank`, then the
 ID.
 
+Each row of a search also carries `search`, where the text matched it, read from the index when the
+query runs (FTS5 `highlight()`; nothing is stored for it, so the index version is unchanged): the
+`title` ranges the tokenizer matched, and, when the description matched, an `excerpt` (about 140
+UTF-16 code units of the description around the first match, its own `ranges`, and `cut_before` and
+`cut_after` for the sides where the description goes on). A range is a start and an end in UTF-16
+code units of the text it is about, the unit `String.prototype.slice` takes, not bytes or
+characters; a word that the last term begins is marked whole. The rows of every other query have no
+`search`.
+
 `Query::ItemByKey` resolves a typed key to an item: the text is read as an item key after its ASCII
 letters are upper-cased (anything else that is not an item key is "no item", not an error), and the
 item is the one whose current key it is or, failing that, that held it earlier (`key_aliases`, which

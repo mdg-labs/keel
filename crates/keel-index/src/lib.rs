@@ -23,7 +23,8 @@
 //! * [`Index::search_items`] answers a full-text search over titles and descriptions, narrowed by
 //!   a filter, best match first (see the `query::fts` module docs for how text becomes a match);
 //!   [`search_items_in_document`] answers one from a document alone, through a temporary index in
-//!   memory.
+//!   memory. Each row says where it matched ([`Found`]), read from the full-text index when the
+//!   search runs; nothing is stored for it.
 //! * [`Index::query_history`] answers the history of one entity or the activity of the workspace,
 //!   newest first; [`history_in_document`] answers one from a document alone, through a temporary
 //!   index of its people and history in memory. Both are documented in the `history` module.
@@ -48,6 +49,9 @@ pub use error::IndexError;
 pub use history::{HistoryList, HistoryScope, history_in_document};
 pub use incremental::{Applied, IndexChange, IndexSource};
 pub use open::{Index, IndexState, RebuildReason};
-pub use query::{ItemFacts, ItemList, ItemRows, query_items_in_document, search_items_in_document};
+pub use query::{
+    Excerpt, Found, ItemFacts, ItemList, ItemRows, MatchRange, query_items_in_document,
+    search_items_in_document,
+};
 pub use read::{KeyLookup, Listing};
 pub use schema::INDEX_SCHEMA_VERSION;

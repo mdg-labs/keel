@@ -234,6 +234,29 @@ describe("the search query of the mock core", () => {
   });
 });
 
+describe("where the search of the mock core says it matched", () => {
+  const rowsOf = async (text: string) =>
+    (
+      (await query({ type: "search", text, filter: { type: "and", value: [] }, page: { limit: 10, offset: 0 } })) as {
+        value: { rows: { node: { id: string }; search: unknown }[] };
+      }
+    ).value.rows;
+
+  it("gives the title ranges and the description's excerpt, in UTF-16 code units, and none for a field that did not match", async () => {
+    core.state.items.length = 0;
+    core.state.items.push(node("i2", "task", "KEEL-2", "😀 Budget plan"), node("i3", "task", "KEEL-3", "Other"));
+    core.state.descriptions.set("i3", "😀 the budget line");
+
+    const rows = await rowsOf("budget");
+    expect(rows.map((row) => row.node.id)).toEqual(["i2", "i3"]);
+    expect(rows[0]?.search).toEqual({ title: [{ start: 3, end: 9 }], excerpt: null });
+    expect(rows[1]?.search).toEqual({
+      title: [],
+      excerpt: { text: "😀 the budget line", ranges: [{ start: 7, end: 13 }], cut_before: false, cut_after: false },
+    });
+  });
+});
+
 describe("the hierarchy of the mock core", () => {
   const children = async (parent: string) =>
     (

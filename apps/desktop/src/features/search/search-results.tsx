@@ -9,6 +9,7 @@ import type {
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { cn } from "@/lib/utils";
 import { MarkedText } from "./marked-text";
 import type { useSearchPages } from "./use-search";
 
@@ -45,12 +46,12 @@ export function LoadingResults() {
 /**
  * The matches of a search in the order the core ranks them, as rows (docs/design.md section 6.3)
  * that fill the pane and scroll inside it, each with its status mark, key, kind, its title with
- * the matched words marked and, when the search spans projects, its project. The next page is
- * asked for when the end of the loaded rows comes into view, as in the list.
+ * the matched words marked, an excerpt of the description under it when the description matched
+ * and, when the search spans projects, its project. The next page is asked for when the end of
+ * the loaded rows comes into view, as in the list.
  */
 export function SearchResults({
   search,
-  text,
   projectNames,
   statuses,
   showProject,
@@ -58,8 +59,6 @@ export function SearchResults({
   onOpenItem,
 }: {
   search: ReturnType<typeof useSearchPages>;
-  /** The text that was searched for, whose words are marked in the titles. */
-  text: string;
   projectNames: ReadonlyMap<NodeId, string>;
   statuses: ReadonlyMap<StatusId, Status_Serialize>;
   /** Whether the rows name their project: when the search is not limited to one. */
@@ -120,7 +119,6 @@ export function SearchResults({
               row={row}
               selected={row.node.id === openItem}
               status={row.shown_status === null ? undefined : statuses.get(row.shown_status)}
-              text={text}
             />
           ))}
         </div>
@@ -145,29 +143,29 @@ export function SearchResults({
 }
 
 /**
- * One match. A click on the row opens the item; the title is the button a keyboard reaches.
- * `project` is `undefined` when the rows do not name their project, `null` when the project is
- * not known.
+ * One match. A click on the row opens the item; the title is the button a keyboard reaches. A
+ * match in the description adds a second line, the excerpt, in Small and muted; a row that matched
+ * in the title alone stays one line. The marks are the core's ranges. `project` is `undefined` when
+ * the rows do not name their project, `null` when the project is not known.
  */
 function ResultRow({
   row,
-  text,
   project,
   status,
   selected,
   onOpenItem,
 }: {
   row: ItemRow_Serialize;
-  text: string;
   project: string | null | undefined;
   status: Status_Serialize | undefined;
   selected: boolean;
   onOpenItem: (id: NodeId) => void;
 }) {
   const { node } = row;
+  const excerpt = row.search?.excerpt ?? null;
   return (
     <ItemRow
-      className="cursor-pointer"
+      className={cn("cursor-pointer", excerpt && "h-auto min-h-8 py-1")}
       onClick={() => onOpenItem(node.id)}
       selected={selected}
       template={project === undefined ? WITHOUT_PROJECT : WITH_PROJECT}
@@ -183,14 +181,24 @@ function ResultRow({
       <div className={ZONE} role="cell">
         {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
       </div>
-      <div className={ZONE} role="cell">
+      <div className={cn(ZONE, "flex-col items-start")} role="cell">
         <button
           className="block min-w-0 max-w-full cursor-pointer truncate rounded-sm text-left font-medium text-ui outline-none"
           data-row-focus
           type="button"
         >
-          <MarkedText query={text} selected={selected} text={node.title} />
+          <MarkedText ranges={row.search?.title ?? []} selected={selected} text={node.title} />
         </button>
+        {excerpt ? (
+          <span
+            className="block min-w-0 max-w-full truncate text-muted-foreground text-xs"
+            data-slot="search-excerpt"
+          >
+            {excerpt.cut_before ? "\u2026" : null}
+            <MarkedText ranges={excerpt.ranges} selected={selected} text={excerpt.text} />
+            {excerpt.cut_after ? "\u2026" : null}
+          </span>
+        ) : null}
       </div>
       {project === undefined ? null : (
         <div className={ZONE} role="cell">

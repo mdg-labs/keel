@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use keel_core::{
     ChangedEntity, Command, CustomOp, DateFilter, Direction, FieldType, Filter, HistoryEntity,
     HistoryPage, ItemDetail, ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page,
-    Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult, SearchQuery, SortKey,
-    SortSpec, StatusCategory,
+    Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult, SearchExcerpt, SearchMatch,
+    SearchQuery, SortKey, SortSpec, StatusCategory, TextRange,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -414,6 +414,7 @@ fn results() -> Vec<(&'static str, QueryResult)> {
                     shown_status: Some(id(8)),
                     shown_parent: Some(id(1)),
                     project: id(1),
+                    search: None,
                 }],
                 total: 5,
             }),
@@ -722,6 +723,57 @@ fn queries_keep_their_json_form() {
 #[test]
 fn query_results_keep_their_json_form() {
     check(RESULT_FIXTURES, results());
+}
+
+#[test]
+fn a_search_row_carries_where_it_matched_and_other_rows_do_not() {
+    let row = |search| ItemRow {
+        node: node(),
+        shown_status: Some(id(8)),
+        shown_parent: Some(id(1)),
+        project: id(1),
+        search,
+    };
+    let plain = serde_json::to_value(row(None)).unwrap();
+    assert!(
+        plain.get("search").is_none(),
+        "a row of another query has no `search`"
+    );
+    assert_eq!(serde_json::from_value::<ItemRow>(plain).unwrap(), row(None));
+
+    let found = SearchMatch {
+        title: vec![TextRange { start: 2, end: 6 }],
+        excerpt: Some(SearchExcerpt {
+            text: "an excerpt".to_owned(),
+            ranges: vec![TextRange { start: 3, end: 10 }],
+            cut_before: true,
+            cut_after: false,
+        }),
+    };
+    let wire = serde_json::to_value(row(Some(found.clone()))).unwrap();
+    assert_eq!(
+        wire["search"],
+        json!({
+            "title": [{ "start": 2, "end": 6 }],
+            "excerpt": {
+                "text": "an excerpt",
+                "ranges": [{ "start": 3, "end": 10 }],
+                "cut_before": true,
+                "cut_after": false
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ItemRow>(wire).unwrap(),
+        row(Some(found))
+    );
+
+    let title_only = SearchMatch {
+        title: Vec::new(),
+        excerpt: None,
+    };
+    let wire = serde_json::to_value(row(Some(title_only))).unwrap();
+    assert_eq!(wire["search"], json!({ "title": [], "excerpt": null }));
 }
 
 #[test]

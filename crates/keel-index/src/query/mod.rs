@@ -49,6 +49,7 @@
 //! `LIMIT`/`OFFSET` of that total order.
 
 mod compile;
+mod excerpt;
 mod fts;
 
 use std::collections::HashMap;
@@ -60,6 +61,7 @@ use crate::error::IndexError;
 use crate::open::Index;
 use crate::read::{IndexPlace, check_kinds};
 
+pub use excerpt::{Excerpt, Found, MatchRange};
 pub use fts::search_items_in_document;
 
 /// What the index holds of a row of a page besides its ID.
@@ -77,6 +79,8 @@ pub struct ItemFacts {
     pub shown_parent: Option<NodeId>,
     /// The project at the root of the node's tree; a project's own ID for a project.
     pub project: NodeId,
+    /// Where a search matched the node; `None` for the rows of an item query.
+    pub found: Option<Found>,
 }
 
 /// A page of an item query or a search.
@@ -261,6 +265,7 @@ fn facts(
             shown_status: status.as_deref().map(parse).transpose()?,
             shown_parent,
             project: parse(&project)?,
+            found: None,
         });
     }
     if let Some(err) = place.into_failure() {

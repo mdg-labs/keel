@@ -1184,6 +1184,7 @@ pub(crate) fn child_page(
             shown_status: shown.status(&node),
             shown_parent: Some(parent),
             project: shown.project,
+            search: None,
             node,
         })
         .collect();

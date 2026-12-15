@@ -1408,6 +1408,8 @@ export type ItemRow_Deserialize = {
 	shown_parent?: NodeId | null,
 	/**  The project at the root of the node's tree; a project's own ID for a project. */
 	project: NodeId,
+	/**  Where a [`Query::Search`] matched the node; absent on the rows of every other query. */
+	search?: SearchMatch_Deserialize | null,
 };
 
 /**
@@ -1438,6 +1440,8 @@ export type ItemRow_Serialize = {
 	shown_parent: NodeId | null,
 	/**  The project at the root of the node's tree; a project's own ID for a project. */
 	project: NodeId,
+	/**  Where a [`Query::Search`] matched the node; absent on the rows of every other query. */
+	search?: SearchMatch_Serialize,
 };
 
 /**
@@ -1896,7 +1900,8 @@ export type Query_Deserialize =
  *  text is read (every term must be found, a term matches the start of a word, case and
  *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
  *  and the limits are
- *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`], each row with
+ *  [`ItemRow::search`] saying where the text matched it. A text with no term
  *  has an empty page. A text or a query beyond the limits is refused with
  *  [`ValidationError::Filter`].
  * 
@@ -2077,7 +2082,8 @@ export type Query_Serialize =
  *  text is read (every term must be found, a term matches the start of a word, case and
  *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
  *  and the limits are
- *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`], each row with
+ *  [`ItemRow::search`] saying where the text matched it. A text with no term
  *  has an empty page. A text or a query beyond the limits is refused with
  *  [`ValidationError::Filter`].
  * 
@@ -2173,6 +2179,64 @@ export type SavedView_Serialize = {
 	rank: Rank,
 	audit: Audit,
 	tombstone: Tombstone_Serialize | null,
+};
+
+/**  A part of a description around the first stretch a search matched there. */
+export type SearchExcerpt = {
+	/**
+	 *  The part of the description as it is stored, line breaks included, at most about 140
+	 *  UTF-16 code units unless the first match is longer.
+	 */
+	text: string,
+	/**  The stretches of `text` the search matched, in order and apart from each other. */
+	ranges: TextRange[],
+	/**  Whether the description goes on before `text`. */
+	cut_before: boolean,
+	/**  Whether the description goes on after `text`. */
+	cut_after: boolean,
+};
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch = SearchMatch_Serialize | SearchMatch_Deserialize;
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch_Deserialize = {
+	/**
+	 *  The stretches of `node.title` the search matched, in order and apart from each other;
+	 *  empty when the match is in the description only.
+	 */
+	title: TextRange[],
+	/**  The description around its first match, `None` when the search did not match it. */
+	excerpt?: SearchExcerpt | null,
+};
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch_Serialize = {
+	/**
+	 *  The stretches of `node.title` the search matched, in order and apart from each other;
+	 *  empty when the match is in the description only.
+	 */
+	title: TextRange[],
+	/**  The description around its first match, `None` when the search did not match it. */
+	excerpt: SearchExcerpt | null,
 };
 
 /**
@@ -2366,6 +2430,17 @@ export type TextOp =
 "equals" | 
 /**  The text contains the value; the empty value is contained in every text. */
 "contains";
+
+/**
+ *  A stretch of a text, `start` inclusive and `end` exclusive, in UTF-16 code units of that text:
+ *  the unit a JavaScript string is indexed by, so `text.slice(start, end)` is the stretch. It is
+ *  neither a byte offset nor a count of characters: a character outside the Basic Multilingual
+ *  Plane (most emoji) counts as two.
+ */
+export type TextRange = {
+	start: number,
+	end: number,
+};
 
 /**  An instant as milliseconds since the Unix epoch, UTC. */
 export type Timestamp = number;

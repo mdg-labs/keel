@@ -141,7 +141,6 @@ export function SearchPage({
         search={search}
         showProject={scope === undefined}
         statuses={lookups.statuses}
-        text={text}
       />
     );
   }

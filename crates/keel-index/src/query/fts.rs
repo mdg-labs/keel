@@ -23,6 +23,12 @@
 //! records another version than the one asked for. [`search_items_in_document`] answers from the
 //! document alone through an index built in memory, FTS table included.
 //!
+//! # Where a row matched
+//!
+//! Each row of a search page carries [`Found`](super::Found): the ranges of its title and an
+//! excerpt of its description that the expression matched, read in the same transaction as the
+//! page (see `excerpt` for how, and for the unit of a position).
+//!
 //! # Order
 //!
 //! `bm25` ascending (FTS5 scores a better match lower, and the score of one row depends on the
@@ -31,7 +37,7 @@
 
 use keel_domain::{SearchQuery, WorkspaceRead, search_terms};
 
-use super::{ItemList, ItemRows, compile, read_page};
+use super::{ItemList, ItemRows, compile, excerpt, read_page};
 use crate::error::IndexError;
 use crate::open::Index;
 use crate::read::check_kinds;
@@ -97,7 +103,9 @@ impl Index {
         between();
         check_kinds(&snapshot)?;
         let compiled = compile::compile_search(&snapshot, query, &expression)?;
-        read_page(&snapshot, &compiled, query.include_deleted).map(ItemList::Items)
+        let mut page = read_page(&snapshot, &compiled, query.include_deleted)?;
+        excerpt::attach(&snapshot, &mut page.rows, &expression)?;
+        Ok(ItemList::Items(page))
     }
 }
 

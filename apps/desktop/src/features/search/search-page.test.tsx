@@ -448,16 +448,64 @@ describe("the row pattern", () => {
     expect(rowOf("WEB-1").getByText("Website", { exact: true }).elements()).toEqual([]);
   });
 
-  it("marks the matched words in the title with --brand-subtle behind them, and the button keeps the whole title as its name", async () => {
+  it("marks the words the core matched in the title with --brand-subtle behind them, and the button keeps the whole title as its name", async () => {
     seed(task("i1", "KEEL-1", "Storage layer and the stor engine"));
     await renderApp("/search?q=stor+LAY");
     await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
     const marks = [...document.querySelectorAll("[data-testid=search-scroller] mark")];
-    expect(marks.map((mark) => mark.textContent)).toEqual(["Stor", "lay", "stor"]);
+    expect(marks.map((mark) => mark.textContent)).toEqual(["Storage", "layer", "stor"]);
     expect(getComputedStyle(marks[0] as Element).backgroundColor).toBe(tokenColor("brand-subtle"));
     await expect
       .element(page.getByRole("button", { name: "Storage layer and the stor engine", exact: true }))
       .toBeInTheDocument();
+  });
+
+  it("shows the excerpt of a match in the description as a second line in Small, muted, with the match marked, and keeps a title match to one line", async () => {
+    const shell = seed(
+      task("i1", "KEEL-1", "Plain title"),
+      task("i2", "KEEL-2", "Budget review"),
+    );
+    shell.state.descriptions.set("i1", "The retry budget is three attempts");
+    await renderApp("/search?q=budget");
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    await expect.element(rowOf("KEEL-2")).toBeInTheDocument();
+
+    const [first, second] = [...bodyRows()] as HTMLElement[];
+    const withExcerpt = first?.textContent?.includes("KEEL-1") ? first : second;
+    const titleOnly = first?.textContent?.includes("KEEL-1") ? second : first;
+    if (!withExcerpt || !titleOnly) throw new Error("two rows were expected");
+
+    const line = withExcerpt.querySelector<HTMLElement>("[data-slot=search-excerpt]");
+    if (!line) throw new Error("the description match has no excerpt line");
+    expect(line.textContent).toBe("The retry budget is three attempts");
+    expect([...line.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["budget"]);
+    expect(getComputedStyle(line).fontSize).toBe("12px");
+    expect(getComputedStyle(line).color).toBe(tokenColor("muted-foreground"));
+    expect(getComputedStyle(line.querySelector("mark") as Element).backgroundColor).toBe(
+      tokenColor("brand-subtle"),
+    );
+    // The title has no mark: the match is in the description.
+    expect(withExcerpt.querySelectorAll("button mark")).toHaveLength(0);
+    expect(rect(withExcerpt).height).toBeGreaterThan(32);
+    expect(rect(line).top).toBeGreaterThanOrEqual(rect(withExcerpt.querySelector("button") as Element).bottom);
+
+    expect(titleOnly.querySelector("[data-slot=search-excerpt]")).toBeNull();
+    expect(rect(titleOnly).height).toBe(32);
+    expect([...titleOnly.querySelectorAll("button mark")].map((mark) => mark.textContent)).toEqual(["Budget"]);
+  });
+
+  it("marks title and description with the ranges of the core after text that is not ASCII", async () => {
+    // The core's ranges count UTF-16 code units; the emoji is two of them.
+    const shell = seed(task("i1", "KEEL-1", "é😀ßß Über marker"));
+    shell.state.descriptions.set("i1", "Größe é😀 wide; the 😀😀 needle sits here");
+    await renderApp(`/search?q=${encodeURIComponent("über needle")}`);
+    await expect.element(rowOf("KEEL-1")).toBeInTheDocument();
+    const marks = (selector: string) =>
+      [...document.querySelectorAll(`[data-testid=search-scroller] ${selector}`)].map(
+        (mark) => mark.textContent,
+      );
+    expect(marks("button mark")).toEqual(["Über"]);
+    expect(marks("[data-slot=search-excerpt] mark")).toEqual(["needle"]);
   });
 
   it("keeps the marked text at 4.5:1 in light and dark, in every brand colour", async () => {
