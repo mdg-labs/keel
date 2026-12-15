@@ -137,6 +137,8 @@ describe("BrandPicker", () => {
     trigger().element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(option("Keel teal")).toBeInTheDocument();
+    // The menu takes the focus a frame after it appears, and a key sent before that goes to the control.
+    await expect.poll(() => document.activeElement?.closest("[role=menu]")).not.toBeNull();
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(root.getAttribute("data-brand")).toBe("graphite");

@@ -17,6 +17,7 @@ import {
   workspaceInfo,
 } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
+import { setViewport } from "@/test/viewport";
 import { Board } from "../board";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -156,7 +157,7 @@ function executed(shell: Shell): unknown[] {
 beforeEach(async () => {
   installMatchMedia(false);
   window.localStorage.clear();
-  await page.viewport(1024, 768);
+  await setViewport(1024, 768);
 });
 
 afterEach(async () => {
