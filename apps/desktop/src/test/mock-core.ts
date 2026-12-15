@@ -1107,6 +1107,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "workspaces_list":
         return state.workspaces;
       case "workspace_current":
+        // As in the shell, no workspace is open while starting has failed.
+        if (state.startupError) throw state.startupError;
         return openWorkspace();
       case "data_dir_hazard":
         return state.dataDirHazard;
@@ -1122,6 +1124,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const target = state.workspaces.find((workspace) => workspace.id === id);
         if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
         state.openWorkspaceId = id;
+        // As in the shell, opening a workspace after a failed start makes it the open one.
+        state.startupError = null;
         return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
       }
       case "core_execute:rename_workspace": {

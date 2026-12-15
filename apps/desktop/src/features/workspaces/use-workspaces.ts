@@ -28,6 +28,11 @@ export type Workspaces = {
   others: WorkspaceSummary_Serialize[];
 };
 
+/** The last part of a folder path: how a workspace that cannot be read is told apart. */
+export function folderName(dir: string): string {
+  return dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+}
+
 /**
  * The workspaces of the data folder, read each time `enabled` turns on (the switcher is open):
  * what is on disk can change between two looks. A failed read has `error`, never an empty list.
@@ -45,6 +50,19 @@ export function useWorkspaces(enabled: boolean): UseQueryResult<Workspaces, Core
       );
       return { current, others };
     },
+  });
+}
+
+/**
+ * Every workspace of the data folder, for the window that shows the error of a start that failed:
+ * no workspace is open then, so none is left out. Read each time the window shows it. A failed
+ * read has `error`, never an empty list.
+ */
+export function useStartWorkspaces(): UseQueryResult<WorkspaceSummary_Serialize[], CoreError> {
+  return useQuery<WorkspaceSummary_Serialize[], CoreError>({
+    queryKey: [...WORKSPACES_KEY, "start"],
+    staleTime: 0,
+    queryFn: listWorkspaces,
   });
 }
 

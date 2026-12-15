@@ -7,6 +7,7 @@ import { ActionRegistryProvider } from "@/features/commands/registry-context";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
 import { useUndo } from "@/features/undo/use-undo";
+import { StartWorkspaces } from "@/features/workspaces/start-workspaces";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
 import { HeaderBarFrame } from "./header-bar";
@@ -54,7 +55,8 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
 /**
  * The frame of every route: the sidebar, the header bar and the notices around the page. Nothing
  * renders until the workspace is open, and a workspace that cannot be opened is the whole window's
- * error.
+ * error, which offers the other workspaces of the data folder beside its retry. The command
+ * palette is part of the open shell, so it does not exist there.
  */
 export function Shell() {
   const workspace = useWorkspaceInfo();
@@ -76,14 +78,20 @@ export function Shell() {
   }
   if (workspace.isError) {
     return (
-      <main className="flex min-h-svh flex-col p-8">
-        <ErrorState
-          error={workspace.error}
-          mark={<KeelMark decorative size={40} />}
-          onRetry={() => void workspace.refetch()}
-          size="view"
-          title="The workspace could not be opened"
-        />
+      // The error is centred in the window, and the workspaces start right under it.
+      <main className="grid min-h-svh grid-rows-[1fr_auto_1fr] p-8">
+        <div className="row-start-2 flex">
+          <ErrorState
+            error={workspace.error}
+            mark={<KeelMark decorative size={40} />}
+            onRetry={() => void workspace.refetch()}
+            size="view"
+            title="The workspace could not be opened"
+          />
+        </div>
+        <div className="row-start-3 mx-auto flex w-full max-w-sm items-start">
+          <StartWorkspaces />
+        </div>
       </main>
     );
   }

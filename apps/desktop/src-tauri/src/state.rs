@@ -418,12 +418,15 @@ impl AppState {
         Ok(info)
     }
 
-    /// Creates a workspace named `name` in a new folder of the data directory, with the app
-    /// person of the open workspace as its first person, and gives its summary. The open
-    /// workspace stays open.
+    /// Creates a workspace named `name` in a new folder of the data directory and gives its
+    /// summary. Its first person is made from the app person of the open workspace; when starting
+    /// failed and none is open, there is no such person, and it is the one a first start creates
+    /// ("Me", without an email). The open workspace, if any, stays open.
     pub fn create_workspace(&self, name: &str) -> Result<WorkspaceSummary, CommandError> {
-        let person = self.session()?.info()?.person;
-        self.create_workspace_for(person, name)
+        match self.session() {
+            Ok(session) => self.create_workspace_for(session.info()?.person, name),
+            Err(_) => self.create_workspace_with(&default_first_person(), name),
+        }
     }
 
     /// Creates the workspace `name` with a person made from `person` as its first person. The
@@ -440,11 +443,19 @@ impl AppState {
                 .email
                 .filter(|email| Person::validate_email(email).is_ok()),
         };
+        self.create_workspace_with(&first, name)
+    }
+
+    fn create_workspace_with(
+        &self,
+        first: &NewPerson,
+        name: &str,
+    ) -> Result<WorkspaceSummary, CommandError> {
         let data_dir = self.data_dir()?;
         fs::create_dir_all(data_dir)
             .map_err(|err| startup_error("cannot create", data_dir, &err))?;
         let lock = lock_data_dir(&data_dir.join(LOCK_FILE), LOCK_WAIT)?;
-        let created = create_in(&data_dir.join(WORKSPACES_DIR), None, name, &first);
+        let created = create_in(&data_dir.join(WORKSPACES_DIR), None, name, first);
         drop(lock);
         let (session, _changes) = created?;
         session.summary()
@@ -782,16 +793,20 @@ fn create_default(
     workspaces: &Path,
     unfinished: Option<PathBuf>,
 ) -> Result<(Session, Subscription), CommandError> {
-    let first_person = NewPerson {
-        display_name: DEFAULT_PERSON_NAME.to_owned(),
-        email: None,
-    };
     create_in(
         workspaces,
         unfinished,
         DEFAULT_WORKSPACE_NAME,
-        &first_person,
+        &default_first_person(),
     )
+}
+
+/// The first person of a workspace that is created without an app person to take over.
+fn default_first_person() -> NewPerson {
+    NewPerson {
+        display_name: DEFAULT_PERSON_NAME.to_owned(),
+        email: None,
+    }
 }
 
 /// Creates the workspace `name` with `first` as its one human person, in the folder of the

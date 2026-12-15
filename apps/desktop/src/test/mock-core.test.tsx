@@ -1,7 +1,15 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Command_Deserialize, Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError, execute as run, openWorkspace, query as ask, workspaceInfo } from "@/lib/core";
+import {
+  CoreError,
+  currentWorkspace,
+  execute as run,
+  listWorkspaces,
+  openWorkspace,
+  query as ask,
+  workspaceInfo,
+} from "@/lib/core";
 import { field, installMockCore, node, workflow } from "./mock-core";
 
 let core: ReturnType<typeof installMockCore>;
@@ -168,6 +176,27 @@ describe("the mock core installed as read-only", () => {
     });
     expect((await openWorkspace("w2")).read_only).toBe(true);
     expect((await openWorkspace("w1")).read_only).toBe(false);
+  });
+});
+
+describe("the mock core after a failed start", () => {
+  it("lists the workspaces and has none open, until one is opened, which becomes the open one", async () => {
+    core = installMockCore();
+    core.state.startupError = { kind: "startup", message: "the workspace is damaged" };
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    expect((await listWorkspaces()).map((workspace) => workspace.id)).toEqual(["w1", "w2"]);
+    await expect(currentWorkspace()).rejects.toMatchObject({ message: "the workspace is damaged" });
+    await expect(workspaceInfo(true)).rejects.toMatchObject({ message: "the workspace is damaged" });
+
+    expect((await openWorkspace("w2")).workspace.id).toBe("w2");
+    expect((await currentWorkspace()).id).toBe("w2");
+    expect((await workspaceInfo(false)).workspace.id).toBe("w2");
   });
 });
 

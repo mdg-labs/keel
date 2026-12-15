@@ -15,12 +15,7 @@ import { ErrorState, Loading } from "@/features/shell/states";
 import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 import { RenameWorkspaceDialog } from "./rename-workspace-dialog";
-import { useOpenWorkspace, useWorkspaces } from "./use-workspaces";
-
-/** The last part of a folder path: how a workspace that cannot be read is told apart. */
-function folderName(dir: string): string {
-  return dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
-}
+import { folderName, useOpenWorkspace, useWorkspaces } from "./use-workspaces";
 
 function WorkspaceRow({
   workspace,

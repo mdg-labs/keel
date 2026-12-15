@@ -34,8 +34,9 @@ pub async fn workspaces_list(
 }
 
 /// Creates a workspace named `name` in a new folder of the data directory. Its first person is
-/// the one the app acts as in the open workspace, copied by name and email. The open workspace
-/// stays open; `workspace_open` opens the new one.
+/// the one the app acts as in the open workspace, copied by name and email; when starting failed
+/// and none is open, it is "Me", as a first start creates. The open workspace, if any, stays
+/// open; `workspace_open` opens the new one.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn workspace_create(
@@ -411,5 +412,56 @@ mod tests {
         assert!(matches!(error, CommandError::Storage { .. }), "{error:?}");
         assert!(block_on(workspaces_list(app.state())).is_err());
         assert!(create(&app, "Second").is_err());
+    }
+
+    /// A data folder whose first workspace by folder name is damaged and which has nothing
+    /// remembered, so that starting fails; the other workspace in it is `Second`.
+    fn data_with_a_damaged_first_workspace() -> (Dir, WorkspaceSummary) {
+        let data = Dir::new();
+        let second = {
+            let app = App::on(data.path());
+            create(&app, "Second").unwrap()
+        };
+        fs::remove_file(data.path().join("last-workspace.json")).unwrap();
+        let broken = data.path().join("workspaces").join("00-broken");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("workspace.json"), b"{}").unwrap();
+        (data, second)
+    }
+
+    #[test]
+    fn with_the_first_workspace_damaged_the_others_are_listed_and_one_of_them_opens() {
+        let (data, second) = data_with_a_damaged_first_workspace();
+        let app = App::on(data.path());
+        assert!(block_on(workspace_current(app.state())).is_err());
+
+        // The list answers without an open workspace, and has the damaged one with its problem.
+        let listed = list(&app);
+        assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(listed.contains(&second));
+        assert!(
+            listed
+                .iter()
+                .any(|one| one.id.is_none() && one.problem.is_some())
+        );
+
+        let info = open(&app, id_of(&second)).unwrap();
+        assert_eq!(info.workspace.id, id_of(&second));
+        assert_eq!(current(&app), second);
+    }
+
+    #[test]
+    fn a_workspace_created_after_a_failed_start_has_the_first_person_a_first_start_makes() {
+        let (data, _second) = data_with_a_damaged_first_workspace();
+        let app = App::on(data.path());
+        assert!(block_on(workspace_current(app.state())).is_err());
+
+        let created = create(&app, "Third").unwrap();
+        assert_eq!(created.name.as_deref(), Some("Third"));
+        let info = open(&app, id_of(&created)).unwrap();
+        assert_eq!(info.workspace.name, "Third");
+        assert_eq!(info.person.kind, PersonKind::Human);
+        assert_eq!(info.person.display_name, "Me");
+        assert_eq!(info.person.email, None);
     }
 }
