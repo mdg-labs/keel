@@ -6,10 +6,19 @@ import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useCoreCommand } from "@/lib/use-core";
 import type { Between } from "@/features/board/dnd/drop";
 
-/** A row dropped at a place of the list: it is shown right before `before`, `null` for the end of the loaded rows. */
-export type Reorder = { id: string; before: string | null };
+/**
+ * A row dropped at a place of the list: it is shown right before `before`, `null` for the end of
+ * the loaded rows. `after` is the row it was dropped right after (`null` for the start), which
+ * keeps it there when more rows load while the drop is on its way: a place at the end of the
+ * loaded rows is before the first row that is not loaded, not behind the rows that load later.
+ */
+export type Reorder = { id: string; before: string | null; after: string | null };
 
-/** The rows as they are shown while `reorder` is on its way: the dropped row is in its new place. */
+/**
+ * The rows as they are shown while `reorder` is on its way: the dropped row is in its new place,
+ * right before `before`. With no `before` it is right after `after` (the start for none), and at
+ * the end only when that row is not among the rows either.
+ */
 export function applyReorder(
   rows: readonly ItemRow_Serialize[],
   reorder: Reorder | null,
@@ -18,7 +27,15 @@ export function applyReorder(
   const moved = rows.find((row) => row.node.id === reorder.id);
   if (!moved) return rows;
   const rest = rows.filter((row) => row !== moved);
-  const at = reorder.before === null ? -1 : rest.findIndex((row) => row.node.id === reorder.before);
+  let at: number;
+  if (reorder.before !== null) {
+    at = rest.findIndex((row) => row.node.id === reorder.before);
+  } else if (reorder.after === null) {
+    at = 0;
+  } else {
+    const above = rest.findIndex((row) => row.node.id === reorder.after);
+    at = above < 0 ? -1 : above + 1;
+  }
   if (at < 0) return [...rest, moved];
   return [...rest.slice(0, at), moved, ...rest.slice(at)];
 }

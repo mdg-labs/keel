@@ -132,7 +132,7 @@ export function SortableRows({
     if (from < 0 || to < 0) return;
     const moved = arrayMove(ids, from, to);
     void reorder.send(
-      { id: String(active.id), before: moved[to + 1] ?? null },
+      { id: String(active.id), before: moved[to + 1] ?? null, after: moved[to - 1] ?? null },
       neighbours(moved, to, following),
     );
   }

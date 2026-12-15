@@ -592,15 +592,37 @@ describe("applyReorder", () => {
   const ids = (shownRows: readonly ItemRow_Serialize[]) => shownRows.map((entry) => entry.node.id);
 
   it("shows the row before the one it was dropped before", () => {
-    expect(ids(applyReorder(rows, { id: "c", before: "a" }))).toEqual(["c", "a", "b"]);
+    expect(ids(applyReorder(rows, { id: "c", before: "a", after: null }))).toEqual(["c", "a", "b"]);
   });
 
   it("shows the row last when nothing follows it", () => {
-    expect(ids(applyReorder(rows, { id: "a", before: null }))).toEqual(["b", "c", "a"]);
+    expect(ids(applyReorder(rows, { id: "a", before: null, after: "c" }))).toEqual(["b", "c", "a"]);
+  });
+
+  it("keeps a row dropped after the last loaded row before the rows that load later", () => {
+    const dropped = { id: "a", before: null, after: "b" };
+    expect(ids(applyReorder(["a", "b"].map(row), dropped))).toEqual(["b", "a"]);
+    expect(ids(applyReorder(["a", "b", "c"].map(row), dropped))).toEqual(["b", "a", "c"]);
+    expect(ids(applyReorder(["a", "b", "c", "d"].map(row), dropped))).toEqual(["b", "a", "c", "d"]);
+  });
+
+  it("shows a row dropped on its own at the start before the rows that load later", () => {
+    expect(ids(applyReorder(["a", "b"].map(row), { id: "a", before: null, after: null }))).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
+  it("shows the row last when the row it was dropped after is not there either", () => {
+    expect(ids(applyReorder(rows, { id: "a", before: null, after: "gone" }))).toEqual(["b", "c", "a"]);
+  });
+
+  it("names the row it is before, whatever row it was dropped after", () => {
+    expect(ids(applyReorder(rows, { id: "c", before: "a", after: "b" }))).toEqual(["c", "a", "b"]);
   });
 
   it("changes nothing without a drop, or for a row that is not loaded", () => {
     expect(applyReorder(rows, null)).toBe(rows);
-    expect(applyReorder(rows, { id: "z", before: "a" })).toBe(rows);
+    expect(applyReorder(rows, { id: "z", before: "a", after: null })).toBe(rows);
   });
 });
