@@ -11,6 +11,7 @@ import type {
   FieldDef_Serialize,
   FieldType,
   Filter_Serialize,
+  HistoryEntry_Serialize,
   Marker,
   NodeKind,
   Node_Serialize,
@@ -344,7 +345,8 @@ const QUERY_FIELDS: {
     | "items"
     | "search"
     | "markers"
-    | "list_children"]: Variant<
+    | "list_children"
+    | "activity"]: Variant<
     Query_Serialize,
     T
   >;
@@ -371,6 +373,7 @@ const QUERY_FIELDS: {
   },
   markers: { type: true, nodes: { each: true } },
   list_children: { type: true, parent: true, include_deleted: true },
+  activity: { type: true, since: true, page: { fields: { limit: true, offset: true } } },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
@@ -428,6 +431,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     search: ["text"],
     markers: [],
     list_children: ["parent"],
+    activity: [],
   },
 };
 
@@ -537,6 +541,10 @@ function deletedOf(filter: Filter_Serialize | undefined): boolean | null {
   return null;
 }
 
+/** The page size the core uses when a query has none, and the one it refuses above (`crates/keel-domain/src/filter.rs`). */
+const DEFAULT_PAGE_LIMIT = 100;
+const MAX_PAGE_LIMIT = 1_000;
+
 /** The limits of a search text, as the core words their refusals (`crates/keel-domain/src/filter.rs`). */
 const MAX_SEARCH_TEXT_CHARS = 256;
 const MAX_SEARCH_TERMS = 16;
@@ -610,6 +618,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     projects: [] as Node_Serialize[],
     /** The fixtures `items` answers from (the page asked for) and `create_item` and `update_item` change. */
     items: [] as Node_Serialize[],
+    /** The entries `activity` answers from, in any order: the answer orders and pages them as the core does. */
+    activity: [] as HistoryEntry_Serialize[],
     /** The fixtures `list_people` answers from. */
     people: [] as Person_Serialize[],
     /** The fixtures `list_workflows` answers from. */
@@ -911,6 +921,33 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             })),
             total: state.itemsTotal ?? matching.length,
           },
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:activity": {
+        const { since, page } = tagged as unknown as {
+          since?: number | null;
+          page?: { limit?: number; offset?: number };
+        };
+        const limit = page?.limit ?? DEFAULT_PAGE_LIMIT;
+        if (limit < 1 || limit > MAX_PAGE_LIMIT) {
+          throw refusal(`invalid: the page size must be from 1 to ${MAX_PAGE_LIMIT}`);
+        }
+        const offset = page?.offset ?? 0;
+        // As the core orders it: newest `ts` first, then latest Lamport time, then the peer (as text)
+        // and the counter, highest first; `since` keeps the entries at or after it.
+        const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        const matching = state.activity
+          .filter((entry) => since === undefined || since === null || entry.ts >= since)
+          .sort(
+            (a, b) =>
+              b.ts - a.ts ||
+              b.change.lamport - a.change.lamport ||
+              text(b.change.peer, a.change.peer) ||
+              b.change.counter - a.change.counter,
+          );
+        return {
+          type: "history",
+          value: { entries: matching.slice(offset, offset + limit), total: matching.length },
         } satisfies QueryResult_Serialize;
       }
       case "core_query:search": {

@@ -2,7 +2,6 @@ import { createRoute } from "@tanstack/react-router";
 import { ConstructionIcon } from "lucide-react";
 import { SettingsLayout } from "@/features/settings/layout/settings-layout";
 import { PageHeader } from "@/features/shell/header-bar";
-import { ReadingPage } from "@/features/shell/reading-page";
 import { EmptyState } from "@/features/shell/states";
 import { rootRoute } from "./root";
 
@@ -18,16 +17,6 @@ function Placeholder({ title }: { title: string }) {
     </>
   );
 }
-
-export const activityRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/activity",
-  component: () => (
-    <ReadingPage>
-      <Placeholder title="Activity" />
-    </ReadingPage>
-  ),
-});
 
 export const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,

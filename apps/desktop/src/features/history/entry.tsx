@@ -6,6 +6,7 @@ import {
   Trash2Icon,
   Undo2Icon,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
@@ -47,14 +48,17 @@ function ChangeLine({ text }: { text: string }) {
  * who (the name, and "agent" when an agent made it), when (relative; the exact time and the client
  * in a tooltip, in visually hidden text and the exact time in `datetime`), which command and the
  * field changes it made. The relative time follows the clock while the entry is on screen. The
- * item's History tab and the workspace activity feed show entries through this component.
+ * item's History tab and the workspace activity feed show entries through this component; the feed
+ * names what the entry is about in `subject`, which the History tab, being about one item, leaves out.
  */
 export function HistoryEntryView({
   entry,
   names,
+  subject,
 }: {
   entry: HistoryEntry_Serialize;
   names: HistoryNames;
+  subject?: ReactNode;
 }) {
   const Icon = COMMAND_ICONS[entry.command] ?? PencilIcon;
   const now = useNow();
@@ -91,7 +95,10 @@ export function HistoryEntryView({
             {formatTimestamp(entry.ts)}, written by the {entry.client} client
           </span>
         </div>
-        <p className="text-muted-foreground text-xs leading-4">{commandLabel(entry.command)}</p>
+        <p className="text-muted-foreground text-xs leading-4">
+          {commandLabel(entry.command)}
+          {subject ? <> &middot; {subject}</> : null}
+        </p>
         {entry.changes.length > 0 ? (
           <ul className="flex flex-col gap-0.5 text-foreground text-xs leading-4">
             {entry.changes.map((change, index) => (

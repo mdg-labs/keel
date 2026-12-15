@@ -561,3 +561,61 @@ describe("the workflow lookup of set_status in the mock core", () => {
     await expect(execute({ type: "set_status", id: "i1", status: "b" })).resolves.toBeDefined();
   });
 });
+
+describe("the activity query of the mock core", () => {
+  const entry = (counter: number, ts: number, peer = "1") => ({
+    change: { peer, counter, lamport: counter },
+    command_id: `c${counter}`,
+    ts,
+    author: "u1",
+    author_kind: "human" as const,
+    client: "app" as const,
+    attribution: "commit" as const,
+    command: "update_item",
+    entity: { type: "node" as const, id: "i1" },
+    changes: [],
+  });
+  const activity = async (question: Record<string, unknown> = {}) =>
+    (await query({ type: "activity", ...question })) as {
+      type: string;
+      value: { entries: { change: { counter: number } }[]; total: number };
+    };
+  const counters = async (question: Record<string, unknown> = {}) =>
+    (await activity(question)).value.entries.map((found) => found.change.counter);
+
+  it("answers every entry, newest first, with the order the core gives to entries of one time", async () => {
+    core.state.activity.push(entry(1, 100), entry(2, 300), entry(3, 200), entry(4, 300, "2"), entry(5, 300));
+    // The same `ts`: the latest Lamport time first, then the higher peer (as text), then the higher counter.
+    core.state.activity[3].change.lamport = 9;
+    core.state.activity[4].change.lamport = 9;
+    expect((await activity()).type).toBe("history");
+    expect(await counters()).toEqual([4, 5, 2, 3, 1]);
+    expect((await activity()).value.total).toBe(5);
+  });
+
+  it("keeps the entries at or after `since`, and counts only those", async () => {
+    core.state.activity.push(entry(1, 100), entry(2, 200), entry(3, 300));
+    expect(await counters({ since: 200 })).toEqual([3, 2]);
+    expect((await activity({ since: 200 })).value.total).toBe(2);
+    expect(await counters({ since: null })).toEqual([3, 2, 1]);
+  });
+
+  it("answers the page asked for with the total of the whole query, and refuses a page size the core refuses", async () => {
+    core.state.activity.push(entry(1, 100), entry(2, 200), entry(3, 300));
+    const second = await activity({ page: { limit: 2, offset: 2 } });
+    expect(second.value.entries.map((found) => found.change.counter)).toEqual([1]);
+    expect(second.value.total).toBe(3);
+    await expect(query({ type: "activity", page: { limit: 0, offset: 0 } })).rejects.toThrow(
+      "the page size must be from 1 to 1000",
+    );
+    await expect(query({ type: "activity", page: { limit: 1_001, offset: 0 } })).rejects.toThrow(
+      "the page size must be from 1 to 1000",
+    );
+  });
+
+  it("refuses a field the core's query does not have", async () => {
+    expect(await refusal(query({ type: "activity", entity: { type: "unplaced" } }))).toContain(
+      "unknown field `entity`",
+    );
+  });
+});
