@@ -174,6 +174,32 @@ describe("moving between the rows", () => {
   });
 });
 
+describe("the row that scrolls into view", () => {
+  it("stops below the sticky column names when it is reached upwards", async () => {
+    seed(60);
+    await openList();
+    await focusRow(1);
+    await userEvent.keyboard("{End}");
+    await expect.poll(focused).toBe("Task 60");
+    const scroller = document.querySelector("[data-testid=list-scroller]") as HTMLElement;
+    const names = document.querySelector("[role=row]") as HTMLElement;
+    expect(getComputedStyle(names).position).toBe("sticky");
+    let scrolled = 0;
+    for (let n = 59; n >= 30; n -= 1) {
+      const before = scroller.scrollTop;
+      await userEvent.keyboard("{ArrowUp}");
+      await expect.poll(focused).toBe(`Task ${n}`);
+      if (scroller.scrollTop < before) scrolled += 1;
+      const row = titleElement(n).closest("[data-item-id]") as HTMLElement;
+      expect(row.getBoundingClientRect().top, `Task ${n}`).toBeGreaterThanOrEqual(
+        names.getBoundingClientRect().bottom - 0.5,
+      );
+    }
+    // The pane did scroll while the focus went up, so the check above met the sticky line.
+    expect(scrolled).toBeGreaterThan(3);
+  });
+});
+
 describe("the item's panel", () => {
   it("opens with Enter on the focused row", async () => {
     seed(3);

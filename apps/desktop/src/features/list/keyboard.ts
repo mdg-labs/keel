@@ -184,8 +184,10 @@ export function useRowKeyboard(scroller: RefObject<HTMLElement | null>, openItem
       event.preventDefault();
       const to = titles[target];
       if (!to || to === current) return;
-      to.focus();
-      to.scrollIntoView({ block: "nearest" });
+      // The browser's own scroll for the focus would put the title, not the row, at the edge and
+      // ignore the row's scroll margin, which keeps it clear of the sticky lines above.
+      to.focus({ preventScroll: true });
+      to.closest(ROW)?.scrollIntoView({ block: "nearest" });
     },
     [scroller],
   );

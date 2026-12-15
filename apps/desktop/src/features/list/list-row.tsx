@@ -4,6 +4,7 @@ import { DeleteItemDialog } from "@/features/items/delete-item";
 import { ErrorSlot } from "./cells/error-slot";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
+import { cn } from "@/lib/utils";
 import { COLUMNS, type CellContext, type EditableField } from "./columns";
 import { onRowKeyDown } from "./keyboard";
 import { ROW_TEMPLATE } from "./row-layout";
@@ -15,19 +16,23 @@ import { RowMenu } from "./row-menu";
  * is the row whose item is open in the detail panel. `handle` is the drag handle of a list in
  * manual order, drawn in the row's left padding from inside its first cell. The keys of the
  * focused row that change it (`s`, `p`, `a`, `d` and Delete) open the same editors and the same
- * confirmation as the context menu.
+ * confirmation as the context menu. A row that scrolls into view stops below what is sticky above
+ * it: the column-name line, and in a group (`grouped`) the group header under it as well.
  */
 export function ListRow({
   row,
   context,
   selected = false,
   handle,
+  grouped = false,
   onOpenItem,
 }: {
   row: ItemRow_Serialize;
   context: CellContext;
   selected?: boolean;
   handle?: ReactNode;
+  /** The row is inside a group of a grouped list, under the group's sticky header. */
+  grouped?: boolean;
   onOpenItem: (id: string) => void;
 }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -46,9 +51,12 @@ export function ListRow({
         onEdit={setEditing}
         row={
           <ItemRow
-            // 36 px, plus the error slot's line while a refusal shows. The scroll margin is the
-            // column-name line that is sticky above the rows.
-            className="group/row relative h-auto scroll-mt-7 grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer"
+            // 36 px, plus the error slot's line while a refusal shows. The scroll margin is what is
+            // sticky above the rows: the 28 px column-name line, and in a group the 32 px header.
+            className={cn(
+              "group/row relative h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer",
+              grouped ? "scroll-mt-15" : "scroll-mt-7",
+            )}
             data-item-id={row.node.id}
             onClick={() => onOpenItem(row.node.id)}
             onKeyDown={(event) =>

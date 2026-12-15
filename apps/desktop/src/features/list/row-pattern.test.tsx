@@ -392,6 +392,35 @@ describe("a grouped list", () => {
     expect(rect(header).top - rect(scroller()).top).toBe(28);
   });
 
+  it("keeps the row the keyboard moves up to below the column names and the group header", async () => {
+    seed(40);
+    await renderList({ group: "status", pageSize: 100 });
+    await expect.element(page.getByRole("heading", { name: "To do" })).toBeInTheDocument();
+    const names = document.querySelector("[role=row]") as HTMLElement;
+    const group = document.querySelector("[data-testid=list-group]") as HTMLElement;
+    const header = group.querySelector("[role=row]") as HTMLElement;
+    const rows = [...group.querySelectorAll<HTMLElement>("[data-item-id]")];
+    expect(rows).toHaveLength(40);
+    const titleOf = (index: number) => rows[index]!.querySelector<HTMLElement>("[data-row-focus]")!;
+    titleOf(39).focus();
+    await expect.poll(() => document.activeElement).toBe(titleOf(39));
+    let scrolled = 0;
+    for (let index = 38; index >= 5; index -= 1) {
+      const before = scroller().scrollTop;
+      await userEvent.keyboard("{ArrowUp}");
+      await expect.poll(() => document.activeElement).toBe(titleOf(index));
+      if (scroller().scrollTop < before) scrolled += 1;
+      // Under the column names (28 px) and the group header (32 px) that stick above the rows.
+      expect(rect(rows[index]!).top, `row ${index + 1}`).toBeGreaterThanOrEqual(
+        Math.max(rect(names).bottom, rect(header).bottom) - 0.5,
+      );
+    }
+    // The pane did scroll while the focus went up, and the header was stuck under the names then.
+    expect(scrolled).toBeGreaterThan(3);
+    expect(rect(header).top - rect(scroller()).top).toBe(28);
+    expect(rect(header).bottom - rect(scroller()).top).toBe(60);
+  });
+
   it("collapses a group on this device without a query or a URL change, and expands it again", async () => {
     const shell = seed(3);
     await renderList({ group: "status" });

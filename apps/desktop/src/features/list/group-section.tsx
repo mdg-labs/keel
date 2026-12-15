@@ -194,6 +194,7 @@ export function GroupSection({
             {rows.map((row) => (
               <ListRow
                 context={context}
+                grouped
                 key={row.node.id}
                 onOpenItem={onOpenItem}
                 row={row}
