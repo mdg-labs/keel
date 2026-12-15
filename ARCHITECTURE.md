@@ -5,8 +5,9 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: M1 (core). The core crates (`keel-domain`, `keel-store`, `keel-index`, `keel-core`)
-implement the data model, persistence ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
+Status: M2 (UI basics) on top of M1 (core). The core crates (`keel-domain`, `keel-store`,
+`keel-index`, `keel-core`) implement the data model, persistence
+([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
 commands, queries, the index, history and merge normalization described below. The randomized
 convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
 `crates/keel-core/tests/convergence.rs`: replicas run random commands and exchange updates in a
@@ -18,11 +19,20 @@ none) and exposes the whole core to the UI through generated bindings: `core_exe
 core `Command` and `core_query` any `Query`, next to
 `workspace_info` (which opens the workspace again after a failed start and names the person the app
 acts as) and `app_info`, with a `core-changed` event that carries the core's change event. The
-window shows one workspace screen on them (the projects, and the items of the selected project,
-which can be created and retitled); the app has no routes yet. The Board, List, Gantt and Calendar
-views, the CLI and the MCP server are not implemented. The document also holds saved views,
-written by the commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and
-`RestoreView` and read through `ListViews` and `GetView`; no screen shows them yet.
+window is a sidebar and a page, routed by `apps/desktop/src/routes/`: the home page, which goes to
+the project and view that were open last (`home.tsx`); the list and the board of a project, with
+filters (`project.tsx`, `features/list/`, `features/board/`); the settings of a project
+(`settings/project.tsx`); search (`search.tsx`); the activity page (`activity.tsx`); the trash,
+where deleted projects, items and views are restored (`trash.tsx`); and the settings of the
+workspace: appearance, workflows, custom fields and people (`settings/`). The detail panel of the
+open item is part of every route (`features/item-detail/`). The command palette and the keyboard
+shortcuts (`features/commands/`), undo and redo (`features/undo/`) and the switch between workspaces
+(`features/workspaces/`) are in the shell. The document also holds saved views, written by the
+commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and `RestoreView` and
+read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
+renames, reorders, deletes and restores them (`features/views/`). The Gantt and Calendar views, the
+CLI and the MCP server are not implemented; a saved view of the Gantt or Calendar kind is listed in
+the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
 
