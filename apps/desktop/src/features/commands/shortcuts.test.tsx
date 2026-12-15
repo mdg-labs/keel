@@ -5,7 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, workflow } from "@/test/mock-core";
+import { installMockCore, node, savedView, workflow } from "@/test/mock-core";
 import { KEYMAP, stepLabel, stepsOf } from "./keymap";
 import { createRegistry } from "./registry";
 import { ActionRegistryProvider } from "./registry-context";
@@ -164,6 +164,31 @@ describe("the shortcuts that run an action", () => {
     await userEvent.keyboard("gl");
     await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/list");
   });
+
+  it.each([
+    ["list", "board", "gb"],
+    ["board", "list", "gl"],
+  ] as const)(
+    "leaves the saved view of the %s with %s, and keeps the filter",
+    async (from, to, keys) => {
+      const shell = seed();
+      shell.state.views.push(savedView("v1", "In progress", { kind: from }));
+      const filter = encodeURIComponent(
+        JSON.stringify({ v: 1, all: [{ field: "status", is: [TODO] }] }),
+      );
+      const { router } = await open(`/projects/p1/${from}?view=v1&filter=${filter}`);
+      await expect
+        .element(page.getByRole("group", { name: "Saved view" }).getByText("In progress"))
+        .toBeInTheDocument();
+      await userEvent.keyboard(keys);
+      await expect.poll(() => router.state.location.pathname).toBe(`/projects/p1/${to}`);
+      expect(router.state.location.search).toMatchObject({
+        filter: { v: 1, all: [{ field: "status", is: [TODO] }] },
+      });
+      expect(router.state.location.search).not.toHaveProperty("view", "v1");
+      await expect.element(page.getByText("This view cannot be shown here.")).not.toBeInTheDocument();
+    },
+  );
 
   it("does not go anywhere for g and a key that continues no sequence, and starts again after it", async () => {
     seed();

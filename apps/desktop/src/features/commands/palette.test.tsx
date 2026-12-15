@@ -7,7 +7,7 @@ import { cleanup } from "vitest-browser-react";
 import { readRecentItems, RECENT_ITEMS_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
+import { installMockCore, node, refuse, savedView, workflow } from "@/test/mock-core";
 import { PALETTE_RESULT_LIMIT } from "./item-results";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -261,6 +261,35 @@ describe("the actions", () => {
     await expect.element(option(SWITCH_TO_LIST)).toBeInTheDocument();
     await expect.element(option(SWITCH_TO_BOARD)).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["list", "board"],
+    ["board", "list"],
+  ] as const)(
+    "leaves the saved view of the %s when it switches to the %s, and keeps the filter",
+    async (from, to) => {
+      const shell = seed();
+      shell.state.views.push(savedView("v1", "In progress", { kind: from }));
+      const filter = encodeURIComponent(
+        JSON.stringify({ v: 1, all: [{ field: "status", is: [TODO] }] }),
+      );
+      const { router } = await open(`/projects/p1/${from}?view=v1&filter=${filter}`);
+      await expect
+        .element(page.getByRole("group", { name: "Saved view" }).getByText("In progress"))
+        .toBeInTheDocument();
+      await openPalette();
+      await userEvent.keyboard(`${to}{Enter}`);
+      await expect.poll(() => router.state.location.pathname).toBe(`/projects/p1/${to}`);
+      expect(router.state.location.search).toMatchObject({
+        filter: { v: 1, all: [{ field: "status", is: [TODO] }] },
+      });
+      expect(router.state.location.search).not.toHaveProperty("view", "v1");
+      await expect.element(page.getByText("This view cannot be shown here.")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("group", { name: "Saved view" }))
+        .not.toBeInTheDocument();
+    },
+  );
 
   it("goes to a project in the view that is open", async () => {
     seed();

@@ -19,7 +19,11 @@ import { shortcutOf } from "./keymap";
 import { type Action, type ActionContext } from "./registry";
 import { useRegisterActions } from "./registry-context";
 
-/** Opens `projectId` in `view`; `keepSearch` carries the filter and the sort of the page that is open. */
+/**
+ * Opens `projectId` in `view`; `keepSearch` carries the filter, the sort, the grouping and the open
+ * item of the page that is open, and leaves the saved view: a view is of one kind, so the other
+ * page does not show it (the view switch of the toolbar does the same).
+ */
 function openView(
   context: ActionContext,
   projectId: string,
@@ -31,13 +35,13 @@ function openView(
     void context.navigate({
       to: "/projects/$projectId/board",
       params,
-      search: keepSearch ? (previous) => ({ ...previous }) : {},
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
     });
   } else {
     void context.navigate({
       to: "/projects/$projectId/list",
       params,
-      search: keepSearch ? (previous) => ({ ...previous }) : {},
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
     });
   }
 }
