@@ -8,8 +8,9 @@ mod common;
 
 mod incremental {
     use keel_domain::{
-        FieldDef, FieldId, FieldOption, FieldType, FieldValue, Node, NodeEntry, NodeId, Person,
-        PersonId, Rank, ReadError, StatusCategory, TreeView, Workflow, WorkflowId, Workspace,
+        Direction, FieldDef, FieldId, FieldOption, FieldType, FieldValue, Filter, ItemQuery, Node,
+        NodeEntry, NodeId, Page, Person, PersonId, Predicate, Rank, ReadError, SortKey, SortSpec,
+        StatusCategory, Timestamp, Tombstone, TreeView, Workflow, WorkflowId, Workspace,
         WorkspaceRead,
     };
     use keel_index::{Applied, Index, IndexChange, IndexSource, IndexState, dump_of_rebuild};
@@ -348,6 +349,122 @@ mod incremental {
             Applied::Incremental
         );
         assert_equals_rebuild(&index, doc);
+    }
+
+    /// The deleted nodes in the order a sort by the time of deletion gives, ID by ID.
+    fn by_deletion(index: &Index, doc: &WorkspaceDoc, direction: Direction) -> Vec<NodeId> {
+        let query = ItemQuery {
+            filter: Filter::Predicate(Predicate::Deleted { deleted: true }),
+            sort: vec![SortSpec {
+                key: SortKey::DeletedAt,
+                direction,
+            }],
+            include_deleted: true,
+            page: Page {
+                limit: 1_000,
+                offset: 0,
+            },
+        };
+        match index.query_items(&query, &token(doc)).unwrap() {
+            keel_index::ItemList::Items(rows) => rows.ids(),
+            keel_index::ItemList::OtherVersion => panic!("the file records another version"),
+        }
+    }
+
+    /// `order` without the nodes that are not in `wanted`: the generated workspace has deleted
+    /// nodes of its own.
+    fn among(order: &[NodeId], wanted: &[NodeId]) -> Vec<NodeId> {
+        order
+            .iter()
+            .copied()
+            .filter(|node| wanted.contains(node))
+            .collect()
+    }
+
+    #[test]
+    fn the_deletion_order_of_an_updated_index_is_that_of_a_rebuilt_one() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let (first_dir, restored_dir, deleted_again_dir) =
+            (TempDir::new(), TempDir::new(), TempDir::new());
+
+        // Deleted in an order that is neither the rank order nor the ID order of the items.
+        let victims = [item(20), item(3), item(11)];
+        let mut at = 2;
+        for (round, victim) in victims.into_iter().enumerate() {
+            let before = token(doc);
+            doc.set_tombstone(
+                victim,
+                &Tombstone::new(
+                    Timestamp::from_millis(5_000 + 1_000 * i64::try_from(round).unwrap()),
+                    id::<PersonId>(0x100),
+                ),
+            )
+            .unwrap();
+            commit(doc, at);
+            at += 1;
+            assert_eq!(
+                apply(&mut index, doc, &[IndexChange::Node(victim)], &before),
+                Applied::Incremental
+            );
+        }
+        let fresh = built(doc, &first_dir);
+        assert_equals_rebuild(&index, doc);
+        for direction in [Direction::Ascending, Direction::Descending] {
+            let updated = by_deletion(&index, doc, direction);
+            assert_eq!(updated, by_deletion(&fresh, doc, direction));
+            let mut wanted = victims.to_vec();
+            if direction == Direction::Descending {
+                wanted.reverse();
+            }
+            assert_eq!(among(&updated, &victims), wanted);
+        }
+
+        // Restoring the newest deletion takes it out of the order; deleting it again puts it
+        // at the front.
+        let restored = victims[2];
+        let before = token(doc);
+        doc.clear_tombstone(restored).unwrap();
+        commit(doc, at);
+        at += 1;
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(restored)], &before),
+            Applied::Incremental
+        );
+        let fresh = built(doc, &restored_dir);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(
+            among(&by_deletion(&index, doc, Direction::Descending), &victims),
+            [victims[1], victims[0]]
+        );
+        assert_eq!(
+            by_deletion(&index, doc, Direction::Descending),
+            by_deletion(&fresh, doc, Direction::Descending)
+        );
+
+        let before = token(doc);
+        doc.set_tombstone(
+            restored,
+            &Tombstone::new(Timestamp::from_millis(9_000), id::<PersonId>(0x100)),
+        )
+        .unwrap();
+        commit(doc, at);
+        assert_eq!(
+            apply(&mut index, doc, &[IndexChange::Node(restored)], &before),
+            Applied::Incremental
+        );
+        let fresh = built(doc, &deleted_again_dir);
+        assert_equals_rebuild(&index, doc);
+        assert_eq!(
+            among(&by_deletion(&index, doc, Direction::Descending), &victims),
+            [restored, victims[1], victims[0]]
+        );
+        assert_eq!(
+            by_deletion(&index, doc, Direction::Ascending),
+            by_deletion(&fresh, doc, Direction::Ascending)
+        );
     }
 
     /// The nodes whose search entry is stored under the rowid its `search_rows` row names, and

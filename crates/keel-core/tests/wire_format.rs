@@ -1659,6 +1659,7 @@ fn sort_keys() -> Vec<SortKey> {
         SortKey::DueDate,
         SortKey::CreatedAt,
         SortKey::UpdatedAt,
+        SortKey::DeletedAt,
         SortKey::Rank,
         SortKey::Custom { field: id(5) },
     ];
@@ -1671,6 +1672,7 @@ fn sort_keys() -> Vec<SortKey> {
             | SortKey::DueDate
             | SortKey::CreatedAt
             | SortKey::UpdatedAt
+            | SortKey::DeletedAt
             | SortKey::Rank
             | SortKey::Custom { .. } => {}
         }

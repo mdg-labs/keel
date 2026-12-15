@@ -412,6 +412,9 @@ impl<'a> Reference<'a> {
             SortKey::DueDate => date(node.due_date),
             SortKey::CreatedAt => Key::Number(node.audit.created_at.as_millis() as f64),
             SortKey::UpdatedAt => Key::Number(node.audit.updated_at.as_millis() as f64),
+            SortKey::DeletedAt => node.tombstone.as_ref().map_or(Key::None, |tombstone| {
+                Key::Number(tombstone.deleted_at.as_millis() as f64)
+            }),
             SortKey::Rank => Key::Text(node.rank.as_str().to_owned(), String::new()),
             SortKey::Custom { field } => {
                 let Some(def) = self.field(field) else {

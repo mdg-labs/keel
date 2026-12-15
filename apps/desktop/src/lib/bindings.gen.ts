@@ -2390,7 +2390,13 @@ export type SortKey = { type: "title" } |
 /**  The position of the status the item is shown with in its project's workflow. */
 { type: "status" } | 
 /**  Low, medium, high, urgent. */
-{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "rank" } | 
+{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | 
+/**
+ *  The time of the node's own tombstone. A node without one counts as having no value,
+ *  so live nodes come after deleted ones in both directions and keep the order of the keys
+ *  after this one.
+ */
+{ type: "deleted_at" } | { type: "rank" } | 
 /**
  *  A custom field's value by the field's current type: text and URL as text, numbers,
  *  dates, a checkbox (unchecked first), a single select by the option's place in the

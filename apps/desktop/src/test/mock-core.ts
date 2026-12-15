@@ -200,6 +200,7 @@ const SORT_KEY: Shape<SortKey> = {
     due_date: { type: true },
     created_at: { type: true },
     updated_at: { type: true },
+    deleted_at: { type: true },
     rank: { type: true },
     custom: { type: true, field: true },
   },
@@ -1255,12 +1256,20 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
-        // Only an order by the last change or by rank is read; any other keeps the order of the fixtures.
-        // Ranks are numbers here, and items of one rank stay in the order of the fixtures (the core
-        // orders them by ID).
+        // Only an order by the last change, the time of deletion or rank is read; any other keeps the
+        // order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
+        // the fixtures (the core orders them by ID).
         const sign = sort?.[0]?.direction === "descending" ? -1 : 1;
         if (sort?.[0]?.key.type === "updated_at") {
           matching.sort((a, b) => sign * (a.audit.updated_at - b.audit.updated_at));
+        } else if (sort?.[0]?.key.type === "deleted_at") {
+          // As in the core, an item with no tombstone has no time and comes after the deleted ones either way.
+          const time = (item: Node_Serialize) => item.tombstone?.deleted_at ?? null;
+          matching.sort((a, b) => {
+            const [first, second] = [time(a), time(b)];
+            if (first === null || second === null) return Number(first === null) - Number(second === null);
+            return sign * (first - second);
+          });
         } else if (sort?.[0]?.key.type === "rank") {
           matching.sort((a, b) => sign * (Number(a.rank) - Number(b.rank)));
         }

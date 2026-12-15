@@ -87,10 +87,13 @@ export function stateOfView(view: SavedView_Serialize): {
   unsupported: Unsupported;
 } {
   const { conditions, unsupported } = conditionsOfFilter(view.filter);
+  // The list offers no sort by the time of deletion: `sortsOf` leaves out a key that is not one of
+  // its columns, so a view that names it opens in the order of the rest.
   const sorts = sortsOf(
     sortParams(
       view.sort.map((spec) => ({
-        column: spec.key.type === "custom" ? customColumn(spec.key.field) : spec.key.type,
+        column:
+          spec.key.type === "custom" ? customColumn(spec.key.field) : (spec.key.type as SortColumn),
         direction: spec.direction,
       })),
     ),

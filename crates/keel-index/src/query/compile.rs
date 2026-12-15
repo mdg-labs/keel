@@ -525,6 +525,7 @@ impl Compiler<'_> {
             SortKey::DueDate => plain("n.due_date"),
             SortKey::CreatedAt => plain("n.created_at"),
             SortKey::UpdatedAt => plain("n.updated_at"),
+            SortKey::DeletedAt => plain("n.deleted_at"),
             SortKey::Rank => plain("n.rank"),
             SortKey::Custom { field } => {
                 let field_type = match self.field_type(field)? {

@@ -10,7 +10,7 @@ import {
   query as ask,
   workspaceInfo,
 } from "@/lib/core";
-import { field, installMockCore, node, workflow } from "./mock-core";
+import { field, installMockCore, node, PERSON, workflow } from "./mock-core";
 
 let core: ReturnType<typeof installMockCore>;
 
@@ -686,6 +686,38 @@ describe("the reorder of the mock core", () => {
       }).catch(() => undefined);
       expect(rankOf("3")).toBe("83");
       expect(await listed()).toEqual(["1", "2", "3"]);
+    });
+  });
+
+  describe("sorted by the time of deletion", () => {
+    const listed = async (direction: "ascending" | "descending") =>
+      (
+        (await query({
+          type: "items",
+          sort: [{ key: { type: "deleted_at" }, direction }],
+          filter: { type: "and", value: [] },
+          include_deleted: true,
+          page: { limit: 10, offset: 0 },
+        })) as { value: { rows: { node: { id: string } }[] } }
+      ).value.rows.map((row) => row.node.id);
+
+    it("orders by the tombstone, not by the last change, and puts an item that is not deleted last either way", async () => {
+      core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+      core.state.items.splice(0);
+      const deleted = (id: string, changed: number, at: number) => {
+        const item = node(id, "task", `KEEL-${id}`, `Card ${id}`);
+        item.audit = { ...item.audit, updated_at: changed };
+        item.tombstone = { deleted_at: at, deleted_by: PERSON };
+        return item;
+      };
+      core.state.items.push(
+        node("live", "task", "KEEL-0", "Live"),
+        deleted("a", 3, 10),
+        deleted("b", 2, 30),
+        deleted("c", 1, 20),
+      );
+      expect(await listed("descending")).toEqual(["b", "c", "a", "live"]);
+      expect(await listed("ascending")).toEqual(["a", "c", "b", "live"]);
     });
   });
 });

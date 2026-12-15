@@ -262,6 +262,10 @@ pub enum SortKey {
     DueDate,
     CreatedAt,
     UpdatedAt,
+    /// The time of the node's own tombstone. A node without one counts as having no value,
+    /// so live nodes come after deleted ones in both directions and keep the order of the keys
+    /// after this one.
+    DeletedAt,
     Rank,
     /// A custom field's value by the field's current type: text and URL as text, numbers,
     /// dates, a checkbox (unchecked first), a single select by the option's place in the
