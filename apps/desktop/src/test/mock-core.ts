@@ -666,6 +666,62 @@ function excludedStatusesOf(filter: Filter_Serialize | undefined): string[] {
   return filter.value.flatMap((inner) => excludedStatusesOf(inner));
 }
 
+/** The fixtures an item's markers are read from. */
+export type MarkerWorld = {
+  items: readonly Node_Serialize[];
+  projects: readonly Node_Serialize[];
+  fields: readonly FieldDef_Serialize[];
+  /** The node an item is under in the tree. */
+  parentOf: (id: string) => string;
+  /** The project an item is in. */
+  projectOf: (id: string) => string;
+};
+
+/** Which kind may be under which, as `allowed_parent` (`crates/keel-domain/src/hierarchy.rs`) has it. */
+function allowedParent(child: NodeKind, parent: NodeKind) {
+  return (
+    (parent === "project" && (child === "epic" || child === "task")) ||
+    (parent === "epic" && child === "task") ||
+    (parent === "task" && child === "subtask")
+  );
+}
+
+/** Whether a stored value counts for a required field: the mock's reading of `FieldValue::is_empty`. */
+function hasFieldValue(raw: unknown) {
+  return raw !== undefined && raw !== null && raw !== "" && !(Array.isArray(raw) && raw.length === 0);
+}
+
+/**
+ * The markers on the items `nodes` names, as the core reads them for a list of nodes
+ * (`crates/keel-core/src/normalize/check.rs`), in the order of `nodes`: `misplaced` when the kind
+ * of the item does not fit the node it is shown under (its parent, or the nearest live ancestor
+ * when the parent is deleted), `incomplete` with the live required fields enabled for its project
+ * that it has no value for, in field ID order. A node the world does not hold, and a deleted one,
+ * has none.
+ */
+export function itemMarkers(world: MarkerWorld, nodes: readonly string[]): Marker[] {
+  const found: Marker[] = [];
+  const byId = (id: string) =>
+    world.items.find((candidate) => candidate.id === id) ??
+    world.projects.find((candidate) => candidate.id === id);
+  for (const id of nodes) {
+    const item = world.items.find((candidate) => candidate.id === id);
+    if (!item || item.tombstone) continue;
+    let shown = byId(world.parentOf(id));
+    while (shown && shown.tombstone && shown.kind !== "project") shown = byId(world.parentOf(shown.id));
+    if (shown && !allowedParent(item.kind, shown.kind)) found.push({ type: "misplaced", node: id });
+    const project = world.projects.find((candidate) => candidate.id === world.projectOf(id));
+    const missing = (project?.enabled_fields ?? [])
+      .filter((fieldId) => {
+        const def = world.fields.find((candidate) => candidate.id === fieldId);
+        return def !== undefined && !def.tombstone && def.required && !hasFieldValue(item.field_values[fieldId]);
+      })
+      .sort();
+    if (missing.length > 0) found.push({ type: "incomplete", item: id, fields: missing });
+  }
+  return found;
+}
+
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
 export function refuse(error: CommandError) {
   return () => {
@@ -1135,11 +1191,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       }
       case "core_query:markers": {
         // As in the core, the markers of statuses and fields and of projects are in the answer
-        // without `nodes`; with `nodes` they are those of the items named, and the mock has none.
+        // without `nodes`; with `nodes` they are those of the items named (`itemMarkers`).
         const { nodes } = tagged as unknown as { nodes?: string[] | null };
         return {
           type: "markers",
-          value: nodes ? [] : duplicateMarkers(),
+          value: nodes
+            ? itemMarkers({ items: state.items, projects: state.projects, fields: state.fields, parentOf, projectOf }, nodes)
+            : duplicateMarkers(),
         } satisfies QueryResult_Serialize;
       }
       // The tree is `state.parents`: an item that is not in it is under nothing.

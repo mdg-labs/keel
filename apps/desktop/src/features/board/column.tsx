@@ -8,6 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Condition, itemsFilter } from "@/features/filters/ast";
 import { useItemPages } from "@/features/list/use-item-pages";
+import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type {
   LocalDate,
@@ -85,6 +87,11 @@ export function Column({
     { type: "predicate", value: { type: "status", statuses: [status.id] } },
   ]);
   const items = useItemPages(filter, RANK_ORDER, pageSize);
+  const pageIds = useMemo(
+    () => (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id)),
+    [items.data],
+  );
+  const markers = useItemMarkers(pageIds);
   const {
     rows,
     total,
@@ -149,7 +156,7 @@ export function Column({
     );
   } else {
     body = (
-      <>
+      <ItemMarkersProvider markers={markers.byItem}>
         <SortableContext id={status.id} items={ids}
           strategy={dnd.move ? NO_SHIFT : verticalListSortingStrategy}
         >
@@ -166,6 +173,9 @@ export function Column({
             />
           ))}
         </SortableContext>
+        {markers.error ? (
+          <ItemMarkersHint className="px-1" error={markers.error} onRetry={markers.retry} />
+        ) : null}
         {items.isError ? (
           <ErrorState
             error={items.error}
@@ -194,7 +204,7 @@ export function Column({
             {isFetchingNextPage ? "Loading more…" : "Load more"}
           </Button>
         ) : null}
-      </>
+      </ItemMarkersProvider>
     );
   }
 

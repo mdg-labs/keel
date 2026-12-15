@@ -1,5 +1,5 @@
 import { ArrowDownIcon, ArrowUpIcon, FunnelXIcon, InboxIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
@@ -9,6 +9,8 @@ import type { GroupBy } from "@/features/filters/url";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
 import { useItemLookups } from "@/features/items/lookups";
+import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import { cn } from "@/lib/utils";
 import { type Column, COLUMNS } from "./columns";
@@ -217,6 +219,12 @@ export function ListView({
   const sort = toSortSpecs(sorts);
   const filter = itemsFilter(projectId, conditions, day);
   const items = useItemPages(filter, sort, grouped ? 1 : pageSize);
+  // A grouped list's rows are the groups' own, which read their markers themselves.
+  const pageIds = useMemo(
+    () => (grouped ? [] : (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id))),
+    [grouped, items.data],
+  );
+  const markers = useItemMarkers(pageIds);
   const reorder = useReorder();
   const manual = !grouped && isManualOrder(sorts);
   const {
@@ -454,59 +462,62 @@ export function ListView({
             />
           )
         ) : null}
-        <div aria-label="Items" className="shrink-0" role="table">
-          {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
-          {grouped
-            ? groups.map((entry) => (
-                <GroupSection
-                  add={add}
-                  collapsed={collapsed.has(entry.id)}
-                  context={context}
-                  filter={itemsFilter(projectId, conditions, day, [entry.filter])}
-                  group={entry}
-                  key={entry.id}
-                  onOpenItem={onOpenItem}
-                  onToggleCollapsed={() => toggleCollapsed(entry.id)}
-                  openItem={openItem}
-                  pageSize={pageSize}
-                  sort={sort}
-                />
-              ))
-            : manual
-              ? (
-                <SortableRows
-                  context={context}
-                  filter={filter}
-                  hasMore={hasNextPage}
-                  loaded={loadedRows}
-                  onOpenItem={onOpenItem}
-                  openItem={openItem}
-                  reorder={reorder}
-                  rows={rows}
-                  sort={sort}
-                />
-              )
-              : rows.map((row) => (
-                <ListRow
-                  context={context}
-                  key={row.node.id}
-                  onOpenItem={onOpenItem}
-                  row={row}
-                  selected={row.node.id === openItem}
-                />
-              ))}
-          <QuickAddRow
-            inputRef={addRow}
-            onCreated={add.onCreated}
-            onNeedsFields={add.onNeedsFields}
-            projectId={projectId}
-          />
-        </div>
+        <ItemMarkersProvider markers={markers.byItem}>
+          <div aria-label="Items" className="shrink-0" role="table">
+            {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
+            {grouped
+              ? groups.map((entry) => (
+                  <GroupSection
+                    add={add}
+                    collapsed={collapsed.has(entry.id)}
+                    context={context}
+                    filter={itemsFilter(projectId, conditions, day, [entry.filter])}
+                    group={entry}
+                    key={entry.id}
+                    onOpenItem={onOpenItem}
+                    onToggleCollapsed={() => toggleCollapsed(entry.id)}
+                    openItem={openItem}
+                    pageSize={pageSize}
+                    sort={sort}
+                  />
+                ))
+              : manual
+                ? (
+                  <SortableRows
+                    context={context}
+                    filter={filter}
+                    hasMore={hasNextPage}
+                    loaded={loadedRows}
+                    onOpenItem={onOpenItem}
+                    openItem={openItem}
+                    reorder={reorder}
+                    rows={rows}
+                    sort={sort}
+                  />
+                )
+                : rows.map((row) => (
+                  <ListRow
+                    context={context}
+                    key={row.node.id}
+                    onOpenItem={onOpenItem}
+                    row={row}
+                    selected={row.node.id === openItem}
+                  />
+                ))}
+            <QuickAddRow
+              inputRef={addRow}
+              onCreated={add.onCreated}
+              onNeedsFields={add.onNeedsFields}
+              projectId={projectId}
+            />
+          </div>
+        </ItemMarkersProvider>
         <div aria-hidden className="h-px shrink-0" ref={sentinel} />
       </div>
       {hidden.notice}
       <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
         {isFetchingNextPage && !empty ? <span>Loading more&hellip;</span> : null}
+        {markers.error ? <ItemMarkersHint error={markers.error} onRetry={markers.retry} /> : null}
         {items.isError ? (
           <ErrorState
             error={items.error}

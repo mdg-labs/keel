@@ -3,6 +3,9 @@ import type { ReactNode } from "react";
 import { Drawer, DrawerPanel, DrawerPopup, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
+import { ItemMarkerAlerts } from "@/features/markers/item-marker-alert";
+import { ItemMarkersHint, MarkerBadges } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import type { CoreError } from "@/lib/core";
@@ -72,6 +75,8 @@ function ItemBody({
   const lookups = useDetailLookups(detail.project);
   const { run, errors } = useItemEdits();
   const { node } = detail;
+  const read = useItemMarkers([[node.id]]);
+  const markers = read.byItem.get(node.id);
 
   // A failed refresh of what was loaded is shown beside the editors, which stay mounted with what
   // is typed in them; the full error replaces the panel only while there is nothing to show.
@@ -170,7 +175,12 @@ function ItemBody({
   // at its left; narrower they sit between the title and the content.
   return (
     <>
-      <ItemHeaderBar detail={detail} onDeleted={onClose} pathActions={pathActions} />
+      <ItemHeaderBar
+        badges={<MarkerBadges markers={markers} />}
+        detail={detail}
+        onDeleted={onClose}
+        pathActions={pathActions}
+      />
       <DrawerPanel className="min-h-0 flex-1 touch-auto overflow-y-auto p-0" scrollable={false}>
         <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_16rem] xl:grid-rows-[auto_1fr]">
           <div className="px-4 pt-4 pb-2 xl:col-start-1 xl:row-start-1">
@@ -193,6 +203,10 @@ function ItemBody({
               node={node}
               onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
             />
+            <ItemMarkerAlerts detail={detail} markers={markers} />
+            {read.error ? (
+              <ItemMarkersHint className="mt-1" error={read.error} onRetry={read.retry} />
+            ) : null}
           </div>
           <aside
             aria-label="Properties"

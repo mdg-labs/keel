@@ -1,6 +1,7 @@
 import { type LucideIcon, ShapesIcon, SignalIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { ItemKey, KindIcon } from "@/components/marks";
+import { ItemMarkerBadges } from "@/features/markers/marker-badge";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -87,13 +88,16 @@ export const COLUMNS: Column[] = [
     sort: "title",
     zone: ZONE,
     cell: ({ node }) => (
-      <button
-        className="block min-w-0 max-w-full cursor-pointer truncate rounded-sm text-left font-medium text-ui outline-none"
-        data-row-focus
-        type="button"
-      >
-        {node.title}
-      </button>
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          className="block min-w-0 max-w-full cursor-pointer truncate rounded-sm text-left font-medium text-ui outline-none"
+          data-row-focus
+          type="button"
+        >
+          {node.title}
+        </button>
+        <ItemMarkerBadges id={node.id} />
+      </div>
     ),
   },
   {

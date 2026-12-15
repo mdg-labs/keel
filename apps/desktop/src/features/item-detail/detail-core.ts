@@ -15,7 +15,7 @@ import type {
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
 import { resetWorkspaceReadOnly } from "@/lib/core";
-import { node, workspaceInfo } from "@/test/mock-core";
+import { itemMarkers, node, workspaceInfo } from "@/test/mock-core";
 
 type Call = { command: string; payload: unknown };
 
@@ -141,6 +141,14 @@ export function installDetailCore() {
       }
       case "list_fields":
         return { type: "fields", value: state.fields };
+      case "markers":
+        return {
+          type: "markers",
+          value: itemMarkers(
+            { items: state.items, projects: state.projects, fields: state.fields, parentOf, projectOf: () => "p1" },
+            query.nodes ?? [],
+          ),
+        };
       case "history": {
         const entries = query.entity.type === "node" ? (state.histories.get(query.entity.id) ?? []) : [];
         const { limit, offset } = query.page ?? { limit: 50, offset: 0 };

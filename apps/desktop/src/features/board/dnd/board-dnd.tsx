@@ -28,6 +28,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ItemCard } from "@/features/items/card";
 import { transitionAllowed } from "@/features/items/editors/status";
+import { MarkerBadges, useMarkersOf } from "@/features/markers/marker-badge";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -338,6 +339,7 @@ export function SortableCard({
   onOpen: (id: string) => void;
 }) {
   const { locked } = useBoardDnd();
+  const markers = useMarkersOf(row.node.id);
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
     id: row.node.id,
     data: { type: "card", row, status, following } satisfies CardData,
@@ -354,8 +356,9 @@ export function SortableCard({
       }}
       {...listeners}
     >
-      <div className={cn(isDragging && "invisible")}>
+      <div className={cn("flex flex-col gap-1", isDragging && "invisible")}>
         <ItemCard category={category} onOpen={onOpen} people={people} row={row} today={today} />
+        <MarkerBadges markers={markers} />
       </div>
       {isDragging ? (
         <div
