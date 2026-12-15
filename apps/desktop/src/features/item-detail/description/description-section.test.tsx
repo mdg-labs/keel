@@ -409,6 +409,69 @@ describe("in a read-only workspace", () => {
     );
   });
 
+  describe("when it turns read-only while a save runs", () => {
+    /**
+     * Holds the save of "Start1", types "2" and blurs so that a second save is asked for while the
+     * first runs, turns the workspace read-only and lets the first save end (refused when `refuse`
+     * is set).
+     */
+    async function readOnlyDuringSave(refuse: boolean) {
+      const core = seed();
+      core.state.descriptions.set("t1", "Start");
+      const client = await open({ delay: 200 });
+      await expect.element(editor()).toBeVisible();
+      let release: () => void = () => {};
+      core.state.commandGates.set(
+        "set_description",
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      if (refuse) core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+      await typeAtEnd("1");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await userEvent.click(editor());
+      await userEvent.keyboard("2");
+      blur();
+      await settled();
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+      await expect.poll(() => editorElement()?.getAttribute("aria-readonly")).toBe("true");
+      core.state.commandGates.delete("set_description");
+      release();
+      return { core, client };
+    }
+
+    it("sends no second command, and sends the text typed meanwhile once the workspace is writable", async () => {
+      const { core, client } = await readOnlyDuringSave(false);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start1");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(shownText()).toBe("Start12");
+
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(false));
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start12");
+    });
+
+    it("does the same when the save that was running fails", async () => {
+      const { core, client } = await readOnlyDuringSave(true);
+      await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(shownText()).toBe("Start12");
+
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(false));
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start12");
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
   it("can be typed into in a writable workspace", async () => {
     const core = await openEditing("Text");
     await typeAtEnd("!");

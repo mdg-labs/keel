@@ -78,9 +78,10 @@ export type EditorHost = {
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
- * - While the workspace is read-only nothing is sent, whatever asks for it (a text typed before the
- *   workspace became read-only is kept, and offered to the user in a toast when the section goes
- *   away; it is sent again once the workspace is writable).
+ * - While the workspace is read-only nothing is sent, whatever asks for it, and a save that runs when
+ *   it turns read-only is the last one: text typed while it ran is not sent after it. A text typed
+ *   before the workspace became read-only, or while a save ran, is kept, and offered to the user in
+ *   a toast when the section goes away; it is sent again once the workspace is writable.
  * - A refused or failed command keeps the text, reports its message and sends nothing more until
  *   the text changes or the user retries. A save that was asked for while it ran goes on when the
  *   text is no longer the refused one.
@@ -319,6 +320,10 @@ export class DescriptionSaver {
     try {
       for (;;) {
         this.again = false;
+        // The workspace may have turned read-only while the last save ran: what was typed since
+        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it
+        // (`deactivate` has offered it by then when the section went away).
+        if (this.readOnly) return;
         const text = this.current;
         if (text === null || !this.dirty() || text === this.failed?.text) return;
         if (this.switches !== workspaceSwitches()) {
