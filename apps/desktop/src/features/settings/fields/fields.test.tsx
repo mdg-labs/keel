@@ -780,3 +780,144 @@ describe("the field page", () => {
     expect(lastCommand(shell, "delete_field")).toEqual({ type: "delete_field", field: "f2" });
   });
 });
+
+describe("dismissing a field dialog while its command runs", () => {
+  /** Holds the command `key` until `release` is called. */
+  function hold(shell: Shell, key: string) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      key,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+
+  /** Tries Cancel, the close button (a dialog has one) and Escape, and sees `dialog` stay open. */
+  async function tryToDismiss(dialog: ReturnType<typeof page.getByRole>, closeButton: boolean) {
+    await expect.element(cancel()).toBeDisabled();
+    if (closeButton) {
+      await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    }
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(dialog).toBeInTheDocument();
+  }
+
+  async function openCreate() {
+    await renderApp("/settings/fields");
+    await page.getByRole("button", { name: "New field", exact: true }).click();
+    await page.getByRole("textbox", { name: "Field name", exact: true }).fill("Due by");
+    return page.getByRole("dialog", { name: "New field" });
+  }
+
+  async function openRename() {
+    await renderApp("/settings/fields/f1");
+    await page.getByRole("button", { name: "Rename field", exact: true }).click();
+    await page.getByRole("textbox", { name: "Field name", exact: true }).fill("Impact");
+    return page.getByRole("dialog", { name: "Rename field" });
+  }
+
+  async function openDelete() {
+    await renderApp("/settings/fields/f2");
+    await page.getByRole("button", { name: "Delete field", exact: true }).click();
+    return page.getByRole("alertdialog", { name: 'Delete field "Estimate"?' });
+  }
+
+  it("keeps the new field dialog open until the field is created", async () => {
+    const shell = seed();
+    const dialog = await openCreate();
+    const release = hold(shell, "core_execute:create_field");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+
+    await tryToDismiss(dialog, true);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("link", { name: "Due by", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:create_field")).toHaveLength(1);
+  });
+
+  it("can dismiss the new field dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openCreate();
+    shell.state.failNext.set(
+      "core_execute:create_field",
+      refuse({ kind: "validation", message: TAKEN_SEVERITY }),
+    );
+    const release = hold(shell, "core_execute:create_field");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+
+    await tryToDismiss(dialog, true);
+    release();
+    await expect.element(page.getByText(TAKEN_SEVERITY)).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the rename field dialog open until the field is renamed", async () => {
+    const shell = seed();
+    const dialog = await openRename();
+    const release = hold(shell, "core_execute:rename_field");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog, true);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Impact", exact: true }))
+      .toBeInTheDocument();
+    expect(shell.callsOf("core_execute:rename_field")).toHaveLength(1);
+  });
+
+  it("can dismiss the rename field dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openRename();
+    shell.state.failNext.set(
+      "core_execute:rename_field",
+      refuse({ kind: "validation", message: TAKEN_ESTIMATE }),
+    );
+    const release = hold(shell, "core_execute:rename_field");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog, true);
+    release();
+    await expect.element(dialog.getByText(TAKEN_ESTIMATE)).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the delete field confirmation open until the field is deleted", async () => {
+    const shell = seed();
+    const dialog = await openDelete();
+    const release = hold(shell, "core_execute:delete_field");
+    await dialog.getByRole("button", { name: "Delete field", exact: true }).click();
+
+    await tryToDismiss(dialog, false);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(shell.callsOf("core_execute:delete_field")).toHaveLength(1);
+  });
+
+  it("can dismiss the delete field confirmation again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openDelete();
+    shell.state.failNext.set(
+      "core_execute:delete_field",
+      refuse({ kind: "validation", message: "invalid: field f2 is already deleted" }),
+    );
+    const release = hold(shell, "core_execute:delete_field");
+    await dialog.getByRole("button", { name: "Delete field", exact: true }).click();
+
+    await tryToDismiss(dialog, false);
+    release();
+    await expect.element(dialog.getByText("invalid: field f2 is already deleted")).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+});

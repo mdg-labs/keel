@@ -3,7 +3,7 @@
 import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { ItemDetailPanel } from "@/features/item-detail/panel";
 import { renderApp } from "@/features/shell/render-app";
@@ -279,5 +279,59 @@ describe("deleting from a list row", () => {
       .not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Tag the build", exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("Deleted KEEL-1", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("dismissing the confirmation while the command runs", () => {
+  /** Holds the command until `release` is called. */
+  function hold(shell: Shell) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_execute:delete_item",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+
+  it("ignores Cancel and Escape until the command is answered, then closes", async () => {
+    const { shell, onDeleted, onClose } = await openDialog("t2");
+    const release = hold(shell);
+    await confirmButton().click();
+
+    await expect.element(cancel()).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(onClose).not.toHaveBeenCalled();
+    await expect.element(page.getByRole("alertdialog")).toBeInTheDocument();
+
+    release();
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+    expect(commandsOf(shell, "core_execute:delete_item")).toHaveLength(1);
+  });
+
+  it("can be dismissed again once the command is refused", async () => {
+    const { shell, onDeleted, onClose } = await openDialog("t2");
+    shell.state.failNext.set(
+      "core_execute:delete_item",
+      refuse({ kind: "validation", message: "invalid: item t2 is already deleted" }),
+    );
+    const release = hold(shell);
+    await confirmButton().click();
+    await expect.element(cancel()).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(onClose).not.toHaveBeenCalled();
+
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent("invalid: item t2 is already deleted");
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(onDeleted).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -367,5 +367,65 @@ describe("the Change workflow dialog", () => {
     await expect.element(page.getByRole("alert")).toHaveTextContent(SAME_WORKFLOW);
     await expect.element(page.getByRole("dialog", { name: "Change workflow" })).toBeInTheDocument();
     expect(shell.state.items.map((item) => item.status)).toEqual([TODO, TODO, DONE]);
+  });
+});
+
+describe("dismissing the Change workflow dialog while the command runs", () => {
+  /** Holds the command until `release` is called. */
+  function hold(shell: Shell) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_execute:set_project_workflow",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+  const dialog = () => page.getByRole("dialog", { name: "Change workflow" });
+
+  async function tryToDismiss() {
+    await expect.element(cancel()).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(dialog()).toBeInTheDocument();
+  }
+
+  it("ignores Cancel, the close button and Escape until the command is answered, then closes", async () => {
+    const shell = seed();
+    await renderApp("/projects/p1/settings");
+    await openDialog();
+    await choose("New workflow", "Bugs");
+    const release = hold(shell);
+    await confirm().click();
+
+    await tryToDismiss();
+    release();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    await expect.element(page.getByRole("link", { name: "Bugs", exact: true })).toBeInTheDocument();
+    expect(commandsOf(shell, "set_project_workflow")).toHaveLength(1);
+  });
+
+  it("can be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:set_project_workflow",
+      refuse({ kind: "validation", message: SAME_WORKFLOW }),
+    );
+    await renderApp("/projects/p1/settings");
+    await openDialog();
+    await choose("New workflow", "Bugs");
+    const release = hold(shell);
+    await confirm().click();
+
+    await tryToDismiss();
+    release();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(SAME_WORKFLOW);
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog()).not.toBeInTheDocument();
   });
 });

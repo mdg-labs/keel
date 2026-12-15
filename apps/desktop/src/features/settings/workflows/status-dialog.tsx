@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormField } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,6 +23,7 @@ import { refusalOf, STATUS_COLORS } from "./workflow-data";
  * The dialog that adds a status to a workflow (last in its order), or, with `status`, renames
  * that one. It is mounted while it is open, and `onClose` unmounts it. The core's refusal (a name
  * another status has) is shown at the name.
+ * It cannot be dismissed while the command runs.
  */
 export function StatusDialog({
   workflowId,
@@ -67,12 +69,12 @@ export function StatusDialog({
 
   return (
     <Dialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
-      <DialogPopup>
+      <DialogPopup closeProps={{ disabled: command.isPending }}>
         <DialogHeader>
           <DialogTitle>{renaming ? "Rename status" : "Add status"}</DialogTitle>
           <DialogDescription>
@@ -106,7 +108,9 @@ export function StatusDialog({
             </div>
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <DialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+              Cancel
+            </DialogClose>
             <Button disabled={command.isPending} type="submit">
               {renaming ? "Rename" : "Add status"}
             </Button>

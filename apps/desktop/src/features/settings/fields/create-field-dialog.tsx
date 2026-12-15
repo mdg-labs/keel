@@ -1,6 +1,7 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,7 +31,15 @@ const ABOUT_OPTIONS = /^(invalid: )?(an option name is empty|an? \w+ field has n
 /** Where the core's refusal is shown: the refusals about an option belong to the options. */
 type Refusal = { at: "name" | "options"; text: string };
 
-function CreateFieldForm({ onClose }: { onClose: () => void }) {
+function CreateFieldForm({
+  pending,
+  setPending,
+  onClose,
+}: {
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onClose: () => void;
+}) {
   const command = useCoreCommand();
   const [name, setName] = useState("");
   const [type, setType] = useState<FieldType>("text");
@@ -52,6 +61,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
     event.preventDefault();
     if (name.trim() === "") return;
     setRefusal(null);
+    setPending(true);
     try {
       await command.mutateAsync({
         type: "create_field",
@@ -63,6 +73,8 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
     } catch (failure) {
       const text = refusalOf(failure);
       setRefusal({ at: ABOUT_OPTIONS.test(text) ? "options" : "name", text });
+    } finally {
+      setPending(false);
     }
   }
 
@@ -151,8 +163,10 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={command.isPending || name.trim() === ""} type="submit">
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button disabled={pending || name.trim() === ""} type="submit">
           Create field
         </Button>
       </DialogFooter>
@@ -162,7 +176,8 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
 
 /**
  * The "New field" dialog: a name, a type and, for the select types, the options the field starts
- * with. The field is not enabled for any project yet.
+ * with. The field is not enabled for any project yet. It cannot be dismissed while the command
+ * runs.
  */
 export function CreateFieldDialog({
   open,
@@ -171,16 +186,21 @@ export function CreateFieldDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle>New field</DialogTitle>
           <DialogDescription>
             A new field is not enabled for any project; enable it in the project's settings.
           </DialogDescription>
         </DialogHeader>
-        <CreateFieldForm onClose={() => onOpenChange(false)} />
+        <CreateFieldForm
+          onClose={() => onOpenChange(false)}
+          pending={dialog.pending}
+          setPending={dialog.setPending}
+        />
       </DialogPopup>
     </Dialog>
   );

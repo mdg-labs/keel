@@ -1,6 +1,6 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
@@ -454,5 +454,88 @@ describe("deleting and restoring a person", () => {
     await expect
       .element(page.getByRole("region", { name: "Deleted people" }).getByRole("alert"))
       .toHaveTextContent("invalid: person u3 is not deleted");
+  });
+});
+
+describe("dismissing the person dialog while its command runs", () => {
+  /** Holds the command `key` until `release` is called. */
+  function hold(shell: Shell, key: string) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      key,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+
+  async function tryToDismiss(dialog: ReturnType<typeof page.getByRole>) {
+    await expect.element(cancel()).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(dialog).toBeInTheDocument();
+  }
+
+  async function openAdd() {
+    await renderApp("/settings/people");
+    await page.getByRole("button", { name: "Add person", exact: true }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Alan Turing");
+    return page.getByRole("dialog", { name: "New person" });
+  }
+
+  async function openEdit() {
+    await renderApp("/settings/people");
+    await chooseAction("Ada Lovelace", "Edit…");
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ada King");
+    return page.getByRole("dialog", { name: "Edit person" });
+  }
+
+  it("keeps the new person dialog open until the person is created", async () => {
+    const shell = seed();
+    const dialog = await openAdd();
+    const release = hold(shell, "core_execute:create_person");
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(rowIn("People", "Alan Turing")).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:create_person")).toHaveLength(1);
+  });
+
+  it("keeps the edit person dialog open until the person is saved", async () => {
+    const shell = seed();
+    const dialog = await openEdit();
+    const release = hold(shell, "core_execute:update_person");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(rowIn("People", "Ada King")).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:update_person")).toHaveLength(1);
+  });
+
+  it("can dismiss the person dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openAdd();
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("not an address");
+    shell.state.failNext.set(
+      "core_execute:create_person",
+      refuse({ kind: "validation", message: emailRefusal("not an address") }),
+    );
+    const release = hold(shell, "core_execute:create_person");
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog.getByText(emailRefusal("not an address"))).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
   });
 });

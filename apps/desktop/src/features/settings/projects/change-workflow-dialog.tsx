@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormError, FormField } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,7 +42,8 @@ function StatusOptions({ statuses }: { statuses: { id: StatusId; name: string; c
  * status the project's items are shown with, the status of the new workflow they move to. A
  * choice is started from the status of the same name, then the first of the same category; the
  * dialog cannot be confirmed while a row has none. The core's refusal is shown in the dialog. It is
- * mounted while it is open, and `onClose` unmounts it.
+ * mounted while it is open, and `onClose` unmounts it. It cannot be dismissed while the command
+ * runs.
  */
 export function ChangeWorkflowDialog({
   project,
@@ -196,12 +198,12 @@ export function ChangeWorkflowDialog({
 
   return (
     <Dialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
-      <DialogPopup>
+      <DialogPopup closeProps={{ disabled: command.isPending }}>
         <DialogHeader>
           <DialogTitle>Change workflow</DialogTitle>
           <DialogDescription>
@@ -212,7 +214,9 @@ export function ChangeWorkflowDialog({
         <Form className="contents" noValidate onSubmit={(event) => void submit(event)}>
           <DialogPanel>{body}</DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <DialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+              Cancel
+            </DialogClose>
             <Button disabled={!complete || command.isPending} type="submit">
               Change workflow
             </Button>

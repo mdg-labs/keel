@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FormError } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
@@ -91,6 +92,7 @@ function consequence(below: Below): string {
  * count is read while the dialog is open, and never holds the dialog back). A deleted item moves to
  * the trash and can be restored from there, or at once from the toast. It is mounted while it is
  * open; `onClose` unmounts it, and `onDeleted` runs once the core has deleted the item, before that.
+ * It cannot be dismissed while the command runs.
  */
 export function DeleteItemDialog({
   item,
@@ -119,9 +121,9 @@ export function DeleteItemDialog({
 
   return (
     <AlertDialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
       <AlertDialogPopup>
@@ -133,7 +135,9 @@ export function DeleteItemDialog({
         </AlertDialogHeader>
         {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <AlertDialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+            Cancel
+          </AlertDialogClose>
           <Button disabled={command.isPending} onClick={() => void confirm()} variant="destructive">
             Delete item
           </Button>

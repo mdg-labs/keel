@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FormError } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { Command_Deserialize } from "@/lib/bindings.gen";
@@ -17,7 +18,7 @@ import { useCoreCommand } from "@/lib/use-core";
 /**
  * A confirmation that runs `command` (a deletion) once confirmed. The core's refusal is shown in
  * the dialog. It is mounted while it is open, and `onClose` unmounts it; `onDone` runs after the
- * command succeeded, before the dialog closes.
+ * command succeeded, before the dialog closes. It cannot be dismissed while the command runs.
  */
 export function DeleteDialog({
   title,
@@ -50,9 +51,9 @@ export function DeleteDialog({
 
   return (
     <AlertDialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(run.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
       <AlertDialogPopup>
@@ -62,7 +63,9 @@ export function DeleteDialog({
         </AlertDialogHeader>
         {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+          <AlertDialogClose disabled={run.isPending} render={<Button variant="outline" />}>
+            Cancel
+          </AlertDialogClose>
           <Button disabled={run.isPending} onClick={() => void confirm()} variant="destructive">
             {confirmLabel}
           </Button>
