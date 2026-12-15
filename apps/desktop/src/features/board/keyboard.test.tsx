@@ -1,5 +1,4 @@
 // The lanes and cards are laid out by the stylesheet, and the keys move the focus between them.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

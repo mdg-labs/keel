@@ -3,7 +3,6 @@ import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType } from "@/lib/bindings.gen";
 import { field, person } from "@/test/mock-core";
-import "@/styles/globals.css";
 import type { CustomCondition } from "../ast";
 import { CustomConditionEditor } from "./custom-condition";
 

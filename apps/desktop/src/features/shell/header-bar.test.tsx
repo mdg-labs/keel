@@ -1,6 +1,5 @@
 // The bar and the strips are sized by the stylesheet, and the sidebar is hidden below the `md`
 // breakpoint, so the tests run with it in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,

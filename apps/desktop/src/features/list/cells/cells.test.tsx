@@ -1,6 +1,5 @@
 // The editors' popups are placed by the stylesheet; without it they flip between the sides of
 // their trigger while they open, and a click can miss.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";

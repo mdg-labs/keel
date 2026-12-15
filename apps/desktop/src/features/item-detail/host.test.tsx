@@ -1,5 +1,4 @@
 // The names of the child buttons are made of spans that the stylesheet lays out as blocks.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";

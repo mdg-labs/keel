@@ -1,6 +1,5 @@
 // The guide's row pattern (docs/design.md section 6.3) is drawn by the stylesheet: sizes, sticky
 // lines and the states of a row are read from the computed styles.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

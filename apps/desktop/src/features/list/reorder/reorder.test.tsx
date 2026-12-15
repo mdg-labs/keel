@@ -1,5 +1,4 @@
 // The list fills its pane by the stylesheet's flex layout, and the rows are dropped on the targets it lays out.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -1,5 +1,4 @@
 // The states are laid out by the stylesheet: the view size is centred in its container.
-import "@/styles/globals.css";
 import { InboxIcon } from "lucide-react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";

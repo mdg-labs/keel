@@ -1,6 +1,5 @@
 // The rows, the hairlines and the layout's columns come from the stylesheet, and the navigation
 // switches position at the `lg` breakpoint, so the tests set the window's width.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,

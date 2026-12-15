@@ -1,5 +1,4 @@
 // The timeline line and the icons are laid out by the stylesheet.
-import "@/styles/globals.css";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";

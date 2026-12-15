@@ -1,7 +1,6 @@
 // The menu, the dialogs and their backdrops are sized by the stylesheet; without it an inert
 // backdrop can cover the page and a popup can sit outside the test viewport. With it the sidebar
 // is hidden below the `md` breakpoint, so the tests run in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";

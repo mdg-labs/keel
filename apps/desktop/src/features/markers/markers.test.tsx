@@ -1,6 +1,5 @@
 // The dialogs and the sidebar are sized by the stylesheet; with it the sidebar is hidden below the
 // `md` breakpoint, so the tests that need it run in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";

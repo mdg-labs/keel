@@ -1,5 +1,4 @@
-// Cards are dropped on the targets the stylesheet lays out, so the tests load it and fix the viewport.
-import "@/styles/globals.css";
+// Cards are dropped on the targets the stylesheet lays out, so the tests fix the viewport.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

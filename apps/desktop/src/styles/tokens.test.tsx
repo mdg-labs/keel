@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
 import { applyBrand, BRANDS, DEFAULT_BRAND, type Brand } from "@/lib/brand";
 import globalsSource from "@/styles/globals.css?raw";
-import "@/styles/globals.css";
 
 // The contrast bars of docs/design.md section 8, checked on the colours the browser resolves for
 // the tokens (it evaluates color-mix, --alpha and the oklch palette), in each theme.

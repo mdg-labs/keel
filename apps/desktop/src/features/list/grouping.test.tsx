@@ -8,7 +8,6 @@ import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { ListView } from "./list-view";
 
 type Shell = ReturnType<typeof installMockCore>;

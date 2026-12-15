@@ -29,7 +29,6 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Toggle } from "@/components/ui/toggle";
-import "@/styles/globals.css";
 
 afterEach(async () => {
   await cleanup();

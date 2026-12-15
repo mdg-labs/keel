@@ -15,7 +15,6 @@ import {
   workspaceInfo,
 } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { ListView } from "./list-view";
 
 type Shell = ReturnType<typeof installMockCore>;

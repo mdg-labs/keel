@@ -5,8 +5,6 @@ import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
-// The popups of Base UI have no size rules without the stylesheet.
-import "@/styles/globals.css";
 
 type Shell = ReturnType<typeof installMockCore>;
 

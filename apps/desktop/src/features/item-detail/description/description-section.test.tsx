@@ -1,6 +1,5 @@
 // The frame, the placeholder and the alert are laid out by the stylesheet, and the editor takes its
 // colours from the theme tokens it defines.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { StrictMode, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

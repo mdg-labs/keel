@@ -7,7 +7,6 @@ import { ToastProvider } from "@/components/ui/toast";
 import { BRAND_STORAGE_KEY } from "@/lib/brand";
 import { THEME_STORAGE_KEY } from "@/lib/theme";
 import { installMatchMedia } from "@/test/match-media";
-import "@/styles/globals.css";
 
 const root = document.documentElement;
 const LOGO_TEAL = "rgb(20, 184, 166)";

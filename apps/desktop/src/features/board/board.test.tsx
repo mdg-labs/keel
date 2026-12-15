@@ -16,7 +16,6 @@ import {
   workspaceInfo,
 } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { Board } from "./board";
 import { PAGE_SIZE } from "./use-board-columns";
 

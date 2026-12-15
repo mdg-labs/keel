@@ -6,7 +6,6 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { ToastProvider } from "@/components/ui/toast";
 import { BRAND_LABELS, BRAND_STORAGE_KEY, BRANDS } from "@/lib/brand";
 import { installMatchMedia } from "@/test/match-media";
-import "@/styles/globals.css";
 
 const root = document.documentElement;
 

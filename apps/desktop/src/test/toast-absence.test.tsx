@@ -1,5 +1,4 @@
 // The toasts are placed by the stylesheet; without it the viewport has no size.
-import "@/styles/globals.css";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";

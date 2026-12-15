@@ -61,10 +61,15 @@ export default defineConfig({
       },
       {
         extends: true,
+        // The root `server.strictPort` is for Tauri's dev server on 1420. Vitest starts the browser
+        // test server on 23315 through the same option, so two runs on one machine would collide;
+        // not strict, the second run takes the next free port.
+        server: { strictPort: false },
         test: {
           name: "components",
           include: ["src/**/*.test.tsx"],
           globalSetup: ["src/test/require-chromium.ts"],
+          setupFiles: ["src/test/app-styles.ts"],
           browser: {
             enabled: true,
             headless: true,

@@ -1,6 +1,5 @@
 // The calendar and select popups of the editors are placed by the stylesheet; without it they
 // flip between sides while they open, so a click can miss.
-import "@/styles/globals.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

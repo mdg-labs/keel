@@ -23,7 +23,6 @@ import {
   MenuShortcut,
   MenuTrigger,
 } from "@/components/ui/menu";
-import "@/styles/globals.css";
 
 afterEach(async () => {
   await cleanup();

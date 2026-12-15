@@ -2,7 +2,6 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
-import "@/styles/globals.css";
 import type { Condition } from "./ast";
 import { useHiddenNotice } from "./hidden-notice";
 

@@ -24,7 +24,9 @@ function withProjects(shell: ReturnType<typeof installMockCore>) {
   );
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Wide enough for the sidebar, which the stylesheet hides below the `md` breakpoint.
+  await page.viewport(1280, 800);
   installMatchMedia(false);
   window.localStorage.clear();
 });

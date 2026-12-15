@@ -5,7 +5,6 @@ import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { field, installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
-import "@/styles/globals.css";
 import type { Condition } from "./ast";
 import { toFilterParam } from "./url";
 

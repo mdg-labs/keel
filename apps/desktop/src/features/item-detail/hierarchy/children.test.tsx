@@ -1,5 +1,4 @@
 // The drawer, the create dialog and the parent list are placed by the stylesheet.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";

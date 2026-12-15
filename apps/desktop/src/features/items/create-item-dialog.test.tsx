@@ -16,7 +16,6 @@ import {
   workspaceInfo,
 } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { CreateItemDialog } from "./create-item-dialog";
 
 type Shell = ReturnType<typeof installMockCore>;

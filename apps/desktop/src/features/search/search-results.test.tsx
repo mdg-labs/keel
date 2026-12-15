@@ -1,4 +1,3 @@
-import "@/styles/globals.css";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
 import type { ItemRow_Serialize, NodeId, Status_Serialize } from "@/lib/bindings.gen";

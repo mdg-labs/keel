@@ -1,5 +1,4 @@
 // The panel is a drawer and the parent control a popover: both are placed by the stylesheet.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";

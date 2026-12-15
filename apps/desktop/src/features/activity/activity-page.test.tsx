@@ -1,5 +1,4 @@
 // The page lays out under the app's stylesheet, as it does in the window.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";

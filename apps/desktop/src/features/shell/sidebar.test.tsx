@@ -1,6 +1,5 @@
 // The sidebar's rows, marker and sizes come from the stylesheet, and it is hidden below the `md`
 // breakpoint, so the tests run with it in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
