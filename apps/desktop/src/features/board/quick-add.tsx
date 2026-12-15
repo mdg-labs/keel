@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { readRequiredFields } from "@/features/items/required-fields";
 import type { NodeId, StatusId } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 
 /**
@@ -13,7 +14,7 @@ import { useCoreCommand } from "@/lib/use-core";
  * closes it. A project with required fields cannot be filled by a title alone, so the title is
  * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
  * creating anything. A failed create keeps the title and shows why. The caller learns of the
- * created item through `onCreated`.
+ * created item through `onCreated`. In a read-only workspace the button and the input are disabled.
  */
 export function QuickAdd({
   projectId,
@@ -37,6 +38,7 @@ export function QuickAdd({
   onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +51,7 @@ export function QuickAdd({
   async function submit() {
     const draft = title;
     const typed = draft.trim();
-    if (typed === "" || busy) return;
+    if (typed === "" || busy || readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -82,6 +84,7 @@ export function QuickAdd({
       <Button
         aria-label={`Add task to ${statusName}`}
         className="justify-start text-ui sm:text-ui"
+        disabled={readOnly}
         onClick={() => onOpenChange(true)}
         size="sm"
         variant="ghost"
@@ -104,6 +107,7 @@ export function QuickAdd({
         aria-label={`New task title in ${statusName}`}
         autoComplete="off"
         autoFocus
+        disabled={readOnly}
         onChange={(event) => setTitle(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;

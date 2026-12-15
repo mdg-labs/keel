@@ -13,6 +13,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { useReadOnly } from "@/lib/read-only";
 import type { EditableField } from "./columns";
 
 const ACTIONS: { field: EditableField; label: string; Icon: ComponentType }[] = [
@@ -26,7 +27,7 @@ const ACTIONS: { field: EditableField; label: string; Icon: ComponentType }[] = 
  * The context menu of a list row (`row` is the row element it opens on): one action for each cell
  * that is edited in place, and "Delete", which the row answers with its confirmation. An edit
  * action asks for that cell's editor once the menu has closed, so that the editor does not open
- * while the menu still holds the focus.
+ * while the menu still holds the focus. The edit actions are disabled in a read-only workspace.
  */
 export function RowMenu({
   row,
@@ -38,6 +39,7 @@ export function RowMenu({
   onDelete: () => void;
 }) {
   const chosen = useRef<EditableField | null>(null);
+  const readOnly = useReadOnly();
   return (
     <ContextMenu
       onOpenChange={(open) => {
@@ -53,6 +55,7 @@ export function RowMenu({
       <ContextMenuPopup align="start">
         {ACTIONS.map(({ field, label, Icon }) => (
           <ContextMenuItem
+            disabled={readOnly}
             key={field}
             onClick={() => {
               chosen.current = field;

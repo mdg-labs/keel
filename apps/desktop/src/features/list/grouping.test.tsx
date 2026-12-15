@@ -4,8 +4,9 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { GroupBy } from "@/features/filters/url";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, workflow } from "@/test/mock-core";
+import { installMockCore, node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
 import { ListView } from "./list-view";
@@ -437,5 +438,22 @@ describe("the add row of a group in a project with required fields", () => {
         fields: { f1: "Because" },
       },
     ]);
+  });
+});
+
+describe("a grouped list in a read-only workspace", () => {
+  it("disables the add button of each group and sends nothing", async () => {
+    const shell = seed(2);
+    const { client } = await renderWithCore(
+      <ListView group="status" onOpenItem={vi.fn()} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
+    );
+    await expect.element(rowsOf("Todo 1")).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Add item to To do", exact: true })).toBeEnabled();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByRole("button", { name: "Add item to To do", exact: true })).toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Add item to In progress", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });

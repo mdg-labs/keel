@@ -4,8 +4,17 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
 import { Board } from "./board";
@@ -782,5 +791,34 @@ describe("the hidden-item notice", () => {
     const strip = notice.element().getBoundingClientRect();
     expect(strip.left).toBe(pane.left);
     expect(strip.right).toBe(pane.right);
+  });
+});
+
+describe("the quick add of a column in a read-only workspace", () => {
+  it("disables the header's add button and the Add task button of every column, and sends nothing", async () => {
+    const shell = seed();
+    task(shell, "1", "Existing", TODO);
+    const { client } = await renderBoard();
+    await expect.element(column("To do").getByRole("button", { name: "Existing", exact: true })).toBeInTheDocument();
+    await expect.element(column("To do").getByRole("button", { name: "Add task to To do" })).toBeEnabled();
+    await expect.element(column("To do").getByRole("button", { name: "Add item to To do" })).toBeEnabled();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    for (const name of ["To do", "In progress", "Done"]) {
+      await expect.element(column(name).getByRole("button", { name: `Add task to ${name}` })).toBeDisabled();
+      await expect.element(column(name).getByRole("button", { name: `Add item to ${name}` })).toBeDisabled();
+    }
+    await expect.element(column("To do").getByRole("button", { name: "Existing", exact: true })).toBeVisible();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("disables the input of a quick add that was open when the workspace became read-only", async () => {
+    const shell = seed();
+    const { client } = await renderBoard();
+    await column("To do").getByRole("button", { name: "Add task to To do" }).click();
+    const input = page.getByRole("textbox", { name: "New task title in To do" });
+    await input.fill("Typed before");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(input).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });

@@ -3,8 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
 import { ListView } from "./list-view";
@@ -212,5 +221,57 @@ describe("the quick add row", () => {
     expect(shell.callsOf("core_execute")).toEqual([]);
     // The open dialog hides the row from the accessibility tree, so the input is read directly.
     expect(document.querySelector<HTMLInputElement>("input[aria-label='New task title']")?.value).toBe("");
+  });
+});
+
+describe("the quick add row in a read-only workspace", () => {
+  async function renderReadOnly() {
+    const { client } = await renderWithCore(
+      <ListView onOpenItem={vi.fn()} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
+    );
+    await expect.element(page.getByRole("textbox", { name: "New task title" })).toBeInTheDocument();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+  }
+
+  it("disables the input and the Add task button and sends nothing", async () => {
+    const shell = seed(1);
+    await renderReadOnly();
+    const input = page.getByRole("textbox", { name: "New task title" });
+    await expect.element(input).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Add task" })).toBeDisabled();
+    (page.getByRole("button", { name: "Add task" }).element() as HTMLElement).click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("sends nothing for a title typed before the workspace became read-only", async () => {
+    const shell = seed(1);
+    const { client } = await renderWithCore(
+      <ListView onOpenItem={vi.fn()} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
+    );
+    const input = page.getByRole("textbox", { name: "New task title" });
+    await input.fill("Typed before");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(input).toBeDisabled();
+    (page.getByRole("button", { name: "Add task" }).element() as HTMLElement).click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+    expect(shell.callsOf("core_query:required_fields")).toEqual([]);
+  });
+
+  it("keeps the empty list's state and disables the Add item button it offers", async () => {
+    const shell = seed(0);
+    await renderReadOnly();
+    await expect.element(page.getByText("No items yet", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Add item", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("is enabled in a writable workspace", async () => {
+    seed(0);
+    await renderList();
+    await expect.element(page.getByRole("textbox", { name: "New task title" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Add task" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Add item", exact: true })).toBeEnabled();
   });
 });

@@ -149,6 +149,33 @@ describe("the project routes", () => {
   });
 });
 
+describe("the New item button of the project toolbar", () => {
+  it.each(["list", "board"])(
+    "is disabled on the %s of a read-only workspace and opens nothing",
+    async (view) => {
+      const shell = installMockCore({ readOnly: true });
+      withProjects(shell);
+      await renderApp(`/projects/p1/${view}`);
+      const button = page.getByRole("button", { name: "New item", exact: true });
+      await expect.element(button).toBeDisabled();
+
+      (button.element() as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(shell.callsOf("core_execute")).toEqual([]);
+    },
+  );
+
+  it.each(["list", "board"])("is enabled on the %s of a writable workspace and opens the dialog", async (view) => {
+    withProjects(installMockCore());
+    await renderApp(`/projects/p1/${view}`);
+    const button = page.getByRole("button", { name: "New item", exact: true });
+    await expect.element(button).toBeEnabled();
+    await button.click();
+    await expect.element(page.getByRole("dialog", { name: "New item" })).toBeInTheDocument();
+  });
+});
+
 describe("the other routes", () => {
   it.each([
     ["/search", "Search"],

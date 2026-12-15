@@ -4,8 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import "@/styles/globals.css";
 import { CreateItemDialog } from "./create-item-dialog";
@@ -956,5 +965,28 @@ describe("dismissing the dialog while the item is created", () => {
     await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("the dialog in a read-only workspace", () => {
+  it("disables Create item, and creates nothing for Enter in the title", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(
+      <CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />,
+    );
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toBeInTheDocument();
+    await title.fill("Typed");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    await userEvent.keyboard("{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("keeps Create item enabled in a writable workspace", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeEnabled();
   });
 });

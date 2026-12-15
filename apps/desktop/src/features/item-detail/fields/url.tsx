@@ -25,7 +25,7 @@ export async function openInBrowser(url: string): Promise<void> {
  * the button is disabled from the moment an edit is sent until the stored address has changed (or
  * the edit was refused), since the address on show is not the stored one then.
  */
-export function UrlEditor({ field, value, onSet, invalid }: EditorProps<string>) {
+export function UrlEditor({ field, value, onSet, invalid, disabled }: EditorProps<string>) {
   const [openError, setOpenError] = useState<string | null>(null);
   // The stored address at the time an edit was sent; it is over when the stored address differs.
   const [sentOver, setSentOver] = useState<string | null>(null);
@@ -56,7 +56,14 @@ export function UrlEditor({ field, value, onSet, invalid }: EditorProps<string>)
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1">
-        <TextEditor field={field} invalid={invalid} onSet={set} type="url" value={value} />
+        <TextEditor
+          disabled={disabled}
+          field={field}
+          invalid={invalid}
+          onSet={set}
+          type="url"
+          value={value}
+        />
         {isOpenableUrl(value) ? (
           <WithTooltip label="Open in the browser">
             <Button

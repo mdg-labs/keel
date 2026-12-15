@@ -13,6 +13,7 @@ import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-
 import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { NodeId, Filter_Deserialize, SortSpec_Deserialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import type { CellContext } from "./columns";
 import { type CreatePreset, type Group, type GroupMark } from "./groups";
@@ -81,6 +82,7 @@ export function GroupSection({
   add: GroupAdd;
 }) {
   const { label } = group;
+  const readOnly = useReadOnly();
   const items = useItemPages(filter, sort, pageSize);
   const {
     rows,
@@ -165,6 +167,7 @@ export function GroupSection({
                 render={
                   <Button
                     aria-label={`Add item to ${label}`}
+                    disabled={readOnly}
                     onClick={() => {
                       if (collapsed) {
                         focusAdd.current = true;

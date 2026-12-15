@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { node, PERSON, person, workflow } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { installDetailCore } from "../detail-core";
 import { ItemDetailPanel } from "../panel";
@@ -56,7 +57,15 @@ function Harness({ initial, onOpenProject }: { initial: string; onOpenProject: (
   );
 }
 
-/** Renders the detail panel of `itemId` with the hierarchy section; opening an item shows it in the panel. */
-export async function openPanel(itemId: string, onOpenProject: (id: string) => void = () => {}) {
-  await renderWithCore(<Harness initial={itemId} onOpenProject={onOpenProject} />);
+/**
+ * Renders the detail panel of `itemId` with the hierarchy section; opening an item shows it in the
+ * panel. `readOnly` has it know the workspace is read-only, as the shell does once it has opened it.
+ */
+export async function openPanel(
+  itemId: string,
+  onOpenProject: (id: string) => void = () => {},
+  options: { readOnly?: boolean } = {},
+) {
+  const { client } = await renderWithCore(<Harness initial={itemId} onOpenProject={onOpenProject} />);
+  if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
 }

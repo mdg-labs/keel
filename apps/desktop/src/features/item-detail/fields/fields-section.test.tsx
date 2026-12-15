@@ -8,8 +8,9 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType, JsonValue } from "@/lib/bindings.gen";
 import { query } from "@/lib/core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { field as plainField, node, PERSON, person, workflow } from "@/test/mock-core";
+import { field as plainField, node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { installDetailCore } from "../detail-core";
 import { ItemDetailPanel } from "../panel";
@@ -74,14 +75,16 @@ function seed(fields: FieldDef_Serialize[], held: Record<string, JsonValue> = {}
 
 const onOpenProjectSettings = vi.fn();
 
-async function open() {
-  await renderWithCore(
+/** Opens the panel; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(options: { readOnly?: boolean } = {}) {
+  const { client } = await renderWithCore(
     <ItemDetailPanel
       itemId="i1"
       onClose={() => {}}
       slots={{ customFields: customFieldsSlot({ onOpenProjectSettings }) }}
     />,
   );
+  if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
 }
 
 /** The Enter that confirms a candidate of an input method: the browser marks it as composing. */
@@ -749,5 +752,84 @@ describe("the section's states", () => {
     await expect.element(page.getByRole("button", { name: "Gamma", exact: true })).toBeInTheDocument();
     const rows = [...document.querySelectorAll("[data-field]")].map((row) => row.getAttribute("data-field"));
     expect(rows).toEqual(["f-a", "f-b", "f-c"]);
+  });
+});
+
+describe("the fields in a read-only workspace", () => {
+  const fields = [
+    field("f-notes", "Notes", "text"),
+    field("f-link", "Link", "url"),
+    field("f-est", "Estimate", "number"),
+    field("f-due", "Due by", "date"),
+    field("f-comp", "Component", "single_select", ["Core", "UI"]),
+    field("f-labels", "Labels", "multi_select", ["Backend", "Docs"]),
+    field("f-rev", "Reviewer", "person"),
+    field("f-bill", "Billable", "checkbox"),
+  ];
+  const values = {
+    "f-notes": stored("text", "Remember"),
+    "f-link": stored("url", "https://example.com/spec"),
+    "f-est": stored("number", 3),
+    "f-due": stored("date", "2026-03-10"),
+    "f-comp": stored("single_select", opt("f-comp", 1)),
+    "f-labels": stored("multi_select", [opt("f-labels", 2)]),
+    "f-rev": stored("person", U1),
+    "f-bill": stored("checkbox", true),
+  };
+
+  it("makes the text and URL inputs read-only and every other editor disabled, and keeps the values readable", async () => {
+    const core = seed(fields, values);
+    await open({ readOnly: true });
+    const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+    const link = page.getByRole("textbox", { name: "Link", exact: true });
+    const estimate = page.getByRole("textbox", { name: "Estimate", exact: true });
+    await expect.element(notes).toHaveValue("Remember");
+    await expect.element(link).toHaveValue("https://example.com/spec");
+    await expect.element(estimate).toHaveValue("3");
+    for (const input of [notes, link]) await expect.element(input).toHaveAttribute("readonly");
+    await expect.element(estimate).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Decrease Estimate" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Increase Estimate" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toHaveTextContent("Mar 10, 2026");
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toHaveTextContent("Core");
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeChecked();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toHaveValue("Ada Lovelace");
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeChecked();
+    await expect.element(page.getByRole("button", { name: "Clear Billable" })).toBeDisabled();
+    expect(sent(core)).toEqual([]);
+  });
+
+  it("sends nothing for a blur or an Enter in a text or URL input", async () => {
+    const core = seed(fields, values);
+    await open({ readOnly: true });
+    await page.getByRole("textbox", { name: "Notes", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    await page.getByRole("textbox", { name: "Link", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    await query({ type: "list_people" });
+    expect(sent(core)).toEqual([]);
+  });
+
+  it("keeps the link that opens an address enabled, since it writes nothing", async () => {
+    seed(fields, values);
+    await open({ readOnly: true });
+    await expect.element(page.getByRole("button", { name: "Open Link in the browser" })).toBeEnabled();
+  });
+
+  it("keeps every editor enabled in a writable workspace", async () => {
+    seed(fields, values);
+    await open();
+    await expect.element(page.getByRole("textbox", { name: "Notes", exact: true })).not.toHaveAttribute("readonly");
+    await expect.element(page.getByRole("button", { name: "Increase Estimate" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeEnabled();
   });
 });

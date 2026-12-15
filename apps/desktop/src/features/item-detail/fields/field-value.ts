@@ -86,4 +86,6 @@ export type EditorProps<V> = {
   onSet: (value: JsonValue | null) => Promise<boolean>;
   /** The core refused the last edit of this field. */
   invalid: boolean;
+  /** The workspace is read-only: the editor shows the value and sends nothing. */
+  disabled: boolean;
 };

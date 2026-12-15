@@ -12,6 +12,7 @@ import { useItemLookups } from "@/features/items/lookups";
 import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
 import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import { type Column, COLUMNS } from "./columns";
 import { GroupSection } from "./group-section";
@@ -213,6 +214,7 @@ export function ListView({
   pageSize?: number;
 }) {
   const day = today ?? localToday();
+  const readOnly = useReadOnly();
   const grouped = group !== null;
   const lookups = useItemLookups();
   const workflow = useDetailLookups(projectId);
@@ -454,7 +456,12 @@ export function ListView({
           ) : (
             <EmptyState
               action={
-                <Button onClick={() => addRow.current?.focus()} size="sm" variant="outline">
+                <Button
+                  disabled={readOnly}
+                  onClick={() => addRow.current?.focus()}
+                  size="sm"
+                  variant="outline"
+                >
                   Add item
                 </Button>
               }

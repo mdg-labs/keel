@@ -15,7 +15,13 @@ const TRIGGER =
  * A single select field over the live options. Choosing "None" clears it; an option the item
  * holds that was deleted is shown as deleted and cannot be chosen again.
  */
-export function SingleSelectEditor({ field, value, onSet, invalid }: EditorProps<string | null>) {
+export function SingleSelectEditor({
+  field,
+  value,
+  onSet,
+  invalid,
+  disabled,
+}: EditorProps<string | null>) {
   const items = [
     { value: NONE, label: "None", disabled: false },
     ...liveOptions(field).map((option) => ({ value: option.id, label: option.name, disabled: false })),
@@ -25,6 +31,7 @@ export function SingleSelectEditor({ field, value, onSet, invalid }: EditorProps
   }
   return (
     <Select
+      disabled={disabled}
       items={items}
       onValueChange={(next) => {
         if (next === null || next === (value ?? NONE)) return;
@@ -63,7 +70,7 @@ export function SingleSelectEditor({ field, value, onSet, invalid }: EditorProps
  * A multi select field: one checkbox per live option, and one for each deleted option the item
  * holds, shown as deleted and removed by unchecking it. Unchecking the last option clears the value.
  */
-export function MultiSelectEditor({ field, value, onSet, invalid }: EditorProps<string[]>) {
+export function MultiSelectEditor({ field, value, onSet, invalid, disabled }: EditorProps<string[]>) {
   const options = liveOptions(field).map((option) => ({ id: option.id, label: option.name }));
   for (const id of value) {
     if (!options.some((option) => option.id === id)) options.push({ id, label: optionLabel(field, id) });
@@ -73,6 +80,7 @@ export function MultiSelectEditor({ field, value, onSet, invalid }: EditorProps<
       aria-invalid={invalid}
       className="gap-1.5 py-1"
       aria-label={field.name}
+      disabled={disabled}
       onValueChange={(next) => {
         const chosen = options.map((option) => option.id).filter((id) => next.includes(id));
         void onSet(chosen.length === 0 ? null : chosen);

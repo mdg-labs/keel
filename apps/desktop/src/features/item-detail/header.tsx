@@ -19,6 +19,7 @@ import { DeleteItemDialog } from "@/features/items/delete-item";
 import { Delayed } from "@/features/shell/states";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { WithTooltip } from "./property-row";
 
@@ -237,6 +238,7 @@ export function ItemHeaderBar({
  * The title of an item, a borderless field in Item title size that shows its border on focus. It
  * is edited in place: what is being typed stays when the item is refetched, and is sent when the
  * field loses focus or Enter is pressed (not an Enter that confirms an input method's candidate).
+ * In a read-only workspace it is read-only: the title stays selectable and nothing is sent.
  */
 export function ItemTitle({
   node,
@@ -248,6 +250,7 @@ export function ItemTitle({
   onRename: (title: string) => Promise<boolean>;
   error?: string;
 }) {
+  const readOnly = useReadOnly();
   const [draft, setDraft] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<{ title: string; updatedAt: number } | null>(null);
   // Counts the edits of the field, so that a refusal can tell whether the user typed since a title was sent.
@@ -260,7 +263,7 @@ export function ItemTitle({
       : null;
 
   async function commit() {
-    if (draft === null) return;
+    if (draft === null || readOnly) return;
     const title = draft.trim();
     setDraft(null);
     if (title === node.title) return;
@@ -293,6 +296,7 @@ export function ItemTitle({
             setDraft(null);
           }
         }}
+        readOnly={readOnly}
         value={draft ?? pending ?? node.title}
       />
       {error ? (

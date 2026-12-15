@@ -31,6 +31,7 @@ import { SaveViewButton } from "@/features/views/save-view";
 import { OpenView } from "@/features/views/view-header";
 import { parseViewSearch, stateOfSearch, type ViewSearch } from "@/features/views/view-state";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
@@ -100,6 +101,7 @@ function ProjectPage({
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
   const project = projects.data?.find((candidate) => candidate.id === projectId);
   const known = projects.isSuccess;
+  const readOnly = useReadOnly();
   const [creating, setCreating] = useState(false);
   const [total, setTotal] = useState<number | null>(null);
   const switcher = useMemo(
@@ -187,7 +189,12 @@ function ProjectPage({
               </TooltipTrigger>
               <TooltipPopup side="bottom">Project settings</TooltipPopup>
             </Tooltip>
-            <Button className="text-ui sm:text-ui" onClick={() => setCreating(true)} size="sm">
+            <Button
+              className="text-ui sm:text-ui"
+              disabled={readOnly}
+              onClick={() => setCreating(true)}
+              size="sm"
+            >
               <PlusIcon className="size-3.5" />
               New item
             </Button>

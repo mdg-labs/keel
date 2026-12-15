@@ -93,6 +93,7 @@ export function PersonEditor({
   people,
   onChange,
   invalid = false,
+  disabled = false,
   className,
 }: {
   label: string;
@@ -100,6 +101,7 @@ export function PersonEditor({
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onChange: (person: PersonId | null) => void;
   invalid?: boolean;
+  disabled?: boolean;
   /** For the input's box, which a caller can give another look. */
   className?: string;
 }) {
@@ -111,6 +113,7 @@ export function PersonEditor({
   };
   return (
     <Combobox
+      disabled={disabled}
       items={options}
       itemToStringLabel={(id: PersonId) => personName(people.get(id))}
       onValueChange={(next: PersonId | null) => onChange(next)}

@@ -36,6 +36,7 @@ import type {
 } from "@/lib/bindings.gen";
 import { ask, CoreError } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 import { cn } from "@/lib/utils";
 import {
@@ -268,6 +269,7 @@ function CreateItemForm({
   onCreated: () => void;
 }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [kind, setKind] = useState<ItemKind>(presetKind ?? "task");
   const [chosenParent, setChosenParent] = useState<string | null>(presetParent ?? null);
   const [title, setTitle] = useState(initialTitle);
@@ -317,6 +319,7 @@ function CreateItemForm({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (readOnly) return;
     const missing: Record<string, string> = {};
     if (title.trim() === "") missing.title = "Enter a title.";
     if (parent === null) missing.parent = "Choose a parent.";
@@ -477,7 +480,12 @@ function CreateItemForm({
         <DialogClose disabled={pending} render={<Button variant="outline" />}>
           Cancel
         </DialogClose>
-        <Button aria-busy={command.isPending} loading={command.isPending} type="submit">
+        <Button
+          aria-busy={command.isPending}
+          disabled={readOnly}
+          loading={command.isPending}
+          type="submit"
+        >
           Create item
         </Button>
       </DialogFooter>

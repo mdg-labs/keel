@@ -1,5 +1,6 @@
 import { ParentPicker } from "@/features/items/parent-picker";
 import type { ItemDetail_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { PanelSection } from "../panel-section";
 import { useItemEdits } from "../use-item-edits";
 
@@ -9,12 +10,13 @@ import { useItemEdits } from "../use-item-edits";
  */
 export function ParentControl({ detail }: { detail: ItemDetail_Serialize }) {
   const { run, errors, pending } = useItemEdits();
+  const readOnly = useReadOnly();
   const { node } = detail;
 
   return (
     <PanelSection title="Parent">
       <ParentPicker
-        disabled={pending}
+        disabled={pending || readOnly}
         invalid={errors.parent !== undefined}
         item={node}
         onChange={(parent) =>

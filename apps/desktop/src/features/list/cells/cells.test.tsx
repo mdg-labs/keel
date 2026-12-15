@@ -440,23 +440,41 @@ describe("in a read-only workspace", () => {
     expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
-  it("opens no editor when the row context menu asks for one", async () => {
+  it("disables the row context menu's edit actions, which therefore open no editor", async () => {
     const shell = seed();
     await open({ readOnly: true });
+    await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
     for (const action of [
       "Change status",
       "Change priority",
       "Change assignees",
       "Change due date",
     ]) {
-      await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
-      await page.getByRole("menuitem", { name: action, exact: true }).click();
-      await settle();
-      expect(page.getByRole("option").elements()).toEqual([]);
-      expect(page.getByRole("grid").elements()).toEqual([]);
-      expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
+      const item = page.getByRole("menuitem", { name: action, exact: true });
+      await expect.element(item).toHaveAttribute("aria-disabled", "true");
+      (item.element() as HTMLElement).click();
     }
+    await settle();
+    expect(page.getByRole("option").elements()).toEqual([]);
+    expect(page.getByRole("grid").elements()).toEqual([]);
+    expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
     expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("enables the row context menu's edit actions in a writable workspace", async () => {
+    seed();
+    await open();
+    await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
+    for (const action of [
+      "Change status",
+      "Change priority",
+      "Change assignees",
+      "Change due date",
+    ]) {
+      await expect
+        .element(page.getByRole("menuitem", { name: action, exact: true }))
+        .not.toHaveAttribute("aria-disabled", "true");
+    }
   });
 
   it("keeps the cells enabled, and opens the assignee cell, for a writable workspace", async () => {

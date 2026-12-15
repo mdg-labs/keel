@@ -21,6 +21,7 @@ import type {
   Status_Serialize,
 } from "@/lib/bindings.gen";
 import { ask } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import {
   type ColumnData,
@@ -130,6 +131,7 @@ export function Column({
   });
   const droppable = !dnd.dragging || dnd.canDrop(status.id);
   const refusal = useId();
+  const readOnly = useReadOnly();
   const [adding, setAdding] = useState(false);
   const addInput = useRef<HTMLInputElement>(null);
 
@@ -232,6 +234,7 @@ export function Column({
               <Button
                 aria-label={`Add item to ${status.name}`}
                 className="-me-1 ms-auto"
+                disabled={readOnly}
                 onClick={() => {
                   if (adding) addInput.current?.focus();
                   else setAdding(true);

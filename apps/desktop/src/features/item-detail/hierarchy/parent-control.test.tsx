@@ -99,3 +99,19 @@ describe("the parent control", () => {
     expect(core.commandsOf("move_item")).toHaveLength(2);
   });
 });
+
+describe("the parent control in a read-only workspace", () => {
+  it("is disabled and keeps the parent readable", async () => {
+    const core = seed();
+    await openPanel("t1", () => {}, { readOnly: true });
+    await expect.element(parent()).toHaveValue("KEEL-1 Docs epic");
+    await expect.element(parent()).toBeDisabled();
+    expect(core.commandsOf("move_item")).toEqual([]);
+  });
+
+  it("stays enabled in a writable workspace", async () => {
+    seed();
+    await openPanel("t1");
+    await expect.element(parent()).toBeEnabled();
+  });
+});
