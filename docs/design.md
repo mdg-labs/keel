@@ -175,6 +175,12 @@ Small fixed-size elements that mean the same thing everywhere. They live in one 
 Badges (`Badge`) are for states of a thing that are not one of the marks above: "read-only",
 "deleted", "current", "agent". They are small and outlined; a row never has more than one.
 
+The markers that need attention (misplaced, incomplete) are one badge. An item with one marker
+shows that marker's name; an item with both shows a single badge that names both ("Misplaced,
+incomplete"), in list rows, board cards and the detail panel's header alike. The badge's tooltip
+says what each marker means, and the detail panel carries one alert for each marker with its fix,
+so nothing is hidden by there being one badge.
+
 ## 6. Patterns
 
 ### 6.1 Frame
@@ -252,10 +258,11 @@ people, fields, workflows and deleted things are rows.
   mark, name, count, add button. An empty lane is just the lane; it does not say "No items".
 - A card is `--card`, hairline `--card-border`, 8 px radius, 12 px padding: first line key and
   avatars, then the title (UI size, weight 500, up to three lines), then one line of marks and
-  chips. Hover changes the border to `--card-border-hover`; focus is the brand ring; a card of a
-  done status is dimmed.
-- While dragged, a card lifts (larger shadow, 2 degree tilt) and its place stays visible as a dashed
-  outline. A lane that cannot take it is dimmed.
+  chips. The line ends with the item's marker badge (section 5), inside the card, and wraps below
+  the chips only when the lane is too narrow for both. Hover changes the border to
+  `--card-border-hover`; focus is the brand ring; a card of a done status is dimmed.
+- While dragged, a card lifts (larger shadow, 2 degree tilt, its marker badge kept) and its place
+  stays visible as a dashed outline. A lane that cannot take it is dimmed.
 - A board's cards take the keyboard: the title of a card is its focus target for the card's keys.
   Unlike the list, no card is a tab stop of its own kind: Tab goes through every card title and
   control in page order. The arrows or `H`, `J`, `K` and `L` move between the cards of a lane, and

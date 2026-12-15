@@ -9,6 +9,7 @@ import type { Condition } from "@/features/filters/ast";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import {
+  field,
   installMockCore,
   node,
   person,
@@ -341,6 +342,31 @@ describe("a card in the hand", () => {
     await settle();
     expect(lifted()).toBeUndefined();
     expect(document.querySelector("[data-slot=card-placeholder]")).toBeNull();
+  });
+
+  it("keeps the marker badge of its item while it is lifted, and in the same line of the card as when it rests", async () => {
+    const shell = seed();
+    const required = field("f1", "Severity", "text");
+    required.required = true;
+    shell.state.fields.push(required);
+    shell.state.projects[0].enabled_fields = ["f1"];
+    tasks(shell, TODO, ["1", "2"]);
+    tasks(shell, DOING, ["3"]);
+    await renderBoard();
+    const badgesIn = (element: Element) =>
+      [...element.querySelectorAll("[data-slot=item-card] [data-slot=marker-badges] > *")].map(
+        (badge) => badge.textContent,
+      );
+    await expect.poll(() => badgesIn(card("Card 1"))).toEqual(["Incomplete"]);
+
+    await drag("Card 1", [centre(card("Card 3"))], false);
+    const hand = lifted() as HTMLElement;
+    expect(hand).toBeDefined();
+    expect(badgesIn(hand.parentElement as Element)).toEqual(["Incomplete"]);
+
+    fire(document, "pointerup", centre(card("Card 3")));
+    await settle();
+    expect(lifted()).toBeUndefined();
   });
 });
 

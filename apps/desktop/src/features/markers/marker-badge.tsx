@@ -33,29 +33,49 @@ const EXPLANATIONS = {
   incomplete: "This item has no value for a required field.",
 } as const;
 
-/** The badge of one marker, with a tooltip that says what it means. */
-export function MarkerBadge({ kind }: { kind: keyof typeof EXPLANATIONS }) {
+type MarkerKind = keyof typeof EXPLANATIONS;
+
+/** The markers an item has, in the order the badge names them. */
+function kindsOf(markers: ItemMarkers | undefined): MarkerKind[] {
+  const kinds: MarkerKind[] = [];
+  if (markers?.misplaced) kinds.push("misplaced");
+  if (markers && markers.missing.length > 0) kinds.push("incomplete");
+  return kinds;
+}
+
+/** Whether the item has a marker, so that there is a badge to draw. */
+export function hasMarkers(markers: ItemMarkers | undefined): boolean {
+  return kindsOf(markers).length > 0;
+}
+
+/**
+ * The one badge of an item that has markers (docs/design.md section 5: a row never has more than
+ * one). It names every marker the item has, and its tooltip says what each means; the fixes are
+ * the alerts of the item's panel.
+ */
+function MarkerBadge({ kinds }: { kinds: readonly MarkerKind[] }) {
+  const label = kinds.length > 1 ? "Misplaced, incomplete" : kinds[0] === "misplaced" ? "Misplaced" : "Incomplete";
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <Badge size="sm" variant="warning">
-            {kind === "misplaced" ? "Misplaced" : "Incomplete"}
+            {label}
           </Badge>
         }
       />
-      <TooltipPopup>{EXPLANATIONS[kind]}</TooltipPopup>
+      <TooltipPopup>{kinds.map((kind) => EXPLANATIONS[kind]).join(" ")}</TooltipPopup>
     </Tooltip>
   );
 }
 
-/** The badges of the markers on an item, nothing when it has none. */
+/** The badge of the markers on an item, nothing when it has none. */
 export function MarkerBadges({ markers }: { markers: ItemMarkers | undefined }) {
-  if (!markers || (!markers.misplaced && markers.missing.length === 0)) return null;
+  const kinds = kindsOf(markers);
+  if (kinds.length === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1" data-slot="marker-badges">
-      {markers.misplaced ? <MarkerBadge kind="misplaced" /> : null}
-      {markers.missing.length > 0 ? <MarkerBadge kind="incomplete" /> : null}
+    <span className="flex shrink-0 items-center" data-slot="marker-badges">
+      <MarkerBadge kinds={kinds} />
     </span>
   );
 }

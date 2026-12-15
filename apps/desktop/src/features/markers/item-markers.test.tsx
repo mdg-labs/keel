@@ -19,6 +19,7 @@ const TODO = "s-todo";
 const STORAGE_ERROR = { kind: "storage", message: "the index could not be read" } as const;
 const MISPLACED_TIP = "This item sits where the hierarchy does not allow it. Nothing was moved.";
 const INCOMPLETE_TIP = "This item has no value for a required field.";
+const BOTH_TIP = `${MISPLACED_TIP} ${INCOMPLETE_TIP}`;
 
 function add(shell: Shell, id: string, kind: "task" | "subtask", title: string, values: Record<string, string>) {
   const item = node(id, kind, `KEEL-${id}`, title);
@@ -52,6 +53,9 @@ function seed(options: Parameters<typeof installMockCore>[0] = {}): Shell {
   add(shell, "t2", "task", "Bare task", {});
   return shell;
 }
+
+/** A subtask directly under the project with no value for either required field: misplaced and incomplete. */
+const addBoth = (shell: Shell) => add(shell, "b1", "subtask", "Doubly marked", {});
 
 const markerCalls = (shell: Shell) =>
   shell
@@ -126,6 +130,18 @@ describe("the badges on list rows", () => {
       .toBe(INCOMPLETE_TIP);
   });
 
+  it("show one badge for an item that is both misplaced and incomplete, and its tooltip says both", async () => {
+    const shell = seed();
+    addBoth(shell);
+    await renderList();
+    await expect.poll(() => badgesOf("Doubly marked", "row")).toEqual(["Misplaced, incomplete"]);
+    const badge = surface("Doubly marked", "row").querySelector("[data-slot=marker-badges] > *") as HTMLElement;
+    await userEvent.hover(badge);
+    await expect
+      .poll(() => document.querySelector("[data-slot=tooltip-popup]")?.textContent)
+      .toBe(BOTH_TIP);
+  });
+
   it("render the rows without badges while the markers load, and add them when they arrive", async () => {
     const shell = seed();
     let release = () => {};
@@ -198,6 +214,39 @@ describe("the badges on board cards", () => {
       .toBe(INCOMPLETE_TIP);
   });
 
+  it("draw the badge inside the card, in its line after the title", async () => {
+    seed();
+    await renderBoard();
+    await expect.poll(() => badgesOf("Bare task", "card")).toEqual(["Incomplete"]);
+    const card = surface("Bare task", "card");
+    const item = card.querySelector("[data-slot=item-card]") as HTMLElement;
+    const badge = item.querySelector("[data-slot=marker-badges]") as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(card.querySelectorAll("[data-slot=marker-badges]")).toHaveLength(1);
+    const title = [...item.querySelectorAll("button")].find((button) => button.textContent === "Bare task");
+    const box = item.getBoundingClientRect();
+    const mark = badge.getBoundingClientRect();
+    expect(mark.top).toBeGreaterThanOrEqual(box.top);
+    expect(mark.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(mark.top).toBeGreaterThanOrEqual((title as HTMLElement).getBoundingClientRect().bottom);
+    // The title stays the one button the board's keys find, and the badge is no control.
+    expect(item.querySelectorAll(":scope > button")).toHaveLength(1);
+    expect(badge.closest("button")).toBeNull();
+  });
+
+  it("show one badge for a card that is both misplaced and incomplete", async () => {
+    const shell = seed();
+    addBoth(shell);
+    await renderBoard();
+    await expect.poll(() => badgesOf("Doubly marked", "card")).toEqual(["Misplaced, incomplete"]);
+    expect(surface("Doubly marked", "card").querySelectorAll("[data-slot=marker-badges]")).toHaveLength(1);
+    const badge = surface("Doubly marked", "card").querySelector("[data-slot=marker-badges] > *") as HTMLElement;
+    await userEvent.hover(badge);
+    await expect
+      .poll(() => document.querySelector("[data-slot=tooltip-popup]")?.textContent)
+      .toBe(BOTH_TIP);
+  });
+
   it("show no badge while the markers load and say so when they cannot be read", async () => {
     const shell = seed();
     shell.state.failNext.set("core_query:markers", refuse(STORAGE_ERROR));
@@ -256,6 +305,27 @@ describe("the panel of a marked item", () => {
     await expect
       .poll(() => [...document.querySelectorAll("[data-slot=marker-badges]")].map((badge) => badge.textContent))
       .toEqual(["Incomplete"]);
+  });
+
+  it("shows one badge for an item that is both, and both alerts with both fixes", async () => {
+    const shell = seed();
+    addBoth(shell);
+    await renderApp("/projects/p1/list?item=b1");
+    await expect.element(page.getByText("Misplaced item", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("Incomplete item", { exact: true })).toBeInTheDocument();
+    expect(
+      [...document.querySelectorAll("[data-slot=item-panel-bar] [data-slot=marker-badges] > *")].map(
+        (badge) => badge.textContent,
+      ),
+    ).toEqual(["Misplaced, incomplete"]);
+    await expect.element(page.getByRole("button", { name: "Move…", exact: true })).toBeEnabled();
+    const fill = page.getByRole("button", { name: "Fill in Estimate", exact: true });
+    await expect.element(fill).toBeEnabled();
+    await expect.poll(() => document.querySelector("[data-field=f2]")).not.toBeNull();
+    await fill.click();
+    await expect
+      .poll(() => document.activeElement?.closest("[data-field]")?.getAttribute("data-field"))
+      .toBe("f2");
   });
 
   it("shows the refusal of the move and keeps the alert", async () => {

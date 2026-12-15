@@ -1,4 +1,5 @@
 import { CalendarCheckIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { AvatarStack, Chip, ItemKey, PriorityMark } from "@/components/marks";
 import { DELETED_PERSON } from "@/features/items/assignees";
 import type {
@@ -25,7 +26,7 @@ function DueDate({ date }: { date: LocalDate }) {
 
 /**
  * An item as a card (docs/design.md section 6.4): its key and assignees, then its title, then its
- * priority and due date when set. The title is the button that opens the item; its click area is
+ * priority and due date when set, and `badges` at the end of that line. The title is the button that opens the item; its click area is
  * the whole card. A card in a done `category` is dimmed (a muted title, which keeps its contrast),
  * and a due date before `today` is overdue unless the item is done. `lifted` draws the card as
  * the one in the hand of a drag.
@@ -37,6 +38,7 @@ export function ItemCard({
   today,
   lifted = false,
   describedBy,
+  badges,
   onOpen,
 }: {
   row: ItemRow_Serialize;
@@ -46,6 +48,8 @@ export function ItemCard({
   lifted?: boolean;
   /** The id of the element that describes the card; the title button, the card's focus target, points at it. */
   describedBy?: string;
+  /** The item's marker badge, drawn at the end of the card's line of marks and chips; nothing when absent. */
+  badges?: ReactNode;
   onOpen: (id: string) => void;
 }) {
   const { node } = row;
@@ -83,14 +87,19 @@ export function ItemCard({
       >
         <span className="line-clamp-3">{node.title}</span>
       </button>
-      {node.priority || node.due_date ? (
-        <div className={cn("flex items-center gap-2", done && "opacity-70")}>
-          {node.priority ? <PriorityMark priority={node.priority} /> : null}
-          {node.due_date ? (
-            <Chip icon={<CalendarCheckIcon />} overdue={overdue}>
-              <DueDate date={node.due_date} />
-            </Chip>
+      {node.priority || node.due_date || badges ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {node.priority || node.due_date ? (
+            <div className={cn("flex items-center gap-2", done && "opacity-70")}>
+              {node.priority ? <PriorityMark priority={node.priority} /> : null}
+              {node.due_date ? (
+                <Chip icon={<CalendarCheckIcon />} overdue={overdue}>
+                  <DueDate date={node.due_date} />
+                </Chip>
+              ) : null}
+            </div>
           ) : null}
+          {badges ? <div className="ml-auto">{badges}</div> : null}
         </div>
       ) : null}
     </div>

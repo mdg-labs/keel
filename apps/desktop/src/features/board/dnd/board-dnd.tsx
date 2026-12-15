@@ -29,7 +29,8 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ItemCard } from "@/features/items/card";
 import { transitionAllowed } from "@/features/items/editors/status";
-import { MarkerBadges, useMarkersOf } from "@/features/markers/marker-badge";
+import { hasMarkers, MarkerBadges, useMarkersOf } from "@/features/markers/marker-badge";
+import type { ItemMarkers } from "@/features/markers/use-item-markers";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -45,7 +46,14 @@ import { arrayMove, type Between, type Following, type Move, neighbours } from "
 import { type MoveOutcome, useMoveCard } from "./use-move-card";
 
 /** What a card tells the drag: the item as the column shows it, and the column it is drawn in. */
-type CardData = { type: "card"; row: ItemRow_Serialize; status: StatusId; following: Following };
+type CardData = {
+  type: "card";
+  row: ItemRow_Serialize;
+  status: StatusId;
+  following: Following;
+  /** The item's markers, which the lifted card draws: the overlay sits outside the columns' own reads. */
+  markers: ItemMarkers | undefined;
+};
 
 /** What a column tells the drag: its status, the cards it shows in order and how to read the card after them. */
 export type ColumnData = {
@@ -170,6 +178,7 @@ export function BoardDnd({
     setDrag(next);
   }, []);
   const from = drag?.from ?? null;
+  const [liftedMarkers, setLiftedMarkers] = useState<ItemMarkers | undefined>(undefined);
 
   const canDrop = useCallback(
     (status: StatusId) => transitionAllowed(transitions, from, status),
@@ -192,6 +201,7 @@ export function BoardDnd({
   function onDragStart({ active }: DragStartEvent) {
     const card = cardOf(active);
     if (card) {
+      setLiftedMarkers(card.markers);
       update({ id: String(active.id), row: card.row, from: card.status, to: card.status, before: null });
     }
   }
@@ -320,6 +330,7 @@ export function BoardDnd({
         <DragOverlay dropAnimation={null}>
           {drag ? (
             <ItemCard
+              badges={hasMarkers(liftedMarkers) ? <MarkerBadges markers={liftedMarkers} /> : undefined}
               category={columns.find((status) => status.id === drag.from)?.category ?? "todo"}
               lifted
               onOpen={noop}
@@ -362,7 +373,7 @@ export function SortableCard({
   const readOnly = useReadOnly();
   const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: row.node.id,
-    data: { type: "card", row, status, following } satisfies CardData,
+    data: { type: "card", row, status, following, markers } satisfies CardData,
     disabled: locked,
   });
   return (
@@ -377,8 +388,9 @@ export function SortableCard({
       }}
       {...listeners}
     >
-      <div className={cn("flex flex-col gap-1", isDragging && "invisible")}>
+      <div className={cn(isDragging && "invisible")}>
         <ItemCard
+          badges={hasMarkers(markers) ? <MarkerBadges markers={markers} /> : undefined}
           category={category}
           // A read-only board refuses the moves the instruction names, so it points at nothing.
           describedBy={readOnly ? undefined : attributes["aria-describedby"]}
@@ -387,7 +399,6 @@ export function SortableCard({
           row={row}
           today={today}
         />
-        <MarkerBadges markers={markers} />
       </div>
       {isDragging ? (
         <div
