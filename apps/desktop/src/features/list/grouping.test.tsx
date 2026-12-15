@@ -384,4 +384,58 @@ describe("the add row of a group in a project with required fields", () => {
       },
     ]);
   });
+
+  it("opens it on the priority of a priority group", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList("priority", 10);
+    await page.getByRole("textbox", { name: "New task title in High" }).fill("Needs notes");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Needs notes");
+    await expect.element(page.getByRole("combobox", { name: "Priority: High" })).toBeInTheDocument();
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "p1",
+        title: "Needs notes",
+        status: TODO,
+        priority: "high",
+        fields: { f1: "Because" },
+      },
+    ]);
+  });
+
+  it("opens it with the person of a person's group as the assignee", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList("assignee", 10);
+    await page.getByRole("textbox", { name: "New task title in Ada Lovelace" }).fill("Needs notes");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Needs notes");
+    await expect
+      .element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" }))
+      .toBeInTheDocument();
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "p1",
+        title: "Needs notes",
+        status: TODO,
+        assignees: ["u1"],
+        fields: { f1: "Because" },
+      },
+    ]);
+  });
 });

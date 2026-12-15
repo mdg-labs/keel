@@ -526,6 +526,60 @@ describe("a preset kind and parent", () => {
   });
 });
 
+describe("a preset priority and assignees", () => {
+  async function openPreset(preset: { priority?: "high"; assignees?: string[] }) {
+    await renderWithCore(
+      <CreateItemDialog
+        initialAssignees={preset.assignees}
+        initialPriority={preset.priority}
+        onOpenChange={vi.fn()}
+        open
+        projectId="p1"
+      />,
+    );
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  }
+
+  async function created(shell: Shell) {
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("In the group");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    return (shell.callsOf("core_execute:create_item")[0]?.payload as { command: Record<string, unknown> })
+      .command;
+  }
+
+  it("starts on the priority and the people it was given, and creates the item with them", async () => {
+    const shell = seed();
+    await openPreset({ priority: "high", assignees: ["u1"] });
+    await expect.element(chip("Priority")).toHaveAccessibleName("Priority: High");
+    await expect.element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
+    expect(await created(shell)).toMatchObject({ priority: "high", assignees: ["u1"] });
+  });
+
+  it("leaves the priority and the assignees to the user to change", async () => {
+    const shell = seed();
+    await openPreset({ priority: "high", assignees: ["u1"] });
+    await choose("Priority", "Low");
+    await expect.element(chip("Priority")).toHaveAccessibleName("Priority: Low");
+    await page.getByRole("combobox", { name: "Assignees: Ada Lovelace" }).click();
+    await page.getByRole("option", { name: "Ada Lovelace", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("combobox", { name: "Assignees: none" })).toBeInTheDocument();
+    const command = await created(shell);
+    expect(command).toMatchObject({ priority: "low" });
+    expect(command).not.toHaveProperty("assignees");
+  });
+
+  it("leaves out a start assignee who is deleted or not a person of the workspace", async () => {
+    const shell = seed();
+    await openPreset({ assignees: ["u2", "u-unknown", "u1"] });
+    await expect.element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
+    const command = await created(shell);
+    expect(command).toMatchObject({ assignees: ["u1"] });
+    expect(command).not.toHaveProperty("priority");
+  });
+});
+
 describe("a parent that is no longer offered", () => {
   it("is not replaced by the default parent: the form asks for one and creates nothing", async () => {
     const shell = seed();

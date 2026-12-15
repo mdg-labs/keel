@@ -298,8 +298,7 @@ export function ListView({
   }
 
   // The "New item" dialog, open with the title and the group's preset a quick add handed over.
-  // The dialog starts on the preset's status, kind and parent; its priority and assignees are not
-  // carried over.
+  // The dialog starts on the preset's status, kind, parent, priority and assignees.
   const [dialog, setDialog] = useState<{ title: string; preset?: CreatePreset } | null>(null);
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
 
@@ -486,8 +485,10 @@ export function ListView({
         ) : null}
       </div>
       <CreateItemDialog
+        initialAssignees={dialog?.preset?.assignees}
         initialKind={dialog?.preset?.kind === "project" ? undefined : dialog?.preset?.kind}
         initialParent={dialog?.preset?.parent}
+        initialPriority={dialog?.preset?.priority}
         initialStatus={dialog?.preset?.status}
         initialTitle={dialog?.title}
         onOpenChange={(open) => {

@@ -232,6 +232,8 @@ function CreateItemForm({
   presetStatus,
   presetKind,
   presetParent,
+  presetPriority,
+  presetAssignees,
   refreshError,
   onRetry,
   pending,
@@ -245,6 +247,8 @@ function CreateItemForm({
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
+  presetPriority: Priority | undefined;
+  presetAssignees: readonly PersonId[] | undefined;
   refreshError: CoreError | null;
   onRetry: () => void;
   pending: boolean;
@@ -260,8 +264,14 @@ function CreateItemForm({
       lookups.statuses.find((candidate) => candidate.id === presetStatus)?.id ??
       initialStatus(lookups.statuses),
   );
-  const [priority, setPriority] = useState<Priority | null>(null);
-  const [assignees, setAssignees] = useState<PersonId[]>([]);
+  const [priority, setPriority] = useState<Priority | null>(presetPriority ?? null);
+  // A start assignee who is not a live person of the workspace is left out.
+  const [assignees, setAssignees] = useState<PersonId[]>(() =>
+    (presetAssignees ?? []).filter((id) => {
+      const person = lookups.people.get(id);
+      return person !== undefined && !person.tombstone;
+    }),
+  );
   const [startDate, setStartDate] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, FieldInput>>(() =>
@@ -467,6 +477,8 @@ function DialogBody({
   presetStatus,
   presetKind,
   presetParent,
+  presetPriority,
+  presetAssignees,
   pending,
   setPending,
   onCreated,
@@ -476,6 +488,8 @@ function DialogBody({
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
+  presetPriority: Priority | undefined;
+  presetAssignees: readonly PersonId[] | undefined;
   pending: boolean;
   setPending: (pending: boolean) => void;
   onCreated: () => void;
@@ -520,7 +534,9 @@ function DialogBody({
       onRetry={retry}
       pending={pending}
       presetKind={presetKind}
+      presetAssignees={presetAssignees}
       presetParent={presetParent}
+      presetPriority={presetPriority}
       presetStatus={presetStatus}
       project={project.data}
       refreshError={error}
@@ -537,7 +553,9 @@ function DialogBody({
  * about. `initialTitle` is what a quick add carried over, and `initialStatus` the status it starts
  * in instead of the workflow's initial one (ignored when the project's workflow has no such live
  * status). `initialKind` and `initialParent` start the form on that kind and parent, as "Add child"
- * of an item does. The dialog cannot be dismissed while the item is being created.
+ * of an item does; `initialPriority` and `initialAssignees` start it on that priority and those
+ * people (one who is not a live person of the workspace is left out), as a quick add in a group
+ * does. The dialog cannot be dismissed while the item is being created.
  */
 export function CreateItemDialog({
   projectId,
@@ -547,6 +565,8 @@ export function CreateItemDialog({
   initialStatus: presetStatus,
   initialKind,
   initialParent,
+  initialPriority,
+  initialAssignees,
 }: {
   projectId: NodeId;
   open: boolean;
@@ -555,6 +575,8 @@ export function CreateItemDialog({
   initialStatus?: StatusId;
   initialKind?: ItemKind;
   initialParent?: NodeId;
+  initialPriority?: Priority;
+  initialAssignees?: readonly PersonId[];
 }) {
   const dialog = usePendingDialog(onOpenChange);
   return (
@@ -569,7 +591,9 @@ export function CreateItemDialog({
           onCreated={() => onOpenChange(false)}
           pending={dialog.pending}
           presetKind={initialKind}
+          presetAssignees={initialAssignees}
           presetParent={initialParent}
+          presetPriority={initialPriority}
           presetStatus={presetStatus}
           projectId={projectId}
           setPending={dialog.setPending}
