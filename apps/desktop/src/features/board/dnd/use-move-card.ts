@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError } from "@/lib/core";
+import { CoreError, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useCoreCommand } from "@/lib/use-core";
 import { type Between, dropCommand, type Move } from "./drop";
@@ -26,8 +26,12 @@ function readsItems(key: readonly unknown[]): boolean {
  * been read again, or until the core refused it: the columns show the card in its new place for
  * that long and in its old one after a refusal, with `error` holding the core's message. The
  * neighbours may be a function that reads them (`neighbours`); a read that fails is a refusal.
+ * A read or a command that fails after the workspace was switched is about a card of the
+ * workspace that was left: nothing more is sent, `error` is left alone since the workspace that
+ * is open now has nothing to say about it, and the refusal says that the workspace was switched.
  * `onMoved` runs once the core has made a move to another column, for what depends on the new
- * status (the filters may hide the card now). `send` answers how it ended.
+ * status (the filters may hide the card now); not when the workspace was switched meanwhile, as
+ * the move was made in the one that was left. `send` answers how it ended.
  */
 export function useMoveCard(onMoved: (move: Move) => void) {
   const command = useCoreCommand();
@@ -42,10 +46,17 @@ export function useMoveCard(onMoved: (move: Move) => void) {
     if (pending !== null) return { type: "busy" };
     setError(null);
     setPending(move);
+    const switches = workspaceSwitches();
+    const switched = (): MoveOutcome => {
+      setPending(null);
+      return { type: "refused", message: "The workspace was switched before the move was sent." };
+    };
     try {
       const named = typeof between === "function" ? await between() : between;
+      if (switches !== workspaceSwitches()) return switched();
       await command.mutateAsync(dropCommand(move, named));
     } catch (failure) {
+      if (switches !== workspaceSwitches()) return switched();
       setPending(null);
       // A read-only refusal has its own toast (`execute`).
       if (failure instanceof CoreError && failure.readOnly) return { type: "refused", message: null };
@@ -54,7 +65,7 @@ export function useMoveCard(onMoved: (move: Move) => void) {
       return { type: "refused", message };
     }
     try {
-      if (move.from !== move.to) onMoved(move);
+      if (move.from !== move.to && switches === workspaceSwitches()) onMoved(move);
       // The core reports the change through `core-changed`, which refetches the columns; the move
       // is shown until they have been read, so the card does not jump back for a moment.
       await client.refetchQueries({

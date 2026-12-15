@@ -6,6 +6,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { KEYMAP } from "@/features/commands/keymap";
 import { renderApp } from "@/features/shell/render-app";
+import { openWorkspace } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, person, refuse, workflow, workspaceInfo } from "@/test/mock-core";
@@ -505,6 +506,92 @@ describe("a move the core refuses", () => {
     await expect.poll(announced).toContain("Card 1 was not moved.");
     expect(executed(shell)).toEqual([]);
     expect(titles("To do")).toEqual(["Card 1"]);
+  });
+});
+
+describe("a move whose workspace is switched while it is on its way", () => {
+  function twoWorkspaces(): Shell {
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Other",
+      read_only: false,
+      problem: null,
+    });
+    return shell;
+  }
+
+  const SWITCHED = "Card 2 was not moved. The workspace was switched before the move was sent.";
+
+  // How the read of the card below ends in the workspace that is open after the switch.
+  const reads: [string, (shell: Shell) => void][] = [
+    ["is answered", () => {}],
+    [
+      "is refused",
+      (shell) =>
+        shell.state.failNext.set(
+          "core_query:items",
+          refuse({ kind: "storage", message: "the index could not be read" }),
+        ),
+    ],
+    [
+      "finds the lane changed",
+      (shell) =>
+        shell.state.items.splice(
+          shell.state.items.findIndex((item) => item.id === "3"),
+          1,
+        ),
+    ],
+  ];
+
+  it.each(reads)(
+    "sends nothing, says so, and leaves the board free for the next move when the read %s",
+    async (_name, ending) => {
+      const shell = twoWorkspaces();
+      tasks(shell, TODO, ["1", "2", "3", "4"]);
+      await renderBoard({ pageSize: 3 });
+      await focusCard("Card 2");
+      const asked = shell.callsOf("core_query:items").length;
+      const release = gate(shell, "core_query:items");
+      await userEvent.keyboard(alt("ArrowDown"));
+      await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+      await openWorkspace("w2");
+      ending(shell);
+      release();
+
+      await expect.poll(announced).toBe(SWITCHED);
+      expect(executed(shell)).toEqual([]);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      // The move is not left pending: the next one is taken.
+      await focusCard("Card 2");
+      await userEvent.keyboard(alt("ArrowUp"));
+      await expect.poll(() => executed(shell)).toEqual([
+        { type: "reorder_item", id: "2", between: [null, "1"] },
+      ]);
+    },
+  );
+
+  it("shows no error about the card when the command is refused as the old workspace's", async () => {
+    const shell = twoWorkspaces();
+    tasks(shell, TODO, ["1", "2", "3"]);
+    await renderBoard();
+    await focusCard("Card 2");
+    const release = gate(shell, "core_execute:reorder_item");
+    await userEvent.keyboard(alt("ArrowDown"));
+    await expect.poll(() => shell.callsOf("core_execute")).toHaveLength(1);
+    await openWorkspace("w2");
+    shell.state.failNext.set(
+      "core_execute:reorder_item",
+      refuse({ kind: "workspace_changed", message: "the workspace w1 is no longer the open one" }),
+    );
+    release();
+
+    await expect.poll(announced).toBe(SWITCHED);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await focusCard("Card 2");
+    await userEvent.keyboard(alt("ArrowUp"));
+    await expect.poll(() => shell.callsOf("core_execute")).toHaveLength(2);
   });
 });
 

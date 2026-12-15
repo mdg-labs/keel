@@ -7,6 +7,7 @@ import { cleanup } from "vitest-browser-react";
 import type { Condition } from "@/features/filters/ast";
 import type { GroupBy } from "@/features/filters/url";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
+import { openWorkspace } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import {
@@ -292,6 +293,102 @@ describe("dropping a row", () => {
       .toBeInTheDocument();
     expect(executed(shell)).toEqual([]);
     await shown("1", "2");
+  });
+
+  describe("whose workspace is switched while the row below is read", () => {
+    function twoWorkspaces(): Shell {
+      const shell = seed(["1", "2", "3", "4"]);
+      shell.state.workspaces.push({
+        id: "w2",
+        dir: "C:\\data\\workspaces\\w2",
+        name: "Other",
+        read_only: false,
+        problem: null,
+      });
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      return shell;
+    }
+
+    function hold(shell: Shell, key: string): () => void {
+      let release = () => {};
+      shell.state.gates.set(
+        key,
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      return () => release();
+    }
+
+    // How the read ends in the workspace that is open after the switch.
+    const reads: [string, (shell: Shell) => (() => void) | void][] = [
+      ["is answered", () => {}],
+      [
+        "is refused",
+        (shell) => {
+          shell.state.failNext.set(
+            "core_query:items",
+            refuse({ kind: "storage", message: "the index could not be read" }),
+          );
+        },
+      ],
+      [
+        "finds the list changed",
+        (shell) => {
+          const at = shell.state.items.findIndex((item) => item.id === "2");
+          const [gone] = shell.state.items.splice(at, 1);
+          // Put back, so that the next drop has the row it is dropped on.
+          return () => shell.state.items.splice(at, 0, gone);
+        },
+      ],
+    ];
+
+    it.each(reads)("sends nothing, shows no error, and takes the next drop when the read %s", async (_name, ending) => {
+      const shell = twoWorkspaces();
+      await renderList({ pageSize: 2 });
+      await shown("1", "2");
+      const asked = shell.callsOf("core_query:items").length;
+      const release = hold(shell, "core_query:items");
+      await dragTo("1", "2");
+      await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+      await openWorkspace("w2");
+      const restore = ending(shell);
+      release();
+
+      await expect.poll(() => handles().every((grip) => !grip.disabled)).toBe(true);
+      expect(executed(shell)).toEqual([]);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      await shown("1", "2");
+      // The drop is not left pending: the next one is taken.
+      restore?.();
+      await dragTo("1", "2");
+      await expect.poll(() => executed(shell).length).toBeGreaterThan(0);
+    });
+
+    it("shows no error when the command is refused as the old workspace's", async () => {
+      const shell = twoWorkspaces();
+      await renderList();
+      await shown("1", "2", "3", "4");
+      const release = hold(shell, "core_execute:reorder_item");
+      await dragTo("1", "3");
+      await expect.poll(() => shell.callsOf("core_execute")).toHaveLength(1);
+      await openWorkspace("w2");
+      shell.state.failNext.set(
+        "core_execute:reorder_item",
+        refuse({ kind: "workspace_changed", message: "the workspace w1 is no longer the open one" }),
+      );
+      release();
+
+      await expect.poll(() => handles().every((grip) => !grip.disabled)).toBe(true);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      await shown("1", "2", "3", "4");
+    });
   });
 
   it("sends nothing for a row dropped where it was", async () => {

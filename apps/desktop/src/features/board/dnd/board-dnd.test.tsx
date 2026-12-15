@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { Condition } from "@/features/filters/ast";
+import { openWorkspace } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import {
@@ -152,6 +153,18 @@ function executed(shell: Shell): unknown[] {
   return shell
     .callsOf("core_execute")
     .map((call) => (call.payload as { command: unknown }).command);
+}
+
+/** Holds the calls of `key` until the returned function is called. */
+function gate(shell: Shell, key: string) {
+  let release: () => void = () => {};
+  shell.state.gates.set(
+    key,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
 }
 
 beforeEach(async () => {
@@ -504,17 +517,6 @@ describe("a drop the core refuses", () => {
 });
 
 describe("a drop that is on its way", () => {
-  function gate(shell: Shell, key: string) {
-    let release: () => void = () => {};
-    shell.state.gates.set(
-      key,
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
-    return () => release();
-  }
-
   it("shows the card where it was dropped until the columns are read again, and takes no second drag", async () => {
     const shell = seed();
     tasks(shell, TODO, ["1", "2"]);
@@ -628,6 +630,82 @@ describe("a column whose next page is not loaded", () => {
       .toBeInTheDocument();
     expect(executed(shell)).toEqual([]);
     expect(titles("To do")).toEqual(["Card 1", "Card 2"]);
+  });
+
+  describe("whose workspace is switched while the card below is read", () => {
+    function twoWorkspaces(): Shell {
+      const shell = seed();
+      shell.state.workspaces.push({
+        id: "w2",
+        dir: "C:\\data\\workspaces\\w2",
+        name: "Other",
+        read_only: false,
+        problem: null,
+      });
+      return shell;
+    }
+
+    // How the read ends in the workspace that is open after the switch.
+    const reads: [string, (shell: Shell) => (() => void) | void][] = [
+      ["is answered", () => {}],
+      [
+        "is refused",
+        (shell) => {
+          shell.state.failNext.set(
+            "core_query:items",
+            refuse({ kind: "storage", message: "the index could not be read" }),
+          );
+        },
+      ],
+      [
+        "finds the column changed",
+        (shell) => {
+          const at = shell.state.items.findIndex((item) => item.id === "2");
+          const [gone] = shell.state.items.splice(at, 1);
+          // Put back, so that the next drop has the card it is dropped on.
+          return () => shell.state.items.splice(at, 0, gone);
+        },
+      ],
+    ];
+
+    it.each(reads)("sends nothing, shows no error, and takes the next drag when the read %s", async (_name, ending) => {
+      const shell = twoWorkspaces();
+      tasks(shell, TODO, ["1", "2", "3", "4"]);
+      await renderBoard({ pageSize: 2 });
+      const asked = shell.callsOf("core_query:items").length;
+      const release = gate(shell, "core_query:items");
+      await drag("Card 1", [centre(card("Card 2"))]);
+      await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+      await openWorkspace("w2");
+      const restore = ending(shell);
+      release();
+
+      await settle();
+      expect(executed(shell)).toEqual([]);
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+      await expect.poll(() => titles("To do")).toEqual(["Card 1", "Card 2"]);
+      // The drop is not left pending: the next drag is taken.
+      restore?.();
+      await drag("Card 1", [centre(card("Card 2"))]);
+      await expect.poll(() => executed(shell).length).toBeGreaterThan(0);
+    });
+
+    it("does not look for the moved card among the filters of the workspace that is open now", async () => {
+      const shell = twoWorkspaces();
+      tasks(shell, TODO, ["1"]);
+      tasks(shell, DOING, ["3"]);
+      // The card is hidden by the conditions once it is in In progress.
+      await renderBoard({ conditions: [{ field: "status", is: [TODO] }] });
+      const release = gate(shell, "core_execute:batch");
+      await drag("Card 1", [centre(card("Card 3"))]);
+      await expect.poll(() => executed(shell)).toHaveLength(1);
+      await openWorkspace("w2");
+      release();
+
+      await expect.poll(() => shell.state.items.find((item) => item.id === "1")?.status).toBe(DOING);
+      await settle();
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    });
   });
 
   it("takes a card from another column after the last loaded card", async () => {

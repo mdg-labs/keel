@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import type { ItemRow_Serialize, Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError } from "@/lib/core";
+import { CoreError, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useCoreCommand } from "@/lib/use-core";
 import type { Between } from "@/features/board/dnd/drop";
@@ -32,7 +32,10 @@ function readsItems(key: readonly unknown[]): boolean {
  * the drop from the moment it is sent until the list has been read again, or until the core
  * refused it: the list shows the row in its new place for that long and in its old one after a
  * refusal, with `error` holding the core's message. The neighbours may be a function that reads
- * them (`neighbours`); a read that fails is a refusal.
+ * them (`neighbours`); a read that fails is a refusal. A read or a command that fails after the
+ * workspace was switched is about a row of the workspace that was left: nothing more is sent, and
+ * the row is back where it was without an error, since the workspace that is open now has
+ * nothing to say about it.
  */
 export function useReorder() {
   const command = useCoreCommand();
@@ -46,12 +49,15 @@ export function useReorder() {
     sending.current = true;
     setError(null);
     setPending(reorder);
+    const switches = workspaceSwitches();
     try {
       try {
         const named = typeof between === "function" ? await between() : between;
+        if (switches !== workspaceSwitches()) return;
         await command.mutateAsync({ type: "reorder_item", id: reorder.id, between: named });
       } catch (failure) {
         setPending(null);
+        if (switches !== workspaceSwitches()) return;
         // A read-only refusal has its own toast (`execute`).
         if (!(failure instanceof CoreError && failure.readOnly)) {
           setError(failure instanceof Error ? failure.message : String(failure));
