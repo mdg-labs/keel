@@ -259,6 +259,35 @@ describe("the badges on board cards", () => {
     await expect.poll(() => badgesOf("Lost subtask", "card")).toEqual(["Misplaced"]);
   });
 
+  it("drop the badge of a page whose refresh failed after an item was fixed, and keep those of the pages that were read", async () => {
+    const shell = seed();
+    add(shell, "t3", "task", "Fourth task", { f1: "high", f2: "3" });
+    await renderBoard(2);
+    await expect.element(page.getByRole("button", { name: "Lost subtask", exact: true })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect.element(page.getByRole("button", { name: "Fourth task", exact: true })).toBeInTheDocument();
+    await expect.poll(() => badgesOf("Lost subtask", "card")).toEqual(["Misplaced"]);
+    await expect.poll(() => badgesOf("Bare task", "card")).toEqual(["Incomplete"]);
+
+    // The subtask is fixed, and the refresh of the first page (asked first) fails.
+    const fixed = shell.state.items.find((item) => item.id === "s1");
+    if (!fixed) throw new Error("no s1");
+    fixed.kind = "task";
+    shell.state.failNext.set("core_query:markers", refuse(STORAGE_ERROR));
+    const before = markerCalls(shell).length;
+    await shell.emitChange([{ type: "item", id: "s1" }]);
+    await expect.element(hint()).toBeInTheDocument();
+    await expect.poll(() => markerCalls(shell).slice(before)).toEqual([["t1", "s1"], ["t2", "t3"]]);
+    // No old badge beside the hint that says the page could not be checked; the other page stays.
+    expect(badgesOf("Lost subtask", "card")).toEqual([]);
+    expect(badgesOf("Bare task", "card")).toEqual(["Incomplete"]);
+
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(hint()).not.toBeInTheDocument();
+    expect(badgesOf("Lost subtask", "card")).toEqual([]);
+    expect(badgesOf("Bare task", "card")).toEqual(["Incomplete"]);
+  });
+
   it("ask once for each loaded page, and again for every page after a change to an item", async () => {
     const shell = seed();
     add(shell, "t3", "task", "Fourth task", { f1: "high", f2: "3" });

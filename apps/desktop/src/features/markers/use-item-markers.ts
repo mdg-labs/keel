@@ -17,11 +17,14 @@ export const NO_MARKERS: ReadonlyMap<NodeId, ItemMarkers> = new Map();
 /** The markers of items by item ID, and why a page of them could not be read. */
 export type ItemMarkersRead = {
   byItem: ReadonlyMap<NodeId, ItemMarkers>;
-  /** The error of a page that failed; the pages that were read still count. */
+  /** The error of a page that failed, whose items have no entry; the pages that were read still count. */
   error: CoreError | null;
 };
 
-/** Folds the answers of the pages into the markers of each item; a page that has none yet adds none. */
+/**
+ * Folds the answers of the pages into the markers of each item; a page that has none yet, or whose
+ * last read failed, adds none.
+ */
 function combineMarkers(results: UseQueryResult<Marker[], Error>[]): ItemMarkersRead {
   const byItem = new Map<NodeId, ItemMarkers>();
   let error: CoreError | null = null;
@@ -34,7 +37,12 @@ function combineMarkers(results: UseQueryResult<Marker[], Error>[]): ItemMarkers
     return held;
   };
   for (const result of results) {
-    if (result.isError) error ??= result.error as CoreError;
+    if (result.isError) {
+      // A failed refresh keeps the answer it had before, which may no longer be true: the page
+      // is reported as unread, not as it was.
+      error ??= result.error as CoreError;
+      continue;
+    }
     for (const marker of result.data ?? []) {
       if (marker.type === "misplaced") entry(marker.node).misplaced = true;
       if (marker.type === "incomplete") entry(marker.item).missing = marker.fields;
