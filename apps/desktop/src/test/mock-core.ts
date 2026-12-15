@@ -816,6 +816,14 @@ function refusal(message: string): CommandError {
   return { kind: "validation", message };
 }
 
+/** What `SavedView::validate` says of a sort by `deleted_at`: a view never lists deleted items. */
+const SORT_BY_DELETION =
+  "invalid: a saved view cannot sort by the time of deletion, because it never lists deleted items";
+
+/** Whether a view's sort names the time of deletion, which a saved view cannot sort by. */
+const sortsByDeletion = (sort: SavedView_Serialize["sort"] | undefined) =>
+  (sort ?? []).some((spec) => spec.key.type === "deleted_at");
+
 const MAX_EMAIL_CHARS = 254;
 
 /** The core's light email rule (`Person::validate_email`): one `@` with text on both sides, no whitespace. */
@@ -1435,6 +1443,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           "name" | "kind" | "scope" | "filter" | "sort" | "group_by" | "columns"
         >;
         if (created.name.trim() === "") throw refusal("invalid: the name is empty");
+        if (sortsByDeletion(created.sort)) throw refusal(SORT_BY_DELETION);
         if (created.scope.type === "project") {
           const { project } = created.scope;
           const owner = state.projects.find((candidate) => candidate.id === project);
@@ -1495,6 +1504,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           (part) => !same(target[part], next[part]),
         );
         if (changes.length === 0) return executed(version, []);
+        // The core checks the view the update leaves, whichever part it changes.
+        if (sortsByDeletion(next.sort)) throw refusal(SORT_BY_DELETION);
         // The inverse sets each part that changed back, and leaves the others alone.
         const inverse: Command_Serialize = {
           type: "update_view",

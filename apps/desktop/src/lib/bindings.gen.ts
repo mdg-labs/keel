@@ -2394,7 +2394,8 @@ export type SortKey = { type: "title" } |
 /**
  *  The time of the node's own tombstone. A node without one counts as having no value,
  *  so live nodes come after deleted ones in both directions and keep the order of the keys
- *  after this one.
+ *  after this one. Only a query that lists deleted nodes has anything to order by it: a
+ *  saved view never lists them, so a view whose sort names this key is refused.
  */
 { type: "deleted_at" } | { type: "rank" } | 
 /**

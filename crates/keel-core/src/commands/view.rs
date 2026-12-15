@@ -31,6 +31,12 @@
 //! References in a filter, a sort, a grouping or the columns are not checked against the
 //! workspace, here or when a view is read.
 //!
+//! The rules of `SavedView::validate` apply to the view a command leaves: a blank name, a filter
+//! or a sort beyond the limits, and a sort by the time of deletion (a view never lists deleted
+//! items, so the key orders nothing in it) are refused with [`ValidationError::View`]. A stored
+//! view that breaks one is still read as it is; an `UpdateView` that replaces the part that
+//! breaks it is accepted, and one that changes another part and leaves it in place is refused.
+//!
 //! # Inverses
 //!
 //! | Command | Inverse |
@@ -405,9 +411,8 @@ mod tests {
         ]
     }
 
-    /// The inverse of the update that sets the sort of a stored view with `stored` sort keys to
-    /// the title alone.
-    fn inverse_of_a_sort_update(stored: usize) -> Inverse {
+    /// What `edit` does to a stored view with the sort `stored`.
+    fn update_of_a_stored_view(stored: Vec<SortSpec>, edit: Edit) -> Result<Inverse, KeelError> {
         let ids = Arc::new(SeededIdSource::new(5));
         let shared = SharedIds(ids.clone());
         let workspace: WorkspaceId = ids.next_id();
@@ -424,7 +429,7 @@ mod tests {
             kind: ViewKind::Board,
             scope: ViewScope::Workspace,
             filter: Filter::default(),
-            sort: sorted_by(stored),
+            sort: stored,
             group_by: None,
             columns: Vec::new(),
             rank: Rank::first(),
@@ -439,30 +444,63 @@ mod tests {
             by,
             ids: &shared,
         };
-        update(
-            &mut draft,
-            &env,
-            view.id,
+        update(&mut draft, &env, view.id, edit, &mut Vec::new())
+    }
+
+    /// The inverse of the update that sets the sort of a stored view with the sort `stored` to
+    /// the title alone.
+    fn inverse_of_a_sort_update(stored: Vec<SortSpec>) -> Inverse {
+        update_of_a_stored_view(
+            stored,
             Edit {
                 filter: Patch::Keep,
                 sort: Patch::Set(sorted_by(1)),
                 group_by: Patch::Keep,
                 columns: Patch::Keep,
             },
-            &mut Vec::new(),
         )
         .unwrap()
     }
 
     #[test]
     fn the_update_of_a_stored_view_that_breaks_a_rule_has_no_inverse() {
-        let inverse = inverse_of_a_sort_update(MAX_SORT_KEYS + 1);
+        let inverse = inverse_of_a_sort_update(sorted_by(MAX_SORT_KEYS + 1));
         assert!(matches!(inverse, Inverse::Unavailable), "{inverse:?}");
     }
 
     #[test]
+    fn the_update_of_a_stored_view_that_sorts_by_deletion_replaces_the_sort_and_has_no_inverse() {
+        let stored = vec![SortSpec {
+            key: SortKey::DeletedAt,
+            direction: Direction::Descending,
+        }];
+        let inverse = inverse_of_a_sort_update(stored.clone());
+        assert!(matches!(inverse, Inverse::Unavailable), "{inverse:?}");
+
+        // An update that leaves the sort in place writes a view that breaks the rule as well.
+        let refused = update_of_a_stored_view(
+            stored,
+            Edit {
+                filter: Patch::Keep,
+                sort: Patch::Keep,
+                group_by: Patch::Keep,
+                columns: Patch::Set(vec![ColumnKey::Key]),
+            },
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(KeelError::Validation(ValidationError::View(
+                    ViewError::SortByDeletion
+                )))
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
     fn the_update_of_a_valid_stored_view_keeps_its_inverse() {
-        let inverse = inverse_of_a_sort_update(MAX_SORT_KEYS);
+        let inverse = inverse_of_a_sort_update(sorted_by(MAX_SORT_KEYS));
         assert!(
             matches!(&inverse, Inverse::Command(Command::UpdateView { .. })),
             "{inverse:?}"

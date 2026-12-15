@@ -945,6 +945,44 @@ describe("the saved views of the mock core", () => {
     await expect(create("A", { type: "project", project: "p1" })).rejects.toThrow("is deleted");
   });
 
+  it("refuses a sort by the time of deletion on a new view and on an update, as the core does", async () => {
+    const message =
+      "invalid: a saved view cannot sort by the time of deletion, because it never lists deleted items";
+    const byDeletion = [
+      { key: { type: "title" }, direction: "ascending" },
+      { key: { type: "deleted_at" }, direction: "descending" },
+    ];
+    await expect(
+      execute({ type: "create_view", name: "Trash", kind: "list", scope: { type: "workspace" }, sort: byDeletion }),
+    ).rejects.toMatchObject({ message });
+    expect(core.state.views).toEqual([]);
+
+    await create("First");
+    const before = structuredClone(core.state.views);
+    await expect(
+      execute({
+        type: "update_view",
+        id: "v1",
+        filter: { type: "keep" },
+        sort: { type: "set", value: byDeletion },
+        group_by: { type: "keep" },
+        columns: { type: "keep" },
+      }),
+    ).rejects.toMatchObject({ message });
+    expect(core.state.views).toEqual(before);
+
+    // Another key of the time is stored.
+    await execute({
+      type: "update_view",
+      id: "v1",
+      filter: { type: "keep" },
+      sort: { type: "set", value: [{ key: { type: "updated_at" }, direction: "descending" }] },
+      group_by: { type: "keep" },
+      columns: { type: "keep" },
+    });
+    expect(core.state.views[0]?.sort).toEqual([{ key: { type: "updated_at" }, direction: "descending" }]);
+  });
+
   it("renames, updates and reorders a live view, with the inverse the core gives", async () => {
     await create("First");
     await create("Second");
