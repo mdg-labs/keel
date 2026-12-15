@@ -38,7 +38,7 @@ import { columnFilter, RANK_ORDER } from "./use-board-columns";
 const SKELETON_CARDS = 3;
 
 /** A card's shape while its lane loads: the same border, padding and lines as `ItemCard`. */
-function SkeletonCard() {
+export function SkeletonCard() {
   return (
     <div
       aria-hidden

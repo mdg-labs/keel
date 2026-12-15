@@ -23,8 +23,9 @@ type StateSize = "view" | "compact";
 export const SKELETON_DELAY_MS = 200;
 
 /**
- * The spinner line for a whole-window start or a dialog; a view that waits shows a skeleton in
- * the shape of its content inside `Delayed` instead.
+ * The spinner line for the whole-window start (docs/design.md section 6.9), the one place a
+ * spinner stands outside a button; anything that waits inside a window shows a skeleton in the
+ * shape of its content inside `Delayed`, or a spinner in the button that was pressed.
  */
 export function Loading({ label }: { label: string }) {
   return (

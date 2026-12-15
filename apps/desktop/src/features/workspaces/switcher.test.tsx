@@ -118,6 +118,9 @@ describe("the workspaces the menu lists", () => {
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading workspaces", exact: true }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(page.getByRole("menu").element().querySelectorAll(".animate-spin")).toHaveLength(0);
     await expect
       .element(page.getByRole("menuitem", { name: "Second", exact: true }))
       .not.toBeInTheDocument();
@@ -129,6 +132,19 @@ describe("the workspaces the menu lists", () => {
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("draws the skeleton rows of the list only after 200 ms", async () => {
+    const shell = seed([summary("w2", "Second")]);
+    hold(shell, "workspaces_list");
+    await renderApp();
+    await trigger().click();
+    await expect.element(page.getByRole("menu")).toBeInTheDocument();
+    expect(page.getByRole("menu").element().querySelectorAll("[data-slot=skeleton]")).toHaveLength(0);
+    expect(page.getByRole("menu").element().querySelectorAll("[role=status]")).toHaveLength(0);
+    await expect
+      .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
+      .toBeInTheDocument();
   });
 
   it("offers only New workspace and Rename workspace when the data folder holds just the open one", async () => {
@@ -206,6 +222,23 @@ describe("switching", () => {
     await expect
       .element(page.getByRole("menuitem", { name: "My workspace", exact: true }))
       .toBeInTheDocument();
+  });
+
+  it("shows the spinner of a switch in the row that was chosen, and only there", async () => {
+    const shell = seed([summary("w2", "Second"), summary("w3", "Third")]);
+    const release = hold(shell, "workspace_open");
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "Second", exact: true }).click();
+
+    const status = page.getByRole("status", { name: "Opening the workspace", exact: true });
+    await expect.element(status).toBeInTheDocument();
+    const menu = page.getByRole("menu").element();
+    expect(menu.querySelectorAll("[role=status]")).toHaveLength(1);
+    expect(status.element().closest("[role=menuitem]")?.textContent).toContain("Second");
+    expect(status.element().closest("[role=menuitem]")?.getAttribute("aria-disabled")).toBe("true");
+    release();
+    await expect.element(trigger("Second")).toBeInTheDocument();
   });
 
   it("shows a failed switch as an error in the menu while the open workspace stays shown", async () => {

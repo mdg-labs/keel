@@ -5,8 +5,9 @@ import { Count } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { Board } from "@/features/board/board";
+import { Board, SkeletonLanes } from "@/features/board/board";
 import type { Condition } from "@/features/filters/ast";
 import { ActiveFilters, FilterControl } from "@/features/filters/filter-bar";
 import { GroupMenu } from "@/features/filters/group-menu";
@@ -25,7 +26,7 @@ import {
 import { PageHeader } from "@/features/shell/header-bar";
 import { ProjectSwitch } from "@/features/shell/project-switch";
 import { ReadingPage } from "@/features/shell/reading-page";
-import { ErrorState, Loading } from "@/features/shell/states";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import { Toolbar } from "@/features/shell/toolbar";
 import { SaveViewButton } from "@/features/views/save-view";
 import { OpenView } from "@/features/views/view-header";
@@ -33,6 +34,7 @@ import { parseViewSearch, stateOfSearch, type ViewSearch } from "@/features/view
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
+import { cn } from "@/lib/utils";
 import { rootRoute } from "./root";
 
 /** The type of a toolbar control: UI size, and the 24 px items a 28 px segmented control is made of. */
@@ -73,6 +75,39 @@ function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView 
         Board
       </SegmentedControlItem>
     </SegmentedControl>
+  );
+}
+
+const SKELETON_TITLES = ["w-2/5", "w-3/5", "w-1/3", "w-1/2"];
+
+/**
+ * What stands in for a project's page while the projects are read: the toolbar's line and, under
+ * it, the rows of a list or the lanes of a board, drawn after 200 ms (docs/design.md section 6.9).
+ */
+function LoadingProject({ view }: { view: ProjectView }) {
+  return (
+    <Delayed>
+      <div aria-label="Loading project" className="flex min-h-0 flex-1 flex-col" role="status">
+        <div aria-hidden className="flex h-10 shrink-0 items-center gap-3 border-b px-3">
+          <Skeleton className="h-6 w-36" />
+          <Skeleton className="h-3 w-14" />
+        </div>
+        {view === "board" ? (
+          <SkeletonLanes />
+        ) : (
+          <div aria-hidden className="flex flex-col">
+            {Array.from({ length: 8 }, (_, row) => (
+              <div className="flex h-8 items-center gap-2 border-b px-3" key={row}>
+                <Skeleton className="size-3.5 shrink-0" />
+                <Skeleton className="h-3 w-14 shrink-0" />
+                <Skeleton className="size-3.5 shrink-0" />
+                <Skeleton className={cn("h-3.5", SKELETON_TITLES[row % SKELETON_TITLES.length])} />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Delayed>
   );
 }
 
@@ -121,11 +156,7 @@ function ProjectPage({
   }, [projectId, known, openView]);
 
   if (projects.isPending) {
-    return (
-      <ReadingPage>
-        <Loading label="Loading project" />
-      </ReadingPage>
-    );
+    return <LoadingProject view={view} />;
   }
   if (projects.isError) {
     return (

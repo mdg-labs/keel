@@ -211,7 +211,7 @@ The Keel mark, 20 px, sits before the workspace switcher.
 
 ### 6.3 Row
 
-The pattern for an item in a list and in the trash:
+The pattern for an item in a list:
 
 `[priority mark] [key] [kind icon] title ………… [chips] [status mark + name] [due chip] [avatars]`
 
@@ -234,6 +234,15 @@ The pattern for an item in a list and in the trash:
   are no chips, due date or avatars. The right-hand slot is the name of the project, in Small,
   muted, which truncates; a search limited to one project leaves it out. Height, hairline, hover,
   selected and focus are the row's own, as above.
+- An item in the trash is the same row with slots of its own, because the trash needs who deleted
+  the item, when, and the way back, which a list row has no slot for:
+  `[key] [kind icon] title ………… [project] [deleted by, when] [Restore]`. There is no priority
+  mark, chip, status mark, due date or avatar. The project and the deletion line are in Small,
+  muted, and truncate; Restore is a small ghost button, and the right-hand slot is empty for an
+  item that is hidden only because an item above it was deleted. That row carries a second line,
+  under its title, that names the item above as a link to it and says that restoring that item
+  restores this one; the row grows to hold both lines and keeps its hairline. Height, hairline,
+  hover, selected and focus are the row's own, as above.
 - A search result whose match is in the description carries a second line under its title: an
   excerpt of the description in Small, muted, on one line that truncates. The matched words are
   marked, with `--brand-subtle` behind them and the text colour unchanged (on a selected row, whose
@@ -335,7 +344,8 @@ gets drag and drop.
   "Nothing matches the filter" is different from "nothing here yet" and offers "Clear filters".
   A search that finds nothing has no adding to offer, so its second line says what to try.
 - **Loading:** skeletons in the shape of what is coming (rows, cards, properties), shown only after
-  200 ms. A spinner only inside a button or for a whole-window start.
+  200 ms. A spinner only inside the button (or menu item) that was pressed, or for a whole-window
+  start.
 - **Error:** in place of the content, an icon, what failed in plain words, the core's message, and
   "Try again". An inline error under a control is text in `--destructive-foreground` with the
   control marked invalid. A failed request is never shown as an empty state.

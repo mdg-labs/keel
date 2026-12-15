@@ -284,8 +284,23 @@ describe("the project route's own states", () => {
     const shell = seed();
     shell.state.gates.set("core_query:list_projects", new Promise<void>(() => {}));
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("Loading project", { exact: true })).toBeInTheDocument();
+    expect(page.getByRole("status", { name: "Loading project", exact: true }).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("status", { name: "Loading project", exact: true })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading project", exact: true }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
+    expect(loading.querySelector("[data-testid=board-skeleton]")).toBeNull();
     expect(toolbar()).toBeNull();
+  });
+
+  it("shows the lanes of a board while the projects load on the board", async () => {
+    const shell = seed();
+    shell.state.gates.set("core_query:list_projects", new Promise<void>(() => {}));
+    await renderApp("/projects/p1/board");
+    await expect.element(page.getByRole("status", { name: "Loading project", exact: true })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading project", exact: true }).element();
+    expect(loading.querySelectorAll("[data-testid=board-skeleton] > div")).toHaveLength(3);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
   });
 
   it("shows the error with a retry when the projects cannot be read", async () => {

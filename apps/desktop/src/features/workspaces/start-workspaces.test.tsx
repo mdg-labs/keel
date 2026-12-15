@@ -130,12 +130,31 @@ describe("the workspaces the error of a failed start offers", () => {
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading workspaces", exact: true }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
     expect(page.getByRole("button", { name: "New workspace…" }).elements()).toEqual([]);
     release();
     await expect.element(row("Second")).toBeInTheDocument();
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("shows the spinner of a switch inside the button that was pressed, and nowhere else", async () => {
+    const shell = seedFailedStart([summary("w2", "Second"), summary("w3", "Third")]);
+    const release = hold(shell, "workspace_open");
+    await renderApp();
+    await row("Second").click();
+
+    await expect
+      .poll(() => document.querySelectorAll("button[data-loading] .animate-spin").length)
+      .toBe(1);
+    expect(document.querySelectorAll(".animate-spin")).toHaveLength(1);
+    expect(document.querySelector("button[data-loading]")?.textContent).toContain("Second");
+    expect(page.getByText("Opening the workspace").elements()).toEqual([]);
+    release();
+    await expect.element(page.getByRole("link", { name: "KEEL Keel", exact: true })).toBeInTheDocument();
   });
 
   it("opens the chosen workspace, tells the client its ID and shows it from the start page", async () => {

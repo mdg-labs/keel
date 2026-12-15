@@ -11,26 +11,47 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
-import { ErrorState, Loading } from "@/features/shell/states";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 import { RenameWorkspaceDialog } from "./rename-workspace-dialog";
 import { folderName, useOpenWorkspace, useWorkspaces } from "./use-workspaces";
 
+/** The shape of the workspace rows that are coming: the briefcase icon and a name. */
+function LoadingWorkspaces() {
+  return (
+    <Delayed>
+      <div aria-label="Loading workspaces" className="flex flex-col" role="status">
+        {["w-28", "w-20"].map((name) => (
+          <div aria-hidden className="flex h-8 items-center gap-2 px-2" key={name}>
+            <Skeleton className="size-4 shrink-0" />
+            <Skeleton className={`h-3.5 ${name}`} />
+          </div>
+        ))}
+      </div>
+    </Delayed>
+  );
+}
+
 function WorkspaceRow({
   workspace,
   disabled,
+  opening,
   onChoose,
 }: {
   workspace: WorkspaceSummary_Serialize;
   disabled: boolean;
+  /** This is the row that was chosen and its workspace is being opened. */
+  opening: boolean;
   onChoose: () => void;
 }) {
   const unusable = workspace.id == null || workspace.problem != null;
   return (
     <MenuItem closeOnClick={false} disabled={disabled || unusable} onClick={onChoose}>
-      <BriefcaseIcon />
+      {opening ? <Spinner aria-label="Opening the workspace" /> : <BriefcaseIcon />}
       <span className="flex min-w-0 flex-col">
         <span className="flex items-center gap-2">
           <span className="truncate">{workspace.name ?? folderName(workspace.dir)}</span>
@@ -76,11 +97,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
 
   let others;
   if (workspaces.isPending) {
-    others = (
-      <div className="px-2 py-1.5">
-        <Loading label="Loading workspaces" />
-      </div>
-    );
+    others = <LoadingWorkspaces />;
   } else if (workspaces.isError) {
     others = (
       <div className="p-1">
@@ -98,6 +115,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
       <WorkspaceRow
         disabled={switching.isPending}
         key={workspace.dir}
+        opening={switching.isPending && switching.variables === workspace.id}
         onChoose={() => {
           if (workspace.id == null) return;
           switching.mutate(workspace.id, { onSuccess: () => setOpen(false) });
@@ -123,11 +141,6 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
                 <MenuGroupLabel>Workspaces</MenuGroupLabel>
                 {others}
               </MenuGroup>
-              {switching.isPending ? (
-                <div className="px-2 py-1.5">
-                  <Loading label="Opening the workspace" />
-                </div>
-              ) : null}
               {switching.isError ? (
                 <div className="p-1">
                   <ErrorState

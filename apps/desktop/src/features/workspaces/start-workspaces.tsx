@@ -2,18 +2,35 @@ import { BriefcaseIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ErrorState, Loading } from "@/features/shell/states";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 import { folderName, useOpenWorkspace, useStartWorkspaces } from "./use-workspaces";
 
+/** The shape of the workspace buttons that are coming. */
+function LoadingWorkspaces() {
+  return (
+    <Delayed>
+      <div aria-label="Loading workspaces" className="flex w-full flex-col gap-1.5" role="status">
+        {[0, 1].map((row) => (
+          <Skeleton aria-hidden className="h-9 w-full rounded-control" key={row} />
+        ))}
+      </div>
+    </Delayed>
+  );
+}
+
 function WorkspaceRow({
   workspace,
   disabled,
+  opening,
   onChoose,
 }: {
   workspace: WorkspaceSummary_Serialize;
   disabled: boolean;
+  /** This is the button that was pressed and its workspace is being opened. */
+  opening: boolean;
   onChoose: () => void;
 }) {
   const unusable = workspace.id == null || workspace.problem != null;
@@ -22,6 +39,7 @@ function WorkspaceRow({
       <Button
         className="h-auto w-full justify-start whitespace-normal py-2 text-left sm:h-auto"
         disabled={disabled || unusable}
+        loading={opening}
         onClick={onChoose}
         variant="outline"
       >
@@ -59,7 +77,7 @@ export function StartWorkspaces() {
   const [creating, setCreating] = useState(false);
 
   if (workspaces.isPending) {
-    return <Loading label="Loading workspaces" />;
+    return <LoadingWorkspaces />;
   }
   if (workspaces.isError) {
     return (
@@ -82,6 +100,7 @@ export function StartWorkspaces() {
               <WorkspaceRow
                 disabled={switching.isPending}
                 key={workspace.dir}
+                opening={switching.isPending && switching.variables === workspace.id}
                 onChoose={() => {
                   if (workspace.id == null) return;
                   switching.mutate(workspace.id);
@@ -92,7 +111,6 @@ export function StartWorkspaces() {
           </ul>
         </>
       ) : null}
-      {switching.isPending ? <Loading label="Opening the workspace" /> : null}
       {switching.isError ? (
         <ErrorState error={switching.error} title="That workspace could not be opened" />
       ) : null}

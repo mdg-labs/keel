@@ -5,16 +5,45 @@ import { type Condition, itemsFilter, localToday } from "@/features/filters/ast"
 import { useHiddenNotice } from "@/features/filters/hidden-notice";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useItemPages } from "@/features/list/use-item-pages";
-import { EmptyState, ErrorState, Loading } from "@/features/shell/states";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { NodeId, Query_Deserialize, StatusId } from "@/lib/bindings.gen";
 import { ask } from "@/lib/core";
 import { transitionAllowed } from "@/features/items/editors/status";
-import { Column } from "./column";
+import { Column, SkeletonCard } from "./column";
 import { BoardDnd } from "./dnd/board-dnd";
 import type { BoardKeys } from "./keyboard";
 import { columnFilter, PAGE_SIZE, RANK_ORDER, useBoardColumns } from "./use-board-columns";
 
 const NO_CONDITIONS: readonly Condition[] = [];
+
+const SKELETON_LANES = 3;
+const SKELETON_CARDS = [3, 2, 1];
+
+/** The lanes of a board that is loading, in the shape of the real ones: a lane's width, header and cards. */
+export function SkeletonLanes() {
+  return (
+    <div
+      aria-hidden
+      className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3"
+      data-testid="board-skeleton"
+    >
+      {Array.from({ length: SKELETON_LANES }, (_, lane) => (
+        <div className="flex w-72 shrink-0 flex-col rounded-lane bg-lane" key={lane}>
+          <div className="flex h-8 shrink-0 items-center gap-2 px-3">
+            <Skeleton className="size-3.5 shrink-0" />
+            <Skeleton className="h-3.5 w-20" />
+          </div>
+          <div className="flex flex-col gap-1.5 px-2 pb-2">
+            {Array.from({ length: SKELETON_CARDS[lane] ?? 1 }, (_, card) => (
+              <SkeletonCard key={card} />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /**
  * Counts what the filter bar's conditions match in the whole project, so that a board whose
@@ -89,9 +118,11 @@ export function Board({
 
   if (board.isPending || matches?.isPending) {
     return (
-      <div className="p-3">
-        <Loading label="Loading board" />
-      </div>
+      <Delayed>
+        <div aria-label="Loading board" className="flex min-h-0 flex-1 flex-col" role="status">
+          <SkeletonLanes />
+        </div>
+      </Delayed>
     );
   }
   if (board.error) {

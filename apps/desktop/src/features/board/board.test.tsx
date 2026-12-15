@@ -428,6 +428,34 @@ describe("the states of the board", () => {
       .not.toBeInTheDocument();
   });
 
+  it("shows lanes of skeleton cards, and no spinner, only after 200 ms while the board loads", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_workflows",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderBoard();
+    expect(document.querySelectorAll("[role=status]")).toHaveLength(0);
+    expect(document.querySelectorAll("[data-slot=skeleton]")).toHaveLength(0);
+    await expect.element(page.getByRole("status", { name: "Loading board" })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading board" }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
+    const lanes = [...loading.querySelectorAll("[data-testid=board-skeleton] > div")];
+    expect(lanes).toHaveLength(3);
+    expect(getComputedStyle(lanes[0] as Element).width).toBe("288px");
+    expect(document.querySelectorAll("[role=status] [role=status]")).toHaveLength(0);
+
+    release();
+    await expect.element(column("To do")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Loading board" }))
+      .not.toBeInTheDocument();
+  });
+
   it("shows an empty lane without any text of its own, as a named lane with a count of 0", async () => {
     seed();
     await renderBoard();
