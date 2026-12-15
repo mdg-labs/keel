@@ -1,4 +1,5 @@
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { SearchXIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ShortcutHint } from "@/components/marks";
 import { useTheme } from "@/components/theme-provider";
@@ -24,6 +25,7 @@ import {
   readRecentItems,
   storeRecentItem,
 } from "@/features/shell/device-state";
+import { EmptyState } from "@/features/shell/states";
 import { useReadOnly } from "@/lib/read-only";
 import { useBuiltinActions } from "./builtin-actions";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
@@ -100,7 +102,16 @@ function Palette({
     <Command items={groups} mode="none" onValueChange={setText} value={text}>
       <CommandInput aria-label="Search items or run a command" placeholder="Search items or run a command" />
       <ItemsStatus results={results} />
-      {nothing ? <CommandEmpty>No matches</CommandEmpty> : null}
+      {nothing ? (
+        <CommandEmpty className="not-empty:p-0">
+          <EmptyState
+            description="Try other words, or the key of an item."
+            icon={SearchXIcon}
+            size="compact"
+            title="No matches"
+          />
+        </CommandEmpty>
+      ) : null}
       <CommandPanel>
         <CommandList>
           {(group: Group) => (
@@ -122,7 +133,7 @@ function Palette({
                       value={entry}
                     >
                       {entry.action.icon ? (
-                        <entry.action.icon aria-hidden className="size-4 text-muted-foreground" />
+                        <entry.action.icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : null}
                       <span className="ms-2 truncate">{entry.action.title}</span>
                       {entry.action.shortcut ? (

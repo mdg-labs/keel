@@ -23,7 +23,8 @@ Keel is a tool people keep open all day and drive from the keyboard. Its look fo
    eye learns where to look.
 5. **Keyboard-visible.** Focus is always visible, shortcuts are shown where the action is, and
    nothing is reachable by mouse only.
-6. **The same everywhere.** A row is a row in the list, in search and in the trash. A new surface
+6. **The same everywhere.** A row is a row in the list, in search and in the trash: the same
+   height, hairline and states, with the slots each place needs. A new surface
    is assembled from the patterns in section 6, not drawn afresh.
 
 ## 2. Colour
@@ -191,7 +192,7 @@ Badges (`Badge`) are for states of a thing that are not one of the marks above: 
 ### 6.2 Sidebar
 
 Workspace switcher at the top; under it the **command palette button**: a full-width outline button,
-28 px high, with a command icon and the label "Command palette" in UI size, muted, and its shortcut
+28 px high, with a 16 px command icon and the label "Command palette" in UI size, muted, and its shortcut
 hint (Ctrl and K, two hints, section 5.8) at the right edge; it opens the palette (6.10). Then
 Search, Activity; then Projects as a collapsible group with an add button in its label; then Views as
 a collapsible group; then Trash; Settings, the theme switch, the brand colour picker and the version
@@ -204,7 +205,7 @@ The Keel mark, 20 px, sits before the workspace switcher.
 
 ### 6.3 Row
 
-The one pattern for an item in a list, in search results and in the trash:
+The pattern for an item in a list and in the trash:
 
 `[priority mark] [key] [kind icon] title ………… [chips] [status mark + name] [due chip] [avatars]`
 
@@ -221,6 +222,12 @@ The one pattern for an item in a list, in search results and in the trash:
   row's status, priority, assignees and due date, Delete asks to delete it. Esc closes the panel
   and the focus is on its row again. The keys are for a focused row, not for a field or an
   editor, and a list that is loading, empty or failed has no row for them.
+- A search result is the same row with slots of its own, because a search spans projects and a
+  list does not:
+  `[status mark] [key] [kind icon] title ………… [project]`. The status mark comes first, and there
+  are no chips, due date or avatars. The right-hand slot is the name of the project, in Small,
+  muted, which truncates; a search limited to one project leaves it out. Height, hairline, hover,
+  selected and focus are the row's own, as above.
 - A search result whose match is in the description carries a second line under its title: an
   excerpt of the description in Small, muted, on one line that truncates. The matched words are
   marked, with `--brand-subtle` behind them and the text colour unchanged (on a selected row, whose
@@ -319,6 +326,7 @@ gets drag and drop.
 
 - **Empty:** an icon, one line saying what is not there, one line or button saying how to add it.
   "Nothing matches the filter" is different from "nothing here yet" and offers "Clear filters".
+  A search that finds nothing has no adding to offer, so its second line says what to try.
 - **Loading:** skeletons in the shape of what is coming (rows, cards, properties), shown only after
   200 ms. A spinner only inside a button or for a whole-window start.
 - **Error:** in place of the content, an icon, what failed in plain words, the core's message, and
@@ -346,14 +354,17 @@ closes it, and focus returns to what had it before.
   have a word that begins with each of its words.
 - An item row is its kind icon (5.5), its item key (5.4) and its title in UI size, which truncates;
   when the item was found by a key it had before, "was KEEL-3" stands at the right in Meta, muted.
-  An action row is its icon, its title and, at the right, its shortcut hint when it has one.
+  An action row is its icon (14 px, muted), its title in UI size and, at the right, its shortcut
+  hint when it has one.
 - The highlighted row has `--accent` behind it. The first row is highlighted when the list
   changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
   Choosing an item opens its detail panel over the current page.
-- **States:** while text is being searched the field is followed, after 200 ms, by "Searching
-  items", and the actions stay listed. When the search fails the error state "The items could not
+- **States:** while text is being searched the field is followed, after 200 ms, by three skeleton
+  rows in the shape of item rows (kind icon, key and title), announced as "Searching items", and
+  the actions stay listed. When the search fails the error state "The items could not
   be searched" follows the field with the core's message and "Try again"; the actions stay listed.
-  When nothing matches, and the search has finished, the list is the one line "No matches".
+  When nothing matches, and the search has finished, the list is replaced by the compact empty
+  state: a search icon, "No matches" and the hint "Try other words, or the key of an item.".
 
 ## 7. Motion
 

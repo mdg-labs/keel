@@ -211,7 +211,7 @@ export function AppSidebar({
           size="sm"
           variant="outline"
         >
-          <CommandIcon aria-hidden className="size-3.5" />
+          <CommandIcon aria-hidden className="size-4" />
           Command palette
           <span className="ms-auto flex items-center gap-1">
             <ShortcutHint>Ctrl</ShortcutHint>

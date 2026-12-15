@@ -565,3 +565,56 @@ describe("the actions of a read-only workspace", () => {
     await expect.element(option("New project")).toBeInTheDocument();
   });
 });
+
+describe("the palette against the design guide", () => {
+  it("is a 10 px popup, and an action row is 32 px of a 14 px icon and a title in UI size", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    const popup = palette().element();
+    const probe = document.createElement("div");
+    probe.style.borderTopLeftRadius = "var(--radius-popup)";
+    document.body.append(probe);
+    const popupRadius = getComputedStyle(probe).borderTopLeftRadius;
+    probe.remove();
+    expect(popupRadius).toBe("10px");
+    expect(getComputedStyle(popup).borderTopLeftRadius).toBe(popupRadius);
+
+    // Laid-out sizes: the popup is still scaling in, which a bounding box would include.
+    const row = option("Go to Trash").element() as HTMLElement;
+    expect(row.offsetHeight).toBe(32);
+    expect(getComputedStyle(row).fontSize).toBe("13px");
+    const icon = row.querySelector("svg");
+    expect(icon).not.toBeNull();
+    expect(getComputedStyle(icon as Element).width).toBe("14px");
+  });
+
+  it("shows skeleton rows while the core searches, and no spinner", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
+    let release: () => void = () => {};
+    shell.state.gates.set("core_query:search", new Promise<void>((resolve) => (release = resolve)));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("storage");
+    const loading = page.getByRole("status", { name: "Searching items" });
+    await expect.element(loading).toBeInTheDocument();
+    expect(loading.element().querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(palette().element().querySelectorAll(".animate-spin")).toHaveLength(0);
+    release();
+    await expect.element(option(/Storage layer/)).toBeInTheDocument();
+  });
+
+  it("shows an icon, the line and a hint on what to try when nothing matches", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("zzzz");
+    const emptyState = () => palette().element().querySelector("[data-slot=empty-state]");
+    await expect.poll(emptyState).not.toBeNull();
+    const state = emptyState();
+    expect(state?.querySelector("svg")).not.toBeNull();
+    expect(state?.textContent).toContain("No matches");
+    expect(state?.textContent).toContain("Try other words, or the key of an item.");
+    expect(page.getByRole("option").elements()).toHaveLength(0);
+  });
+});

@@ -116,6 +116,18 @@ describe("the order of the sidebar", () => {
   });
 });
 
+describe("the command palette button", () => {
+  it("is a 28 px outline button with a 16 px icon, like the icons of the sidebar's rows", async () => {
+    withProjects();
+    await renderApp("/");
+    const button = page.getByRole("button", { name: /^Command palette/ });
+    await expect.element(button).toBeInTheDocument();
+    const element = button.element();
+    expect(element.getBoundingClientRect().height).toBe(28);
+    expect(element.querySelector("svg")?.getBoundingClientRect().width).toBe(16);
+  });
+});
+
 describe("the rows of the sidebar", () => {
   it("is 240 px wide on the canvas surface, with 32 px rows of a 16 px icon and a name", async () => {
     withProjects();

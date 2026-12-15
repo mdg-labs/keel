@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { ItemKey, KindIcon } from "@/components/marks";
 import { clipSearchText } from "@/features/search/search-params";
 import { useSearchPages } from "@/features/search/use-search";
-import { Delayed, ErrorState, Loading } from "@/features/shell/states";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Delayed, ErrorState } from "@/features/shell/states";
 import type {
   ItemDetail_Serialize,
   ItemRow_Serialize,
@@ -12,6 +13,7 @@ import type {
 } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
+import { cn } from "@/lib/utils";
 
 /** How long the text rests before it is searched for. */
 export const PALETTE_SEARCH_DEBOUNCE_MS = 300;
@@ -118,15 +120,31 @@ export function ItemLine({ item }: { item: PaletteItem }) {
   );
 }
 
-/** What stands under the list while the items load, and in place of them when they could not be loaded. */
+/** The title widths of the skeleton's rows: one row each. */
+const SKELETON_TITLES = ["w-2/5", "w-3/5", "w-1/3"];
+
+/** The shape of the item rows that are coming: kind icon, key and title (docs/design.md section 6.10). */
+function ItemsSkeleton() {
+  return (
+    <div aria-label="Searching items" className="flex flex-col px-2 pt-2" role="status">
+      {SKELETON_TITLES.map((title) => (
+        <div aria-hidden className="flex h-8 items-center gap-2 px-2" key={title}>
+          <Skeleton className="size-3.5 shrink-0" />
+          <Skeleton className="h-3 w-14 shrink-0" />
+          <Skeleton className={cn("h-3.5", title)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** What stands above the list while the items load, and in place of them when they could not be loaded. */
 export function ItemsStatus({ results }: { results: ItemResults }) {
   if (results.state === "loading") {
     return (
-      <div className="px-4 py-2">
-        <Delayed>
-          <Loading label="Searching items" />
-        </Delayed>
-      </div>
+      <Delayed>
+        <ItemsSkeleton />
+      </Delayed>
     );
   }
   if (results.state === "error") {
