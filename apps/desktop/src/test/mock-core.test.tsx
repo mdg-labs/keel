@@ -321,6 +321,101 @@ describe("the search query of the mock core", () => {
   });
 });
 
+describe("the item_by_key query of the mock core", () => {
+  const byKey = async (key: string, extra: Record<string, unknown> = {}) =>
+    (await query({ type: "item_by_key", key, ...extra })) as { type: string; value: { node: { id: string } } | null };
+  const idOf = async (key: string, extra: Record<string, unknown> = {}) => (await byKey(key, extra)).value?.node.id ?? null;
+  const gone = { deleted_at: 1, deleted_by: "u0" };
+  const created = (item: ReturnType<typeof node>, at: number) => {
+    item.audit = { ...item.audit, created_at: at };
+    return item;
+  };
+
+  beforeEach(() => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+  });
+
+  it("answers the item whose current key it is, in any case, with the detail get_item gives", async () => {
+    core.state.items.push(node("i2", "task", "KEEL-2", "Second"));
+    const found = await byKey("keel-2");
+    expect(found).toMatchObject({ type: "item", value: { node: { id: "i2" }, parent: "p1", project: "p1" } });
+    expect(found.value).toEqual(
+      ((await query({ type: "get_item", id: "i2", include_deleted: false })) as { value: unknown }).value,
+    );
+  });
+
+  it("answers an item by an earlier key, and the item whose current key it is before one that holds it as an alias", async () => {
+    const renumbered = created(node("i2", "task", "KEEL-9", "Renumbered"), 1);
+    renumbered.key_aliases = ["KEEL-1", "OLD-4"];
+    core.state.items.push(renumbered);
+    core.state.items[0] = created(core.state.items[0], 5);
+    expect(await idOf("OLD-4")).toBe("i2");
+    expect(await idOf("old-4")).toBe("i2");
+    // i2 is the earlier by creation, yet the item whose current key it is comes first.
+    expect(await idOf("KEEL-1")).toBe("i1");
+
+    core.state.items[0].tombstone = { deleted_at: 1, deleted_by: "u0" };
+    expect(await idOf("KEEL-1")).toBe("i2");
+  });
+
+  it("gives a key that two items hold to the earlier by creation time, then by ID", async () => {
+    const later = created(node("i3", "task", "KEEL-3", "Later"), 7);
+    const earlier = created(node("i4", "task", "KEEL-4", "Earlier"), 6);
+    const sameTime = created(node("i0", "task", "KEEL-5", "Same time"), 7);
+    for (const item of [later, earlier, sameTime]) item.key_aliases = ["OLD-1"];
+    core.state.items.push(later, earlier, sameTime);
+    expect(await idOf("OLD-1")).toBe("i4");
+
+    earlier.tombstone = gone;
+    expect(await idOf("OLD-1")).toBe("i0");
+    expect(await idOf("OLD-1", { include_deleted: true })).toBe("i4");
+  });
+
+  it("leaves a deleted item out unless deleted ones are asked for, and then falls back to a live alias holder", async () => {
+    core.state.items[0].tombstone = gone;
+    expect(await byKey("KEEL-1")).toEqual({ type: "item", value: null });
+    expect(await idOf("KEEL-1", { include_deleted: false })).toBeNull();
+    expect(await idOf("KEEL-1", { include_deleted: true })).toBe("i1");
+
+    const holder = created(node("i2", "task", "KEEL-8", "Holder"), 9);
+    holder.key_aliases = ["KEEL-1"];
+    core.state.items.push(holder);
+    expect(await idOf("KEEL-1")).toBe("i2");
+    expect(await idOf("KEEL-1", { include_deleted: true })).toBe("i1");
+  });
+
+  it("leaves out an item below a deleted project, and keeps a live subtask below a deleted task", async () => {
+    core.state.projects.push(node("p2", "project", "WEB", "Website"));
+    core.state.items.push(node("i2", "task", "WEB-1", "Below"), node("i3", "subtask", "WEB-2", "Subtask"));
+    core.state.itemProjects.set("i2", "p2");
+    core.state.itemProjects.set("i3", "p2");
+    core.state.parents.set("i3", "i2");
+    core.state.projects[1].tombstone = gone;
+    expect(await idOf("WEB-1")).toBeNull();
+    expect(await idOf("WEB-2")).toBeNull();
+    expect(await idOf("WEB-1", { include_deleted: true })).toBe("i2");
+
+    core.state.projects[1].tombstone = null;
+    core.state.items[1].tombstone = gone;
+    expect(await idOf("WEB-1")).toBeNull();
+    expect(await idOf("WEB-2")).toBe("i3");
+  });
+
+  it("answers no item for an unknown key and for a text that is not an item key", async () => {
+    expect(await byKey("KEEL-99")).toEqual({ type: "item", value: null });
+    for (const text of ["", "KEEL", "KEEL-", "KEEL-0", "KEEL-01", "KEEL--1", "KEEL-+1", " KEEL-1", "KEEL-1 ", "K-1", "KEELKEEL1-1", "KEEL-4294967296", "KE-EL-1"]) {
+      expect(await idOf(text), text).toBeNull();
+    }
+    expect(await idOf("KEEL-1")).toBe("i1");
+  });
+
+  it("refuses a field the core's query does not have", async () => {
+    expect(await refusal(query({ type: "item_by_key", key: "KEEL-1", extra: 1 }))).toBe(
+      "invalid args `query` for command: unknown field `extra`",
+    );
+  });
+});
+
 describe("where the search of the mock core says it matched", () => {
   const rowsOf = async (text: string) =>
     (

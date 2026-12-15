@@ -435,6 +435,7 @@ const QUERY_FIELDS: {
     | "list_projects"
     | "get_project"
     | "get_item"
+    | "item_by_key"
     | "list_people"
     | "list_workflows"
     | "list_fields"
@@ -452,6 +453,7 @@ const QUERY_FIELDS: {
   list_projects: { type: true, include_deleted: true },
   get_project: { type: true, id: true },
   get_item: { type: true, id: true, include_deleted: true },
+  item_by_key: { type: true, key: true, include_deleted: true },
   list_fields: { type: true, project: true, include_deleted: true },
   list_people: { type: true, include_deleted: true },
   list_workflows: { type: true, include_deleted: true },
@@ -530,6 +532,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     list_projects: [],
     get_project: ["id"],
     get_item: ["id"],
+    item_by_key: ["key"],
     list_people: [],
     list_workflows: [],
     list_fields: [],
@@ -775,6 +778,11 @@ function emailRefusal(email: string | null | undefined): CommandError | null {
 function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
+
+/** The largest number of an item key (`u32`). */
+const MAX_ITEM_NUMBER = 4_294_967_295;
+/** The most ancestors the core climbs to place a node; more than any tree holds. */
+const MAX_PLACEMENT_STEPS = 4_096;
 
 /** The core's order of two entities created at the same time or not: by creation time, then by ID. */
 function byCreation(a: { id: string; audit: { created_at: number } }, b: { id: string; audit: { created_at: number } }) {
@@ -1102,6 +1110,46 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
               ? { node: found, parent: parentOf(id), shown_status: found.status, project, description: "" }
               : null,
         } satisfies QueryResult_Serialize;
+      }
+      // As in the core: the text is upper-cased in ASCII and read as an item key (else no item); an
+      // item whose current key it is comes before one that has it as an alias, then the earlier
+      // creation, then the ID; the first of those that `get_item` answers is the answer. The mock
+      // knows no index, so it ranks from `state.items` alone.
+      case "core_query:item_by_key": {
+        const { key: text, include_deleted } = tagged as unknown as { key: string; include_deleted?: boolean };
+        const wanted = text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        const parsed = /^[A-Z]{2,10}-([1-9][0-9]*)$/.exec(wanted);
+        if (!parsed || Number(parsed[1]) > MAX_ITEM_NUMBER) {
+          return { type: "item", value: null } satisfies QueryResult_Serialize;
+        }
+        // An item is shown nowhere when every node above some deleted one is deleted too: below a
+        // deleted project, which marks nothing. A live node below a deleted one stays shown.
+        const live = (id: string) => {
+          const found = state.items.find((item) => item.id === id) ?? state.projects.find((project) => project.id === id);
+          return found !== undefined && !found.tombstone;
+        };
+        const above = (id: string): string | undefined => (state.projects.some((project) => project.id === id) ? undefined : parentOf(id));
+        const shownSomewhere = (id: string) => {
+          let at = id;
+          for (let steps = 0; steps < MAX_PLACEMENT_STEPS; steps++) {
+            const parent = above(at);
+            if (parent === undefined) return true;
+            let ancestor: string = parent;
+            for (let hops = 0; !live(ancestor); hops++) {
+              const up: string | undefined = hops < MAX_PLACEMENT_STEPS ? above(ancestor) : undefined;
+              if (up === undefined) return false;
+              ancestor = up;
+            }
+            at = ancestor;
+          }
+          return false;
+        };
+        const found = state.items
+          .filter((item) => item.key === wanted || item.key_aliases.includes(wanted))
+          .filter((item) => include_deleted || (!item.tombstone && shownSomewhere(item.id)))
+          .sort((a, b) => Number(a.key !== wanted) - Number(b.key !== wanted) || byCreation(a, b))[0];
+        if (!found) return { type: "item", value: null } satisfies QueryResult_Serialize;
+        return respond("core_query", { query: { type: "get_item", id: found.id, include_deleted: include_deleted === true } });
       }
       case "core_query:list_fields": {
         const { include_deleted } = tagged as unknown as { include_deleted?: boolean };

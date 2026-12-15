@@ -8,11 +8,10 @@ import { cleanup } from "vitest-browser-react";
 import { readRecentItems, RECENT_ITEMS_KEY } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { node, refuse, workflow } from "@/test/mock-core";
+import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
 import { PALETTE_RESULT_LIMIT } from "./item-results";
-import { installPaletteCore } from "./test-core";
 
-type Shell = ReturnType<typeof installPaletteCore>;
+type Shell = ReturnType<typeof installMockCore>;
 
 const TODO = "s-todo";
 
@@ -24,7 +23,7 @@ function task(id: string, key: string, title: string) {
 
 /** A shell with the projects `p1` (KEEL) and `p2` (WEB), a workflow, and the given items in `p1`. */
 function seed(...items: ReturnType<typeof node>[]): Shell {
-  const shell = installPaletteCore();
+  const shell = installMockCore();
   for (const [id, key, title] of [
     ["p1", "KEEL", "Keel"],
     ["p2", "WEB", "Website"],
@@ -340,7 +339,10 @@ describe("an item by its key", () => {
 
   it("shows the failure of a lookup, and asks again on retry", async () => {
     const shell = seed(task("i1", "KEEL-5", "Fix login"));
-    shell.faults.failNext = refuse({ kind: "storage", message: "the index is unreadable" });
+    shell.state.failNext.set(
+      "core_query:item_by_key",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
     await open("/");
     await openPalette();
     await userEvent.keyboard("KEEL-5");
