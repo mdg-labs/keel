@@ -8,10 +8,10 @@ mod people {
     use std::path::Path;
 
     use keel_core::{
-        AuthorContext, Client, Command, Core, KeelError, NodeKind, Person, PersonId, PersonKind,
-        Place, Query, QueryResult, SYSTEM_PERSON, ValidationError,
+        AuthorContext, Client, Command, Core, KeelError, NodeKind, Person, PersonError, PersonId,
+        PersonKind, Place, Query, QueryResult, SYSTEM_PERSON, ValidationError,
     };
-    use keel_domain::{Node, NodeId};
+    use keel_domain::{CommandId, CommitMeta, Node, NodeId, Timestamp};
     use keel_store::{PeerPolicy, Store};
 
     use crate::common::{
@@ -241,6 +241,178 @@ mod people {
         assert_eq!(find(&core, person(1), false).unwrap().email, None);
         drop(core);
         assert_commits(&dir, author(1), &[(&done, "update_person", author(1))]);
+    }
+
+    /// A person's email as the document holds it, written below the command layer as a stored
+    /// value no command accepts. The folder must not be open.
+    fn store_email(dir: &Path, id: PersonId, email: &str) {
+        let (mut store, _) = Store::open(dir, &PeerPolicy::new(author(1))).unwrap();
+        let meta = CommitMeta::new(
+            "01900000-0000-7000-8000-00000000b001"
+                .parse::<CommandId>()
+                .unwrap(),
+            author(1),
+            "seed",
+            Timestamp::from_millis(1_770_000_000_000),
+        );
+        store
+            .command(&meta, |doc| {
+                let mut person = doc.get_person(id)?.expect("the person exists");
+                person.email = Some(email.to_owned());
+                doc.put_person(&person)
+            })
+            .unwrap();
+    }
+
+    fn email_of(core: &Core, id: PersonId) -> Option<String> {
+        find(core, id, false).unwrap().email
+    }
+
+    /// An address of exactly `chars` characters.
+    fn address_of(chars: usize) -> String {
+        format!("{}@b.c", "a".repeat(chars - 4))
+    }
+
+    #[test]
+    fn an_email_that_breaks_the_light_rule_is_refused_on_create_and_update() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        let version = core.version().unwrap();
+        let export = core.canonical_export().unwrap();
+        let create_with = |email: &str| Command::CreatePerson {
+            kind: PersonKind::Human,
+            display_name: "Bob".to_owned(),
+            email: Some(email.to_owned()),
+        };
+        let update_with = |email: &str| Command::UpdatePerson {
+            id: person(1),
+            display_name: "Ada".to_owned(),
+            email: Some(email.to_owned()),
+        };
+
+        for email in [
+            "",
+            "plain",
+            "a@@b.c",
+            "a@b@c.d",
+            "@b.c",
+            "a@",
+            "@",
+            "a b@c.d",
+            "a@b .c",
+            "a@b.c\n",
+            " a@b.c",
+            "a@b.c\u{a0}",
+        ] {
+            for command in [create_with(email), update_with(email)] {
+                let error = refused(core.execute(&author(1), command).unwrap_err());
+                assert_eq!(
+                    error,
+                    ValidationError::Person(PersonError::InvalidEmail {
+                        email: email.to_owned()
+                    }),
+                    "{email:?}"
+                );
+                assert!(error.to_string().contains(&format!("{email:?}")), "{error}");
+            }
+        }
+        for command in [
+            create_with(&address_of(Person::MAX_EMAIL_CHARS + 1)),
+            update_with(&address_of(Person::MAX_EMAIL_CHARS + 1)),
+        ] {
+            assert!(matches!(
+                refused(core.execute(&author(1), command).unwrap_err()),
+                ValidationError::Person(PersonError::InvalidEmail { .. })
+            ));
+        }
+        assert_eq!(core.version().unwrap(), version);
+        assert_eq!(core.canonical_export().unwrap(), export);
+        assert_eq!(people(&core, true).len(), 1);
+        assert_eq!(
+            email_of(&core, person(1)).as_deref(),
+            Some("ada@example.com")
+        );
+
+        // A light rule: a host without a dot, a plus tag and the longest address pass.
+        for (name, email) in [
+            ("Bob", "bob@localhost".to_owned()),
+            ("Cy", "cy+tag@example.org".to_owned()),
+            ("Di", address_of(Person::MAX_EMAIL_CHARS)),
+        ] {
+            core.execute(
+                &author(1),
+                Command::CreatePerson {
+                    kind: PersonKind::Human,
+                    display_name: name.to_owned(),
+                    email: Some(email.clone()),
+                },
+            )
+            .unwrap();
+            assert_eq!(email_of(&core, person_id(&core, name)), Some(email));
+        }
+        core.execute(&author(1), update_with("ada@localhost"))
+            .unwrap();
+        assert_eq!(email_of(&core, person(1)).as_deref(), Some("ada@localhost"));
+    }
+
+    #[test]
+    fn a_stored_email_that_breaks_the_rule_stays_readable_and_can_be_kept() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        core.execute(&author(1), create_person(PersonKind::Human, "Bob"))
+            .unwrap();
+        let bob = person_id(&core, "Bob");
+        drop(core);
+        store_email(&dir, bob, "bob at work");
+
+        let mut core = Core::open(&dir, config(1, 201)).unwrap();
+        assert_eq!(email_of(&core, bob).as_deref(), Some("bob at work"));
+        let update = |name: &str, email: Option<&str>| Command::UpdatePerson {
+            id: bob,
+            display_name: name.to_owned(),
+            email: email.map(str::to_owned),
+        };
+
+        // Keeping the stored value is not a change of the email; another value that breaks the
+        // rule is.
+        let kept = core
+            .execute(&author(1), update("Robert", Some("bob at work")))
+            .unwrap();
+        assert!(kept.change.is_some());
+        assert_eq!(email_of(&core, bob).as_deref(), Some("bob at work"));
+        assert_eq!(
+            kept.inverse,
+            Some(update("Bob", Some("bob at work"))),
+            "the email is the same on both sides, so the undo is still available"
+        );
+        let version = core.version().unwrap();
+        assert_eq!(
+            refused(
+                core.execute(&author(1), update("Robert", Some("bob at home")))
+                    .unwrap_err()
+            ),
+            ValidationError::Person(PersonError::InvalidEmail {
+                email: "bob at home".to_owned()
+            })
+        );
+        assert_eq!(core.version().unwrap(), version);
+
+        // Replacing it with a valid address works, and so does clearing it. The old value would
+        // be refused by an undo, so these changes have none.
+        let replaced = core
+            .execute(&author(1), update("Robert", Some("bob@example.com")))
+            .unwrap();
+        assert!(replaced.change.is_some());
+        assert_eq!(replaced.inverse, None);
+        assert_eq!(email_of(&core, bob).as_deref(), Some("bob@example.com"));
+        drop(core);
+
+        store_email(&dir, bob, "bob at work");
+        let mut core = Core::open(&dir, config(1, 202)).unwrap();
+        let cleared = core.execute(&author(1), update("Robert", None)).unwrap();
+        assert_eq!(cleared.inverse, None);
+        assert_eq!(email_of(&core, bob), None);
     }
 
     #[test]

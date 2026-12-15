@@ -16,19 +16,21 @@ import { Input } from "@/components/ui/input";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { Person_Serialize } from "@/lib/bindings.gen";
 import { useCoreCommand } from "@/lib/use-core";
-import { isEmail } from "./use-people";
 
 /** The core's refusal of a blank name (`PersonError::EmptyDisplayName`, as a validation error). */
 const ABOUT_NAME = /^invalid: the display name is empty$/;
+
+/** The core's refusal of an email (`PersonError::InvalidEmail`, as a validation error). */
+const ABOUT_EMAIL = /^invalid: the email /;
 
 /** Where a refusal is shown: at a field, or as a message for the whole action. */
 type Refusal = { at: "name" | "email" | "action"; text: string };
 
 /**
  * The dialog that adds a human person, or edits `person`; it is mounted while it is open, and
- * `onClose` unmounts it. A blank name is the core's refusal and is shown at the name; the email
- * shape is checked here when the email was typed, since the core accepts any text. Editing a
- * field clears the refusal shown at it; a refusal of the action stays until the next submit.
+ * `onClose` unmounts it. The core's refusals of a blank name and of an email are shown at their
+ * fields. Editing a field clears the refusal shown at it; a refusal of the action stays until
+ * the next submit.
  */
 export function PersonDialog({
   person,
@@ -44,12 +46,10 @@ export function PersonDialog({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const address = email.trim() === "" ? null : email.trim();
+    // An email left as it was stored is sent back as it was, so a stored one that the core would
+    // refuse as new is still kept.
     const unchanged = person !== undefined && email === (person.email ?? "");
-    if (address !== null && !unchanged && !isEmail(address)) {
-      setRefusal({ at: "email", text: "Enter a valid email address, or leave it empty." });
-      return;
-    }
+    const address = unchanged ? person.email : email.trim() === "" ? null : email.trim();
     setRefusal(null);
     try {
       await command.mutateAsync(
@@ -60,7 +60,10 @@ export function PersonDialog({
       onClose();
     } catch (failure) {
       const text = refusalOf(failure);
-      setRefusal({ at: ABOUT_NAME.test(text) ? "name" : "action", text });
+      setRefusal({
+        at: ABOUT_NAME.test(text) ? "name" : ABOUT_EMAIL.test(text) ? "email" : "action",
+        text,
+      });
     }
   }
 

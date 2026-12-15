@@ -25,6 +25,11 @@ function seed(): Shell {
   return shell;
 }
 
+/** The core's refusal of `email` (`PersonError::InvalidEmail`). */
+function emailRefusal(email: string): string {
+  return `invalid: the email "${email}" is not valid: it needs text before and after one @, no whitespace, and at most 254 characters`;
+}
+
 /** The command of the last `core_execute` of `type`. */
 function lastCommand(shell: Shell, type: string): unknown {
   const call = shell.callsOf(`core_execute:${type}`).at(-1);
@@ -240,7 +245,7 @@ describe("adding and editing a person", () => {
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
   });
 
-  it("shows an invalid email at the email, without asking the core", async () => {
+  it("shows the core's refusal of an email at the email and sends the corrected one", async () => {
     const shell = seed();
     await renderApp("/settings/people");
     await page.getByRole("button", { name: "Add person", exact: true }).click();
@@ -249,13 +254,33 @@ describe("adding and editing a person", () => {
     await page.getByRole("button", { name: "Create person", exact: true }).click();
 
     const alert = page.getByRole("alert");
-    await expect.element(alert).toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(alert).toHaveTextContent(emailRefusal("alan at example"));
     expect(fieldOf("Email")?.contains(alert.element())).toBe(true);
-    expect(shell.callsOf("core_execute:create_person")).toHaveLength(0);
+    expect(shell.callsOf("core_execute:create_person")).toHaveLength(1);
+    expect(page.getByRole("dialog").elements()).toHaveLength(1);
 
-    await page.getByRole("textbox", { name: "Email", exact: true }).fill("alan@example.com");
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("alan@localhost");
     await page.getByRole("button", { name: "Create person", exact: true }).click();
     await expect.element(rowIn("People", "Alan Turing")).toBeInTheDocument();
+    expect(lastCommand(shell, "create_person")).toEqual({
+      type: "create_person",
+      kind: "human",
+      display_name: "Alan Turing",
+      email: "alan@localhost",
+    });
+  });
+
+  it("shows the core's refusal of a changed email at the email when a person is edited", async () => {
+    const shell = seed();
+    await renderApp("/settings/people");
+    await chooseAction("Ada Lovelace", "Edit…");
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("ada@");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(emailRefusal("ada@"));
+    expect(fieldOf("Email")?.contains(alert.element())).toBe(true);
+    expect(shell.state.people.find((candidate) => candidate.id === "u1")?.email).toBe("ada@example.com");
   });
 
   it("clears the refusal shown at the name once the name is edited, and keeps the one at the email", async () => {
@@ -290,15 +315,11 @@ describe("adding and editing a person", () => {
     await name.fill("Alan Turing");
     await email.fill("alan at example");
     await page.getByRole("button", { name: "Create person", exact: true }).click();
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(emailRefusal("alan at example"));
     await expect.element(email).toHaveAttribute("aria-invalid", "true");
 
     await name.fill("Alan Turing 2");
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(emailRefusal("alan at example"));
 
     await email.fill("alan@example.com");
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
@@ -324,12 +345,12 @@ describe("adding and editing a person", () => {
       .toHaveTextContent("invalid: the system person cannot be changed");
   });
 
-  it("saves a person whose stored email has an unusual shape when the email is not changed", async () => {
+  it("saves a person whose stored email breaks the core's rule when the email is not changed", async () => {
     const shell = seed();
-    shell.state.people.find((candidate) => candidate.id === "u1")!.email = "bob@localhost";
+    shell.state.people.find((candidate) => candidate.id === "u1")!.email = "bob at work ";
     await renderApp("/settings/people");
     await chooseAction("Ada Lovelace", "Edit…");
-    await expect.element(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue("bob@localhost");
+    await expect.element(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue("bob at work ");
     await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ada King");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -338,7 +359,7 @@ describe("adding and editing a person", () => {
       type: "update_person",
       id: "u1",
       display_name: "Ada King",
-      email: "bob@localhost",
+      email: "bob at work ",
     });
   });
 

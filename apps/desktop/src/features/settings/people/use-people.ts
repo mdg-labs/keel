@@ -10,11 +10,6 @@ export function kindLabel(kind: PersonKind): string {
   return kind === "agent" ? "Agent" : "Human";
 }
 
-/** A deliberately loose shape check (something@something.tld); the core accepts any email. */
-export function isEmail(text: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text);
-}
-
 /**
  * The people of the workspace: the live ones, the deleted ones that can be restored, and the
  * person the app writes as (`self`, `null` until the workspace info is read).

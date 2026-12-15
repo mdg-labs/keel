@@ -577,6 +577,20 @@ function refusal(message: string): CommandError {
   return { kind: "validation", message };
 }
 
+const MAX_EMAIL_CHARS = 254;
+
+/** The core's light email rule (`Person::validate_email`): one `@` with text on both sides, no whitespace. */
+function emailRefusal(email: string | null | undefined): CommandError | null {
+  if (email === null || email === undefined) return null;
+  const [local, domain, ...rest] = email.split("@");
+  if (local && domain && rest.length === 0 && !/\s/u.test(email) && [...email].length <= MAX_EMAIL_CHARS) {
+    return null;
+  }
+  return refusal(
+    `invalid: the email ${JSON.stringify(email.slice(0, MAX_EMAIL_CHARS + 1))} is not valid: it needs text before and after one @, no whitespace, and at most ${MAX_EMAIL_CHARS} characters`,
+  );
+}
+
 function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
@@ -1441,6 +1455,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           display_name: string;
           email?: string | null;
         };
+        const bad = emailRefusal(created.email);
+        if (bad) throw bad;
         const id = `u${state.people.length + 1}`;
         const added = person(id, created.display_name);
         added.kind = created.kind;
@@ -1460,6 +1476,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const target = state.people.find((candidate) => candidate.id === edit.id);
         if (target) {
           if (edit.type === "update_person") {
+            const bad = (edit.email ?? null) === target.email ? null : emailRefusal(edit.email);
+            if (bad) throw bad;
             target.display_name = edit.display_name ?? target.display_name;
             target.email = edit.email ?? null;
           }
