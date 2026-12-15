@@ -18,8 +18,10 @@ export function sinceTimestamp(choice: SinceChoice, now: number = Date.now()): n
   const { days } = SINCE_CHOICES.find((candidate) => candidate.value === choice) ?? SINCE_CHOICES[3];
   if (days === null) return null;
   const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
+  // The date first, then the time: on a day whose clock skips midnight the start of the day is
+  // later than 00:00, and an hour set before the date moves would be carried onto the earlier day.
   start.setDate(start.getDate() - (days - 1));
+  start.setHours(0, 0, 0, 0);
   return start.getTime();
 }
 
