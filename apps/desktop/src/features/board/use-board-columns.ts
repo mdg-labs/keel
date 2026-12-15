@@ -1,7 +1,32 @@
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
-import type { NodeId } from "@/lib/bindings.gen";
+import { type Condition, itemsFilter } from "@/features/filters/ast";
+import type {
+  LocalDate,
+  NodeId,
+  SortSpec_Deserialize,
+  StatusId,
+} from "@/lib/bindings.gen";
 
 export const PAGE_SIZE = 50;
+
+/** The order of a column's cards. */
+export const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
+
+/**
+ * The items a column shows: those of the project that match the filter bar's conditions and are
+ * shown with `status`, the `status` predicate working on the shown status, so an item whose stored
+ * status was deleted is in the column of its fallback.
+ */
+export function columnFilter(
+  projectId: NodeId,
+  conditions: readonly Condition[],
+  today: LocalDate,
+  status: StatusId,
+) {
+  return itemsFilter(projectId, conditions, today, [
+    { type: "predicate", value: { type: "status", statuses: [status] } },
+  ]);
+}
 
 /**
  * What the board is drawn from: the live statuses of the project's workflow in display order, one

@@ -13,9 +13,35 @@ function binding(id: string, ...keys: string[]): Binding {
   return { id, title: id, group: "Test", scope: "global", keys };
 }
 
+function inScope(scope: Binding["scope"], id: string, ...keys: string[]): Binding {
+  return { ...binding(id, ...keys), scope };
+}
+
 describe("the keymap", () => {
   it("gives no two actions the same shortcut, and no shortcut that begins another", () => {
     expect(findConflicts(KEYMAP)).toEqual([]);
+  });
+
+  it("has the keys of the board, which the duplicate check covers", () => {
+    const board = KEYMAP.filter((entry) => entry.scope === "board");
+    expect(board.map((entry) => entry.id)).toEqual([
+      "board:next-card",
+      "board:previous-card",
+      "board:previous-column",
+      "board:next-column",
+      "board:open",
+      "board:move-up",
+      "board:move-down",
+      "board:move-left",
+      "board:move-right",
+    ]);
+    expect(findConflicts([...KEYMAP, inScope("board", "board:extra", "alt+ArrowUp")])).toEqual([
+      {
+        keys: "alt+ArrowUp",
+        other: "alt+ArrowUp",
+        ids: ["board:move-up", "board:extra"],
+      },
+    ]);
   });
 
   it("has every binding under an ID of its own", () => {
@@ -47,6 +73,17 @@ describe("finding conflicts", () => {
     expect(
       findConflicts([binding("a", "g l"), binding("b", "g b"), binding("c", "z", "ctrl+z")]),
     ).toEqual([]);
+  });
+
+  it("allows the same keys in two views, which are never on screen together", () => {
+    expect(findConflicts([inScope("list", "a", "j"), inScope("board", "b", "j")])).toEqual([]);
+  });
+
+  it("reports the keys of a view that a global shortcut or a second binding of the view takes", () => {
+    expect(findConflicts([inScope("board", "a", "c"), binding("b", "c")])).toHaveLength(1);
+    expect(
+      findConflicts([inScope("board", "a", "j"), inScope("board", "b", "j")]),
+    ).toHaveLength(1);
   });
 
   it("finds a conflict between a binding and one that is listed after others", () => {

@@ -249,6 +249,17 @@ people, fields, workflows and deleted things are rows.
   done status is dimmed.
 - While dragged, a card lifts (larger shadow, 2 degree tilt) and its place stays visible as a dashed
   outline. A lane that cannot take it is dimmed.
+- A board's cards take the keyboard: the title of a card is its focus target for the card's keys.
+  Unlike the list, no card is a tab stop of its own kind: Tab goes through every card title and
+  control in page order. The arrows or `H`, `J`, `K` and `L` move between the cards of a lane, and
+  across to the card at the same place in the next lane that has cards (its last card when the lane
+  is shorter), so an empty lane is passed through; Enter opens the panel. Alt with Up or Down moves
+  the card in its lane, Alt with Left or Right into the lane beside it, placed last there. A move
+  that sends nothing says why: the workflow does not allow it, there is no lane that way, the card
+  is already first or last, or the workspace is read-only. A move that is made, and the core's
+  message when it refuses one, are announced as well, all in a live region, and the card has the
+  focus again where it is drawn. The keys are for a focused card, not for a field or an editor, and
+  `G` then `L` still goes to the list. A lane that is loading has no card for the keys.
 
 ### 6.5 Detail panel
 
@@ -283,8 +294,8 @@ gets drag and drop.
   the control marked invalid, and goes, with the mark, as soon as the field is edited. An error
   about the whole action, or about no single field, stays until the next submit.
 - The shortcuts dialog (`?`) lists every shortcut under headings: the actions that have one, in the
-  order they are registered, then the keys of the list and the ones other parts handle (Ctrl K, Ctrl
-  B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
+  order they are registered, then the keys of the list and of the board and the ones other parts
+  handle (Ctrl K, Ctrl B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
   between its keys, and a second way to press it "or". The focus starts on the dialog, and Esc
   closes it.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;

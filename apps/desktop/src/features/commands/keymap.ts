@@ -1,10 +1,14 @@
 /**
  * Where a binding is handled: by the shortcut layer, which runs the registered action with the
- * binding's ID (`global`); by the list, on the row that has the focus (`list`); or by something
+ * binding's ID (`global`); by the list, on the row that has the focus (`list`); by the board, on the card that has the focus
+ * (`board`); or by something
  * else that owns the key already (`elsewhere`), which is listed here only so that no binding
  * takes it twice and so that the shortcuts dialog can name it.
  */
-export type BindingScope = "global" | "list" | "elsewhere";
+export type BindingScope = "global" | "list" | "board" | "elsewhere";
+
+/** How long the first key of a sequence waits for the next. */
+export const SEQUENCE_TIMEOUT_MS = 1500;
 
 export type Binding = {
   /** The ID of the registered action that a `global` binding runs; a name of its own otherwise. */
@@ -50,6 +54,58 @@ export const KEYMAP: readonly Binding[] = [
   { id: "list:due", title: "Change due date", group: "List", scope: "list", keys: ["d"] },
   { id: "list:delete", title: "Delete the item", group: "List", scope: "list", keys: ["Delete"] },
 
+  { id: "board:next-card", title: "Next card", group: "Board", scope: "board", keys: ["j", "ArrowDown"] },
+  {
+    id: "board:previous-card",
+    title: "Previous card",
+    group: "Board",
+    scope: "board",
+    keys: ["k", "ArrowUp"],
+  },
+  {
+    id: "board:previous-column",
+    title: "Previous column",
+    group: "Board",
+    scope: "board",
+    keys: ["h", "ArrowLeft"],
+  },
+  {
+    id: "board:next-column",
+    title: "Next column",
+    group: "Board",
+    scope: "board",
+    keys: ["l", "ArrowRight"],
+  },
+  { id: "board:open", title: "Open the item", group: "Board", scope: "board", keys: ["Enter"] },
+  {
+    id: "board:move-up",
+    title: "Move the card up",
+    group: "Board",
+    scope: "board",
+    keys: ["alt+ArrowUp"],
+  },
+  {
+    id: "board:move-down",
+    title: "Move the card down",
+    group: "Board",
+    scope: "board",
+    keys: ["alt+ArrowDown"],
+  },
+  {
+    id: "board:move-left",
+    title: "Move the card to the previous column",
+    group: "Board",
+    scope: "board",
+    keys: ["alt+ArrowLeft"],
+  },
+  {
+    id: "board:move-right",
+    title: "Move the card to the next column",
+    group: "Board",
+    scope: "board",
+    keys: ["alt+ArrowRight"],
+  },
+
   {
     id: "panel:close",
     title: "Close the item's panel",
@@ -89,19 +145,29 @@ export function stepsOf(keys: string): string[] {
 /** Two bindings that want the same keys: the same sequence, or one that begins the other. */
 export type Conflict = { keys: string; other: string; ids: [string, string] };
 
+/** Whether a binding belongs to one view, whose keys are live only while that view has the focus. */
+const inView = (scope: BindingScope) => scope === "list" || scope === "board";
+
 /**
  * The pairs of ways to press that cannot both work: identical sequences, and a sequence that is the
  * beginning of another (`g` next to `g l` would run at the first key and never reach the second).
+ * The keys of two different views may be the same, since only one of them is on screen.
  */
 export function findConflicts(bindings: readonly Binding[]): Conflict[] {
   const ways = bindings.flatMap((binding) =>
-    binding.keys.map((keys) => ({ id: binding.id, keys, steps: stepsOf(keys) })),
+    binding.keys.map((keys) => ({
+      id: binding.id,
+      scope: binding.scope,
+      keys,
+      steps: stepsOf(keys),
+    })),
   );
   const conflicts: Conflict[] = [];
   for (let first = 0; first < ways.length; first += 1) {
     for (let second = first + 1; second < ways.length; second += 1) {
       const a = ways[first] as (typeof ways)[number];
       const b = ways[second] as (typeof ways)[number];
+      if (a.scope !== b.scope && inView(a.scope) && inView(b.scope)) continue;
       const shared = Math.min(a.steps.length, b.steps.length);
       if (a.steps.slice(0, shared).every((step, index) => step === b.steps[index])) {
         conflicts.push({ keys: a.keys, other: b.keys, ids: [a.id, b.id] });

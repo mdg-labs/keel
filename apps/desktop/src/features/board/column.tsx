@@ -6,7 +6,7 @@ import { Count, StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { type Condition, itemsFilter } from "@/features/filters/ast";
+import type { Condition } from "@/features/filters/ast";
 import { useItemPages } from "@/features/list/use-item-pages";
 import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
 import { useItemMarkers } from "@/features/markers/use-item-markers";
@@ -17,7 +17,6 @@ import type {
   PersonId,
   Person_Serialize,
   Query_Deserialize,
-  SortSpec_Deserialize,
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
@@ -31,10 +30,11 @@ import {
   useBoardDnd,
 } from "./dnd/board-dnd";
 import { applyMove, countChange, type Following } from "./dnd/drop";
+import { type BoardKeys, useCardKeys } from "./keyboard";
 import { QuickAdd } from "./quick-add";
+import { columnFilter, RANK_ORDER } from "./use-board-columns";
 
 const SKELETON_CARDS = 3;
-const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
 
 /** A card's shape while its lane loads: the same border, padding and lines as `ItemCard`. */
 function SkeletonCard() {
@@ -72,6 +72,7 @@ export function Column({
   onOpenItem,
   onNeedsFields,
   onCreated,
+  keys,
 }: {
   projectId: NodeId;
   status: Status_Serialize;
@@ -82,10 +83,10 @@ export function Column({
   onOpenItem: (id: string) => void;
   onNeedsFields: (title: string, status: StatusId) => void;
   onCreated: (id: string, title: string) => void;
+  /** What the keys of a card need of the board around the column. */
+  keys: BoardKeys;
 }) {
-  const filter = itemsFilter(projectId, conditions, today, [
-    { type: "predicate", value: { type: "status", statuses: [status.id] } },
-  ]);
+  const filter = columnFilter(projectId, conditions, today, status.id);
   const items = useItemPages(filter, RANK_ORDER, pageSize);
   const pageIds = useMemo(
     () => (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id)),
@@ -121,6 +122,7 @@ export function Column({
   const dnd = useBoardDnd();
   const shownRows = useMemo(() => applyMove(rows, status.id, dnd.move), [rows, status.id, dnd.move]);
   const ids = useMemo(() => shownRows.map((row) => row.node.id), [shownRows]);
+  const onKeyDown = useCardKeys({ status, ids, rows: shownRows, following, keys });
   const shownTotal = total + countChange(rows, status.id, dnd.move);
   const { setNodeRef } = useDroppable({
     id: columnDropId(status.id),
@@ -214,6 +216,7 @@ export function Column({
       aria-label={status.name}
       className={cn("flex w-72 shrink-0 flex-col rounded-lane bg-lane", !droppable && "opacity-50")}
       data-droppable={dnd.dragging ? String(droppable) : undefined}
+      data-status={status.id}
     >
       <header className="flex h-8 shrink-0 items-center gap-2 px-3">
         <span aria-hidden className="inline-flex shrink-0">
@@ -251,6 +254,7 @@ export function Column({
       <div
         className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-2"
         data-testid="column-cards"
+        onKeyDown={onKeyDown}
         ref={setNodeRef}
       >
         {body}

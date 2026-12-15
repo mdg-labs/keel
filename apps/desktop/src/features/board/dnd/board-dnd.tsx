@@ -20,6 +20,7 @@ import {
   type ReactNode,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -40,8 +41,8 @@ import type {
 } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import { useReadOnly } from "@/lib/read-only";
-import { arrayMove, type Following, type Move, neighbours } from "./drop";
-import { useMoveCard } from "./use-move-card";
+import { arrayMove, type Between, type Following, type Move, neighbours } from "./drop";
+import { type MoveOutcome, useMoveCard } from "./use-move-card";
 
 /** What a card tells the drag: the item as the column shows it, and the column it is drawn in. */
 type CardData = { type: "card"; row: ItemRow_Serialize; status: StatusId; following: Following };
@@ -75,6 +76,8 @@ type BoardDndValue = {
   canDrop: (status: StatusId) => boolean;
   /** Whether the cards stay where they are: the workspace is read-only or a drop is being sent. */
   locked: boolean;
+  /** Sends a card's move to the core as a drop does (the keyboard's moves go through it). */
+  moveCard: (move: Move, between: Between | (() => Promise<Between>)) => Promise<MoveOutcome>;
 };
 
 const BoardDndContext = createContext<BoardDndValue>({
@@ -82,6 +85,7 @@ const BoardDndContext = createContext<BoardDndValue>({
   dragging: false,
   canDrop: () => true,
   locked: true,
+  moveCard: async () => ({ type: "busy" }),
 });
 
 export function useBoardDnd(): BoardDndValue {
@@ -148,6 +152,15 @@ export function BoardDnd({
 }) {
   const readOnly = useReadOnly();
   const moving = useMoveCard(onMoved);
+  // `send` is new on every render; the context holds one function that calls the latest.
+  const send = useRef(moving.send);
+  useEffect(() => {
+    send.current = moving.send;
+  });
+  const moveCard = useCallback<BoardDndValue["moveCard"]>(
+    (move, between) => send.current(move, between),
+    [],
+  );
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   // The drag as the handlers see it, and as the columns draw it.
   const dragRef = useRef<Move | null>(null);
@@ -255,8 +268,14 @@ export function BoardDnd({
 
   const move = moving.pending ?? (drag && drag.to !== drag.from ? drag : null);
   const value = useMemo<BoardDndValue>(
-    () => ({ move, dragging: drag !== null, canDrop, locked: readOnly || moving.pending !== null }),
-    [move, drag, canDrop, readOnly, moving.pending],
+    () => ({
+      move,
+      dragging: drag !== null,
+      canDrop,
+      locked: readOnly || moving.pending !== null,
+      moveCard,
+    }),
+    [move, drag, canDrop, readOnly, moving.pending, moveCard],
   );
 
   const announcements: Announcements = {
@@ -348,6 +367,7 @@ export function SortableCard({
   return (
     <div
       className={cn("relative", !locked && "cursor-grab")}
+      data-item-id={row.node.id}
       data-slot="board-card"
       ref={setNodeRef}
       style={{

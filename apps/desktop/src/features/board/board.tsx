@@ -1,15 +1,18 @@
 import { Columns3Icon, FunnelXIcon } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Condition, itemsFilter, localToday } from "@/features/filters/ast";
 import { useHiddenNotice } from "@/features/filters/hidden-notice";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useItemPages } from "@/features/list/use-item-pages";
 import { EmptyState, ErrorState, Loading } from "@/features/shell/states";
-import type { NodeId, StatusId } from "@/lib/bindings.gen";
+import type { NodeId, Query_Deserialize, StatusId } from "@/lib/bindings.gen";
+import { ask } from "@/lib/core";
+import { transitionAllowed } from "@/features/items/editors/status";
 import { Column } from "./column";
 import { BoardDnd } from "./dnd/board-dnd";
-import { PAGE_SIZE, useBoardColumns } from "./use-board-columns";
+import type { BoardKeys } from "./keyboard";
+import { columnFilter, PAGE_SIZE, RANK_ORDER, useBoardColumns } from "./use-board-columns";
 
 const NO_CONDITIONS: readonly Condition[] = [];
 
@@ -34,6 +37,8 @@ function useMatchCount(projectId: NodeId, conditions: readonly Condition[], toda
  * height and scrolling sideways when they do not fit. What a click on a card opens, the filter bar's conditions and
  * what clears them are the caller's (the route keeps them in the URL). A project whose quick add
  * cannot be answered by a title alone opens the "New item" dialog, in the status of the column.
+ * The cards take the keyboard (`useCardKeys`), and what a move or a refusal means for assistive
+ * technology is announced in a live region.
  */
 export function Board({
   projectId,
@@ -56,6 +61,31 @@ export function Board({
   const matches = useMatchCount(projectId, conditions, day);
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
   const [dialog, setDialog] = useState<{ title: string; status: StatusId } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const { columns, transitions } = board;
+  const keys = useMemo<BoardKeys>(
+    () => ({
+      shift: (from, direction) => {
+        const to = columns[columns.findIndex((status) => status.id === from) + direction] ?? null;
+        return { to, allowed: to !== null && transitionAllowed(transitions, from, to.id) };
+      },
+      // The end of the column as the core has it now: how many cards match, then the last of them.
+      lastOf: async (status) => {
+        const filter = columnFilter(projectId, conditions, day, status);
+        const at = (offset: number): Query_Deserialize => ({
+          type: "items",
+          filter,
+          sort: RANK_ORDER,
+          page: { limit: 1, offset },
+        });
+        const { total } = await ask(at(0), "items");
+        if (total === 0) return null;
+        return (await ask(at(total - 1), "items")).rows[0]?.node.id ?? null;
+      },
+      announce: setAnnouncement,
+    }),
+    [columns, transitions, projectId, conditions, day],
+  );
 
   if (board.isPending || matches?.isPending) {
     return (
@@ -130,6 +160,7 @@ export function Board({
             <Column
               conditions={conditions}
               key={status.id}
+              keys={keys}
               onCreated={(id, title) => void hidden.onCreated(id, title)}
               onNeedsFields={(title, at) => setDialog({ title, status: at })}
               onOpenItem={onOpenItem}
@@ -142,6 +173,9 @@ export function Board({
           ))}
         </div>
       </BoardDnd>
+      <div aria-atomic="true" aria-live="polite" className="sr-only" data-testid="board-announcer">
+        {announcement}
+      </div>
       <CreateItemDialog
         initialStatus={dialog?.status}
         initialTitle={dialog?.title}
