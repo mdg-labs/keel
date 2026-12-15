@@ -703,9 +703,15 @@ impl Core {
     }
 
     fn reopen(&mut self) {
-        // The old store holds the peer slot and the workspace lock; they are let go first.
-        drop(self.store.take());
-        self.store = Store::open(&self.dir, &self.config.store_policy())
+        // The old store holds the peer slot and the workspace lock; they are let go first. The
+        // open that follows names the slot, so that it waits a short, bounded time for the
+        // lock if its release is late, instead of writing as a new peer.
+        let released = self.store.take().map(|store| store.peer_id());
+        let policy = match released {
+            Some(peer) => self.config.store_policy().after_release_of(peer),
+            None => self.config.store_policy(),
+        };
+        self.store = Store::open(&self.dir, &policy)
             .ok()
             .map(|(store, _report)| store);
         // What is on disk may hold a record the failed command did append: the index is
@@ -831,6 +837,21 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: a second handle on the lock of the peer slot this core writes as, which
+    /// keeps the lock held after the core drops its store, for as long as the handle is open.
+    /// `None` when the core is closed or read-only. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the handle cannot be duplicated.
+    #[doc(hidden)]
+    pub fn duplicate_peer_lock(&self) -> Result<Option<std::fs::File>, KeelError> {
+        match &self.store {
+            Some(store) => Ok(store.duplicate_peer_lock()?),
+            None => Ok(None),
+        }
     }
 
     /// A test hook: the next import that takes in changes fails the repair commit with this

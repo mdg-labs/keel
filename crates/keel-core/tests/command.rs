@@ -8,10 +8,12 @@
 //! child is killed and waited for when its guard drops.
 
 mod command {
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command as Process, Stdio};
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +24,7 @@ mod command {
         Subscription, Timestamp, ValidationError, Version, Workspace,
     };
     use keel_domain::CommitMeta;
-    use keel_store::test_support::Migration;
+    use keel_store::test_support::{Migration, on_lock_busy};
     use keel_store::{ChangeId, PeerPolicy, Store};
 
     /// The role of a child process and the number of its writer, as `role|writer`.
@@ -404,6 +406,82 @@ mod command {
             assert_eq!(commits.len(), 2);
             assert_eq!(commits[1].command_id, after.command_id);
         }
+    }
+
+    /// A copy of the slot's `peer.lock` handle, kept open across the failed command, holds the
+    /// lock after the core dropped its store, as a child process spawned by another thread does
+    /// on Unix. Taking a clone of the handle makes the same late release on Windows, where a
+    /// lock lives as long as any duplicate of the handle that took it.
+    #[test]
+    fn the_reopen_after_a_failure_waits_for_the_slot_it_released() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir, "Original");
+        let peer = core.peer_id().unwrap();
+        let files = folder_state(&dir);
+
+        let held = Rc::new(RefCell::new(core.duplicate_peer_lock().unwrap()));
+        assert!(
+            held.borrow().is_some(),
+            "the core writes, so it holds a slot"
+        );
+        let released = Rc::new(Cell::new(false));
+        let (late, ran) = (held.clone(), released.clone());
+        // The release happens from inside the reopen's wait for the slot: the first attempt
+        // that finds the lock held runs this, so no scheduling decides whether it is late.
+        let _hook = on_lock_busy(move || {
+            drop(late.borrow_mut().take());
+            ran.set(true);
+        });
+
+        core.fail_next_command_after(1);
+        let failed = core.execute(&author(1), batch(vec![rename("Half"), rename("Done")]));
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+
+        assert!(released.get(), "the reopen waited for the slot's lock");
+        assert_eq!(
+            core.peer_id().unwrap(),
+            peer,
+            "the core writes as its peer again"
+        );
+        assert_eq!(folder_state(&dir), files, "no peer directory was made");
+        let after = core.execute(&author(1), rename("After")).unwrap();
+        assert!(after.change.is_some());
+        drop(core);
+        let commits = commits_of(&dir, 1, peer);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[1].command_id, after.command_id);
+    }
+
+    #[test]
+    fn the_reopen_after_a_failure_gives_up_on_a_slot_that_stays_held() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir, "Original");
+        let peer = core.peer_id().unwrap();
+        let version = core.version().unwrap();
+        let export = core.canonical_export().unwrap();
+        let files = folder_state(&dir);
+
+        // Another holder of the lock that does not let go.
+        let held = core.duplicate_peer_lock().unwrap().expect("a slot is held");
+        core.fail_next_command_after(1);
+        let started = Instant::now();
+        let failed = core.execute(&author(1), batch(vec![rename("Half"), rename("Done")]));
+        let waited = started.elapsed();
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+
+        // The wait is short and bounded, and what follows is a new slot, not an error.
+        assert!(waited >= Duration::from_millis(200), "waited {waited:?}");
+        assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+        assert_ne!(core.peer_id().unwrap(), peer);
+        assert_eq!(core.version().unwrap(), version);
+        assert_eq!(core.canonical_export().unwrap(), export);
+        assert_ne!(folder_state(&dir), files, "the core wrote as a new peer");
+        let after = core.execute(&author(1), rename("After")).unwrap();
+        assert!(after.change.is_some());
+        assert_eq!(name_of(&core), "After");
+        drop(held);
     }
 
     #[test]

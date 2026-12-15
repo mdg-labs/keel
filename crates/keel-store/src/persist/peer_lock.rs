@@ -34,9 +34,15 @@
 //!   the release that is late. It is spent inside the command that triggered a compaction.
 //! * The share a compaction or a finished creation takes back: [`RETAKE_WAIT`].
 //!
-//! The peer slots are never waited for: a busy slot is skipped, as a slot held by a live
-//! process is, and the next one is tried. [`LockWaits`] lets a test shorten or lengthen the
-//! first two.
+//! A peer slot is waited for in one case only: an open that names the slot its own store held
+//! until it dropped it (`NewPeers::released`). `keel-core` makes that open only when it reopens
+//! the store after a failed command, import, repair commit or compaction. The open tries the named
+//! slot first and waits up to [`RELEASED_WAIT`] for its lock, with the owner, retirement and
+//! clean-log checks of any slot. When the wait runs out, or the slot is not usable, the scan
+//! runs as usual and may make a new slot. Every other slot, and every open that names no
+//! released slot, is taken or skipped without waiting: a busy slot is skipped, as a slot held
+//! by a live process is, and the next one is tried. [`LockWaits`] lets a test shorten or lengthen the first
+//! two.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -70,6 +76,10 @@ pub(crate) const SHARED_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const EXCLUSIVE_WAIT: Duration = Duration::from_millis(250);
 /// How long the share a compaction or a finished creation let go of is waited for.
 pub(crate) const RETAKE_WAIT: Duration = Duration::from_secs(5);
+/// How long an open that names a released slot (the reopen `keel-core` makes after a failed
+/// command, import, repair commit or compaction) waits for the lock of the slot the core held
+/// until it dropped its store.
+pub(crate) const RELEASED_WAIT: Duration = Duration::from_millis(250);
 /// The pause between two attempts to take a lock that is held.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -198,39 +208,71 @@ pub(crate) struct NewPeers<'a> {
     /// operations of, and, for a replacement slot, the ones records waiting for missing
     /// predecessors hold or depend on.
     pub used: BTreeSet<PeerId>,
+    /// The slot this process held until it dropped its store a moment ago, named by the reopen
+    /// `keel-core` makes after a failed command, import, repair commit or compaction; `None` for
+    /// every open that names none.
+    pub released: Option<PeerId>,
 }
 
 /// Takes the first free slot of the person and client whose log is clean, or makes a new one.
+/// The slot `new.released` names, the one this process let go of a moment ago, is tried first and
+/// waited for up to [`RELEASED_WAIT`]; every other slot is taken or skipped without waiting.
 pub(crate) fn allocate(
     layout: &Layout,
     workspace: WorkspaceId,
     new: &NewPeers<'_>,
 ) -> Result<Slot> {
     let wanted = owner_text(new.author);
+    if let Some(peer) = new.released
+        && let Some(slot) = take_slot(layout, workspace, peer, &wanted, RELEASED_WAIT)?
+    {
+        return Ok(slot);
+    }
     for peer in layout.peers()? {
-        if layout.peer_retired(peer).exists() {
+        if new.released == Some(peer) {
             continue;
         }
-        let owner = layout.peer_owner(peer);
-        match fs::read_to_string(&owner) {
-            Ok(text) if text == wanted => {}
-            // Another owner's slot, or one whose owner file is not written yet.
-            Ok(_) => continue,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(io_err(&owner, &err)),
-        }
-        let Some(lock) = try_lock_exclusive(&layout.peer_lock(peer))? else {
-            continue;
-        };
-        // With the lock held nobody else appends to the log, so what is read here is final.
-        // A log that does not end cleanly is never written to again: the bytes after its last
-        // record may be an append that never finished, or damage to records another process
-        // already imported, and cutting them could hand out operation IDs that process holds.
-        if log_is_clean(layout, workspace, peer)? {
-            return Ok(Slot { peer, lock });
+        if let Some(slot) = take_slot(layout, workspace, peer, &wanted, Duration::ZERO)? {
+            return Ok(slot);
         }
     }
     new_slot(layout, wanted.as_bytes(), new)
+}
+
+/// Takes the slot of `peer`, waiting up to `wait` for its lock, when it is not retired, belongs
+/// to the owner `wanted` and its log is clean. The wait only decides how long a held lock is
+/// given to go; every check applies as for a slot found by the scan, and none is made before
+/// the owner file has shown the slot is there.
+fn take_slot(
+    layout: &Layout,
+    workspace: WorkspaceId,
+    peer: PeerId,
+    wanted: &str,
+    wait: Duration,
+) -> Result<Option<Slot>> {
+    if layout.peer_retired(peer).exists() {
+        return Ok(None);
+    }
+    let owner = layout.peer_owner(peer);
+    match fs::read_to_string(&owner) {
+        Ok(text) if text == wanted => {}
+        // Another owner's slot, or one whose owner file is not written yet.
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(io_err(&owner, &err)),
+    }
+    let Some(lock) = lock_exclusive(&layout.peer_lock(peer), wait)? else {
+        return Ok(None);
+    };
+    // With the lock held nobody else appends to the log, so what is read here is final.
+    // A log that does not end cleanly is never written to again: the bytes after its last
+    // record may be an append that never finished, or damage to records another process
+    // already imported, and cutting them could hand out operation IDs that process holds.
+    if log_is_clean(layout, workspace, peer)? {
+        Ok(Some(Slot { peer, lock }))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Retires `slot` for good and makes a new one. The mark is written before the

@@ -227,9 +227,15 @@ history grows, and updates remain discrete units that a future relay can carry
      as it runs, so a refusal is the common answer, and the wait is spent inside the command that
      triggered the compaction.
    - **The share a compaction or a finished creation takes back** waits up to `RETAKE_WAIT` (5 s).
-   - Every wait makes at least one attempt. Peer slots (`peer.lock`) are never waited for: a busy
-     slot is skipped, as one held by a live process is, and the next is tried. Nothing is written
-     before a refusal, and no wait changes which lock is taken when.
+   - **The reopen after a failure** (a failed command, import or compaction) waits up to `RELEASED_WAIT` (250 ms) for the lock of the
+     peer slot (`peer.lock`) the core held until it dropped its store, because that is the slot
+     whose release can be late, and writing as a new peer instead would leave an empty peer
+     directory behind. The core names the slot (`PeerPolicy::after_release_of`); the open tries it
+     first, with the owner, retirement and clean-log checks of any slot, and when the wait runs
+     out, or the slot does not qualify, falls back to the scan and a new slot without an error.
+   - Every wait makes at least one attempt. No other peer slot is waited for: on any other open a
+     busy slot is skipped, as one held by a live process is, and the next is tried. Nothing is
+     written before a refusal, and no wait changes which lock is taken when.
 
 ## Consequences
 

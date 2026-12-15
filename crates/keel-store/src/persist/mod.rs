@@ -181,8 +181,11 @@
 //! holder is a process that has the workspace open for as long as it runs, so a refusal is the
 //! common answer and the wait is spent inside the command that triggered the compaction.
 //! Taking the share back after a compaction or a creation waits up to `RETAKE_WAIT` (5 s).
-//! Peer slots are never waited for. Nothing is written before a refusal, and no wait changes
-//! which lock is taken when. The `peer_lock` module docs have the details.
+//! Peer slots are waited for in one case: the open that [`PeerPolicy::after_release_of`] marks,
+//! which tries the slot its caller held until it dropped its store first and waits up to
+//! `RELEASED_WAIT` (250 ms) for its lock, then falls back to the scan and a new slot as
+//! any open does. Nothing is written before a refusal, and no wait changes which lock is taken
+//! when. The `peer_lock` module docs have the details.
 
 mod create;
 mod layout;
@@ -234,6 +237,9 @@ pub struct PeerPolicy {
     pub author: AuthorContext,
     /// Where the ID of a new slot comes from; `None` draws it at random.
     pub peer_ids: Option<Arc<dyn PeerIdSource>>,
+    /// The slot the caller let go of just before this open, if the open is its reopen after a
+    /// failure.
+    released: Option<PeerId>,
 }
 
 impl PeerPolicy {
@@ -242,7 +248,19 @@ impl PeerPolicy {
         Self {
             author,
             peer_ids: None,
+            released: None,
         }
+    }
+
+    /// The same policy for the open that follows the drop of the store that wrote as `peer`:
+    /// the open tries that slot first and waits a short, bounded time (`RELEASED_WAIT`) for its
+    /// lock, which a process spawned meanwhile may still hold on Unix. The slot is taken only
+    /// when its owner is this policy's, it is not retired and its log is clean, as for any slot;
+    /// otherwise, and when the wait runs out, the open goes on as it would without this.
+    #[must_use]
+    pub const fn after_release_of(mut self, peer: PeerId) -> Self {
+        self.released = Some(peer);
+        self
     }
 
     /// The same policy, with new slots' peer IDs proposed by `peer_ids`.
@@ -258,6 +276,7 @@ impl std::fmt::Debug for PeerPolicy {
         f.debug_struct("PeerPolicy")
             .field("author", &self.author)
             .field("peer_ids", &self.peer_ids.as_ref().map(|_| "injected"))
+            .field("released", &self.released)
             .finish()
     }
 }
@@ -393,7 +412,7 @@ enum Mode {
 /// What writing needs: the log of this process's peer and the lock on its slot.
 struct Writing {
     writer: LogWriter,
-    _peer_lock: File,
+    peer_lock: File,
 }
 
 impl Store {
@@ -718,7 +737,7 @@ impl Store {
             logged,
             mode: Mode::Writing(Writing {
                 writer,
-                _peer_lock: slot.lock,
+                peer_lock: slot.lock,
             }),
             supported: registry.current(),
             unflushed_foreign: loaded.foreign_to_flush,
@@ -827,6 +846,25 @@ impl Store {
     #[must_use]
     pub const fn peer_id(&self) -> PeerId {
         self.peer
+    }
+
+    /// A second handle on this store's `peer.lock` that keeps the lock held after the store is
+    /// dropped, for as long as it is open, as a child process forked meanwhile does on Unix. `None`
+    /// for a read-only store, which holds no slot. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`] when the handle cannot be duplicated.
+    #[doc(hidden)]
+    pub fn duplicate_peer_lock(&self) -> Result<Option<File>> {
+        match &self.mode {
+            Mode::Writing(writing) => writing
+                .peer_lock
+                .try_clone()
+                .map(Some)
+                .map_err(|err| io_err(&self.layout.peer_lock(self.peer), &err)),
+            Mode::ReadOnly { .. } => Ok(None),
+        }
     }
 
     /// Whether the document is newer than this client understands. Such a store can be read;
@@ -1303,6 +1341,7 @@ fn fresh_ids<'a>(policy: &'a PeerPolicy, doc: &WorkspaceDoc) -> peer_lock::NewPe
     peer_lock::NewPeers {
         author: policy.author,
         source: policy.peer_ids.as_deref(),
+        released: policy.released,
         used: doc
             .doc
             .oplog_vv()
