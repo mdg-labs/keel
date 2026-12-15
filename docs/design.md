@@ -137,7 +137,7 @@ A 4 px grid. The sizes that recur:
 |-------|------|
 | Header bar | 44 px high, `border-b` |
 | Toolbar | 40 px high, `border-b` |
-| Row (list, search, trash, sidebar item, menu item) | **32 px** high; 36 px where a row holds editors (list) |
+| Row (list, search, trash, sidebar item, menu item) | **32 px** high; 36 px where a row holds editors (list); a search row with an excerpt line is as tall as its two lines need |
 | Compact control (toolbar buttons, chips' parents, segmented control) | 28 px high |
 | Default control (forms, dialogs) | 32 px high |
 | Chip | 22 px high |
@@ -190,9 +190,15 @@ Badges (`Badge`) are for states of a thing that are not one of the marks above: 
 
 ### 6.2 Sidebar
 
-Workspace switcher at the top; then Search, Activity; then Projects as a collapsible group with an
-add button in its label; then Trash; Settings, theme and version at the foot. Items are 32 px rows:
-icon, name, optional count or mark on the right. The current item has `--brand-subtle` behind it and
+Workspace switcher at the top; under it the **command palette button**: a full-width outline button,
+28 px high, with a command icon and the label "Command palette" in UI size, muted, and its shortcut
+hint (Ctrl and K, two hints, section 5.8) at the right edge; it opens the palette (6.10). Then
+Search, Activity; then Projects as a collapsible group with an add button in its label; then Views as
+a collapsible group; then Trash; Settings, the theme switch, the brand colour picker and the version
+at the foot. Items are 32 px rows: icon, name, optional count or mark on the right. The Views group
+lists the saved views of the workspace, then those of each project, each scope under a Small, muted
+label (the workspace, or the project's name); a view is a row with a bookmark icon, its name and a
+"…" menu, and the group reads "No saved views yet" when there are none. The current item has `--brand-subtle` behind it and
 a 2 px `--brand` marker at its left edge. Row actions ("…") appear on hover and on keyboard focus.
 The Keel mark, 20 px, sits before the workspace switcher.
 
@@ -207,6 +213,13 @@ The one pattern for an item in a list, in search results and in the trash:
 - Hover: `--accent` background. Selected (its panel is open): `--brand-subtle`. Keyboard focus: an
   inset 2 px `--brand-ring`. The three are distinguishable from each other.
 - Rows are separated by a hairline, not by gaps.
+- A search result whose match is in the description carries a second line under its title: an
+  excerpt of the description in Small, muted, on one line that truncates. The matched words are
+  marked, with `--brand-subtle` behind them and the text colour unchanged (on a selected row, whose
+  own background is `--brand-subtle`, they are underlined in `--brand-ring` as well), and `…` stands
+  at the side where the excerpt is cut out of a longer description. Matches in the title are marked
+  the same way. A result that matched in its title alone stays one 32 px line; one with an excerpt
+  grows to hold both lines and keeps its hairline.
 - A group header is a 32 px row on `--surface-sunken`: collapse arrow, the group's mark, name,
   count, and an add button at the right.
 - A list keeps a 28 px header line of column names in Small, muted; a sortable name is a button and
@@ -289,6 +302,34 @@ gets drag and drop.
   control marked invalid. A failed request is never shown as an empty state.
 - **Whole-window start and error:** the whole-window start and its error show the Keel mark, 40 px,
   above the message.
+
+### 6.10 Command palette
+
+One dialog for going somewhere or doing something without the pointer. Ctrl K opens it from
+anywhere, also from a field, and closes it again; the sidebar's button (6.2) opens it too. Esc
+closes it, and focus returns to what had it before.
+
+- The search field is at the top (search icon, placeholder "Search items or run a command", focused
+  when the palette opens), the list is under it, and a footer line of shortcut hints, in Small,
+  muted, closes it: up and down arrows "Move", Enter "Run", Esc "Close".
+- The list is **sections**, each a Small, medium-weight, muted label over its rows. Items come
+  first: "Recent items" (the last five opened here) while the field is empty, "Items" once it holds
+  text. Text that is an item key (`KEEL-12`) finds that item, also by a key it had before; other text
+  is searched once the typing has rested, and at most eight matches are listed. After the items come
+  the actions, in sections named by what they do: Go to, Create, Appearance, View and Projects for
+  the built-in ones, in the order they are registered. An action that does not apply where the user
+  is (New item outside a project) is not listed; typed text keeps the actions whose title or keywords
+  have a word that begins with each of its words.
+- An item row is its kind icon (5.5), its item key (5.4) and its title in UI size, which truncates;
+  when the item was found by a key it had before, "was KEEL-3" stands at the right in Meta, muted.
+  An action row is its icon, its title and, at the right, its shortcut hint when it has one.
+- The highlighted row has `--accent` behind it. The first row is highlighted when the list
+  changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
+  Choosing an item opens its detail panel over the current page.
+- **States:** while text is being searched the field is followed, after 200 ms, by "Searching
+  items", and the actions stay listed. When the search fails the error state "The items could not
+  be searched" follows the field with the core's message and "Try again"; the actions stay listed.
+  When nothing matches, and the search has finished, the list is the one line "No matches".
 
 ## 7. Motion
 
