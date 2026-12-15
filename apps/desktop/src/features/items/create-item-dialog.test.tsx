@@ -462,11 +462,13 @@ describe("loading and failing to load", () => {
     );
     await renderWithCore(<CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />);
     await expect.element(page.getByRole("status", { name: "Loading the form" })).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("textbox", { name: "Title", exact: true }))
-      .not.toBeInTheDocument();
-    release();
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("group", { name: "Properties" }).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Loading the form" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeEnabled();
   });
 
   it("shows a pending state while the parents load", async () => {
@@ -494,6 +496,131 @@ describe("loading and failing to load", () => {
     await expect.element(page.getByText("The fields could not be read.")).toBeInTheDocument();
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("typing while the form loads", () => {
+  const QUERIES = [
+    "core_query:get_project",
+    "core_query:list_fields",
+    "core_query:list_workflows",
+    "core_query:list_people",
+  ];
+
+  /** Holds the four queries the form is built from, and returns what lets them answer. */
+  function holdQueries(shell: Shell): () => void {
+    const releases = QUERIES.map((key) => {
+      let release: () => void = () => {};
+      shell.state.gates.set(
+        key,
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      return release;
+    });
+    return () => {
+      for (const release of releases) release();
+    };
+  }
+
+  const titleField = () => page.getByRole("textbox", { name: "Title", exact: true });
+
+  it("keeps it in the same field, with the focus never leaving it, and creates the item with it", async () => {
+    const shell = seed();
+    const release = holdQueries(shell);
+    const onOpenChange = vi.fn();
+    await renderWithCore(<CreateItemDialog onOpenChange={onOpenChange} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    const input = titleField().element();
+
+    // Enter submits nothing and Space closes nothing while the form is not ready.
+    await userEvent.keyboard("abc{Enter} def");
+    expect(page.getByRole("status", { name: "Loading the form" }).elements()).toHaveLength(1);
+    await expect.element(page.getByRole("dialog", { name: "New item", exact: true })).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue("abc def");
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    expect(titleField().element()).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(errorAt("Title")).toBeNull();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+
+    await userEvent.keyboard(" ghi");
+    await expect.element(titleField()).toHaveValue("abc def ghi");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect((shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command).toEqual({
+      type: "create_item",
+      kind: "task",
+      parent: "p1",
+      title: "abc def ghi",
+      status: TODO,
+    });
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("adds to a title the opener handed in, and does not replace what was typed once the form loads", async () => {
+    const shell = seed();
+    const release = holdQueries(shell);
+    await renderWithCore(
+      <CreateItemDialog initialTitle="From the quick add" onOpenChange={vi.fn()} open projectId="p1" />,
+    );
+    await expect.element(titleField()).toHaveFocus();
+    await expect.element(titleField()).toHaveValue("From the quick add");
+    await userEvent.keyboard("!");
+    const typed = (titleField().element() as HTMLInputElement).value;
+    expect(typed).toContain("From the quick add");
+    expect(typed).toContain("!");
+
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue(typed);
+    await expect.element(titleField()).toHaveFocus();
+  });
+
+  it("leaves the dialog closable with Escape and with its close button", async () => {
+    const shell = seed();
+    holdQueries(shell);
+    const onOpenChange = vi.fn();
+    await renderWithCore(<CreateItemDialog onOpenChange={onOpenChange} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    onOpenChange.mockClear();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("keeps what was typed for the retry when the first load fails", async () => {
+    const shell = seed();
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    shell.state.failNext.set(
+      "core_query:list_fields",
+      refuse({ kind: "storage", message: "The fields could not be read." }),
+    );
+    await renderWithCore(<CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    await userEvent.keyboard("Kept for later");
+    release();
+    await expect.element(page.getByText("The fields could not be read.")).toBeInTheDocument();
+    shell.state.gates.delete("core_query:list_fields");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue("Kept for later");
+    await expect.element(titleField()).toHaveFocus();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });
 

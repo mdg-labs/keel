@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { CalendarCheck, CalendarPlus } from "lucide-react";
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import { Chip, KindIcon, PriorityMark, StatusMark } from "@/components/marks";
 import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
@@ -76,8 +76,8 @@ function livePeople(
   });
 }
 
-/** The epics or tasks of a project that an item of `kind` can go under. */
-function useParentCandidates(projectId: NodeId, kind: ItemKind) {
+/** The epics or tasks of a project that an item of `kind` can go under, read once `enabled`. */
+function useParentCandidates(projectId: NodeId, kind: ItemKind, enabled: boolean) {
   const kinds = parentKindsToRead(kind);
   const question: Query_Deserialize = {
     type: "items",
@@ -93,7 +93,7 @@ function useParentCandidates(projectId: NodeId, kind: ItemKind) {
   const candidates = useQuery({
     queryKey: coreQueryKey(question),
     queryFn: () => ask(question, "items"),
-    enabled: kinds.length > 0,
+    enabled: enabled && kinds.length > 0,
   });
   return {
     isPending: kinds.length > 0 && candidates.isPending,
@@ -135,19 +135,18 @@ const CHIP_SKELETONS = [
   { name: "due", width: "w-24" },
 ];
 
-/** The shape of the form while it loads: the title, then the row of chips. */
-function LoadingForm() {
+/** The row of chips while the form loads; the title above it is already the real field. */
+function LoadingChips() {
   return (
-    <DialogPanel>
-      <div aria-label="Loading the form" className="flex flex-col gap-4" role="status">
-        <Skeleton className="h-7 w-2/3" />
-        <div className="flex flex-wrap gap-x-1.5 gap-y-2">
-          {CHIP_SKELETONS.map((chip) => (
-            <Skeleton className={cn("h-5.5 rounded-control", chip.width)} key={chip.name} />
-          ))}
-        </div>
-      </div>
-    </DialogPanel>
+    <div
+      aria-label="Loading the form"
+      className="flex flex-wrap gap-x-1.5 gap-y-2"
+      role="status"
+    >
+      {CHIP_SKELETONS.map((chip) => (
+        <Skeleton className={cn("h-5.5 rounded-control", chip.width)} key={chip.name} />
+      ))}
+    </div>
   );
 }
 
@@ -237,11 +236,19 @@ function ParentNotice({
   return null;
 }
 
+/**
+ * The form. Its title field is there from the first render, so what is typed while the rest loads
+ * stays in it; the chips and the required fields follow once `project` is read. The state below
+ * holds only what the person chose, and what depends on the loaded data is derived from it.
+ */
 function CreateItemForm({
+  projectId,
   project,
   required,
   lookups,
-  initialTitle,
+  title,
+  setTitle,
+  titleRef,
   presetStatus,
   presetKind,
   presetParent,
@@ -253,10 +260,14 @@ function CreateItemForm({
   setPending,
   onCreated,
 }: {
-  project: Node_Serialize;
+  projectId: NodeId;
+  /** The project, once the form is loaded; `null` while it loads. */
+  project: Node_Serialize | null;
   required: FieldDef_Serialize[];
   lookups: ReturnType<typeof useDetailLookups>;
-  initialTitle: string;
+  title: string;
+  setTitle: (title: string) => void;
+  titleRef: RefObject<HTMLInputElement | null>;
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
@@ -272,33 +283,32 @@ function CreateItemForm({
   const readOnly = useReadOnly();
   const [kind, setKind] = useState<ItemKind>(presetKind ?? "task");
   const [chosenParent, setChosenParent] = useState<string | null>(presetParent ?? null);
-  const [title, setTitle] = useState(initialTitle);
-  const [chosenStatus, setStatus] = useState<StatusId | null>(
-    () =>
-      lookups.statuses.find((candidate) => candidate.id === presetStatus)?.id ??
-      initialStatus(lookups.statuses),
-  );
+  const [chosenStatus, setStatus] = useState<StatusId | null>(presetStatus ?? null);
   const [priority, setPriority] = useState<Priority | null>(presetPriority ?? null);
-  const [chosenAssignees, setAssignees] = useState<PersonId[]>(() =>
-    livePeople(presetAssignees ?? [], lookups.people),
-  );
+  const [chosenAssignees, setAssignees] = useState<PersonId[]>(() => [...(presetAssignees ?? [])]);
   const [startDate, setStartDate] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<string | null>(null);
-  const [values, setValues] = useState<Record<string, FieldInput>>(() =>
-    Object.fromEntries(required.map((field) => [field.id, startingInput(field)])),
+  const [typed, setValues] = useState<Record<string, FieldInput>>({});
+  const values = Object.fromEntries(
+    required.map((field) => [
+      field.id,
+      field.id in typed ? (typed[field.id] ?? null) : startingInput(field),
+    ]),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
 
-  const candidates = useParentCandidates(project.id, kind);
-  const parents = allowedParents(kind, project, candidates.nodes);
+  const candidates = useParentCandidates(projectId, kind, project !== null);
+  const parents = project === null ? [] : allowedParents(kind, project, candidates.nodes);
   // The default parent applies only while nothing is chosen. A chosen or preset parent that is not
   // offered (still loading, beyond the listed ones, or gone since it was picked) is no parent: the
   // form asks for one rather than creating the item somewhere else.
   const parent =
-    chosenParent === null
-      ? defaultParent(kind, project, parents)
-      : parents.some((candidate) => candidate.id === chosenParent)
+    project === null
+      ? null
+      : chosenParent === null
+        ? defaultParent(kind, project, parents)
+        : parents.some((candidate) => candidate.id === chosenParent)
         ? chosenParent
         : null;
   // A chosen status that the workflow no longer has falls back to the workflow's initial one, and
@@ -319,7 +329,7 @@ function CreateItemForm({
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (readOnly) return;
+    if (readOnly || project === null) return;
     const missing: Record<string, string> = {};
     if (title.trim() === "") missing.title = "Enter a title.";
     if (parent === null) missing.parent = "Choose a parent.";
@@ -379,75 +389,79 @@ function CreateItemForm({
             <Input
               aria-invalid={errors.title !== undefined || undefined}
               aria-label="Title"
-              autoFocus
+              autoFocus // takes the focus back when the form returns after a first load that failed
               className="-mx-2 flex w-[calc(100%+--spacing(4))] rounded-control font-semibold text-item-title has-focus-visible:ring-2 has-focus-visible:ring-ring **:data-[slot=input]:px-2"
               onChange={(event) => {
                 setTitle(event.target.value);
                 clearError("title");
               }}
               placeholder="Item title"
+              ref={titleRef}
               unstyled
               value={title}
             />
           </FormField>
-          <div className="flex flex-col gap-2">
-            <div aria-label="Properties" className="flex flex-wrap items-center gap-x-1.5 gap-y-2" role="group">
-              <ChoiceChip
-                choices={KIND_CHOICES}
-                onChange={(next) => {
-                  setKind(next as ItemKind);
-                  setChosenParent(null);
-                  clearError("parent");
-                }}
-                property="Kind"
-                value={kind}
-              />
-              <ParentChip
-                candidates={candidates}
-                describedBy={errors.parent !== undefined ? parentError : undefined}
-                invalid={errors.parent !== undefined}
-                onChange={(next) => {
-                  setChosenParent(next);
-                  clearError("parent");
-                }}
-                parents={parents}
-                value={parent}
-              />
-              <ChoiceChip
-                choices={statusChoices}
-                onChange={setStatus}
-                property="Status"
-                value={status}
-              />
-              <ChoiceChip
-                choices={PRIORITY_CHOICES}
-                emptyMark={<PriorityMark priority={null} />}
-                emptyValue={NO_PRIORITY}
-                onChange={(next) => setPriority(next === NO_PRIORITY ? null : (next as Priority))}
-                property="Priority"
-                value={priority ?? NO_PRIORITY}
-              />
-              <AssigneesChip onChange={setAssignees} people={lookups.people} value={assignees} />
-              <DateChip
-                icon={<CalendarPlus />}
-                onChange={setStartDate}
-                property="Start date"
-                value={startDate}
-              />
-              <DateChip
-                icon={<CalendarCheck />}
-                onChange={setDueDate}
-                property="Due date"
-                value={dueDate}
-              />
+          {project === null ? <LoadingChips /> : null}
+          {project !== null ? (
+            <div className="flex flex-col gap-2">
+              <div aria-label="Properties" className="flex flex-wrap items-center gap-x-1.5 gap-y-2" role="group">
+                <ChoiceChip
+                  choices={KIND_CHOICES}
+                  onChange={(next) => {
+                    setKind(next as ItemKind);
+                    setChosenParent(null);
+                    clearError("parent");
+                  }}
+                  property="Kind"
+                  value={kind}
+                />
+                <ParentChip
+                  candidates={candidates}
+                  describedBy={errors.parent !== undefined ? parentError : undefined}
+                  invalid={errors.parent !== undefined}
+                  onChange={(next) => {
+                    setChosenParent(next);
+                    clearError("parent");
+                  }}
+                  parents={parents}
+                  value={parent}
+                />
+                <ChoiceChip
+                  choices={statusChoices}
+                  onChange={setStatus}
+                  property="Status"
+                  value={status}
+                />
+                <ChoiceChip
+                  choices={PRIORITY_CHOICES}
+                  emptyMark={<PriorityMark priority={null} />}
+                  emptyValue={NO_PRIORITY}
+                  onChange={(next) => setPriority(next === NO_PRIORITY ? null : (next as Priority))}
+                  property="Priority"
+                  value={priority ?? NO_PRIORITY}
+                />
+                <AssigneesChip onChange={setAssignees} people={lookups.people} value={assignees} />
+                <DateChip
+                  icon={<CalendarPlus />}
+                  onChange={setStartDate}
+                  property="Start date"
+                  value={startDate}
+                />
+                <DateChip
+                  icon={<CalendarCheck />}
+                  onChange={setDueDate}
+                  property="Due date"
+                  value={dueDate}
+                />
+              </div>
+              {errors.parent !== undefined ? (
+                <p className="text-destructive-foreground text-xs" id={parentError} role="alert">
+                  {errors.parent}
+                </p>
+              ) : null}
+              <ParentNotice candidates={candidates} kind={kind} parents={parents} />
             </div>
-            {errors.parent !== undefined ? (
-              <p className="text-destructive-foreground text-xs" id={parentError} role="alert">
-                {errors.parent}
-              </p>
-            ) : null}
-            <ParentNotice candidates={candidates} kind={kind} parents={parents} />
-          </div>
+          ) : null}
           {required.map((field) => (
             <FormField error={errors[field.id]} key={field.id} label={field.name}>
               <RequiredFieldInput
@@ -482,7 +496,7 @@ function CreateItemForm({
         </DialogClose>
         <Button
           aria-busy={command.isPending}
-          disabled={readOnly}
+          disabled={readOnly || project === null}
           loading={command.isPending}
           type="submit"
         >
@@ -494,13 +508,15 @@ function CreateItemForm({
 }
 
 /**
- * The form, once what it is built from is loaded. A refresh of that which failed keeps the form
- * and what was typed in it, with the error beside it; only a first load that failed replaces the
- * form. The workflows and the people are asked here as `useDetailLookups` asks them, to know
+ * The form, with its title field from the start and the rest once what it is built from is loaded.
+ * A refresh of that which failed keeps the form and what was typed in it, with the error beside it;
+ * only a first load that failed replaces the form, and the title typed until then is kept for the
+ * retry. The workflows and the people are asked here as `useDetailLookups` asks them, to know
  * whether they hold data.
  */
 function DialogBody({
   projectId,
+  titleRef,
   initialTitle,
   presetStatus,
   presetKind,
@@ -512,6 +528,7 @@ function DialogBody({
   onCreated,
 }: {
   projectId: NodeId;
+  titleRef: RefObject<HTMLInputElement | null>;
   initialTitle: string;
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
@@ -522,6 +539,7 @@ function DialogBody({
   setPending: (pending: boolean) => void;
   onCreated: () => void;
 }) {
+  const [title, setTitle] = useState(initialTitle);
   const lookups = useDetailLookups(projectId);
   const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
   const fields = useCoreQuery({ type: "list_fields", project: projectId }, "fields");
@@ -546,8 +564,7 @@ function DialogBody({
       </DialogPanel>
     );
   }
-  if (!loaded) return <LoadingForm />;
-  if (!project.data) {
+  if (loaded && !project.data) {
     return (
       <DialogPanel>
         <ErrorState error={{ message: "This project no longer exists." }} title="The form could not be loaded" />
@@ -556,7 +573,6 @@ function DialogBody({
   }
   return (
     <CreateItemForm
-      initialTitle={initialTitle}
       lookups={lookups}
       onCreated={onCreated}
       onRetry={retry}
@@ -566,10 +582,14 @@ function DialogBody({
       presetParent={presetParent}
       presetPriority={presetPriority}
       presetStatus={presetStatus}
-      project={project.data}
+      project={loaded ? (project.data ?? null) : null}
+      projectId={projectId}
       refreshError={error}
-      required={requiredOf(fields.data)}
+      required={fields.data ? requiredOf(fields.data) : []}
       setPending={setPending}
+      setTitle={setTitle}
+      title={title}
+      titleRef={titleRef}
     />
   );
 }
@@ -607,9 +627,11 @@ export function CreateItemDialog({
   initialAssignees?: readonly PersonId[];
 }) {
   const dialog = usePendingDialog(onOpenChange);
+  // The title field takes the focus when the dialog opens, so that the first keys go into it.
+  const titleRef = useRef<HTMLInputElement>(null);
   return (
     <Dialog onOpenChange={dialog.onOpenChange} open={open}>
-      <DialogPopup closeProps={{ disabled: dialog.pending }}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }} initialFocus={titleRef}>
         <DialogHeader>
           <DialogTitle className="font-semibold text-title">New item</DialogTitle>
           <DialogDescription>Add an epic, task or subtask to this project.</DialogDescription>
@@ -625,6 +647,7 @@ export function CreateItemDialog({
           presetStatus={presetStatus}
           projectId={projectId}
           setPending={dialog.setPending}
+          titleRef={titleRef}
         />
       </DialogPopup>
     </Dialog>

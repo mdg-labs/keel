@@ -268,11 +268,46 @@ describe("the actions", () => {
     const dialog = page.getByRole("dialog", { name: "New item", exact: true });
     await expect.element(dialog).toBeInTheDocument();
     await expect.element(palette()).not.toBeInTheDocument();
-    // The form mounts when its queries have answered, and the title takes the focus then; until
-    // then the focus is on the dialog's close button. The palette's own dialog can still be on the
-    // page while it closes, so the dialog is the one named "New item".
+    // The palette's own dialog can still be on the page while it closes, so the dialog is the one
+    // named "New item".
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveFocus();
     expect(dialog.element().contains(document.activeElement)).toBe(true);
+  });
+
+  it("keeps what is typed right after New item while the dialog still loads, and closes nothing", async () => {
+    const shell = seed();
+    const { client } = await open("/projects/p1/list");
+    // The fields of the project are read by the dialog only: hold them, so that it is loading.
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    client.removeQueries({
+      predicate: (query) => (query.queryKey[1] as { type?: string } | undefined)?.type === "list_fields",
+    });
+    await openPalette();
+    await userEvent.keyboard("new item{Enter}");
+    const dialog = page.getByRole("dialog", { name: "New item", exact: true });
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toHaveFocus();
+    expect(dialog.element().contains(document.activeElement)).toBe(true);
+
+    await userEvent.keyboard("abc{Enter} def");
+    expect(page.getByRole("status", { name: "Loading the form" }).elements()).toHaveLength(1);
+    await expect.element(dialog).toBeInTheDocument();
+    await expect.element(title).toHaveValue("abc def");
+    expect(shell.callsOf("core_execute")).toEqual([]);
+
+    release();
+    await expect
+      .element(page.getByRole("combobox", { name: /^Kind: / }))
+      .toBeInTheDocument();
+    await expect.element(title).toHaveValue("abc def");
+    await expect.element(title).toHaveFocus();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
   it("opens the dialog of a new project", async () => {
