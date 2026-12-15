@@ -16,11 +16,9 @@ import type {
   NodeId,
   PersonId,
   Person_Serialize,
-  Query_Deserialize,
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
-import { ask } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import {
@@ -30,7 +28,7 @@ import {
   SortableCard,
   useBoardDnd,
 } from "./dnd/board-dnd";
-import { applyMove, countChange, type Following } from "./dnd/drop";
+import { applyMove, countChange, type Following, readFollowing } from "./dnd/drop";
 import { type BoardKeys, useCardKeys } from "./keyboard";
 import { QuickAdd } from "./quick-add";
 import { columnFilter, RANK_ORDER } from "./use-board-columns";
@@ -106,19 +104,13 @@ export function Column({
 
   // The first card that is not loaded, read when a card is dropped at the end of the loaded ones:
   // the card is put before it, since naming only the last loaded one could leave the dropped card
-  // behind the cards that are not loaded.
-  const loaded = items.data?.pages.reduce((count, loadedPage) => count + loadedPage.rows.length, 0) ?? 0;
-  const following: Following = hasNextPage
-    ? async () => {
-        const question: Query_Deserialize = {
-          type: "items",
-          filter,
-          sort: RANK_ORDER,
-          page: { limit: 1, offset: loaded },
-        };
-        return (await ask(question, "items")).rows[0]?.node.id ?? null;
-      }
-    : null;
+  // behind the cards that are not loaded. The last loaded card is the one of the loaded pages, not
+  // of the cards as shown with a move applied.
+  const loadedPages = items.data?.pages ?? [];
+  const loaded = loadedPages.reduce((count, loadedPage) => count + loadedPage.rows.length, 0);
+  const last = loadedPages.at(-1)?.rows.at(-1)?.node.id;
+  const following: Following =
+    hasNextPage && last !== undefined ? readFollowing(filter, RANK_ORDER, loaded, last) : null;
 
   const dnd = useBoardDnd();
   const shownRows = useMemo(() => applyMove(rows, status.id, dnd.move), [rows, status.id, dnd.move]);

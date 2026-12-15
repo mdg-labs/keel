@@ -374,6 +374,7 @@ export function ListView({
   }
   const empty = total === 0 && rows.length === 0;
   const loadedRows = items.data?.pages.reduce((count, loaded) => count + loaded.rows.length, 0) ?? 0;
+  const lastLoaded = items.data?.pages.at(-1)?.rows.at(-1)?.node.id ?? null;
   const context = {
     statuses: lookups.statuses,
     people: lookups.people,
@@ -502,6 +503,7 @@ export function ListView({
                     context={context}
                     filter={filter}
                     hasMore={hasNextPage}
+                    lastLoaded={lastLoaded}
                     loaded={loadedRows}
                     onOpenItem={onOpenItem}
                     openItem={openItem}

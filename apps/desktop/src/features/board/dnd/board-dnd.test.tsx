@@ -596,6 +596,40 @@ describe("a column whose next page is not loaded", () => {
     await expect.element(page.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
 
+  it("asks for the last loaded card and the one after it in one read", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2", "3", "4"]);
+    await renderBoard({ pageSize: 2 });
+    const asked = shell.callsOf("core_query:items").length;
+    await drag("Card 1", [centre(card("Card 2"))]);
+    await expect.poll(() => executed(shell)).toHaveLength(1);
+    const reads = shell
+      .callsOf("core_query:items")
+      .slice(asked)
+      .map((call) => (call.payload as { query: { page: unknown } }).query.page);
+    expect(reads).toContainEqual({ limit: 2, offset: 1 });
+  });
+
+  it("refuses a drop at the end of the loaded cards when a loaded card is gone, and sends nothing", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2", "3", "4"]);
+    await renderBoard({ pageSize: 2 });
+    await drag("Card 1", [centre(card("Card 2"))], false);
+    // The last loaded card has left the project, which the board has not heard of yet: the place
+    // after two cards is no longer the place after Card 2.
+    shell.state.items.splice(
+      shell.state.items.findIndex((item) => item.id === "2"),
+      1,
+    );
+    fire(document, "pointerup", centre(card("Card 2")));
+
+    await expect
+      .element(alertText("The items have changed since they were loaded. Try again."))
+      .toBeInTheDocument();
+    expect(executed(shell)).toEqual([]);
+    expect(titles("To do")).toEqual(["Card 1", "Card 2"]);
+  });
+
   it("takes a card from another column after the last loaded card", async () => {
     const shell = seed();
     tasks(shell, TODO, ["1", "2", "3", "4"]);

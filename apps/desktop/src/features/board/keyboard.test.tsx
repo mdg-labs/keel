@@ -36,11 +36,12 @@ function seed(): Shell {
   return shell;
 }
 
-/** The tasks `ids` in `status`, in that order. */
+/** The tasks `ids` in `status`, in that order, each ranked after the items before it. */
 function tasks(shell: Shell, status: string, ids: string[]) {
   for (const id of ids) {
     const item = node(id, "task", `KEEL-${id}`, `Card ${id}`);
     item.status = status;
+    item.rank = String(80 + shell.state.items.length);
     shell.state.items.push(item);
   }
 }
@@ -110,6 +111,18 @@ function executed(shell: Shell): unknown[] {
   return shell
     .callsOf("core_execute")
     .map((call) => (call.payload as { command: unknown }).command);
+}
+
+/** Holds the calls of `key` until the returned function is called. */
+function gate(shell: Shell, key: string): () => void {
+  let release: () => void = () => {};
+  shell.state.gates.set(
+    key,
+    new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+  );
+  return () => release();
 }
 
 const alt = (key: string) => `{Alt>}{${key}}{/Alt}`;
@@ -339,6 +352,35 @@ describe("moving a card to the next lane", () => {
     ]);
   });
 
+  it("reads the end of the lane in one query, so a card that leaves it meanwhile cannot misplace the move", async () => {
+    const shell = await seeded();
+    await focusCard("Card 1");
+    const asked = shell.callsOf("core_query:items").length;
+    const release = gate(shell, "core_query:items");
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+    // The last card of In progress leaves it while the end of the lane is being read.
+    const leaving = shell.state.items.find((item) => item.id === "5");
+    if (leaving) leaving.status = DONE;
+    release();
+    await expect.poll(() => executed(shell)).toHaveLength(1);
+    expect(executed(shell)).toEqual([
+      {
+        type: "batch",
+        commands: [
+          { type: "set_status", id: "1", status: DOING },
+          { type: "reorder_item", id: "1", between: ["4", null] },
+        ],
+      },
+    ]);
+    // The one read of the end is the lane's cards from the last: the first of them is the card.
+    const read = shell.callsOf("core_query:items")[asked].payload as {
+      query: { sort: unknown; page: unknown };
+    };
+    expect(read.query.sort).toEqual([{ key: { type: "rank" }, direction: "descending" }]);
+    expect(read.query.page).toEqual({ limit: 1, offset: 0 });
+  });
+
   it("puts a card into an empty lane between nothing and nothing", async () => {
     const shell = await seeded();
     await focusCard("Card 3");
@@ -421,6 +463,30 @@ describe("a move the core refuses", () => {
     await focusCard("Card 2");
     await userEvent.keyboard(alt("ArrowDown"));
     await expect.poll(announced).toBe(`Card 2 was not moved. ${message}`);
+    expect(titles("To do")).toEqual(["Card 1", "Card 2", "Card 3"]);
+    await expect.poll(focused).toBe("Card 2");
+  });
+
+  it("announces a lane that changed since it was loaded as a refusal, and sends nothing", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1", "2", "3", "4"]);
+    await renderBoard({ pageSize: 3 });
+    await focusCard("Card 2");
+    const asked = shell.callsOf("core_query:items").length;
+    const release = gate(shell, "core_query:items");
+    await userEvent.keyboard(alt("ArrowDown"));
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(asked);
+    // The last loaded card has left the project, which the board has not heard of yet: the place
+    // after three cards is no longer the place after Card 3.
+    shell.state.items.splice(
+      shell.state.items.findIndex((item) => item.id === "3"),
+      1,
+    );
+    release();
+    await expect
+      .poll(announced)
+      .toBe("Card 2 was not moved. The items have changed since they were loaded. Try again.");
+    expect(executed(shell)).toEqual([]);
     expect(titles("To do")).toEqual(["Card 1", "Card 2", "Card 3"]);
     await expect.poll(focused).toBe("Card 2");
   });

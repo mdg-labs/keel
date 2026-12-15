@@ -241,6 +241,59 @@ describe("dropping a row", () => {
     await expect.poll(() => shell.state.items.map((item) => item.id)).toEqual(["2", "1", "3", "4"]);
   });
 
+  it("reads the last loaded row and the one after it in one read", async () => {
+    const shell = seed(["1", "2", "3", "4"]);
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    await renderList({ pageSize: 2 });
+    await shown("1", "2");
+    const asked = shell.callsOf("core_query:items").length;
+    await dragTo("1", "2");
+    await expect.poll(() => executed(shell)).toHaveLength(1);
+    const reads = shell
+      .callsOf("core_query:items")
+      .slice(asked)
+      .map((call) => (call.payload as { query: { page: unknown } }).query.page);
+    expect(reads).toContainEqual({ limit: 2, offset: 1 });
+  });
+
+  it("refuses a drop at the end of the loaded rows when a loaded row is gone, and sends nothing", async () => {
+    const shell = seed(["1", "2", "3", "4"]);
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    await renderList({ pageSize: 2 });
+    await shown("1", "2");
+    await dragTo("1", "2", false);
+    // The last loaded row has left the project, which the list has not heard of yet: the place
+    // after two rows is no longer the place after Task 2.
+    shell.state.items.splice(
+      shell.state.items.findIndex((item) => item.id === "2"),
+      1,
+    );
+    fire(document, "pointerup", { x: centre(rowOf("2")).x, y: centre(rowOf("2")).y });
+    await settle();
+
+    await expect
+      .element(
+        page
+          .getByRole("alert")
+          .getByText("The items have changed since they were loaded. Try again.", { exact: true }),
+      )
+      .toBeInTheDocument();
+    expect(executed(shell)).toEqual([]);
+    await shown("1", "2");
+  });
+
   it("sends nothing for a row dropped where it was", async () => {
     const shell = seed(["1", "2", "3"]);
     await renderList();

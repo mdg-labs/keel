@@ -7,15 +7,18 @@ import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useItemPages } from "@/features/list/use-item-pages";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
-import type { NodeId, Query_Deserialize, StatusId } from "@/lib/bindings.gen";
+import type { NodeId, Query_Deserialize, SortSpec_Deserialize, StatusId } from "@/lib/bindings.gen";
 import { ask } from "@/lib/core";
 import { transitionAllowed } from "@/features/items/editors/status";
 import { Column, SkeletonCard } from "./column";
 import { BoardDnd } from "./dnd/board-dnd";
 import type { BoardKeys } from "./keyboard";
-import { columnFilter, PAGE_SIZE, RANK_ORDER, useBoardColumns } from "./use-board-columns";
+import { columnFilter, PAGE_SIZE, useBoardColumns } from "./use-board-columns";
 
 const NO_CONDITIONS: readonly Condition[] = [];
+
+/** The order of a column's cards from its end: the first card of it is the last one. */
+const LAST_FIRST: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "descending" }];
 
 const SKELETON_LANES = 3;
 const SKELETON_CARDS = [3, 2, 1];
@@ -98,18 +101,16 @@ export function Board({
         const to = columns[columns.findIndex((status) => status.id === from) + direction] ?? null;
         return { to, allowed: to !== null && transitionAllowed(transitions, from, to.id) };
       },
-      // The end of the column as the core has it now: how many cards match, then the last of them.
+      // The end of the column as the core has it now: the first card of the column read from its
+      // end, one read, so that the card is the last one of a column that changes meanwhile.
       lastOf: async (status) => {
-        const filter = columnFilter(projectId, conditions, day, status);
-        const at = (offset: number): Query_Deserialize => ({
+        const question: Query_Deserialize = {
           type: "items",
-          filter,
-          sort: RANK_ORDER,
-          page: { limit: 1, offset },
-        });
-        const { total } = await ask(at(0), "items");
-        if (total === 0) return null;
-        return (await ask(at(total - 1), "items")).rows[0]?.node.id ?? null;
+          filter: columnFilter(projectId, conditions, day, status),
+          sort: LAST_FIRST,
+          page: { limit: 1, offset: 0 },
+        };
+        return (await ask(question, "items")).rows[0]?.node.id ?? null;
       },
       announce: setAnnouncement,
     }),

@@ -1,4 +1,12 @@
-import type { Command_Deserialize, ItemRow_Serialize, StatusId } from "@/lib/bindings.gen";
+import type {
+  Command_Deserialize,
+  Filter_Deserialize,
+  ItemRow_Serialize,
+  Query_Deserialize,
+  SortSpec_Deserialize,
+  StatusId,
+} from "@/lib/bindings.gen";
+import { ask } from "@/lib/core";
 
 /**
  * A card moved to a place in a column: where it came from, where it goes, and the card it is
@@ -60,6 +68,34 @@ export function arrayMove<T>(ids: readonly T[], from: number, to: number): T[] {
  * cards. The card is read when it is needed, so that it is the one the column has now.
  */
 export type Following = (() => Promise<string | null>) | null;
+
+/**
+ * A `Following` for the cards `filter` matches in the order of `sort`, `loaded` of which are
+ * shown and the last of them is `last`. One read of two cards from the place of `last` answers
+ * both what the card below it is and whether it is still the last loaded card there: another
+ * change may have moved cards since they were loaded, and then the place after `loaded` cards is
+ * not the place after `last`, so the read fails instead of naming a card that is not the next one.
+ */
+export function readFollowing(
+  filter: Filter_Deserialize,
+  sort: readonly SortSpec_Deserialize[],
+  loaded: number,
+  last: string,
+): () => Promise<string | null> {
+  return async () => {
+    const question: Query_Deserialize = {
+      type: "items",
+      filter,
+      sort: [...sort],
+      page: { limit: 2, offset: loaded - 1 },
+    };
+    const { rows } = await ask(question, "items");
+    if (rows[0]?.node.id !== last) {
+      throw new Error("The items have changed since they were loaded. Try again.");
+    }
+    return rows[1]?.node.id ?? null;
+  };
+}
 
 /**
  * The neighbours of the card at `index` in a column's cards as they are shown, itself included.

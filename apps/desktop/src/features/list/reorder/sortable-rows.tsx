@@ -16,14 +16,12 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { useMemo } from "react";
-import { arrayMove, type Following, neighbours } from "@/features/board/dnd/drop";
+import { arrayMove, type Following, neighbours, readFollowing } from "@/features/board/dnd/drop";
 import type {
   Filter_Deserialize,
   ItemRow_Serialize,
-  Query_Deserialize,
   SortSpec_Deserialize,
 } from "@/lib/bindings.gen";
-import { ask } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import type { CellContext } from "../columns";
@@ -95,6 +93,7 @@ export function SortableRows({
   filter,
   sort,
   loaded,
+  lastLoaded,
   hasMore,
   reorder,
   context,
@@ -105,8 +104,9 @@ export function SortableRows({
   /** What the rows were read with, to read the first row that is not loaded. */
   filter: Filter_Deserialize;
   sort: readonly SortSpec_Deserialize[];
-  /** How many rows the loaded pages hold, and whether the list has more. */
+  /** How many rows the loaded pages hold, the last of them (`null` for none), and whether the list has more. */
   loaded: number;
+  lastLoaded: string | null;
   hasMore: boolean;
   reorder: ReturnType<typeof useReorder>;
   context: CellContext;
@@ -122,17 +122,8 @@ export function SortableRows({
   const shown = useMemo(() => applyReorder(rows, reorder.pending), [rows, reorder.pending]);
   const ids = useMemo(() => shown.map((row) => row.node.id), [shown]);
 
-  const following: Following = hasMore
-    ? async () => {
-        const question: Query_Deserialize = {
-          type: "items",
-          filter,
-          sort: [...sort],
-          page: { limit: 1, offset: loaded },
-        };
-        return (await ask(question, "items")).rows[0]?.node.id ?? null;
-      }
-    : null;
+  const following: Following =
+    hasMore && lastLoaded !== null ? readFollowing(filter, sort, loaded, lastLoaded) : null;
 
   function onDragEnd({ active, over }: DragEndEvent) {
     if (!over || active.id === over.id) return;
