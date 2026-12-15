@@ -8,7 +8,8 @@ import { renderApp } from "@/features/shell/render-app";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { installMockCore, node, PERSON, person, refuse, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { DeletedItems } from "./deleted-items";
 
@@ -227,6 +228,28 @@ describe("the items section of the trash", () => {
     await restoreButton("Stale task").click();
     await expect.element(page.getByRole("alert")).toHaveTextContent(`KEEL-3 was not restored: ${READ_ONLY}`);
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+  });
+});
+
+describe("the trash in a read-only workspace", () => {
+  it("lists what is deleted, disables every restore and sends nothing", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(<DeletedItems />);
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByText("Stale task", { exact: true })).toBeInTheDocument();
+    expect(rowTitles()).toEqual(["Latest removal", "Stale task", "Child of the old epic", "Old epic"]);
+    await expect.element(restoreButton("Old epic")).toBeDisabled();
+    await expect.element(restoreButton("Stale task")).toBeDisabled();
+    await expect.element(restoreButton("Latest removal")).toBeDisabled();
+    await restoreButton("Stale task").click({ force: true });
+    expect(shell.callsOf("core_execute")).toEqual([]);
+    expect(page.getByRole("alert").elements()).toEqual([]);
+  });
+
+  it("keeps the restore actions enabled in a writable workspace", async () => {
+    seed();
+    await renderWithCore(<DeletedItems />);
+    await expect.element(restoreButton("Stale task")).toBeEnabled();
   });
 });
 

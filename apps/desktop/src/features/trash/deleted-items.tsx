@@ -9,6 +9,7 @@ import { formatRelative, formatTimestamp } from "@/features/history/format-time"
 import { NAME_PLACEHOLDER } from "@/features/history/use-history-names";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { ItemRow_Serialize, NodeId } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 import { TRASH_PAGE_SIZE, useDeletedPages } from "./use-deleted-pages";
 
@@ -63,6 +64,7 @@ function DeletedItem({
   const { node } = row;
   const tombstone = node.tombstone;
   const hiddenBy = tombstone?.cascaded_from;
+  const readOnly = useReadOnly();
   return (
     <ItemRow
       className={hiddenBy ? "h-auto min-h-8 py-1" : undefined}
@@ -97,7 +99,7 @@ function DeletedItem({
           <Button
             aria-label={`Restore ${node.title}`}
             className="text-ui sm:text-ui"
-            disabled={restoring}
+            disabled={restoring || readOnly}
             onClick={onRestore}
             size="sm"
             variant="ghost"
@@ -140,7 +142,7 @@ function LoadingItems() {
  * The deleted items of the workspace, newest first and a page at a time, each with who deleted it
  * and when. An item that was deleted on its own has a restore action; one that is hidden only
  * because an item above it was deleted is restored by restoring that item, and its row says so and
- * links to it. A restored item leaves the list once the core reports the change; a refused
+ * links to it. In a read-only workspace the restore actions are disabled and the list is still shown. A restored item leaves the list once the core reports the change; a refused
  * restore is shown under the list. The section tells `onEmpty` whether it has nothing to show
  * (`null` while that is not known, and when its read failed, also a refresh of a list that was empty), and draws nothing while `hidden`
  * (the trash page says so when it shows its own empty state), without ending its queries.
@@ -166,6 +168,7 @@ export function DeletedItems({
     "an unknown project",
   );
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [failure, setFailure] = useState<string | null>(null);
   // The item the list is being scrolled to, until its row is shown: its page is loaded first when
   // it is not yet. A request is counted so that asking for the same item again runs the effect.
@@ -195,6 +198,7 @@ export function DeletedItems({
   }, [requests, isFetching, hasNextPage, isFetchNextPageError, fetchNextPage, rows.length]);
 
   async function restore(row: ItemRow_Serialize) {
+    if (readOnly) return;
     setFailure(null);
     try {
       await command.mutateAsync({ type: "restore_item", id: row.node.id });

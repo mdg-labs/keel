@@ -6,7 +6,10 @@ import { StrictMode, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { toastManager } from "@/components/ui/toast";
 import { query } from "@/lib/core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { workspaceInfo } from "@/test/mock-core";
 import { installMatchMedia } from "@/test/match-media";
 import { renderWithCore } from "@/test/render-core";
 import { seed } from "../hierarchy/test-harness";
@@ -39,10 +42,15 @@ function Harness({ itemId, load, delay, onCloser }: HarnessProps) {
   );
 }
 
-async function open(options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean } = {}) {
-  const { itemId = "t1", strict = false, ...rest } = options;
+/** Opens the panel; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(
+  options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean; readOnly?: boolean } = {},
+) {
+  const { itemId = "t1", strict = false, readOnly = false, ...rest } = options;
   const panel = <Harness itemId={itemId} {...rest} />;
-  await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
+  const { client } = await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
+  if (readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+  return client;
 }
 
 const editor = () => page.getByRole("textbox", { name: "Description" });
@@ -339,6 +347,73 @@ describe("saving", () => {
     blur();
     await expect.poll(() => described(core)).toHaveLength(2);
     expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "Text12" });
+  });
+});
+
+describe("in a read-only workspace", () => {
+  async function openReadOnly(text: string, delay = 20) {
+    const core = seed();
+    core.state.descriptions.set("t1", text);
+    await open({ delay, readOnly: true });
+    await expect.element(editor()).toBeVisible();
+    await expect.poll(() => editorElement()?.getAttribute("aria-readonly")).toBe("true");
+    return core;
+  }
+
+  it("shows the text, which cannot be typed into, pasted over or cut, and can be selected", async () => {
+    const core = await openReadOnly("Some text\nSecond line");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    await userEvent.keyboard("typed{Backspace}{Enter}");
+    await userEvent.keyboard("{Control>}a{/Control}");
+    expect(window.getSelection()?.toString()).toBe("Some text\nSecond line");
+    await userEvent.keyboard("{Control>}x{/Control}{Delete}");
+    expect(shownText()).toBe("Some text\nSecond line");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("sends nothing after the debounce, on blur or when the panel is closed", async () => {
+    const core = await openReadOnly("Text");
+    await typeAtEnd(" more");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(core.calls.filter((call) => call.command === "core_execute")).toEqual([]);
+  });
+
+  it("keeps a text typed before the workspace became read-only out of the core, and offers it in a toast", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = seed();
+    core.state.descriptions.set("t1", "Text");
+    const client = await open({ delay: 100 });
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" more");
+    // The workspace turns read-only before the debounce has run.
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(described(core)).toEqual([]);
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/^The description of .* was not saved$/),
+        description: "The workspace is read-only.",
+      }),
+    );
+  });
+
+  it("can be typed into in a writable workspace", async () => {
+    const core = await openEditing("Text");
+    await typeAtEnd("!");
+    expect(shownText()).toBe("Text!");
+    expect(editorElement()?.getAttribute("aria-readonly")).toBeNull();
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
   });
 });
 

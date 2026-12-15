@@ -36,6 +36,12 @@ const theme = EditorView.theme({
 /** Marks a transaction that brings in a change of the core, which is not an edit of the user. */
 const remoteChange = Annotation.define<boolean>();
 
+/** The state refuses every edit, the text stays focusable and selectable, and says it is read-only. */
+const writability = (readOnly: boolean) =>
+  readOnly
+    ? [EditorState.readOnly.of(true), EditorView.contentAttributes.of({ "aria-readonly": "true" })]
+    : [];
+
 const PLACEHOLDER = "Add a description. Markdown is supported.";
 
 /**
@@ -53,22 +59,26 @@ export function DescriptionEditor({
   initial,
   host,
   invalid,
+  readOnly = false,
 }: {
   /** The text the editor starts with; later changes of the core go through `host`. */
   initial: string;
   host: EditorHost;
   /** The last save was refused: marks the text box as invalid. */
   invalid: boolean;
+  /** The text is shown and can be selected and copied, but not changed. */
+  readOnly?: boolean;
 }) {
   const parent = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const validity = useRef(new Compartment());
-  const start = useRef({ initial, invalid });
+  const writing = useRef(new Compartment());
+  const start = useRef({ initial, invalid, readOnly });
 
   useEffect(() => {
     const element = parent.current;
     if (!element) return;
-    const { initial: text, invalid: marked } = start.current;
+    const { initial: text, invalid: marked, readOnly: locked } = start.current;
     const created = new EditorView({
       parent: element,
       state: EditorState.create({
@@ -88,6 +98,7 @@ export function DescriptionEditor({
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({ "aria-label": "Description" }),
           validity.current.of(EditorView.contentAttributes.of(marked ? { "aria-invalid": "true" } : {})),
+          writing.current.of(writability(locked)),
           placeholder(PLACEHOLDER),
           syntaxHighlighting(highlight),
           theme,
@@ -139,6 +150,10 @@ export function DescriptionEditor({
       ),
     });
   }, [invalid]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: writing.current.reconfigure(writability(readOnly)) });
+  }, [readOnly]);
 
   return <div data-slot="description-editor" ref={parent} />;
 }

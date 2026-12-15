@@ -8,8 +8,10 @@ import { cleanup } from "vitest-browser-react";
 import { ItemDetailPanel } from "@/features/item-detail/panel";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { installMockCore, node, PERSON, person, refuse, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
+import { ListView } from "@/features/list/list-view";
 import { DeleteItemDialog } from "./delete-item";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -54,8 +56,10 @@ async function openDialog(id: string, onDeleted = vi.fn(), onClose = vi.fn()) {
   const shell = seed();
   const item = shell.state.items.find((candidate) => candidate.id === id);
   if (!item) throw new Error(`no item ${id}`);
-  await renderWithCore(<DeleteItemDialog item={item} onClose={onClose} onDeleted={onDeleted} />);
-  return { shell, onDeleted, onClose };
+  const { client } = await renderWithCore(
+    <DeleteItemDialog item={item} onClose={onClose} onDeleted={onDeleted} />,
+  );
+  return { shell, onDeleted, onClose, client };
 }
 
 beforeEach(async () => {
@@ -332,6 +336,43 @@ describe("dismissing the confirmation while the command runs", () => {
     await expect.element(cancel()).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => onClose.mock.calls.length).toBe(1);
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
+});
+
+describe("in a read-only workspace", () => {
+  const deleteEntry = () => page.getByRole("menuitem", { name: "Delete…", exact: true });
+
+  it("disables Delete in the detail panel's menu and sends nothing", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(<ItemDetailPanel itemId="t2" onClose={vi.fn()} />);
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await page.getByRole("button", { name: "Item actions", exact: true }).click();
+    await expect.element(deleteEntry()).toHaveAttribute("aria-disabled", "true");
+    await deleteEntry().click({ force: true });
+    expect(page.getByRole("alertdialog").elements()).toEqual([]);
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("disables Delete in a list row's context menu and sends nothing", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(<ListView onOpenItem={() => {}} onSortsChange={() => {}} projectId="p1" sorts={[]} />);
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    const row = page.getByRole("button", { name: "Tag the build", exact: true });
+    await expect.element(row).toBeInTheDocument();
+    await row.click({ button: "right" });
+    await expect.element(deleteEntry()).toHaveAttribute("aria-disabled", "true");
+    await deleteEntry().click({ force: true });
+    expect(page.getByRole("alertdialog").elements()).toEqual([]);
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("disables the button of a confirmation that was open when the workspace became read-only", async () => {
+    const { shell, onDeleted, client } = await openDialog("t2");
+    await expect.element(confirmButton()).toBeEnabled();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(confirmButton()).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
     expect(onDeleted).not.toHaveBeenCalled();
   });
 });

@@ -185,7 +185,8 @@ export function PanelBar({ children, actions }: { children?: ReactNode; actions?
 /**
  * The header bar of an open item: the path to it (its project and what it is under, each opening
  * through `pathActions`), its key, which copies on click, and its kind; on the right a menu of
- * what can be done with the item (so far, delete it; `onDeleted` runs once it is) and close.
+ * what can be done with the item (so far, delete it, which is disabled in a read-only workspace;
+ * `onDeleted` runs once it is) and close.
  * `badges` mark what the core found wrong with the item.
  */
 export function ItemHeaderBar({
@@ -202,6 +203,7 @@ export function ItemHeaderBar({
 }) {
   const { node } = detail;
   const [deleting, setDeleting] = useState(false);
+  const readOnly = useReadOnly();
   return (
     <>
       <PanelBar
@@ -213,7 +215,7 @@ export function ItemHeaderBar({
               </MenuTrigger>
             </WithTooltip>
             <MenuPopup align="end">
-              <MenuItem onClick={() => setDeleting(true)} variant="destructive">
+              <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
                 <Trash2Icon />
                 Delete…
               </MenuItem>
