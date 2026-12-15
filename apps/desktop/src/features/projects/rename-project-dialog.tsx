@@ -60,7 +60,10 @@ function RenameForm({
               aria-invalid={nameError !== undefined}
               aria-label="Name"
               autoFocus
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setNameError(undefined);
+              }}
               value={name}
             />
           </FormField>
@@ -81,7 +84,7 @@ function RenameForm({
 
 /**
  * The "Rename project" dialog. The key prefix does not change. A refusal of the core about the
- * name is shown at the name; the dialog is mounted while it is open, so each opening starts from
+ * name is shown at the name and goes when the name is edited; the dialog is mounted while it is open, so each opening starts from
  * the project's current name. It cannot be dismissed while the command runs.
  */
 export function RenameProjectDialog({

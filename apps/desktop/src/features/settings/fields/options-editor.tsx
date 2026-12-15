@@ -60,7 +60,8 @@ function MoveButton({
 /**
  * One live option of a select field: its name, buttons to move it up and down and a "…" menu to
  * rename or delete it. `options` are all the live options in display order and `index` is this
- * one's place in them. A refusal of the core is shown under the name.
+ * one's place in them. A refusal of the core is shown under the name; editing the name in the
+ * rename form clears it.
  */
 function OptionRow({
   field,
@@ -113,7 +114,10 @@ function OptionRow({
           <Input
             aria-label="Option name"
             autoFocus
-            onChange={(event) => setEditing(event.target.value)}
+            onChange={(event) => {
+              setEditing(event.target.value);
+              setError(null);
+            }}
             readOnly={command.isPending}
             value={editing}
           />
@@ -188,7 +192,8 @@ function OptionRow({
 }
 
 /**
- * The row that adds an option last; a refusal of the core shows under the input. The input is
+ * The row that adds an option last; a refusal of the core shows under the input, and editing the
+ * input clears it. The input is
  * cleared after an add only while it still holds the name that was sent, so that the next name
  * typed while the add runs stays.
  */
@@ -214,9 +219,12 @@ function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
       <form className="flex flex-col gap-1" noValidate onSubmit={(event) => void submit(event)}>
         <div className="flex items-center gap-2">
           <Input
-            aria-invalid={error !== null}
+            aria-invalid={error !== null || undefined}
             aria-label="New option name"
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
             value={name}
           />
           <Button disabled={command.isPending} size="sm" type="submit" variant="outline">

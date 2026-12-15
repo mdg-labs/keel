@@ -319,6 +319,40 @@ describe("the field list", () => {
       .toBeInTheDocument();
   });
 
+  it("clears the refusal at the name, and at the options, of the create dialog when what it is about is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_field",
+      refuse({ kind: "validation", message: TAKEN_SEVERITY }),
+    );
+    await renderApp("/settings/fields");
+    await page.getByRole("button", { name: "New field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Severity");
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    await expect.element(page.getByText(TAKEN_SEVERITY)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Urgency");
+    expect(page.getByText(TAKEN_SEVERITY).elements()).toHaveLength(0);
+    await expect.element(name).not.toHaveAttribute("aria-invalid", "true");
+
+    await choose("Field type", "Single select");
+    shell.state.failNext.set(
+      "core_execute:create_field",
+      refuse({ kind: "validation", message: "invalid: an option name is empty" }),
+    );
+    await page.getByRole("button", { name: "Create field", exact: true }).click();
+    const options = page.getByRole("group", { name: "Options" });
+    await expect.element(options.getByText("invalid: an option name is empty", { exact: true })).toBeInTheDocument();
+
+    // Editing the name leaves the refusal about the options; editing an option clears it.
+    await name.fill("Urgency 2");
+    await expect.element(options.getByText("invalid: an option name is empty", { exact: true })).toBeInTheDocument();
+    await page.getByRole("textbox", { name: "Option 1 name", exact: true }).fill("Low");
+    expect(options.getByText("invalid: an option name is empty", { exact: true }).elements()).toHaveLength(0);
+  });
+
   it("restores a deleted field, which moves to the live list", async () => {
     const shell = seed();
     await renderApp("/settings/fields");
@@ -542,6 +576,31 @@ describe("the field page", () => {
     await expect.element(name).toHaveAttribute("aria-invalid", "true");
   });
 
+  it("clears the refusal at the name of the rename dialog when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_field",
+      refuse({ kind: "validation", message: TAKEN_ESTIMATE }),
+    );
+    await renderApp("/settings/fields/f1");
+    await page.getByRole("button", { name: "Rename field", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Field name", exact: true });
+    await name.fill("Estimate");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(TAKEN_ESTIMATE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Impact");
+    expect(page.getByText(TAKEN_ESTIMATE).elements()).toHaveLength(0);
+    await expect.element(name).not.toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByText("Enter a name.", { exact: true })).toBeInTheDocument();
+    await name.fill("I");
+    expect(page.getByText("Enter a name.", { exact: true }).elements()).toHaveLength(0);
+  });
+
   it("makes the field required, with the note that items without a value are incomplete", async () => {
     const shell = seed();
     await renderApp("/settings/fields/f1");
@@ -662,6 +721,40 @@ describe("the field page", () => {
     await expect
       .element(page.getByRole("textbox", { name: "New option name", exact: true }))
       .toHaveValue("Critical");
+  });
+
+  it("clears the refusal at the add control when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:add_field_option",
+      refuse({ kind: "validation", message: "invalid: an option name is empty" }),
+    );
+    await renderApp("/settings/fields/f1");
+    const name = page.getByRole("textbox", { name: "New option name", exact: true });
+    await page.getByRole("button", { name: "Add option", exact: true }).click();
+    await expect.element(page.getByText("invalid: an option name is empty", { exact: true })).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Critical");
+    expect(page.getByText("invalid: an option name is empty", { exact: true }).elements()).toHaveLength(0);
+    await expect.element(name).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("clears the refusal at the option being renamed when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_field_option",
+      refuse({ kind: "validation", message: "invalid: an option name is empty" }),
+    );
+    await renderApp("/settings/fields/f1");
+    await chooseAction("Medium", "Rename…");
+    const name = page.getByRole("textbox", { name: "Option name", exact: true });
+    await name.fill("");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.element(page.getByText("invalid: an option name is empty", { exact: true })).toBeInTheDocument();
+
+    await name.fill("Moderate");
+    expect(page.getByText("invalid: an option name is empty", { exact: true }).elements()).toHaveLength(0);
   });
 
   it("renames an option", async () => {

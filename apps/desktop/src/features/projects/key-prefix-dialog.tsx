@@ -68,7 +68,10 @@ function KeyPrefixForm({
               aria-invalid={keyError !== undefined}
               aria-label="Key prefix"
               autoFocus
-              onChange={(event) => setKey(event.target.value)}
+              onChange={(event) => {
+                setKey(event.target.value);
+                setKeyError(undefined);
+              }}
               value={key}
             />
           </FormField>
@@ -90,7 +93,8 @@ function KeyPrefixForm({
 /**
  * The "Change key prefix" dialog. Every item of the project gets the new prefix in its key, and
  * the old keys keep resolving unless another project takes the old prefix; the change has no undo. A refusal of the core about the prefix
- * (not 2 to 10 letters, or taken by another project) is shown at the input; the dialog is
+ * (not 2 to 10 letters, or taken by another project) is shown at the input and goes when the
+ * input is edited; the dialog is
  * mounted while it is open, so each opening starts from the project's current prefix. It cannot
  * be dismissed while the command runs.
  */

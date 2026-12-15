@@ -135,6 +135,20 @@ describe("the key prefix dialog, opened from the project menu of a project witho
     expect(commandsOf(shell, "core_execute:set_project_key_prefix")).toHaveLength(2);
   });
 
+  it("clears the refusal at the field when the prefix is edited", async () => {
+    seed();
+    await renderApp();
+    await openFromMenu();
+    await keyInput().fill("web");
+    await confirm().click();
+    await expect.poll(() => errorAt("Key prefix")).toBe(TAKEN);
+    await expect.element(keyInput()).toHaveAttribute("aria-invalid", "true");
+
+    await keyInput().fill("webs");
+    await expect.poll(() => errorAt("Key prefix") ?? "").toBe("");
+    await expect.element(keyInput()).not.toHaveAttribute("aria-invalid", "true");
+  });
+
   it("shows a prefix that is not 2 to 10 letters at the field", async () => {
     const shell = seed();
     shell.state.failNext.set(

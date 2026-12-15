@@ -258,6 +258,9 @@ gets drag and drop.
 - A dialog has a Title, at most one sentence of explanation, Body-size fields, and its actions at
   the bottom right with the primary one last. Destructive confirmations name what is affected and
   say whether it can be undone.
+- A field's error (a refusal of the core, or a missing required value) shows under that field with
+  the control marked invalid, and goes, with the mark, as soon as the field is edited. An error
+  about the whole action, or about no single field, stays until the next submit.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
   required custom fields follow as fields.
 - Menu items are 32 px with a 14 px muted icon and an optional shortcut hint on the right;

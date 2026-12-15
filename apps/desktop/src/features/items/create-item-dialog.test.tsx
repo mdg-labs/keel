@@ -289,6 +289,37 @@ describe("creating an item", () => {
     expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
+  it("clears the error at the title, at the parent and at a required field once each is edited", async () => {
+    const shell = seed();
+    shell.state.fields.push(field("f3", "Component", "single_select", ["Core", "UI"]));
+    shell.state.items.push(node("t2", "task", "KEEL-4", "Task two"));
+    await open();
+    await choose("Kind", "Subtask");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Title")).toBe("Enter a title.");
+    await expect.poll(() => errorAt("Component")).toBe("Component is required.");
+    await expect.element(chip("Parent")).toHaveAttribute("aria-invalid", "true");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toHaveAttribute("aria-invalid", "true");
+
+    await title.fill("A subtask");
+    await expect.poll(() => errorAt("Title") ?? "").toBe("");
+    await expect.element(title).not.toHaveAttribute("aria-invalid", "true");
+    expect(errorAt("Component")).toBe("Component is required.");
+
+    await choose("Parent", "KEEL-2 Task one");
+    await expect.element(chip("Parent")).not.toHaveAttribute("aria-invalid", "true");
+    expect(page.getByText("Choose a parent.", { exact: true }).elements()).toHaveLength(0);
+
+    const component = page.getByRole("combobox", { name: "Component", exact: true });
+    await expect.element(component).toHaveAttribute("aria-invalid", "true");
+    await component.click();
+    await page.getByRole("option", { name: "UI", exact: true }).click();
+    await expect.poll(() => errorAt("Component") ?? "").toBe("");
+    await expect.element(component).not.toHaveAttribute("aria-invalid", "true");
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
   it("shows a validation error of the core at the required field it names", async () => {
     const shell = seed();
     shell.state.fields.push(field("f1", "Notes", "text"));

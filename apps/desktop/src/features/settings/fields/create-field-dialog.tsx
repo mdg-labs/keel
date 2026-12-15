@@ -51,10 +51,16 @@ function CreateFieldForm({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const selecting = hasOptions(type);
 
+  /** Drops the refusal shown at `at`, once what it is about is edited. */
+  function clearRefusal(at: Refusal["at"]) {
+    setRefusal((current) => (current?.at === at ? null : current));
+  }
+
   function change(key: number, next: string) {
     setOptions((previous) =>
       previous.map((option) => (option.key === key ? { ...option, name: next } : option)),
     );
+    clearRefusal("options");
   }
 
   async function submit(event: FormEvent) {
@@ -87,7 +93,10 @@ function CreateFieldForm({
               aria-invalid={refusal?.at === "name" || undefined}
               aria-label="Field name"
               autoFocus
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clearRefusal("name");
+              }}
               value={name}
             />
           </FormField>
@@ -126,11 +135,12 @@ function CreateFieldForm({
                       render={
                         <Button
                           aria-label={`Remove option ${index + 1}`}
-                          onClick={() =>
+                          onClick={() => {
                             setOptions((previous) =>
                               previous.filter((other) => other.key !== option.key),
-                            )
-                          }
+                            );
+                            clearRefusal("options");
+                          }}
                           size="icon"
                           type="button"
                           variant="ghost"
@@ -148,6 +158,7 @@ function CreateFieldForm({
                   onClick={() => {
                     setOptions((previous) => [...previous, { key: nextKey, name: "" }]);
                     setNextKey(nextKey + 1);
+                    clearRefusal("options");
                   }}
                   size="sm"
                   type="button"
@@ -176,8 +187,9 @@ function CreateFieldForm({
 
 /**
  * The "New field" dialog: a name, a type and, for the select types, the options the field starts
- * with. The field is not enabled for any project yet. It cannot be dismissed while the command
- * runs.
+ * with. The field is not enabled for any project yet. The core's refusal is shown at the name or
+ * at the options, and editing what it is about clears it. It cannot be dismissed while the
+ * command runs.
  */
 export function CreateFieldDialog({
   open,

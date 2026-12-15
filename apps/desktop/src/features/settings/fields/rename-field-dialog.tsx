@@ -20,9 +20,9 @@ import { useCoreCommand } from "@/lib/use-core";
 
 /**
  * The "Rename field" dialog; it is mounted while it is open, and `onClose` unmounts it. The
- * core's refusal (a name another live field has) is shown at the name. The name cannot be edited
- * while the command runs, and
- * the dialog cannot be dismissed.
+ * core's refusal (a name another live field has) is shown at the name, and editing the name
+ * clears it. The name cannot be edited while the command runs, and the dialog cannot be
+ * dismissed.
  */
 export function RenameFieldDialog({
   field,
@@ -69,7 +69,10 @@ export function RenameFieldDialog({
                 aria-invalid={error !== null || undefined}
                 aria-label="Field name"
                 autoFocus
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setError(null);
+                }}
                 readOnly={command.isPending}
                 value={name}
               />

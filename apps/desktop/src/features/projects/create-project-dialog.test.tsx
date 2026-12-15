@@ -219,6 +219,56 @@ describe("a refusal of the core", () => {
     expect(sentCommands(shell)[0]).toMatchObject({ name: "" });
   });
 
+  it("clears the refusal at the name, and at the key prefix, when that input is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: TITLE_EMPTY }),
+    );
+    await openDialog();
+    await nameInput().fill("   ");
+    await keyInput().fill("BLNK");
+    await create().click();
+    await expect.poll(() => errorAt("Name")).toBe(TITLE_EMPTY);
+    await expect.element(nameInput()).toHaveAttribute("aria-invalid", "true");
+
+    await nameInput().fill("Blank");
+    await expect.poll(() => errorAt("Name") ?? "").toBe("");
+    await expect.element(nameInput()).not.toHaveAttribute("aria-invalid", "true");
+
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: KEY_INVALID }),
+    );
+    await keyInput().fill("k");
+    await create().click();
+    await expect.poll(() => errorAt("Key prefix")).toBe(KEY_INVALID);
+    await expect.element(keyInput()).toHaveAttribute("aria-invalid", "true");
+
+    await keyInput().fill("KB");
+    await expect.poll(() => errorAt("Key prefix") ?? "").toBe("");
+    await expect.element(keyInput()).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("keeps a refusal that is about no input while an input is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "storage", message: "storage: the workspace could not be written" }),
+    );
+    await openDialog();
+    await nameInput().fill("Keep me");
+    await create().click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("storage: the workspace could not be written");
+
+    await nameInput().fill("Keep me too");
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("storage: the workspace could not be written");
+  });
+
   it("shows a refusal that is about no input as a message of the form, with the values kept", async () => {
     const shell = seed();
     shell.state.failNext.set(

@@ -306,6 +306,15 @@ function CreateItemForm({
     : initialStatus(lookups.statuses);
   const assignees = livePeople(chosenAssignees, lookups.people);
 
+  /** Drops the error shown at `key`, once the field it is about is edited. */
+  function clearError(key: string) {
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     const missing: Record<string, string> = {};
@@ -369,7 +378,10 @@ function CreateItemForm({
               aria-label="Title"
               autoFocus
               className="-mx-2 flex w-[calc(100%+--spacing(4))] rounded-control font-semibold text-item-title has-focus-visible:ring-2 has-focus-visible:ring-ring **:data-[slot=input]:px-2"
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                clearError("title");
+              }}
               placeholder="Item title"
               unstyled
               value={title}
@@ -382,6 +394,7 @@ function CreateItemForm({
                 onChange={(next) => {
                   setKind(next as ItemKind);
                   setChosenParent(null);
+                  clearError("parent");
                 }}
                 property="Kind"
                 value={kind}
@@ -390,7 +403,10 @@ function CreateItemForm({
                 candidates={candidates}
                 describedBy={errors.parent !== undefined ? parentError : undefined}
                 invalid={errors.parent !== undefined}
-                onChange={setChosenParent}
+                onChange={(next) => {
+                  setChosenParent(next);
+                  clearError("parent");
+                }}
                 parents={parents}
                 value={parent}
               />
@@ -434,7 +450,10 @@ function CreateItemForm({
               <RequiredFieldInput
                 field={field}
                 invalid={errors[field.id] !== undefined}
-                onChange={(next) => setValues((previous) => ({ ...previous, [field.id]: next }))}
+                onChange={(next) => {
+                  setValues((previous) => ({ ...previous, [field.id]: next }));
+                  clearError(field.id);
+                }}
                 people={lookups.people}
                 value={values[field.id] ?? null}
               />

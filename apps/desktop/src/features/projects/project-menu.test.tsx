@@ -201,6 +201,24 @@ describe("renaming a project", () => {
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("clears the refusal at the name when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_project",
+      refuse({ kind: "validation", message: TITLE_EMPTY }),
+    );
+    await renderApp();
+    await chooseFromMenu(keel(), "Rename…");
+    await nameInput().fill("   ");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.poll(() => errorAt("Name")).toBe(TITLE_EMPTY);
+    await expect.element(nameInput()).toHaveAttribute("aria-invalid", "true");
+
+    await nameInput().fill("Keel 2");
+    await expect.poll(() => errorAt("Name") ?? "").toBe("");
+    await expect.element(nameInput()).not.toHaveAttribute("aria-invalid", "true");
+  });
+
   it("shows a refusal that is about no input as a message of the form", async () => {
     const shell = seed();
     shell.state.failNext.set(

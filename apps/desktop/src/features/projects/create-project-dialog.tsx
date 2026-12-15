@@ -58,6 +58,15 @@ function CreateProjectForm({
   const live = workflows.filter((candidate) => !candidate.tombstone);
   const items = live.map((candidate) => ({ value: candidate.id, label: candidate.name }));
 
+  /** Drops the refusal shown at `field`, once that field is edited. */
+  function clearError(field: ProjectField) {
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[field];
+      return next;
+    });
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setErrors({});
@@ -96,7 +105,11 @@ function CreateProjectForm({
               autoFocus
               onChange={(event) => {
                 setName(event.target.value);
-                if (!keyEdited) setKey(suggestKeyPrefix(event.target.value));
+                clearError("name");
+                if (!keyEdited) {
+                  setKey(suggestKeyPrefix(event.target.value));
+                  clearError("key");
+                }
               }}
               value={name}
             />
@@ -112,6 +125,7 @@ function CreateProjectForm({
               onChange={(event) => {
                 setKey(event.target.value);
                 setKeyEdited(true);
+                clearError("key");
               }}
               value={key}
             />
@@ -121,7 +135,9 @@ function CreateProjectForm({
               disabled={items.length === 0}
               items={items}
               onValueChange={(next) => {
-                if (next !== null) setWorkflow(next);
+                if (next === null) return;
+                setWorkflow(next);
+                clearError("workflow");
               }}
               value={workflow}
             >
@@ -210,7 +226,8 @@ function DialogBody({
 /**
  * The "New project" dialog: a name, a key prefix that follows the name until it is edited, and
  * the workflow, which starts as the one the core gives a project without one (the oldest live
- * workflow). The core's refusals are shown at the input they are about; `onCreated` gets the ID
+ * workflow). The core's refusals are shown at the input they are about, and editing an input
+ * clears the one shown at it; `onCreated` gets the ID
  * of the new project once the project list includes it. It cannot be dismissed while the project
  * is created and the list read again.
  */

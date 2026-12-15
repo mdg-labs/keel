@@ -22,7 +22,7 @@ import { refusalOf, STATUS_COLORS } from "./workflow-data";
 /**
  * The dialog that adds a status to a workflow (last in its order), or, with `status`, renames
  * that one. It is mounted while it is open, and `onClose` unmounts it. The core's refusal (a name
- * another status has) is shown at the name.
+ * another status has) is shown at the name, and editing the name clears it.
  * It cannot be dismissed while the command runs.
  */
 export function StatusDialog({
@@ -91,7 +91,10 @@ export function StatusDialog({
                   aria-invalid={error !== null || undefined}
                   aria-label="Status name"
                   autoFocus
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setError(null);
+                  }}
                   value={name}
                 />
               </FormField>

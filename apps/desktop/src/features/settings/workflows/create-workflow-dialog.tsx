@@ -58,6 +58,7 @@ function CreateWorkflowForm({
     setStatuses((previous) =>
       previous.map((status) => (status.key === key ? { ...status, ...patch } : status)),
     );
+    setError(null);
   }
 
   async function submit(event: FormEvent) {
@@ -120,9 +121,10 @@ function CreateWorkflowForm({
                       <Button
                         aria-label={`Remove status ${index + 1}`}
                         disabled={statuses.length === 1}
-                        onClick={() =>
-                          setStatuses((previous) => previous.filter((s) => s.key !== status.key))
-                        }
+                        onClick={() => {
+                          setStatuses((previous) => previous.filter((s) => s.key !== status.key));
+                          setError(null);
+                        }}
                         size="icon"
                         type="button"
                         variant="ghost"
@@ -148,6 +150,7 @@ function CreateWorkflowForm({
                     },
                   ]);
                   setNextKey(nextKey + 1);
+                  setError(null);
                 }}
                 size="sm"
                 type="button"
@@ -181,7 +184,8 @@ function CreateWorkflowForm({
 
 /**
  * The "New workflow" dialog: a name and the statuses it starts with, at least a `todo` and a
- * `done`. It cannot be dismissed while the command runs.
+ * `done`. The core's refusal is about the statuses and is shown with them; editing a status
+ * clears it. It cannot be dismissed while the command runs.
  */
 export function CreateWorkflowDialog({
   open,
