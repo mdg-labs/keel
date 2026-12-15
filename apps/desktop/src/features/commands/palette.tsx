@@ -70,7 +70,8 @@ function Palette({
   onClose: () => void;
 }) {
   const [text, setText] = useState("");
-  // Read once: the palette is mounted afresh each time it opens (see `session`).
+  // Read once: the palette is mounted afresh each time it opens and when the workspace changes
+  // (see `session` and the key of `Palette`).
   const [recent] = useState(() => readRecentItems(workspaceId));
   const registered = useRegisteredActions();
   const results = useItemResults(text);
@@ -265,7 +266,7 @@ export function CommandPalette({
           aria-label="Command palette"
           finalFocus={() => (isOpen.current ? false : returnTo.current)}
         >
-          <Palette context={context} key={session} onClose={() => onOpenChange(false)} workspaceId={workspaceId} />
+          <Palette context={context} key={`${workspaceId}:${session}`} onClose={() => onOpenChange(false)} workspaceId={workspaceId} />
         </CommandDialogPopup>
       </CommandDialog>
       {creatingItemIn === null ? null : (

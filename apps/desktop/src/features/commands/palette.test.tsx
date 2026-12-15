@@ -4,8 +4,10 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
-import { readRecentItems, RECENT_ITEMS_KEY } from "@/features/shell/device-state";
+import { readRecentItems, RECENT_ITEMS_KEY, storeRecentItem } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
+import { openWorkspace } from "@/lib/core";
+import { showOpenedWorkspace } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, savedView, workflow } from "@/test/mock-core";
 import { PALETTE_RESULT_LIMIT } from "./item-results";
@@ -604,6 +606,28 @@ describe("recent items", () => {
     await openPalette();
     await expect.element(page.getByText("Recent items")).not.toBeInTheDocument();
     await expect.element(option(/Elsewhere/)).not.toBeInTheDocument();
+  });
+
+  it("lists those of the workspace that is open now when it switches while the palette is open", async () => {
+    storeRecentItem("w1", { id: "x1", key: "OLD-1", title: "First workspace", kind: "task" });
+    storeRecentItem("w2", { id: "y1", key: "NEW-1", title: "Second workspace", kind: "task" });
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    const { client } = await open("/");
+    await openPalette();
+    await expect.element(option(/OLD-1 First workspace/)).toBeInTheDocument();
+
+    await showOpenedWorkspace(client, await openWorkspace("w2"));
+
+    await expect.element(option(/NEW-1 Second workspace/)).toBeInTheDocument();
+    await expect.element(option(/OLD-1/)).not.toBeInTheDocument();
+    await expect.element(palette()).toBeInTheDocument();
   });
 
   it("ignores stored recent items of another shape", async () => {
