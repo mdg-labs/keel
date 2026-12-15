@@ -101,20 +101,27 @@ Use **tauri-specta**, pinned exactly (`tauri-specta = "=2.0.0-rc.30"`, `specta =
     a `PeerId` its decimal digits.
   - **Commands.** The shell registers `app_info`, `workspace_info`, `core_execute`, `core_query`,
     `workspaces_list`, `workspace_create`, `workspace_open`, `workspace_current` and
-    `data_dir_hazard`, and the `CoreChanged` event. `core_execute` takes a `Command` and `core_query` a `Query`, so a core
-    command or query does not get a Tauri command of its own. `core_execute` and `core_query`
-    return the shell's `CommandError` as their error, and so does `workspace_info`, which returns
-    a `WorkspaceInfo`; the four workspace commands do too, and return `WorkspaceSummary` values
-    (`workspaces_list`, `workspace_create`, `workspace_current`) or a `WorkspaceInfo`
-    (`workspace_open`); `data_dir_hazard` returns the synced folder the data directory lies in, or
-    nothing, with the same error. `CommandError` is tagged `kind` in snake
-    case, every kind carries `message`, and it has eight kinds in
+    `data_dir_hazard`, and the `CoreChanged` event. `core_execute` takes `workspace` (a
+    `WorkspaceId` or `null`) and then a `Command`, and `core_query` takes `workspace` and then a
+    `Query`, so a core command or query does not get a Tauri command of its own. `workspace` names
+    the workspace the app meant the call for: the shell runs the call on the open workspace only
+    when that is the one named, and refuses a call for another with `workspace_changed` without
+    running it, so a switch made after the app sent a call cannot move it onto the new workspace. A
+    call with `null` runs on whatever workspace is open; the app sends `null` only until it has been
+    told which workspace is open (`apps/desktop/src/lib/core.ts`) and names it in every call after.
+    `core_execute` and `core_query` return the shell's `CommandError` as their error, and so does
+    `workspace_info`, which returns a `WorkspaceInfo`; the four workspace commands do too, and
+    return `WorkspaceSummary` values (`workspaces_list`, `workspace_create`, `workspace_current`) or
+    a `WorkspaceInfo` (`workspace_open`); `data_dir_hazard` returns the synced folder the data
+    directory lies in, or nothing, with the same error. `CommandError` is tagged `kind` in snake
+    case, every kind carries `message`, and it has nine kinds in
     `apps/desktop/src-tauri/src/commands.rs`: `validation`, `not_found` (adds `entity` and `id`),
-    `read_only` (adds `doc_version` and `supported`), `conflict` and `storage` have the forms of
-    the matching `KeelError` kinds; `workspace_closed` (the open workspace was closed by a failure
-    it could not recover from, and every call fails until `workspace_info` is asked to retry),
-    `startup` (the app could not open a workspace at start) and `other` (a failure none of the
-    others describes) are the shell's.
+    `read_only` (adds `doc_version` and `supported`), `conflict` and `storage` have the forms of the
+    matching `KeelError` kinds; `workspace_closed` (the open workspace was closed by a failure it
+    could not recover from, and every call fails until `workspace_info` is asked to retry),
+    `workspace_changed` (a call was meant for a workspace that is no longer the open one, and
+    nothing ran), `startup` (the app could not open a workspace at start) and `other` (a failure
+    none of the others describes) are the shell's.
   - **What `FiniteNumber` depends on.** It is an untagged enum with the attribute
     `specta:finite_number`, which `specta-typescript` 0.0.16 reads when it writes an enum and
     answers with `number`. `specta` rc.29 sets the same attribute on its own `serde_json::Number`.
