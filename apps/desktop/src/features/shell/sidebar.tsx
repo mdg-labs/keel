@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   PlusIcon,
+  CommandIcon,
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
@@ -13,8 +14,9 @@ import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
 import { BrandPicker } from "@/components/brand-picker";
 import { KeelMark } from "@/components/keel-mark";
-import { ItemKey } from "@/components/marks";
+import { ItemKey, ShortcutHint } from "@/components/marks";
 import { ThemeSwitch } from "@/components/theme-switch";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -175,11 +177,18 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
 }
 
 /**
- * The Keel mark and the workspace switcher, then Search and Activity, the projects (a context menu
+ * The Keel mark and the workspace switcher, the button that opens the command palette, then Search
+ * and Activity, the projects (a context menu
  * and a "…" menu on each) and the trash; at the foot Settings, the theme, the brand colour and the
  * version.
  */
-export function AppSidebar({ workspaceName }: { workspaceName: string }) {
+export function AppSidebar({
+  workspaceName,
+  onOpenPalette,
+}: {
+  workspaceName: string;
+  onOpenPalette: () => void;
+}) {
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
   return (
@@ -191,6 +200,19 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
             <WorkspaceSwitcher workspaceName={workspaceName} />
           </div>
         </div>
+        <Button
+          className="w-full justify-start gap-2 text-ui text-muted-foreground sm:text-ui"
+          onClick={onOpenPalette}
+          size="sm"
+          variant="outline"
+        >
+          <CommandIcon aria-hidden className="size-3.5" />
+          Command palette
+          <span className="ms-auto flex items-center gap-1">
+            <ShortcutHint>Ctrl</ShortcutHint>
+            <ShortcutHint>K</ShortcutHint>
+          </span>
+        </Button>
       </SidebarHeader>
       <SidebarContent className="gap-0">
         <SidebarGroup>

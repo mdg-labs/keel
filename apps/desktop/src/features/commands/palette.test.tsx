@@ -1,0 +1,525 @@
+// The palette, the sidebar and the rows are sized by the stylesheet; with it the sidebar is hidden
+// below the `md` breakpoint, so the tests run in a viewport above it.
+import "@/styles/globals.css";
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { readRecentItems, RECENT_ITEMS_KEY } from "@/features/shell/device-state";
+import { renderApp } from "@/features/shell/render-app";
+import { installMatchMedia } from "@/test/match-media";
+import { node, refuse, workflow } from "@/test/mock-core";
+import { PALETTE_RESULT_LIMIT } from "./item-results";
+import { installPaletteCore } from "./test-core";
+
+type Shell = ReturnType<typeof installPaletteCore>;
+
+const TODO = "s-todo";
+
+function task(id: string, key: string, title: string) {
+  const item = node(id, "task", key, title);
+  item.status = TODO;
+  return item;
+}
+
+/** A shell with the projects `p1` (KEEL) and `p2` (WEB), a workflow, and the given items in `p1`. */
+function seed(...items: ReturnType<typeof node>[]): Shell {
+  const shell = installPaletteCore();
+  for (const [id, key, title] of [
+    ["p1", "KEEL", "Keel"],
+    ["p2", "WEB", "Website"],
+  ] as const) {
+    const project = node(id, "project", key, title);
+    project.workflow = "w1";
+    shell.state.projects.push(project);
+  }
+  shell.state.workflows.push(
+    workflow("w1", [{ id: TODO, name: "To do", category: "todo", color: "#6b7280" }]),
+  );
+  shell.state.items.push(...items);
+  return shell;
+}
+
+beforeEach(async () => {
+  await page.viewport(1280, 800);
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
+});
+
+const palette = () => page.getByRole("dialog", { name: "Command palette", exact: true });
+const input = () => page.getByRole("combobox", { name: "Search items or run a command" });
+const option = (name: string | RegExp) => page.getByRole("option", { name });
+/** The text of the one element the locator finds, or `null` while there is none. */
+function text(locator: { query: () => Element | null }): string | null {
+  return locator.query()?.textContent ?? null;
+}
+const pressCtrlK = () => userEvent.keyboard("{Control>}k{/Control}");
+
+/** Renders the app at `path`, waiting until the sidebar has its projects. */
+async function open(path: string) {
+  const rendered = await renderApp(path);
+  await expect.element(page.getByRole("link", { name: /KEEL Keel/ })).toBeInTheDocument();
+  return rendered;
+}
+
+async function openPalette() {
+  await pressCtrlK();
+  await expect.element(input()).toHaveFocus();
+}
+
+const searches = (shell: Shell) =>
+  shell
+    .callsOf("core_query:search")
+    .map((call) => (call.payload as { query: Record<string, unknown> }).query);
+
+describe("opening the palette", () => {
+  it("opens on Ctrl+K from anywhere in the shell, focuses the input, and closes on Escape with the focus restored", async () => {
+    seed();
+    await open("/");
+    const trash = page.getByRole("link", { name: "Trash", exact: true }).element() as HTMLElement;
+    trash.focus();
+    expect(document.activeElement).toBe(trash);
+
+    await pressCtrlK();
+    await expect.element(palette()).toBeInTheDocument();
+    await expect.element(input()).toHaveFocus();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(palette()).not.toBeInTheDocument();
+    await expect.poll(() => document.activeElement).toBe(trash);
+  });
+
+  it("opens from the button of the sidebar, which shows the shortcut", async () => {
+    seed();
+    await open("/");
+    const button = page.getByRole("button", { name: /^Command palette/ });
+    await expect.poll(() => text(button)).toContain("Ctrl");
+    await button.click();
+    await expect.element(palette()).toBeInTheDocument();
+    await expect.element(input()).toHaveFocus();
+  });
+
+  it("closes on a second Ctrl+K", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await pressCtrlK();
+    await expect.element(palette()).not.toBeInTheDocument();
+  });
+
+  it("starts empty each time it opens", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("trash");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(palette()).not.toBeInTheDocument();
+    await openPalette();
+    await expect.element(input()).toHaveValue("");
+  });
+});
+
+describe("with the detail panel of an item open", () => {
+  it("opens on Ctrl+K with the focus in the input, and Escape closes the palette and not the panel", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    const { router } = await renderApp("/projects/p1/list?item=i1");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toBeInTheDocument();
+    await openPalette();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(palette()).not.toBeInTheDocument();
+    expect(router.state.location.search).toMatchObject({ item: "i1" });
+    await expect.element(page.getByRole("dialog", { name: "Item details" })).toBeInTheDocument();
+  });
+
+  it("opens another item in the panel from the palette", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Login"));
+    const { router } = await renderApp("/projects/p1/list?item=i1");
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toBeInTheDocument();
+    await openPalette();
+    await userEvent.keyboard("KEEL-2");
+    await expect.element(option(/KEEL-2 Login/)).toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => router.state.location.search).toMatchObject({ item: "i2" });
+  });
+});
+
+describe("opening the palette again", () => {
+  it("starts empty when it opens while the last one is still closing", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("toggle theme{Enter}");
+    await pressCtrlK();
+    await expect.element(input()).toHaveValue("");
+    await expect.element(option("Go to Settings")).toBeInTheDocument();
+  });
+});
+
+describe("the actions", () => {
+  it("lists the available actions under headings when nothing is typed", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    for (const name of [
+      "Go to Search",
+      "Go to Activity",
+      "Go to Trash",
+      "Go to Settings",
+      "Go to Keel",
+      "Go to Website",
+      "New project",
+      "Toggle theme",
+    ]) {
+      await expect.element(option(name)).toBeInTheDocument();
+    }
+  });
+
+  it("filters by the typed text and runs the highlighted action on Enter", async () => {
+    seed();
+    const { router } = await open("/");
+    await openPalette();
+    await userEvent.keyboard("tras");
+    await expect.element(option("Go to Trash")).toBeInTheDocument();
+    await expect.element(option("Go to Settings")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => router.state.location.pathname).toBe("/trash");
+    await expect.element(palette()).not.toBeInTheDocument();
+  });
+
+  it("runs an action on a click", async () => {
+    seed();
+    const { router } = await open("/");
+    await openPalette();
+    await option("Go to Activity").click();
+    await expect.poll(() => router.state.location.pathname).toBe("/activity");
+  });
+
+  it("finds an action by a keyword and a project by its key", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("dark");
+    await expect.element(option("Toggle theme")).toBeInTheDocument();
+    await userEvent.keyboard("{Control>}a{/Control}web");
+    await expect.element(option("Go to Website")).toBeInTheDocument();
+    await expect.element(option("Toggle theme")).not.toBeInTheDocument();
+  });
+
+  it("hides the actions that cannot run where the app is", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await expect.element(option("New project")).toBeInTheDocument();
+    await expect.element(option("New item")).not.toBeInTheDocument();
+    await expect.element(option("Switch to board")).not.toBeInTheDocument();
+    await expect.element(option("Switch to list")).not.toBeInTheDocument();
+  });
+
+  it("offers New item and the other view inside a project, and not the view it is in", async () => {
+    seed();
+    await open("/projects/p1/list");
+    await openPalette();
+    await expect.element(option("New item")).toBeInTheDocument();
+    await expect.element(option("Switch to board")).toBeInTheDocument();
+    await expect.element(option("Switch to list")).not.toBeInTheDocument();
+  });
+
+  it("switches from the list to the board of the project and keeps the grouping in the address", async () => {
+    seed();
+    const { router } = await open("/projects/p1/list?group=status");
+    await openPalette();
+    await userEvent.keyboard("board{Enter}");
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/board");
+    expect(router.state.location.search).toMatchObject({ group: "status" });
+    await openPalette();
+    await expect.element(option("Switch to list")).toBeInTheDocument();
+    await expect.element(option("Switch to board")).not.toBeInTheDocument();
+  });
+
+  it("goes to a project in the view that is open", async () => {
+    seed();
+    const { router } = await open("/projects/p1/board");
+    await openPalette();
+    await userEvent.keyboard("website{Enter}");
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p2/board");
+  });
+
+  it("opens the dialog of a new item in the open project, with the focus in it", async () => {
+    seed();
+    await open("/projects/p1/list");
+    await openPalette();
+    await userEvent.keyboard("new item{Enter}");
+    await expect
+      .element(page.getByRole("dialog", { name: "New item", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(palette()).not.toBeInTheDocument();
+    const dialog = document.querySelector<HTMLElement>("[role=dialog]");
+    await expect.poll(() => dialog?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("opens the dialog of a new project", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("new project{Enter}");
+    await expect
+      .element(page.getByRole("dialog", { name: "New project", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("toggles the theme", async () => {
+    seed();
+    await open("/");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    await openPalette();
+    await userEvent.keyboard("toggle theme{Enter}");
+    await expect.poll(() => document.documentElement.classList.contains("dark")).toBe(true);
+    await openPalette();
+    await userEvent.keyboard("toggle theme{Enter}");
+    await expect.poll(() => document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("says there are no matches for text no action and no item answers to", async () => {
+    seed();
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("zzzz");
+    await expect.element(page.getByText("No matches")).toBeInTheDocument();
+  });
+});
+
+describe("an item by its key", () => {
+  it("opens the item a typed key names, listed first", async () => {
+    const shell = seed(task("i1", "KEEL-5", "Fix login"));
+    const { router } = await open("/");
+    await openPalette();
+    await userEvent.keyboard("keel-5");
+    await expect.element(option(/KEEL-5 Fix login/)).toBeInTheDocument();
+    const options = [...document.querySelectorAll("[role=option]")];
+    expect(options[0]?.textContent).toContain("KEEL-5");
+    // The key is asked as the core stores it, and no text search runs for it.
+    expect(
+      shell.callsOf("core_query:item_by_key").map((call) => (call.payload as { query: unknown }).query),
+    ).toContainEqual({ type: "item_by_key", key: "KEEL-5" });
+    expect(searches(shell)).toEqual([]);
+
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => router.state.location.search).toMatchObject({ item: "i1" });
+    await expect.element(palette()).not.toBeInTheDocument();
+  });
+
+  it("opens an item by a key it had before, and says which key it has now", async () => {
+    const renumbered = task("i1", "KEEL-9", "Moved on");
+    renumbered.key_aliases = ["KEEL-3"];
+    seed(renumbered);
+    const { router } = await open("/");
+    await openPalette();
+    await userEvent.keyboard("KEEL-3");
+    await expect.element(option(/KEEL-9 Moved on/)).toBeInTheDocument();
+    await expect.poll(() => text(option(/KEEL-9 Moved on/))).toContain("was KEEL-3");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => router.state.location.search).toMatchObject({ item: "i1" });
+  });
+
+  it("says there are no matches for a key no item has", async () => {
+    seed(task("i1", "KEEL-5", "Fix login"));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("KEEL-99");
+    await expect.element(page.getByText("No matches")).toBeInTheDocument();
+  });
+
+  it("shows the failure of a lookup, and asks again on retry", async () => {
+    const shell = seed(task("i1", "KEEL-5", "Fix login"));
+    shell.faults.failNext = refuse({ kind: "storage", message: "the index is unreadable" });
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("KEEL-5");
+    await expect.poll(() => text(page.getByRole("alert"))).toContain("The items could not be searched");
+    await expect.poll(() => text(page.getByRole("alert"))).toContain("the index is unreadable");
+    await expect.element(page.getByText("No matches")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(option(/KEEL-5 Fix login/)).toBeInTheDocument();
+  });
+});
+
+describe("a text search", () => {
+  it("runs once the typing has rested, and opens the panel of the match", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Login"));
+    const { router } = await open("/");
+    await openPalette();
+    await userEvent.keyboard("stor");
+    expect(searches(shell)).toEqual([]);
+    await expect.element(option(/KEEL-1 Storage layer/)).toBeInTheDocument();
+    expect(searches(shell)).toHaveLength(1);
+    expect(searches(shell)[0]).toMatchObject({
+      type: "search",
+      text: "stor",
+      page: { limit: PALETTE_RESULT_LIMIT, offset: 0 },
+    });
+    await expect.element(option(/Login/)).not.toBeInTheDocument();
+
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => router.state.location.search).toMatchObject({ item: "i1" });
+    await expect.element(palette()).not.toBeInTheDocument();
+    // The detail panel of the route shows the item.
+    await expect
+      .element(page.getByRole("textbox", { name: "Title" }))
+      .toBeInTheDocument();
+  });
+
+  it("asks once for typing in quick succession", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("s");
+    await userEvent.keyboard("t");
+    await userEvent.keyboard("o");
+    await expect.element(option(/Storage layer/)).toBeInTheDocument();
+    expect(searches(shell).map((query) => query.text)).toEqual(["sto"]);
+  });
+
+  it("lists at most the first matches", async () => {
+    seed(
+      ...Array.from({ length: PALETTE_RESULT_LIMIT + 3 }, (_, index) =>
+        task(`i${index}`, `KEEL-${index + 1}`, `Storage ${index + 1}`),
+      ),
+    );
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("storage");
+    await expect.element(option(/Storage 1$/)).toBeInTheDocument();
+    expect(document.querySelectorAll("[role=option][data-slot=command-item]")).toHaveLength(
+      PALETTE_RESULT_LIMIT,
+    );
+  });
+
+  it("does not show the matches of the text before while the new text waits", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("storage");
+    await expect.element(option(/Storage layer/)).toBeInTheDocument();
+    await userEvent.keyboard("x");
+    await expect.element(option(/Storage layer/)).not.toBeInTheDocument();
+  });
+
+  it("shows a loading state while the core searches", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
+    let release: () => void = () => {};
+    shell.state.gates.set("core_query:search", new Promise<void>((resolve) => (release = resolve)));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("storage");
+    await expect.element(page.getByRole("status", { name: "Searching items" })).toBeInTheDocument();
+    await expect.element(page.getByText("No matches")).not.toBeInTheDocument();
+    release();
+    await expect.element(option(/Storage layer/)).toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Searching items" })).not.toBeInTheDocument();
+  });
+
+  it("says there are no matches when nothing is found", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("qqqq");
+    await expect.element(page.getByText("No matches")).toBeInTheDocument();
+    expect(searches(shell)).toHaveLength(1);
+  });
+
+  it("shows the failure of the search and not an empty list, and asks again on retry", async () => {
+    const shell = seed(task("i1", "KEEL-1", "Storage layer"));
+    shell.state.failNext.set(
+      "core_query:search",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("storage");
+    await expect.poll(() => text(page.getByRole("alert"))).toContain("The items could not be searched");
+    await expect.poll(() => text(page.getByRole("alert"))).toContain("the index is unreadable");
+    await expect.element(page.getByText("No matches")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(option(/Storage layer/)).toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the actions that match listed beside a failed search", async () => {
+    const shell = seed();
+    shell.state.failNext.set("core_query:search", refuse({ kind: "storage", message: "broken" }));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("trash");
+    await expect.element(page.getByRole("alert")).toBeInTheDocument();
+    await expect.element(option("Go to Trash")).toBeInTheDocument();
+  });
+
+});
+
+describe("recent items", () => {
+  it("remembers an item opened from the palette", async () => {
+    seed(task("i1", "KEEL-1", "Storage layer"));
+    await open("/");
+    await openPalette();
+    await userEvent.keyboard("KEEL-1");
+    await expect.element(option(/KEEL-1 Storage layer/)).toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(palette()).not.toBeInTheDocument();
+    expect(readRecentItems("w1")).toEqual([
+      { id: "i1", key: "KEEL-1", title: "Storage layer", kind: "task" },
+    ]);
+  });
+
+  it("lists the recent items, latest first, when nothing is typed, and opens one", async () => {
+    window.localStorage.setItem(
+      RECENT_ITEMS_KEY,
+      JSON.stringify({
+        w1: [
+          { id: "i2", key: "KEEL-2", title: "Login", kind: "task" },
+          { id: "i1", key: "KEEL-1", title: "Storage layer", kind: "epic" },
+        ],
+      }),
+    );
+    seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Login"));
+    const { router } = await open("/");
+    await openPalette();
+    await expect.element(page.getByText("Recent items")).toBeInTheDocument();
+    const names = [...document.querySelectorAll("[role=option]")].map((element) => element.textContent);
+    expect(names[0]).toContain("KEEL-2");
+    expect(names[1]).toContain("KEEL-1");
+    await option(/KEEL-1 Storage layer/).click();
+    await expect.poll(() => router.state.location.search).toMatchObject({ item: "i1" });
+  });
+
+  it("keeps them per workspace and lists none of another workspace's", async () => {
+    window.localStorage.setItem(
+      RECENT_ITEMS_KEY,
+      JSON.stringify({
+        other: [{ id: "x1", key: "OLD-1", title: "Elsewhere", kind: "task" }],
+      }),
+    );
+    seed();
+    await open("/");
+    await openPalette();
+    await expect.element(page.getByText("Recent items")).not.toBeInTheDocument();
+    await expect.element(option(/Elsewhere/)).not.toBeInTheDocument();
+  });
+
+  it("ignores stored recent items of another shape", async () => {
+    window.localStorage.setItem(RECENT_ITEMS_KEY, JSON.stringify({ w1: [{ id: 1 }, "x", null] }));
+    seed();
+    await open("/");
+    await openPalette();
+    await expect.element(option("Go to Trash")).toBeInTheDocument();
+    await expect.element(page.getByText("Recent items")).not.toBeInTheDocument();
+  });
+});
