@@ -445,6 +445,29 @@ describe("a switch to another workspace that is under way", () => {
     expect(shell.callsOf("core_execute:restore_project")).toHaveLength(1);
   });
 
+  it("shows no failure when an undo that was sent before the switch is refused by the shell after it, and drops its entry", async () => {
+    const shell = await withDeletion();
+    let release = () => {};
+    shell.state.queued.set(
+      "core_execute:restore_project",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await undoKey();
+    await expect.poll(() => shell.callsOf("core_execute:restore_project")).toHaveLength(1);
+    expect(shell.callsOf("core_execute:restore_project")[0]?.workspace).toBe("w1");
+
+    await openWorkspace("w2");
+    release();
+    await expect.poll(() => undoSession.busy).toBe(false);
+    await settle();
+    expect(document.body.innerText).not.toContain("Could not undo");
+    expect(document.body.innerText).not.toContain("is no longer the open one");
+    expect(undoStack.canUndo).toBe(false);
+    expect(undoStack.canRedo).toBe(false);
+  });
+
   it("does not keep the counter-entry of an undo that was sent before the switch and answered after it", async () => {
     const shell = await withDeletion();
     const release = hold(shell, "core_execute:restore_project");

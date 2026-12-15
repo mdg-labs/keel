@@ -155,7 +155,13 @@ export function workspaceInfo(
   };
 }
 
-export type Call = { command: string; payload: unknown };
+/**
+ * A call the mock got. `payload` is what the call asks (`{ command }`, `{ query }`, `{ id }`, …);
+ * `workspace` is the workspace a `core_execute` or `core_query` names, kept apart so that a test
+ * of what was asked does not have to repeat which workspace it was asked in. It is `undefined`
+ * for a call that names none (every other command) and `null` when the app named no workspace.
+ */
+export type Call = { command: string; payload: unknown; workspace?: string | null };
 
 /** A command or query as the shell reads it: a tag, and the fields its variant has. */
 type Tagged = { type: string } & Record<string, unknown>;
@@ -852,6 +858,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     failNext: new Map<string, () => never>(),
     /** A call waits for its gate before it answers; keyed like `failNext`. */
     gates: new Map<string, Promise<void>>(),
+    /**
+     * A call waits here before the shell has run it, keyed like `failNext`: it is sent and has not
+     * reached the shell's task yet, so the workspace it names is judged after the wait, against
+     * the workspace that is open then. A call that a `gate` holds has been run and judged already.
+     */
+    queued: new Map<string, Promise<void>>(),
     /** The answer of the next `list_projects` of another kind, once. */
     wrongAnswer: null as QueryResult_Serialize | null,
     /**
@@ -962,7 +974,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   );
 
   async function respond(command: string, payload: unknown): Promise<unknown> {
-    calls.push({ command, payload });
+    if (command === "core_execute" || command === "core_query") {
+      const { workspace, ...asked } = payload as { workspace?: string | null };
+      calls.push({ command, payload: asked, workspace: workspace ?? null });
+    } else {
+      calls.push({ command, payload });
+    }
     const tagged =
       command === "core_execute"
         ? read(payload, "command")
@@ -970,6 +987,20 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           ? read(payload, "query")
           : null;
     const key = tagged ? `${command}:${tagged.type}` : command;
+    await state.queued.get(key);
+    // As in the shell, the workspace a call names is judged when the shell runs the call, against
+    // the workspace that is open then: a call for one that is no longer open is refused and runs
+    // nothing. A call that names none (the app has not been told which one is open) runs on the
+    // open one.
+    if (tagged) {
+      const { workspace } = payload as { workspace?: string | null };
+      if (workspace != null && workspace !== state.openWorkspaceId) {
+        throw {
+          kind: "workspace_changed",
+          message: `the workspace ${workspace} is no longer the open one`,
+        } satisfies CommandError;
+      }
+    }
     await state.gates.get(key);
     const failure = state.failNext.get(key);
     if (failure) {

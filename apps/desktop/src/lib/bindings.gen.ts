@@ -22,11 +22,15 @@ export const commands = {
 	/**
 	 * Runs a core command as the app's author (the workspace's human person, client `app`) and
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
-	 * The core checks the command; nothing is checked here.
+	 * The core checks the command; nothing is checked here, except that `workspace`, the workspace
+	 * the app sent the command for, is the open one. A command for another workspace is refused as
+	 * `workspace_changed`, so a switch made after the app sent it cannot move it onto the new
+	 * workspace. `workspace` is empty only before the app has been told which workspace is open,
+	 * and the command then runs on the open one.
 	 */
-	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { command }, options)),
-	/** Answers a core query. */
-	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { query }, options)),
+	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
+	/** Answers a core query for `workspace`, as [`core_execute`] runs a command for it. */
+	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
 	/**
 	 * The workspaces of the data directory, with their names and states, without opening any of
 	 * them. A workspace that cannot be read is listed with its `problem`.
@@ -258,9 +262,10 @@ export type Command = Command_Serialize | Command_Deserialize;
 
 /**
  *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
- *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
- *  `other` are the shell's: the open workspace was closed by a failure, the app could not open a
- *  workspace, or a failure none of the others describes.
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
  */
 export type CommandError = 
 /**  The command or input breaks a rule; nothing was written. */
@@ -278,6 +283,11 @@ export type CommandError =
  *  until `workspace_info` is asked to retry, which opens it again.
  */
 { kind: "workspace_closed"; message: string } | 
+/**
+ *  The call was meant for a workspace that is no longer the open one, because the app
+ *  switched workspaces after it sent the call. Nothing ran.
+ */
+{ kind: "workspace_changed"; message: string } | 
 /**  The app could not open a workspace at start. */
 { kind: "startup"; message: string } | 
 /**  A failure of another kind, or one the app does not know how to classify. */

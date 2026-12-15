@@ -171,6 +171,93 @@ describe("the mock core installed as read-only", () => {
   });
 });
 
+describe("the mock core judges the workspace a call names, as the shell does", () => {
+  /** A call as the shell receives it, without the typed client that would add the workspace. */
+  const invoke = (command: string, args: Record<string, unknown>): Promise<unknown> =>
+    (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__.invoke(command, args);
+  const rename = { type: "rename_workspace", name: "Renamed" };
+  const list = { type: "list_projects" };
+  const refused = (workspace: string) => ({
+    kind: "workspace_changed",
+    message: `the workspace ${workspace} is no longer the open one`,
+  });
+
+  it("refuses a command and a query for a workspace that is not the open one, and runs nothing", async () => {
+    await expect(invoke("core_execute", { workspace: "w2", command: rename })).rejects.toEqual(
+      refused("w2"),
+    );
+    await expect(invoke("core_query", { workspace: "w2", query: list })).rejects.toEqual(
+      refused("w2"),
+    );
+    expect(core.state.workspaces[0]?.name).toBe("My workspace");
+  });
+
+  it("runs a call for the open workspace and one that names none", async () => {
+    await invoke("core_execute", { workspace: "w1", command: rename });
+    expect(core.state.workspaces[0]?.name).toBe("Renamed");
+    await invoke("core_execute", { workspace: null, command: { ...rename, name: "Again" } });
+    expect(core.state.workspaces[0]?.name).toBe("Again");
+    await invoke("core_query", { query: list });
+  });
+
+  it("judges the call when the shell runs it: a call that waited across a switch is refused", async () => {
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    let release = () => {};
+    core.state.queued.set(
+      "core_execute:rename_workspace",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const held = invoke("core_execute", { workspace: "w1", command: rename });
+    await openWorkspace("w2");
+    release();
+    await expect(held).rejects.toEqual(refused("w1"));
+    expect(core.state.workspaces.map((workspace) => workspace.name)).toEqual([
+      "My workspace",
+      "Second",
+    ]);
+  });
+
+  it("does not refuse a call that was run for the open workspace when the switch comes before its answer", async () => {
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    let release = () => {};
+    core.state.gates.set(
+      "core_execute:rename_workspace",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const held = invoke("core_execute", { workspace: "w1", command: rename });
+    await openWorkspace("w2");
+    release();
+    await expect(held).resolves.toBeTruthy();
+  });
+
+  it("records the workspace of a call apart from what it asked", async () => {
+    await invoke("core_execute", { workspace: "w1", command: rename });
+    expect(core.callsOf("core_execute:rename_workspace")).toEqual([
+      { command: "core_execute", payload: { command: rename }, workspace: "w1" },
+    ]);
+  });
+});
+
 describe("the items query of the mock core", () => {
   const inProject = (project: string) => ({
     type: "items",

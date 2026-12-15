@@ -64,6 +64,14 @@ export class CoreError extends Error {
   get workspaceClosed(): boolean {
     return this.error?.kind === "workspace_closed";
   }
+
+  /**
+   * The request was sent for a workspace that is no longer the open one, because the app switched
+   * after sending it; the shell ran nothing. It says nothing about the workspace that is open now.
+   */
+  get workspaceLeft(): boolean {
+    return this.error?.kind === "workspace_changed";
+  }
 }
 
 type ClosedListener = (error: CoreError) => void;
@@ -78,6 +86,18 @@ let switches = 0;
 
 /** How many calls of `openWorkspace` have started and not yet settled. */
 let switchesUnderWay = 0;
+
+/** Called when the last switch under way has settled. */
+const switchSettledWaiters = new Set<() => void>();
+
+/**
+ * The ID of the workspace the app was last told is open, by `workspaceInfo` or `openWorkspace`;
+ * every request names it, so that the shell can refuse one that was sent for a workspace it has
+ * since left. `null` until the app has been told one, and the shell then runs a request on the
+ * open workspace. While a switch is under way it is still the old workspace's: a request sent
+ * then is for the workspace that was open when it was sent.
+ */
+let openWorkspaceId: WorkspaceId | null = null;
 
 type SwitchListener = () => void;
 const switchListeners = new Set<SwitchListener>();
@@ -191,9 +211,13 @@ export function onCommandExecuted(listener: ExecutedListener): () => void {
  */
 let workspaceReadOnly = false;
 
-/** Forgets what the answers said: the workspace is taken as writable, as before the first answer. */
+/**
+ * Forgets what the answers said: the workspace is taken as writable and none is known as open, as
+ * before the first answer.
+ */
 export function resetWorkspaceReadOnly(): void {
   workspaceReadOnly = false;
+  openWorkspaceId = null;
 }
 
 const READ_ONLY_TOAST = "workspace-read-only";
@@ -225,7 +249,7 @@ export async function execute(command: Command_Deserialize): Promise<Executed_Se
   const asked = switches;
   let executed: Executed_Serialize;
   try {
-    executed = await settle(commands.coreExecute(command));
+    executed = await settle(commands.coreExecute(openWorkspaceId, command));
   } catch (failure) {
     if (failure instanceof CoreError && failure.readOnly) announceReadOnly(failure);
     throw failure;
@@ -242,12 +266,36 @@ export async function execute(command: Command_Deserialize): Promise<Executed_Se
  */
 export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
   if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace());
-  return settle(commands.coreExecute(command));
+  return settle(commands.coreExecute(openWorkspaceId, command));
 }
 
-/** Asks the core a query. */
-export function query(question: Query_Deserialize): Promise<QueryResult_Serialize> {
-  return settle(commands.coreQuery(question));
+/** Resolves once no switch to another workspace is under way. */
+function switchSettled(): Promise<void> {
+  if (switchesUnderWay === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      switchSettledWaiters.delete(done);
+      resolve();
+    };
+    switchSettledWaiters.add(done);
+  });
+}
+
+/**
+ * Asks the core a query. A query that the shell refuses because it was sent for a workspace the
+ * app has since left is asked again for the workspace that is open once the switch has settled,
+ * so that what it answers belongs to the workspace on screen and the refusal is never shown. A
+ * query is only a read, and the second ask is refused like any other when the ID is still not the
+ * open workspace's.
+ */
+export async function query(question: Query_Deserialize): Promise<QueryResult_Serialize> {
+  try {
+    return await settle(commands.coreQuery(openWorkspaceId, question));
+  } catch (failure) {
+    if (!(failure instanceof CoreError) || !failure.workspaceLeft) throw failure;
+    await switchSettled();
+    return settle(commands.coreQuery(openWorkspaceId, question));
+  }
 }
 
 /** The kinds of answer the core gives (`QueryResult`). */
@@ -281,7 +329,10 @@ export async function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Seria
   const asked = switches;
   const quiet = switchesUnderWay === 0;
   const info = await settle(commands.workspaceInfo(retry));
-  if (quiet && switchesUnderWay === 0 && asked === switches) workspaceReadOnly = info.read_only === true;
+  if (quiet && switchesUnderWay === 0 && asked === switches) {
+    workspaceReadOnly = info.read_only === true;
+    openWorkspaceId = info.workspace.id;
+  }
   return info;
 }
 
@@ -312,10 +363,12 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
     const info = await settle(commands.workspaceOpen(id));
     switches += 1;
     workspaceReadOnly = info.read_only === true;
+    openWorkspaceId = info.workspace.id;
     for (const listener of switchListeners) listener();
     return info;
   } finally {
     switchesUnderWay -= 1;
+    if (switchesUnderWay === 0) for (const waiter of [...switchSettledWaiters]) waiter();
   }
 }
 

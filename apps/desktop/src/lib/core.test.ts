@@ -6,6 +6,7 @@ import {
   CoreError,
   execute,
   onCommandExecuted,
+  onWorkspaceClosed,
   onWorkspaceSwitched,
   openWorkspace,
   query,
@@ -97,8 +98,8 @@ describe("execute and query", () => {
     expect(await execute(command)).toEqual({ command_id: "c1", version: "01" });
     expect(await query(question)).toEqual({ type: "projects", value: [] });
     expect(calls).toEqual([
-      { name: "core_execute", payload: { command } },
-      { name: "core_query", payload: { query: question } },
+      { name: "core_execute", payload: { workspace: null, command } },
+      { name: "core_query", payload: { workspace: null, query: question } },
     ]);
   });
 
@@ -477,5 +478,138 @@ describe("a read-only workspace", () => {
     await failure(execute(command));
     stop();
     expect(seen).toEqual([]);
+  });
+});
+
+describe("the workspace a request names", () => {
+  const command = { type: "rename_workspace", name: "Home" } as const;
+  const question = { type: "list_projects" } as const;
+  const answer = { command_id: "c1", version: "01", inverse: null };
+  const info = (id: string) => ({ workspace: { id, name: id }, read_only: false });
+  const projects = { type: "projects", value: [] };
+
+  /**
+   * A shell with one workspace open, as `workspace_open` changes it. A `core_execute` or
+   * `core_query` is judged when it is answered, as the shell does when its task runs: one that
+   * names another workspace than the open one is refused as `workspace_changed`. `holds` delays
+   * the answer of a call by name, after the call has been read.
+   */
+  function shell(open: string) {
+    const state = {
+      open,
+      sent: [] as { name: string; workspace: unknown }[],
+      holds: new Map<string, Promise<void>>(),
+    };
+    mockIPC(async (name, payload) => {
+      const { workspace } = payload as { workspace?: string | null };
+      if (name === "core_execute" || name === "core_query") state.sent.push({ name, workspace });
+      // The shell has the new workspace open as soon as it has the call; only the answer waits.
+      if (name === "workspace_open") state.open = (payload as { id: string }).id;
+      await state.holds.get(name);
+      if (name === "workspace_info" || name === "workspace_open") return info(state.open);
+      if (workspace != null && workspace !== state.open) {
+        throw { kind: "workspace_changed", message: `${workspace} is no longer open` };
+      }
+      return name === "core_execute" ? answer : projects;
+    });
+    return state;
+  }
+
+  function hold(state: ReturnType<typeof shell>, name: string) {
+    let release = () => {};
+    state.holds.set(
+      name,
+      new Promise<void>((resolve) => {
+        release = () => {
+          state.holds.delete(name);
+          resolve();
+        };
+      }),
+    );
+    return release;
+  }
+
+  it("is none until the app has been told which workspace is open, and then the one it was told", async () => {
+    const state = shell("w1");
+    await execute(command);
+    await workspaceInfo(false);
+    await execute(command);
+    await query(question);
+    await replay(command);
+    await openWorkspace("w2");
+    await execute(command);
+    await query(question);
+    expect(state.sent).toEqual([
+      { name: "core_execute", workspace: null },
+      { name: "core_execute", workspace: "w1" },
+      { name: "core_query", workspace: "w1" },
+      { name: "core_execute", workspace: "w1" },
+      { name: "core_execute", workspace: "w2" },
+      { name: "core_query", workspace: "w2" },
+    ]);
+  });
+
+  it("is the workspace that was left for a request sent while the switch is under way", async () => {
+    const state = shell("w1");
+    await workspaceInfo(false);
+    const release = hold(state, "workspace_open");
+    const switching = openWorkspace("w2");
+    // The shell has the new workspace open, but its answer has not reached the app.
+    await vi.waitFor(() => expect(state.open).toBe("w2"));
+    const refused = await failure(execute(command));
+    expect(refused.workspaceLeft).toBe(true);
+    expect(state.sent.at(-1)).toEqual({ name: "core_execute", workspace: "w1" });
+    release();
+    await switching;
+  });
+
+  it("raises a command that was sent for a workspace that was left as such, and announces and reports nothing", async () => {
+    const state = shell("w1");
+    await workspaceInfo(false);
+    const release = hold(state, "core_execute");
+    const seen: unknown[] = [];
+    const closed = vi.fn();
+    const stopSeen = onCommandExecuted((executed) => seen.push(executed));
+    const stopClosed = onWorkspaceClosed(closed);
+    const running = failure(execute(command));
+    await vi.waitFor(() => expect(state.sent).toHaveLength(1));
+    await openWorkspace("w2");
+    release();
+    const refused = await running;
+    stopSeen();
+    stopClosed();
+    expect(refused.kind).toBe("keel");
+    expect(refused.workspaceLeft).toBe(true);
+    expect(refused.readOnly).toBe(false);
+    expect(refused.workspaceClosed).toBe(false);
+    expect(seen).toEqual([]);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it("is asked again for the open workspace when a query was sent for one that was left", async () => {
+    const state = shell("w1");
+    await workspaceInfo(false);
+    const release = hold(state, "core_query");
+    const asking = query(question);
+    await vi.waitFor(() => expect(state.sent).toHaveLength(1));
+    const switching = openWorkspace("w2");
+    await vi.waitFor(() => expect(state.open).toBe("w2"));
+    release();
+    await switching;
+    expect(await asking).toEqual(projects);
+    expect(state.sent).toEqual([
+      { name: "core_query", workspace: "w1" },
+      { name: "core_query", workspace: "w2" },
+    ]);
+  });
+
+  it("raises a refused query once when it is refused again", async () => {
+    mockIPC((name) => {
+      if (name === "workspace_info") return info("w1");
+      throw { kind: "workspace_changed", message: "w1 is no longer open" };
+    });
+    await workspaceInfo(false);
+    const refused = await failure(query(question));
+    expect(refused.workspaceLeft).toBe(true);
   });
 });

@@ -4,6 +4,7 @@ import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { installMockCore, node, refuse } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
+import { openWorkspace, workspaceInfo } from "./core";
 import { useCoreCommand, useCoreQuery } from "./use-core";
 
 afterEach(async () => {
@@ -112,6 +113,37 @@ describe("useCoreQuery and useCoreCommand", () => {
     await expect.element(alert).toBeInTheDocument();
     expect(alert.element().textContent).toBe("storage: disk");
     await expect.element(page.getByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("drops the refusal of a read sent for a workspace the app has left and shows the open workspace's data", async () => {
+    const core = installMockCore();
+    core.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    core.state.projects.push(node("p1", "project", "ONE", "In the first workspace"));
+    await workspaceInfo(false);
+    let release = () => {};
+    core.state.queued.set(
+      "core_query:list_projects",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderWithCore(<Projects />);
+    await expect.poll(() => core.callsOf("core_query:list_projects")).toHaveLength(1);
+
+    // The shell switches while the read is on its way, and the read is answered afterwards.
+    await openWorkspace("w2");
+    core.state.projects.splice(0, core.state.projects.length, node("p2", "project", "TWO", "In the second workspace"));
+    release();
+
+    await expect.element(page.getByText("In the second workspace")).toBeInTheDocument();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    expect(core.callsOf("core_query:list_projects").map((call) => call.workspace)).toEqual(["w1", "w2"]);
   });
 
   it("gives a refused command as a keel error and writes nothing", async () => {
