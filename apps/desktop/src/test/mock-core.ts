@@ -721,6 +721,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     state.projects.some((project) => project.id === id) ? id : projectOf(id);
   /** The node an item is under: the one set in `parents`, else its project. */
   const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
+  /**
+   * Stamps an edit of an item: the core raises `audit.updated_at` of an item whose stored value a
+   * command changes. Moves, reorders, deletions and restores are changes of position or lifetime,
+   * not edits, and leave it alone.
+   */
+  const stamp = (item: Node_Serialize) => {
+    item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+  };
 
   mockIPC(
     async (command, payload) => {
@@ -894,7 +902,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
-              shown_parent: "p1",
+              shown_parent: parentOf(item.id),
               project: projectOf(item.id),
             })),
             total: state.itemsTotal ?? matching.length,
@@ -940,7 +948,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
-              shown_parent: projectOf(item.id),
+              shown_parent: parentOf(item.id),
               project: projectOf(item.id),
             })),
             total: state.searchTotal ?? matching.length,
@@ -1063,14 +1071,19 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const item = state.items.find((candidate) => candidate.id === id);
         // As the core does, the inverse of a title edit is an `update_item` with the old title.
         const oldTitle = item && title && title !== item.title ? item.title : null;
+        let edited = oldTitle !== null;
         if (item && title) item.title = title;
         for (const field of ["start_date", "due_date", "priority"] as const) {
           const patch = patches[field];
-          if (item && patch?.type === "set") Object.assign(item, { [field]: patch.value });
-          if (item && patch?.type === "clear") Object.assign(item, { [field]: null });
+          const value = patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : undefined;
+          if (item && value !== undefined && item[field] !== value) {
+            Object.assign(item, { [field]: value });
+            edited = true;
+          }
         }
-        // The core stamps an edit, and a view that waits for the stamp to move shows the stored title.
-        if (item && oldTitle !== null) item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+        // The core stamps an edit that changes what the item holds, and a view that waits for the
+        // stamp to move shows the stored values.
+        if (item && edited) stamp(item);
         return await sendChange(
           [{ type: "item", id }],
           oldTitle === null
@@ -1157,6 +1170,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const before = {
           items: [...state.items],
           statuses: state.items.map((item) => [item, item.status] as const),
+          audits: state.items.map((item) => [item, item.audit] as const),
           tombstones: state.items.map((item) => [item, item.tombstone] as const),
           shown: new Map(state.shownStatus),
         };
@@ -1166,6 +1180,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         } catch (failure) {
           state.items.splice(0, state.items.length, ...before.items);
           for (const [item, status] of before.statuses) item.status = status;
+          for (const [item, audit] of before.audits) item.audit = audit;
           for (const [item, tombstone] of before.tombstones) item.tombstone = tombstone;
           state.shownStatus.clear();
           for (const [id, status] of before.shown) state.shownStatus.set(id, status);
@@ -1176,7 +1191,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_execute:set_assignees": {
         const { id, persons } = tagged as unknown as { id: string; persons: string[] };
         const item = state.items.find((candidate) => candidate.id === id);
-        if (item) item.assignees = persons;
+        if (item) {
+          const changes =
+            item.assignees.length !== persons.length ||
+            persons.some((person) => !item.assignees.includes(person));
+          item.assignees = persons;
+          if (changes) stamp(item);
+        }
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:create_workflow": {
@@ -1257,7 +1278,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (edit.type === "delete_status") {
             target.tombstone = { deleted_at: 0, deleted_by: PERSON };
             for (const item of state.items) {
-              if (item.status === edit.status) item.status = edit.move_items_to ?? null;
+              if (item.status === edit.status) {
+                item.status = edit.move_items_to ?? null;
+                stamp(item);
+              }
             }
           }
         }
@@ -1303,7 +1327,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           }
         }
         for (const item of state.items) {
-          item.status = mapping[shown(item)] ?? item.status;
+          const moved = mapping[shown(item)] ?? item.status;
+          if (moved !== item.status) stamp(item);
+          item.status = moved;
           state.shownStatus.delete(item.id);
         }
         project.workflow = id;
@@ -1524,9 +1550,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       const { id, status } = command as unknown as { id: string; status: string };
       const item = state.items.find((candidate) => candidate.id === id);
       const from = state.shownStatus.has(id) ? state.shownStatus.get(id) : item?.status;
-      const project = state.projects.find(
-        (candidate) => candidate.id === (state.itemProjects.get(id) ?? state.projects[0]?.id),
-      );
+      const project = state.projects.find((candidate) => candidate.id === projectOf(id));
       const transitions = state.workflows.find((candidate) => candidate.id === project?.workflow)?.transitions;
       if (
         transitions &&
@@ -1536,7 +1560,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       ) {
         throw refusal(`invalid: the workflow does not allow moving from ${from} to ${status}`);
       }
-      if (item) item.status = status;
+      // Setting the status the item holds writes nothing and leaves its audit fields alone.
+      if (item && item.status !== status) {
+        item.status = status;
+        stamp(item);
+      }
       state.shownStatus.delete(id);
       return [{ type: "item", id }];
     }
