@@ -1,5 +1,6 @@
 import { ArrowDownIcon, ArrowUpIcon, FunnelXIcon, InboxIcon } from "lucide-react";
 import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Condition, itemsFilter, localToday } from "@/features/filters/ast";
@@ -23,9 +24,11 @@ import {
   useParentCandidates,
 } from "./groups";
 import { ListRow } from "./list-row";
-import { DEFAULT_SORT, type ListSort, nextSorts, toSortSpecs } from "./list-search";
+import { DEFAULT_SORT, isManualOrder, type ListSort, nextSorts, toSortSpecs } from "./list-search";
 import { readCollapsed, readScroll, storeCollapsed, storeScroll } from "./list-state";
 import { QuickAddRow } from "./quick-add-row";
+import { SortableRows } from "./reorder/sortable-rows";
+import { useReorder } from "./reorder/use-reorder";
 import { LINE_GRID } from "./row-layout";
 import { SkeletonRows } from "./skeleton-rows";
 import { PAGE_SIZE, useItemPages } from "./use-item-pages";
@@ -214,6 +217,8 @@ export function ListView({
   const sort = toSortSpecs(sorts);
   const filter = itemsFilter(projectId, conditions, day);
   const items = useItemPages(filter, sort, grouped ? 1 : pageSize);
+  const reorder = useReorder();
+  const manual = !grouped && isManualOrder(sorts);
   const {
     rows,
     total,
@@ -356,6 +361,7 @@ export function ListView({
     );
   }
   const empty = total === 0 && rows.length === 0;
+  const loadedRows = items.data?.pages.reduce((count, loaded) => count + loaded.rows.length, 0) ?? 0;
   const context = {
     statuses: lookups.statuses,
     people: lookups.people,
@@ -380,6 +386,25 @@ export function ListView({
   // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {reorder.error === null ? null : (
+        <Alert variant="error">
+          <AlertDescription>
+            <p>The row could not be moved.</p>
+            <p>{reorder.error}</p>
+          </AlertDescription>
+          <AlertAction>
+            <Button onClick={reorder.dismissError} size="xs" variant="outline">
+              Dismiss
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
+      {manual || empty ? null : (
+        <p className="px-3 py-1.5 text-muted-foreground text-xs">
+          Rows can be dragged into place only in manual order: sort by Key, ascending, and turn
+          grouping off.
+        </p>
+      )}
       {group === "assignee" ? (
         <p className="px-3 py-1.5 text-muted-foreground text-xs">
           An item with several assignees is listed under each of them.
@@ -447,7 +472,21 @@ export function ListView({
                   sort={sort}
                 />
               ))
-            : rows.map((row) => (
+            : manual
+              ? (
+                <SortableRows
+                  context={context}
+                  filter={filter}
+                  hasMore={hasNextPage}
+                  loaded={loadedRows}
+                  onOpenItem={onOpenItem}
+                  openItem={openItem}
+                  reorder={reorder}
+                  rows={rows}
+                  sort={sort}
+                />
+              )
+              : rows.map((row) => (
                 <ListRow
                   context={context}
                   key={row.node.id}

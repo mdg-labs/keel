@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ItemRow } from "@/components/item-row/item-row";
 import { ErrorSlot } from "./cells/error-slot";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
@@ -9,17 +9,20 @@ import { RowMenu } from "./row-menu";
 /**
  * One row of the list (docs/design.md section 6.3). A click on it opens the item; the cells that
  * are edited in place and the row's context menu share which of the editors is open. `selected`
- * is the row whose item is open in the detail panel.
+ * is the row whose item is open in the detail panel. `handle` is the drag handle of a list in
+ * manual order, drawn in the row's left padding from inside its first cell.
  */
 export function ListRow({
   row,
   context,
   selected = false,
+  handle,
   onOpenItem,
 }: {
   row: ItemRow_Serialize;
   context: CellContext;
   selected?: boolean;
+  handle?: ReactNode;
   onOpenItem: (id: string) => void;
 }) {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
@@ -36,15 +39,16 @@ export function ListRow({
       row={
         <ItemRow
           // 36 px, plus the error slot's line while a refusal shows.
-          className="h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer"
+          className="group/row relative h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer"
           onClick={() => onOpenItem(row.node.id)}
           selected={selected}
           template={ROW_TEMPLATE}
         >
           <ErrorSlot value={slot}>
-            {COLUMNS.map((column) => (
+            {COLUMNS.map((column, index) => (
               <div className={column.zone} key={column.id} role="cell">
                 {column.cell(row, context, edit)}
+                {index === 0 ? handle : null}
               </div>
             ))}
           </ErrorSlot>

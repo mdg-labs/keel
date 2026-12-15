@@ -107,6 +107,12 @@ export function sortsOf(search: ListSearch): ListSort[] {
   return parseSorts(search);
 }
 
+/** Whether `sorts` is manual order: the list is in the order of the project's ranks, ascending, which a drop changes. */
+export function isManualOrder(sorts: readonly ListSort[]): boolean {
+  const first = sorts[0] ?? DEFAULT_SORT;
+  return first.column === "rank" && first.direction === "ascending";
+}
+
 /** What the core is asked to sort by: the keys in order, or the order of the tree for none. */
 export function toSortSpecs(sorts: readonly ListSort[]): SortSpec_Deserialize[] {
   return (sorts.length === 0 ? [DEFAULT_SORT] : sorts).map((sort) => {
