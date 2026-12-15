@@ -100,6 +100,16 @@ describe("the filter parameter", () => {
     ]);
   });
 
+  it("keeps the whitespace of a custom text operand through the URL's JSON", () => {
+    const padded: Condition = {
+      field: "custom",
+      fieldId: "f1",
+      op: { type: "text", op: "equals", value: " acme " },
+    };
+    const param = toFilterParam([padded]);
+    expect(conditionsOf(parseFilterParam(through(param)))).toEqual([padded]);
+  });
+
   it("drops a condition on a custom field that names nothing to compare with", () => {
     const parsed = parseFilterParam({
       v: 1,
@@ -175,6 +185,16 @@ describe("the filter a saved view stores", () => {
     const read = conditionsOfFilter(through(written));
     expect(read.unsupported).toBe(0);
     expect(read.conditions).toEqual(EVERY_CONDITION);
+  });
+
+  it("keeps the whitespace of a custom text operand, as the core compares it as typed", () => {
+    const padded: Condition = {
+      field: "custom",
+      fieldId: "f1",
+      op: { type: "text", op: "equals", value: " acme " },
+    };
+    const written = conditionsFilter([padded], TODAY);
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([padded]);
   });
 
   it("keeps the relative presets relative: they are written as dates and read back as presets, whatever day it is", () => {

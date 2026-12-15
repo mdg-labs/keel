@@ -141,6 +141,14 @@ describe("the operators of a custom field type", () => {
     expect(operatorOf({ type: "date", date: { type: "empty" } })).toBe("is_empty");
   });
 
+  it("keep the whitespace of a text value, as the core compares it as typed", () => {
+    for (const operator of ["text_equals", "text_contains"] as const) {
+      const op = buildOp(operator, { ...FILLED, text: " acme " });
+      expect(op, operator).toEqual({ type: "text", op: operator === "text_equals" ? "equals" : "contains", value: " acme " });
+      expect(buildOp(operator, inputOf(op as CustomOp)), operator).toEqual(op);
+    }
+  });
+
   it("build nothing while a value they need is missing", () => {
     const needing: Operator[] = [
       "text_equals",

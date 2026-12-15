@@ -113,7 +113,9 @@ export function buildOp(operator: Operator, input: OperatorInput): CustomOp | nu
       op = {
         type: "text",
         op: operator === "text_equals" ? "equals" : "contains",
-        value: input.text.trim(),
+        // As typed: the core keeps a text value's whitespace and compares it exactly, so trimming
+        // would select a different value. Blank input is no condition (`isCustomOpComplete`).
+        value: input.text,
       };
       break;
     case "number_equals":

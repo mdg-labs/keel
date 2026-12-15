@@ -108,9 +108,10 @@ function parseCustomOp(value: unknown): CustomOp | null {
     case "is_empty":
       return { type: "is_empty" };
     case "text": {
-      const text = typeof value.value === "string" ? value.value.trim() : "";
+      // The operand keeps its whitespace; only a blank one is dropped.
+      const text = typeof value.value === "string" ? value.value : "";
       const op = TEXT_OPS.find((candidate) => candidate === value.op);
-      return op && text !== "" ? { type: "text", op, value: text } : null;
+      return op && text.trim() !== "" ? { type: "text", op, value: text } : null;
     }
     case "number": {
       const op = COMPARES.find((candidate) => candidate === value.op);
