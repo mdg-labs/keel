@@ -180,6 +180,16 @@ jobs:
       - name: Run the E2E tests
         run: pnpm --dir apps/desktop run e2e
 
+      # wdio.conf.ts writes a screenshot of the window of every failing test to this folder.
+      - name: Upload the screenshots of failing E2E tests
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keel-e2e-failures
+          path: target/e2e/screenshots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload the installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
