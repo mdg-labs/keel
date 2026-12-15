@@ -23,6 +23,14 @@ const EVERY_CONDITION: Condition[] = [
   { field: "start", date: { op: "next7" } },
   { field: "title", contains: "login" },
   { not: true, field: "title", contains: "wip" },
+  { field: "custom", fieldId: "f1", op: { type: "is_empty" } },
+  { field: "custom", fieldId: "f1", op: { type: "text", op: "contains", value: "acme" } },
+  { not: true, field: "custom", fieldId: "f2", op: { type: "number", op: "greater_or_equal", value: 2.5 } },
+  { field: "custom", fieldId: "f3", op: { type: "date", date: { type: "between", from: "2026-05-01", to: "2026-05-31" } } },
+  { field: "custom", fieldId: "f3", op: { type: "date", date: { type: "empty" } } },
+  { field: "custom", fieldId: "f4", op: { type: "options", options: ["f4-o1", "f4-o2"] } },
+  { field: "custom", fieldId: "f5", op: { type: "people", people: ["u1"] } },
+  { not: true, field: "custom", fieldId: "f6", op: { type: "checkbox", value: false } },
 ];
 
 /** What the router hands over: the value of the `filter` parameter after the URL's JSON was read. */
@@ -82,6 +90,36 @@ describe("the filter parameter", () => {
       { field: "priority", is: ["urgent"] },
       { field: "kind", is: ["task"] },
     ]);
+  });
+
+  it("drops a condition on a custom field that names nothing to compare with", () => {
+    const parsed = parseFilterParam({
+      v: 1,
+      all: [
+        { field: "custom", op: { type: "is_empty" } },
+        { field: "custom", fieldId: "", op: { type: "is_empty" } },
+        { field: "custom", fieldId: "f1" },
+        { field: "custom", fieldId: "f1", op: { type: "sql", value: "x" } },
+        { field: "custom", fieldId: "f1", op: { type: "text", op: "contains", value: "  " } },
+        { field: "custom", fieldId: "f1", op: { type: "text", op: "matches", value: "a" } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "greater", value: null } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "greater", value: "3" } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "near", value: 3 } },
+        { field: "custom", fieldId: "f1", op: { type: "date", date: { type: "before", date: "2026-02-30" } } },
+        { field: "custom", fieldId: "f1", op: { type: "options", options: [] } },
+        { field: "custom", fieldId: "f1", op: { type: "people", people: [3] } },
+        { field: "custom", fieldId: "f1", op: { type: "checkbox", value: "yes" } },
+        { field: "custom", fieldId: "f9", op: { type: "checkbox", value: true } },
+      ],
+    });
+    expect(conditionsOf(parsed)).toEqual([
+      { field: "custom", fieldId: "f9", op: { type: "checkbox", value: true } },
+    ]);
+  });
+
+  it("keeps a condition on a field that no longer exists: the core matches nothing for it", () => {
+    const condition: Condition = { field: "custom", fieldId: "gone", op: { type: "is_empty" } };
+    expect(conditionsOf(parseFilterParam(through(toFilterParam([condition]))))).toEqual([condition]);
   });
 
   it("keeps a status or a person that no longer exists: the core matches nothing for it", () => {

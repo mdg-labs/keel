@@ -5,7 +5,7 @@ import {
   parseFilterParam,
   parseGroup,
 } from "@/features/filters/url";
-import type { Direction, SortSpec_Deserialize } from "@/lib/bindings.gen";
+import type { Direction, FieldId, SortSpec_Deserialize } from "@/lib/bindings.gen";
 
 /** The sort keys of the list: the columns a header can sort by, and the two dates of an item. */
 export const SORT_COLUMNS = [
@@ -20,10 +20,30 @@ export const SORT_COLUMNS = [
 ] as const;
 export type SortColumn = (typeof SORT_COLUMNS)[number];
 
-export type ListSort = { column: SortColumn; direction: Direction };
+/**
+ * A project's custom field as a sort key, written `custom:<field id>` in the URL's `sort`. The
+ * field is not checked here: one that is deleted, or has no order, sorts as no value.
+ */
+export type CustomSortColumn = `custom:${FieldId}`;
+
+const CUSTOM_PREFIX = "custom:";
+
+export const customColumn = (field: FieldId): CustomSortColumn => `${CUSTOM_PREFIX}${field}`;
+
+/** The field a custom sort key stands for, `null` for a built-in column. */
+export function customFieldOf(column: ListSortColumn): FieldId | null {
+  return column.startsWith(CUSTOM_PREFIX) ? column.slice(CUSTOM_PREFIX.length) : null;
+}
+
+export type ListSortColumn = SortColumn | CustomSortColumn;
+
+export type ListSort = { column: ListSortColumn; direction: Direction };
 
 /** The order of the list until a sort is chosen: the order of the project's tree. */
-export const DEFAULT_SORT: ListSort = { column: "rank", direction: "ascending" };
+export const DEFAULT_SORT: { column: SortColumn; direction: Direction } = {
+  column: "rank",
+  direction: "ascending",
+};
 
 /**
  * The search parameters of the list and board routes: the sort (`sort` is the columns, comma
@@ -44,7 +64,10 @@ function parseSorts(search: Record<string, unknown>): ListSort[] {
   const directions = typeof search.dir === "string" ? search.dir.split(",") : [];
   const sorts: ListSort[] = [];
   for (const [index, name] of search.sort.split(",").entries()) {
-    const column = SORT_COLUMNS.find((candidate) => candidate === name);
+    const column: ListSortColumn | undefined =
+      name.length > CUSTOM_PREFIX.length && name.startsWith(CUSTOM_PREFIX)
+        ? (name as CustomSortColumn)
+        : SORT_COLUMNS.find((candidate) => candidate === name);
     if (!column || sorts.some((sort) => sort.column === column)) continue;
     sorts.push({
       column,
@@ -86,10 +109,13 @@ export function sortsOf(search: ListSearch): ListSort[] {
 
 /** What the core is asked to sort by: the keys in order, or the order of the tree for none. */
 export function toSortSpecs(sorts: readonly ListSort[]): SortSpec_Deserialize[] {
-  return (sorts.length === 0 ? [DEFAULT_SORT] : sorts).map((sort) => ({
-    key: { type: sort.column },
-    direction: sort.direction,
-  }));
+  return (sorts.length === 0 ? [DEFAULT_SORT] : sorts).map((sort) => {
+    const field = customFieldOf(sort.column);
+    return {
+      key: field === null ? { type: sort.column as SortColumn } : { type: "custom", field },
+      direction: sort.direction,
+    };
+  });
 }
 
 /**
@@ -105,7 +131,7 @@ export function nextSorts(sorts: readonly ListSort[], column: SortColumn): ListS
 }
 
 /** The keys with `column` added at the end, or `null` when they are already `MAX_SORT_KEYS` or have it. */
-export function addSort(sorts: readonly ListSort[], column: SortColumn): ListSort[] | null {
+export function addSort(sorts: readonly ListSort[], column: ListSortColumn): ListSort[] | null {
   if (sorts.length >= MAX_SORT_KEYS || sorts.some((sort) => sort.column === column)) return null;
   return [...sorts, { column, direction: "ascending" }];
 }

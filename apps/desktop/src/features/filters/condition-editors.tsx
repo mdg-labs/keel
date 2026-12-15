@@ -9,7 +9,7 @@ import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import type { NodeKind, PersonId, Priority, StatusCategory, StatusId } from "@/lib/bindings.gen";
 import {
   CATEGORIES,
-  type Condition,
+  type BuiltinCondition,
   type ConditionBody,
   type ConditionField,
   type DateCondition,
@@ -29,7 +29,7 @@ import {
 } from "./describe";
 
 /** An option of an editor, as a row of the menu pattern (docs/design.md section 6.7): 32 px high, UI size, the control, a 14 px mark, then the name. */
-function OptionRow({
+export function OptionRow({
   control,
   mark,
   children,
@@ -70,8 +70,8 @@ export function emptyBody(field: ConditionField): ConditionBody {
   }
 }
 
-function bodyOf(condition: Condition): ConditionBody {
-  const body: Condition = { ...condition };
+function bodyOf(condition: BuiltinCondition): ConditionBody {
+  const body: BuiltinCondition = { ...condition };
   delete body.not;
   return body;
 }
@@ -164,7 +164,7 @@ function DateFields({
 }
 
 /** The chosen values first as the editor offers them, then those it no longer offers (deleted ones), so they can be unchecked. */
-function withStale<T extends string>(offered: readonly T[], chosen: readonly T[]): T[] {
+export function withStale<T extends string>(offered: readonly T[], chosen: readonly T[]): T[] {
   return [...offered, ...chosen.filter((value) => !offered.includes(value))];
 }
 
@@ -179,9 +179,9 @@ export function ConditionEditor({
   onApply,
 }: {
   field: ConditionField;
-  initial?: Condition;
+  initial?: BuiltinCondition;
   lookups: FilterLookups;
-  onApply: (condition: Condition) => void;
+  onApply: (condition: BuiltinCondition) => void;
 }) {
   const [negate, setNegate] = useState(initial?.not === true);
   const [body, setBody] = useState<ConditionBody>(initial ? bodyOf(initial) : emptyBody(field));

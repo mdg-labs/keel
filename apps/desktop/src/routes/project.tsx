@@ -253,7 +253,11 @@ function ProjectListPage() {
       controls={(project) => (
         <>
           <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
-          <SortMenu onChange={(next: ListSort[]) => update(sortParams(next))} sorts={sorts} />
+          <SortMenu
+            onChange={(next: ListSort[]) => update(sortParams(next))}
+            projectId={project.id}
+            sorts={sorts}
+          />
           <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
         </>
       )}

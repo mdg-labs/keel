@@ -1,5 +1,9 @@
 import { DELETED_PERSON } from "@/features/items/assignees";
 import type {
+  Compare,
+  CustomOp,
+  DateFilter,
+  FieldDef_Serialize,
   NodeKind,
   PersonId,
   Person_Serialize,
@@ -8,7 +12,8 @@ import type {
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
-import type { Condition, ConditionField, DateCondition } from "./ast";
+import type { Condition, ConditionField, CustomCondition, DateCondition } from "./ast";
+import { availability, type CustomFieldLookup } from "./custom/ops";
 
 /** What a condition picks its values from: the project's workflow and the workspace's people. */
 export type FilterLookups = {
@@ -16,6 +21,8 @@ export type FilterLookups = {
   statuses: readonly Status_Serialize[];
   /** Every person of the workspace, deleted ones included. */
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  /** The custom fields enabled for the project, as far as they are known. */
+  fields: CustomFieldLookup;
 };
 
 export const DELETED_STATUS = "deleted status";
@@ -78,8 +85,80 @@ export function dateLabel(date: DateCondition): string {
   }
 }
 
+/** What a chip says of a condition on a custom field that the project no longer has (or no longer in that type). */
+export const FIELD_UNAVAILABLE = "Field no longer available";
+/** What a chip says of a condition on a custom field while the project's fields are not known. */
+export const FIELD_UNKNOWN = "Custom field condition";
+
+const quote = (text: string) => `“${text}”`;
+
+const NUMBER_PHRASES: Record<Compare, string> = {
+  equals: "is",
+  greater: "is greater than",
+  greater_or_equal: "is at least",
+  less: "is less than",
+  less_or_equal: "is at most",
+};
+
+/** `phrase` as it reads under a negation: "is at least 5" becomes "is not at least 5". */
+const negated = (phrase: string) =>
+  phrase.startsWith("is ") ? `is not ${phrase.slice(3)}` : `not ${phrase}`;
+
+function dateFilterLabel(date: DateFilter): string {
+  switch (date.type) {
+    case "empty":
+      return "is empty";
+    case "between":
+      return dateLabel({ op: "between", from: date.from, to: date.to });
+    default:
+      return dateLabel({ op: date.type, date: date.date });
+  }
+}
+
+function optionLabel(def: FieldDef_Serialize, id: string): string {
+  return def.options.find((option) => option.id === id)?.name ?? "deleted option";
+}
+
+function customPhrase(
+  op: CustomOp,
+  not: boolean,
+  def: FieldDef_Serialize,
+  lookups: FilterLookups,
+): string {
+  const phrase = (() => {
+    switch (op.type) {
+      case "is_empty":
+        return "is empty";
+      case "text":
+        return `${op.op === "equals" ? "is" : "contains"} ${quote(op.value)}`;
+      case "number":
+        return `${NUMBER_PHRASES[op.op]} ${op.value}`;
+      case "date":
+        return dateFilterLabel(op.date);
+      case "options":
+        return `is ${op.options.map((id) => optionLabel(def, id)).join(", ")}`;
+      case "people":
+        return `is ${op.people.map((id) => personLabel(id, lookups)).join(", ")}`;
+      case "checkbox":
+        return `is ${op.value ? "checked" : "unchecked"}`;
+    }
+  })();
+  if (!not) return phrase;
+  return op.type === "text" && op.op === "contains"
+    ? `does not contain ${quote(op.value)}`
+    : negated(phrase);
+}
+
+function describeCustom(condition: CustomCondition, lookups: FilterLookups): string {
+  const found = availability(condition, lookups.fields);
+  if (found.status === "stale") return FIELD_UNAVAILABLE;
+  if (found.status === "unknown") return FIELD_UNKNOWN;
+  return `${found.def.name} ${customPhrase(condition.op, condition.not === true, found.def, lookups)}`;
+}
+
 /** One line for the chip of a condition, as "Status is To do, Done" or "Due date is not overdue". */
 export function describeCondition(condition: Condition, lookups: FilterLookups): string {
+  if (condition.field === "custom") return describeCustom(condition, lookups);
   const label = FIELD_LABELS[condition.field];
   const is = condition.not ? "is not" : "is";
   switch (condition.field) {

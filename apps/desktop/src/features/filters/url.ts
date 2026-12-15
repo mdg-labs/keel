@@ -1,4 +1,12 @@
-import type { NodeKind, Priority, StatusCategory } from "@/lib/bindings.gen";
+import type {
+  Compare,
+  CustomOp,
+  DateFilter,
+  NodeKind,
+  Priority,
+  StatusCategory,
+  TextOp,
+} from "@/lib/bindings.gen";
 import {
   CATEGORIES,
   type Condition,
@@ -58,6 +66,68 @@ function parseDate(value: unknown): DateCondition | null {
   }
 }
 
+const COMPARES: readonly Compare[] = [
+  "equals",
+  "greater",
+  "greater_or_equal",
+  "less",
+  "less_or_equal",
+];
+const TEXT_OPS: readonly TextOp[] = ["equals", "contains"];
+
+function parseDateFilter(value: unknown): DateFilter | null {
+  if (!isRecord(value)) return null;
+  switch (value.type) {
+    case "before":
+    case "after":
+      return isLocalDate(value.date) ? { type: value.type, date: value.date } : null;
+    case "between":
+      return isLocalDate(value.from) && isLocalDate(value.to)
+        ? { type: "between", from: value.from, to: value.to }
+        : null;
+    case "empty":
+      return { type: "empty" };
+    default:
+      return null;
+  }
+}
+
+/** The operator of a custom field's condition from untrusted input, or `null` when it names nothing to compare with. */
+function parseCustomOp(value: unknown): CustomOp | null {
+  if (!isRecord(value)) return null;
+  switch (value.type) {
+    case "is_empty":
+      return { type: "is_empty" };
+    case "text": {
+      const text = typeof value.value === "string" ? value.value.trim() : "";
+      const op = TEXT_OPS.find((candidate) => candidate === value.op);
+      return op && text !== "" ? { type: "text", op, value: text } : null;
+    }
+    case "number": {
+      const op = COMPARES.find((candidate) => candidate === value.op);
+      return op && typeof value.value === "number" && Number.isFinite(value.value)
+        ? { type: "number", op, value: value.value }
+        : null;
+    }
+    case "date": {
+      const date = parseDateFilter(value.date);
+      return date ? { type: "date", date } : null;
+    }
+    case "options": {
+      const options = strings(value.options);
+      return options.length > 0 ? { type: "options", options } : null;
+    }
+    case "people": {
+      const people = strings(value.people);
+      return people.length > 0 ? { type: "people", people } : null;
+    }
+    case "checkbox":
+      return typeof value.value === "boolean" ? { type: "checkbox", value: value.value } : null;
+    default:
+      return null;
+  }
+}
+
 /** One condition from untrusted input, or `null` when nothing of it can be kept. */
 function parseCondition(value: unknown): Condition | null {
   if (!isRecord(value)) return null;
@@ -97,6 +167,11 @@ function parseCondition(value: unknown): Condition | null {
     case "title": {
       const contains = typeof value.contains === "string" ? value.contains.trim() : "";
       return contains === "" ? null : { ...negated, field: "title", contains };
+    }
+    case "custom": {
+      const op = parseCustomOp(value.op);
+      if (typeof value.fieldId !== "string" || value.fieldId === "" || !op) return null;
+      return { ...negated, field: "custom", fieldId: value.fieldId, op };
     }
     default:
       return null;

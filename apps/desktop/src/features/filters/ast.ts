@@ -1,5 +1,7 @@
 import type {
+  CustomOp,
   DateFilter,
+  FieldId,
   Filter_Deserialize,
   LocalDate,
   NodeId,
@@ -70,7 +72,15 @@ export type ConditionBody =
   | { field: "kind"; is: NodeKind[] }
   | { field: "start" | "due"; date: DateCondition }
   | { field: "title"; contains: string };
-export type Condition = { not?: true } & ConditionBody;
+export type BuiltinCondition = { not?: true } & ConditionBody;
+
+/**
+ * A condition on one custom field of the project: the field and the core's own operator on it
+ * (`CustomOp`), so that what the URL carries is what the query sends.
+ */
+export type CustomBody = { field: "custom"; fieldId: FieldId; op: CustomOp };
+export type CustomCondition = { not?: true } & CustomBody;
+export type Condition = BuiltinCondition | CustomCondition;
 
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -146,9 +156,42 @@ function anyOf(parts: Filter_Deserialize[]): Filter_Deserialize | null {
   return parts.length === 1 ? (parts[0] as Filter_Deserialize) : { type: "or", value: parts };
 }
 
+function isDateFilterComplete(date: DateFilter): boolean {
+  switch (date.type) {
+    case "before":
+    case "after":
+      return isLocalDate(date.date);
+    case "between":
+      return isLocalDate(date.from) && isLocalDate(date.to);
+    case "empty":
+      return true;
+  }
+}
+
+/** Whether a custom field's operator names what to compare with; one that does not is not sent. */
+export function isCustomOpComplete(op: CustomOp): boolean {
+  switch (op.type) {
+    case "is_empty":
+    case "checkbox":
+      return true;
+    case "text":
+      return op.value.trim() !== "";
+    case "number":
+      return typeof op.value === "number" && Number.isFinite(op.value);
+    case "date":
+      return isDateFilterComplete(op.date);
+    case "options":
+      return op.options.length > 0;
+    case "people":
+      return op.people.length > 0;
+  }
+}
+
 /** Whether a condition names something to filter by; one that does not is not sent. */
 export function isComplete(condition: Condition): boolean {
   switch (condition.field) {
+    case "custom":
+      return isCustomOpComplete(condition.op);
     case "status":
     case "category":
     case "kind":
@@ -199,6 +242,9 @@ export function conditionFilter(condition: Condition, today: LocalDate): Filter_
       break;
     case "title":
       filter = predicate({ type: "title", op: "contains", value: condition.contains.trim() });
+      break;
+    case "custom":
+      filter = predicate({ type: "custom", field: condition.fieldId, op: condition.op });
       break;
   }
   if (filter === null) return null;
