@@ -384,6 +384,122 @@ describe("a view whose state was changed", () => {
   });
 });
 
+describe("a board view", () => {
+  const doing = encodeURIComponent(
+    JSON.stringify({ v: 1, all: [{ field: "status", is: [DOING] }] }),
+  );
+  const listSort = "sort=due_date&dir=descending&group=priority";
+  const removeFilter = () => page.getByRole("button", { name: "Remove filter: Status is In progress" });
+
+  it("is saved with the filter alone from a board reached from a sorted and grouped list, and is not modified", async () => {
+    const shell = seed();
+    const { router } = await renderApp(`/projects/p1/list?filter=${doing}&${listSort}`);
+    await page.getByRole("link", { name: "Board", exact: true }).click();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/board");
+    // The list's sort and grouping are still in the address; the board does not show them.
+    expect(router.state.location.search).toMatchObject({ sort: "due_date", group: "priority" });
+
+    await page.getByRole("button", { name: "Save view", exact: true }).click();
+    await expect
+      .element(dialog().getByText("Keeps the filter that is on screen under a name.", { exact: true }))
+      .toBeInTheDocument();
+    await dialog().getByRole("textbox", { name: "Name" }).fill("Board of work");
+    await dialog().getByRole("button", { name: "Save view", exact: true }).click();
+    await expect.element(strip().getByText("Board of work", { exact: true })).toBeInTheDocument();
+
+    expect(sent(shell, "create_view")).toEqual([
+      {
+        type: "create_view",
+        name: "Board of work",
+        kind: "board",
+        scope: { type: "project", project: "p1" },
+        filter: and(statusIs(DOING)),
+        sort: [],
+        group_by: null,
+        columns: [],
+      },
+    ]);
+    expect(router.state.location.search).toMatchObject({ view: "v1", sort: "due_date" });
+    expect(page.getByText("Modified").elements()).toEqual([]);
+  });
+
+  it("opens from the sidebar with its filter alone in the address, and is not modified", async () => {
+    const shell = seed();
+    shell.state.views.push(openWork({ kind: "board" }));
+    const { router } = await renderApp(`/projects/p1/board?${listSort}`);
+    await viewLink("Open work").click();
+    await expect.element(strip().getByText("Open work", { exact: true })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/projects/p1/board");
+    expect(router.state.location.search).toMatchObject({
+      view: "v1",
+      filter: { v: 1, all: [{ field: "status", is: [DOING] }] },
+    });
+    for (const key of ["sort", "dir", "group"]) {
+      expect(router.state.location.search).not.toHaveProperty(key);
+    }
+    expect(page.getByText("Modified").elements()).toEqual([]);
+  });
+
+  it("starts from its filter when the address carries only the sort of a list", async () => {
+    const shell = seed();
+    shell.state.views.push(openWork({ kind: "board" }));
+    const { router } = await renderApp(`/projects/p1/board?view=v1&${listSort}`);
+    await expect
+      .poll(() => router.state.location.search)
+      .toMatchObject({ filter: { v: 1, all: [{ field: "status", is: [DOING] }] }, sort: "due_date" });
+    await expect.element(strip().getByText("Open work", { exact: true })).toBeInTheDocument();
+    expect(page.getByText("Modified").elements()).toEqual([]);
+  });
+
+  it("is modified by its filter, and Update view keeps the sort and grouping it stores", async () => {
+    const shell = seed();
+    shell.state.views.push(openWork({ kind: "board" }));
+    await renderApp(`/projects/p1/board?view=v1&filter=${doing}&${listSort}`);
+    await expect.element(strip().getByText("Open work", { exact: true })).toBeInTheDocument();
+    expect(page.getByText("Modified").elements()).toEqual([]);
+
+    await removeFilter().click();
+    await expect.element(strip().getByText("Modified", { exact: true })).toBeInTheDocument();
+    await strip().getByRole("button", { name: "Update view" }).click();
+    await expect.element(page.getByText("Modified")).not.toBeInTheDocument();
+    expect(sent(shell, "update_view")).toEqual([
+      {
+        type: "update_view",
+        id: "v1",
+        filter: { type: "set", value: and() },
+        sort: { type: "keep" },
+        group_by: { type: "keep" },
+        columns: { type: "keep" },
+      },
+    ]);
+    expect(shell.state.views[0]?.group_by).toEqual({ type: "priority" });
+    expect(shell.state.views[0]?.sort).toEqual([
+      { key: { type: "due_date" }, direction: "descending" },
+    ]);
+  });
+
+  it("is put back by Reset, which leaves the sort and grouping of the list in the address", async () => {
+    const shell = seed();
+    shell.state.views.push(openWork({ kind: "board" }));
+    // The list was sorted and grouped otherwise than the view stores.
+    const { router } = await renderApp(
+      `/projects/p1/board?view=v1&filter=${doing}&sort=title&dir=ascending&group=status`,
+    );
+    await removeFilter().click();
+    await expect.element(strip().getByText("Modified", { exact: true })).toBeInTheDocument();
+
+    await strip().getByRole("button", { name: "Reset" }).click();
+    await expect.element(page.getByText("Modified")).not.toBeInTheDocument();
+    expect(router.state.location.search).toMatchObject({
+      filter: { v: 1, all: [{ field: "status", is: [DOING] }] },
+      sort: "title",
+      dir: "ascending",
+      group: "status",
+    });
+    expect(sent(shell, "update_view")).toEqual([]);
+  });
+});
+
 describe("the views in the sidebar", () => {
   it("lists the workspace's views and each project's, in the order the core keeps them", async () => {
     const shell = seed();

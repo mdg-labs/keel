@@ -140,7 +140,9 @@ function SaveViewDialog({
         <DialogHeader>
           <DialogTitle>Save view</DialogTitle>
           <DialogDescription>
-            Keeps the filter, sort and grouping that are on screen under a name.
+            {kind === "board"
+              ? "Keeps the filter that is on screen under a name."
+              : "Keeps the filter, sort and grouping that are on screen under a name."}
           </DialogDescription>
         </DialogHeader>
         <SaveForm
@@ -161,7 +163,8 @@ function SaveViewDialog({
 
 /**
  * The "Save view" control of the toolbar: it asks for a name and for who can see the view (this
- * project, or every one), and sends the kind of the page and the state on screen to the core.
+ * project, or every one), and sends the kind of the page and the state on screen to the core (the
+ * board's state is its filter alone, see `stateOfSearch`).
  * `onSaved` gets the ID of the new view. A read-only workspace cannot save one.
  */
 export function SaveViewButton({
@@ -180,7 +183,7 @@ export function SaveViewButton({
   return (
     <>
       <ToolbarTip
-        tip="Save the filter, sort and grouping as a view"
+        tip={kind === "board" ? "Save the filter as a view" : "Save the filter, sort and grouping as a view"}
         trigger={<ToolbarButton disabled={readOnly} onClick={() => setOpen(true)} />}
       >
         <BookmarkPlusIcon className="size-3.5" />

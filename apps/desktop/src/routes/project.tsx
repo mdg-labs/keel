@@ -201,7 +201,7 @@ function ProjectPage({
                 if (id) onSearch({ view: id });
               }}
               project={project}
-              state={stateOfSearch(search)}
+              state={stateOfSearch(search, view)}
             />
             <Tooltip>
               <TooltipTrigger

@@ -23,8 +23,10 @@ import type {
   Filter_Serialize,
   GroupKey,
   LocalDate,
+  Patch,
   SavedView_Serialize,
   SortSpec_Deserialize,
+  ViewKind,
 } from "@/lib/bindings.gen";
 
 /**
@@ -48,40 +50,53 @@ export type ViewState = {
   group: GroupBy | null;
 };
 
-/** The state the URL carries. */
-export function stateOfSearch(search: ListSearch): ViewState {
+/**
+ * Whether a view of `kind` keeps the sort and the grouping. The board shows and edits only the
+ * filter: the list's sort and grouping stay in the URL for the list, and a board view neither
+ * saves them, compares them nor writes them back. Every other kind keeps all three.
+ */
+function keepsLayout(kind: ViewKind): boolean {
+  return kind !== "board";
+}
+
+/** The state the URL carries, as a view of `kind` keeps it. */
+export function stateOfSearch(search: ListSearch, kind: ViewKind): ViewState {
+  const keeps = keepsLayout(kind);
   return {
     conditions: conditionsOf(search.filter),
-    sorts: sortsOf(search),
-    group: search.group ?? null,
+    sorts: keeps ? sortsOf(search) : [],
+    group: keeps ? (search.group ?? null) : null,
   };
 }
 
-/** The search parameters of a state; the ones it does not use are `undefined`, so that applying it clears them. */
+/**
+ * The search parameters of a state of a view of `kind`. For the list the ones the state does not
+ * use are `undefined`, so that applying it clears them; for the board only the filter is named, so
+ * that a change of the open page's URL leaves the list's sort and grouping in it as they are. The
+ * sidebar's link to a view starts a new URL instead, of these and the view's ID.
+ */
 export function searchOfState(
   state: ViewState,
+  kind: ViewKind,
 ): Pick<ListSearch, "filter" | "sort" | "dir" | "group"> {
-  return {
-    filter: toFilterParam(state.conditions),
-    ...sortParams(state.sorts),
-    group: state.group ?? undefined,
-  };
+  const filter = toFilterParam(state.conditions);
+  if (!keepsLayout(kind)) return { filter };
+  return { filter, ...sortParams(state.sorts), group: state.group ?? undefined };
 }
 
-/** Whether the URL carries a filter, a sort or a grouping. */
-export function hasState(search: ListSearch): boolean {
+/** Whether the URL carries what a view of `kind` keeps: a filter, and for the list a sort or a grouping. */
+export function hasState(search: ListSearch, kind: ViewKind): boolean {
   return (
     search.filter !== undefined ||
-    search.sort !== undefined ||
-    search.dir !== undefined ||
-    search.group !== undefined
+    (keepsLayout(kind) &&
+      (search.sort !== undefined || search.dir !== undefined || search.group !== undefined))
   );
 }
 
 /** What of a saved view cannot be shown or kept by the list: a part of its filter, a grouping by a custom field. */
 export type Unsupported = { filter: number; group: boolean };
 
-/** The state a saved view stands for, and what of it the list cannot show. */
+/** The state a saved view stands for, as a view of its kind keeps it, and what of it the page cannot show. */
 export function stateOfView(view: SavedView_Serialize): {
   state: ViewState;
   unsupported: Unsupported;
@@ -100,6 +115,12 @@ export function stateOfView(view: SavedView_Serialize): {
   );
   const grouping = view.group_by;
   const group = GROUP_BYS.find((candidate) => candidate === grouping?.type) ?? null;
+  if (!keepsLayout(view.kind)) {
+    return {
+      state: { conditions, sorts: [], group: null },
+      unsupported: { filter: unsupported, group: false },
+    };
+  }
   return {
     state: { conditions, sorts, group },
     unsupported: { filter: unsupported, group: grouping !== null && group === null },
@@ -160,7 +181,30 @@ function stored(state: ViewState): string {
   });
 }
 
+/**
+ * The fields of an `update_view` that put the state on screen into a view of `kind`. The board
+ * neither shows nor edits the sort and the grouping, so it leaves the stored ones alone.
+ */
+export function viewUpdate(
+  state: ViewState,
+  kind: ViewKind,
+  today: LocalDate,
+): {
+  filter: Patch<Filter_Deserialize>;
+  sort: Patch<SortSpec_Deserialize[]>;
+  group_by: Patch<GroupKey>;
+} {
+  const parts = viewParts(state, today);
+  const filter: Patch<Filter_Deserialize> = { type: "set", value: parts.filter };
+  if (!keepsLayout(kind)) return { filter, sort: { type: "keep" }, group_by: { type: "keep" } };
+  return {
+    filter,
+    sort: { type: "set", value: parts.sort },
+    group_by: parts.group_by ? { type: "set", value: parts.group_by } : { type: "clear" },
+  };
+}
+
 /** Whether what is on screen differs from what the saved view keeps. */
 export function isModified(search: ListSearch, view: SavedView_Serialize): boolean {
-  return stored(stateOfSearch(search)) !== stored(stateOfView(view).state);
+  return stored(stateOfSearch(search, view.kind)) !== stored(stateOfView(view).state);
 }

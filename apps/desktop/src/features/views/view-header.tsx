@@ -16,7 +16,7 @@ import {
   stateOfSearch,
   stateOfView,
   type ViewSearch,
-  viewParts,
+  viewUpdate,
 } from "./view-state";
 
 /** The row under the toolbar that says which saved view is open: one line, with a hairline below, like the filter row. */
@@ -94,7 +94,9 @@ function DeletedView({ view, onClose }: { view: SavedView_Serialize; onClose: ()
  * The view is live and fits this page. It starts the state of the page from the view when the
  * URL carries none (a link to the view, not one that came from the sidebar), says when the state
  * on screen differs from the view's ("Modified"), and offers "Update view", which stores the
- * state on screen in the view, and "Reset", which puts the view's state back on screen.
+ * state on screen in the view, and "Reset", which puts the view's state back on screen. A board
+ * view keeps only the filter (`view-state.ts`): the list's sort and grouping in the URL neither
+ * start it, mark it modified nor reach the view, and Reset leaves them.
  */
 function LiveView({
   view,
@@ -121,23 +123,16 @@ function LiveView({
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    if (hasState(search)) return;
-    const wanted = searchOfState(saved.state);
-    if (hasState(wanted)) onSearch(wanted);
+    if (hasState(search, view.kind)) return;
+    const wanted = searchOfState(saved.state, view.kind);
+    if (hasState(wanted, view.kind)) onSearch(wanted);
   });
 
   async function update() {
     setFailure(null);
-    const parts = viewParts(stateOfSearch(search), localToday());
+    const parts = viewUpdate(stateOfSearch(search, view.kind), view.kind, localToday());
     try {
-      await command.run({
-        type: "update_view",
-        id: view.id,
-        filter: { type: "set", value: parts.filter },
-        sort: { type: "set", value: parts.sort },
-        group_by: parts.group_by ? { type: "set", value: parts.group_by } : { type: "clear" },
-        columns: { type: "keep" },
-      });
+      await command.run({ type: "update_view", id: view.id, ...parts, columns: { type: "keep" } });
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error));
     }
@@ -165,7 +160,7 @@ function LiveView({
           </Button>
           <Button
             className={SMALL_BUTTON}
-            onClick={() => onSearch(searchOfState(saved.state))}
+            onClick={() => onSearch(searchOfState(saved.state, view.kind))}
             size="sm"
             variant="ghost"
           >

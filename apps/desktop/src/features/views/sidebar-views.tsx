@@ -40,7 +40,7 @@ const KIND_NAMES = { gantt: "Gantt", calendar: "Calendar" } as const;
  * It is an element for the `render` of a menu button, which gives it its props, so it is not a component.
  */
 function viewLink(view: SavedView_Serialize, projectId: string) {
-  const search = { ...searchOfState(stateOfView(view).state), view: view.id };
+  const search = { ...searchOfState(stateOfView(view).state, view.kind), view: view.id };
   return view.kind === "board" ? (
     <Link params={{ projectId }} search={search} to="/projects/$projectId/board" />
   ) : (
