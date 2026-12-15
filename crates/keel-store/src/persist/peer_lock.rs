@@ -35,14 +35,16 @@
 //! * The share a compaction or a finished creation takes back: [`RETAKE_WAIT`].
 //!
 //! A peer slot is waited for in one case only: an open that names the slot its own store held
-//! until it dropped it (`NewPeers::released`). `keel-core` makes that open only when it reopens
-//! the store after a failed command, import, repair commit or compaction. The open tries the named
-//! slot first and waits up to [`RELEASED_WAIT`] for its lock, with the owner, retirement and
-//! clean-log checks of any slot. When the wait runs out, or the slot is not usable, the scan
-//! runs as usual and may make a new slot. Every other slot, and every open that names no
-//! released slot, is taken or skipped without waiting: a busy slot is skipped, as a slot held
-//! by a live process is, and the next one is tried. [`LockWaits`] lets a test shorten or lengthen the first
-//! two.
+//! until it dropped it (`NewPeers::released`). `keel-core` makes that open only when it opens the
+//! store again after a failure: a failed command, import or compaction, or a failed repair
+//! commit, whether it followed an import or a compaction or was made while the workspace was
+//! first opened. A first open that held no slot, or a read-only one, names none. The open tries
+//! the named slot first and waits up to [`RELEASED_WAIT`] for its lock, with the owner,
+//! retirement and clean-log checks of any slot. When the wait runs out, or the slot is not
+//! usable, the scan runs as usual and may make a new slot. Every other slot, and every open that
+//! names no released slot, is taken or skipped without waiting: a busy slot is skipped, as a slot
+//! held by a live process is, and the next one is tried. [`LockWaits`] lets a test shorten or
+//! lengthen the first two.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -76,9 +78,9 @@ pub(crate) const SHARED_WAIT: Duration = Duration::from_secs(2);
 pub(crate) const EXCLUSIVE_WAIT: Duration = Duration::from_millis(250);
 /// How long the share a compaction or a finished creation let go of is waited for.
 pub(crate) const RETAKE_WAIT: Duration = Duration::from_secs(5);
-/// How long an open that names a released slot (the reopen `keel-core` makes after a failed
-/// command, import, repair commit or compaction) waits for the lock of the slot the core held
-/// until it dropped its store.
+/// How long an open that names a released slot (the open `keel-core` makes again after a failed
+/// command, import, compaction or repair commit, the last also at the first open of a workspace)
+/// waits for the lock of the slot the core held until it dropped its store.
 pub(crate) const RELEASED_WAIT: Duration = Duration::from_millis(250);
 /// The pause between two attempts to take a lock that is held.
 const POLL: Duration = Duration::from_millis(5);
@@ -208,9 +210,9 @@ pub(crate) struct NewPeers<'a> {
     /// operations of, and, for a replacement slot, the ones records waiting for missing
     /// predecessors hold or depend on.
     pub used: BTreeSet<PeerId>,
-    /// The slot this process held until it dropped its store a moment ago, named by the reopen
-    /// `keel-core` makes after a failed command, import, repair commit or compaction; `None` for
-    /// every open that names none.
+    /// The slot this process held until it dropped its store a moment ago, named by the open
+    /// `keel-core` makes again after a failed command, import, compaction or repair commit (the
+    /// last also at the first open of a workspace); `None` for every open that names none.
     pub released: Option<PeerId>,
 }
 

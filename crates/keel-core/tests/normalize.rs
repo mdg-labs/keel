@@ -12,21 +12,23 @@
 mod common;
 
 mod normalize {
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet, HashSet};
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     use keel_core::normalize::{MAX_PASSES, check_invariants};
     use keel_core::{
         AuthorContext, Client, Command, CommandId, Core, CustomOp, FieldId, FieldType, Filter,
         HistoryEntity, Imported, ItemQuery, KeelError, Marker, NamedEntity, NewStatus, Node,
-        NodeId, NodeKind, Page, Place, Predicate, Query, QueryResult, Rank, SYSTEM_PERSON,
+        NodeId, NodeKind, Page, PeerId, Place, Predicate, Query, QueryResult, Rank, SYSTEM_PERSON,
         SeededIdSource, StatusCategory, StatusId, TextOp, Timestamp, ValidationError, Violation,
         Workflow,
     };
     use keel_domain::{Handling, IdSourceExt};
-    use keel_store::test_support::Migration;
+    use keel_store::test_support::{Migration, on_lock_busy};
     use keel_store::{PeerPolicy, Position, Store};
     use serde_json::json;
 
@@ -2750,6 +2752,108 @@ mod normalize {
         let (first, second) = later(&a, from_a, from_b);
         assert_eq!(key_of(&a, first), "KEEL-7");
         assert_eq!(key_of(&a, second), "KEEL-8");
+    }
+
+    /// Two replicas that each created an item with the same key, `a` having taken in `b`'s change
+    /// without repairing it, and closed. Returns the folder of `a` with its owner of the
+    /// temporary directory, the peer `a` wrote as and the peer directories.
+    fn unrepaired_on_disk() -> (TempDir, PathBuf, PeerId, BTreeSet<String>) {
+        let (p, _keel, _from_a, _from_b) = duplicate_pair();
+        let Pair {
+            tmp,
+            a_dir,
+            mut a,
+            mut b,
+        } = p;
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        a.fail_next_repair(0, 1, MAX_PASSES);
+        a.import_updates(&for_a).unwrap();
+        let peer = a.peer_id().unwrap();
+        drop(a);
+        drop(b);
+        let peers = peer_dirs(&a_dir);
+        (tmp, a_dir, peer, peers)
+    }
+
+    /// The names of the peer directories of the folder.
+    fn peer_dirs(dir: &Path) -> BTreeSet<String> {
+        fs::read_dir(dir.join("doc").join("updates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// A copy of the slot's `peer.lock` handle, kept open across the failed repair, holds the lock
+    /// after the open dropped its store, as a child process spawned by another thread does on
+    /// Unix. Taking a clone of the handle makes the same late release on Windows, where a lock
+    /// lives as long as any duplicate of the handle that took it.
+    #[test]
+    fn the_reopen_after_a_failed_repair_at_open_waits_for_the_slot_it_released() {
+        let (_tmp, a_dir, peer, peers) = unrepaired_on_disk();
+        let held = Rc::new(RefCell::new(None));
+        let released = Rc::new(Cell::new(false));
+        let mut hook = None;
+        let (sink, late, ran) = (held.clone(), held.clone(), released.clone());
+        let a = Core::open_hooked_holding_peer_lock(
+            &a_dir,
+            config(1, 41),
+            MAX_PASSES,
+            Some((0, 1)),
+            &mut |lock| {
+                assert!(lock.is_some(), "the open writes, so it holds a slot");
+                *sink.borrow_mut() = lock;
+                // The release happens from inside the reopen's wait for the slot: the first
+                // attempt that finds the lock held runs this, so no scheduling decides whether
+                // it is late. It is installed after the first open, which waits for nothing.
+                let (late, ran) = (late.clone(), ran.clone());
+                hook = Some(on_lock_busy(move || {
+                    drop(late.borrow_mut().take());
+                    ran.set(true);
+                }));
+            },
+        )
+        .unwrap();
+
+        assert!(released.get(), "the reopen waited for the slot's lock");
+        assert!(a.normalization().error.is_some(), "the repair failed");
+        assert_eq!(a.peer_id().unwrap(), peer, "the core writes as its peer");
+        assert_eq!(peer_dirs(&a_dir), peers, "no peer directory was made");
+        drop(a);
+        drop(hook);
+
+        // What the failed repair left is repaired by the next open, as its own peer again.
+        let a = Core::open(&a_dir, config(1, 42)).unwrap();
+        assert_eq!(a.peer_id().unwrap(), peer);
+        assert!(a.normalization().settled);
+        assert_eq!(peer_dirs(&a_dir), peers);
+    }
+
+    #[test]
+    fn the_reopen_after_a_failed_repair_at_open_gives_up_on_a_slot_that_stays_held() {
+        let (_tmp, a_dir, peer, peers) = unrepaired_on_disk();
+        // Another holder of the lock that does not let go.
+        let held = Rc::new(RefCell::new(None));
+        let sink = held.clone();
+        let started = Instant::now();
+        let a = Core::open_hooked_holding_peer_lock(
+            &a_dir,
+            config(1, 41),
+            MAX_PASSES,
+            Some((0, 1)),
+            &mut |lock| *sink.borrow_mut() = lock,
+        )
+        .unwrap();
+        let waited = started.elapsed();
+
+        // The wait is short and bounded, and what follows is a new slot, not an error.
+        assert!(held.borrow().is_some(), "the slot's lock was held");
+        assert!(waited >= Duration::from_millis(200), "waited {waited:?}");
+        assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+        assert!(a.normalization().error.is_some(), "the repair failed");
+        assert_ne!(a.peer_id().unwrap(), peer);
+        assert_eq!(peer_dirs(&a_dir).len(), peers.len() + 1);
+        drop(a);
+        drop(held);
     }
 
     #[test]

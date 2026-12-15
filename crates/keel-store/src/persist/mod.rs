@@ -182,9 +182,10 @@
 //! common answer and the wait is spent inside the command that triggered the compaction.
 //! Taking the share back after a compaction or a creation waits up to `RETAKE_WAIT` (5 s).
 //! Peer slots are waited for in one case: the open that [`PeerPolicy::after_release_of`] marks,
-//! which tries the slot its caller held until it dropped its store first and waits up to
-//! `RELEASED_WAIT` (250 ms) for its lock, then falls back to the scan and a new slot as
-//! any open does. Nothing is written before a refusal, and no wait changes which lock is taken
+//! which `keel-core` makes again after a failed command, import, compaction or repair commit
+//! (the last also while a workspace is first opened). It tries the slot its caller held until it
+//! dropped its store first and waits up to `RELEASED_WAIT` (250 ms) for its lock, then falls
+//! back to the scan and a new slot as any open does. Nothing is written before a refusal, and no wait changes which lock is taken
 //! when. The `peer_lock` module docs have the details.
 
 mod create;
@@ -237,8 +238,8 @@ pub struct PeerPolicy {
     pub author: AuthorContext,
     /// Where the ID of a new slot comes from; `None` draws it at random.
     pub peer_ids: Option<Arc<dyn PeerIdSource>>,
-    /// The slot the caller let go of just before this open, if the open is its reopen after a
-    /// failure.
+    /// The slot the caller let go of just before this open, if the open is the one it makes again
+    /// after a failed command, import, compaction or repair commit.
     released: Option<PeerId>,
 }
 
