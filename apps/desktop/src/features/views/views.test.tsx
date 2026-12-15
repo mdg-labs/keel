@@ -22,8 +22,8 @@ const statusIs = (...statuses: string[]): Filter_Serialize => ({
 });
 
 /** A shell with the projects `p1` and `p2`, a workflow, a person and three tasks. */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const keel = node("p1", "project", "KEEL", "Keel");
   keel.workflow = "w1";
   shell.state.projects.push(keel, node("p2", "project", "WEB", "Website"));
@@ -591,6 +591,28 @@ describe("a view that was deleted", () => {
       .element(page.getByRole("button", { name: "Restore Open work" }))
       .not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Restore Everything" })).toBeInTheDocument();
+  });
+
+  it("cannot be restored from the page that names it in a read-only workspace", async () => {
+    const shell = seed({ readOnly: true });
+    shell.state.views.push(openWork({ tombstone: { deleted_at: 0, deleted_by: "u1" } }));
+    await renderApp("/projects/p1/list?view=v1");
+    const restore = strip().getByRole("button", { name: "Restore view" });
+    await expect.element(restore).toBeInTheDocument();
+    await expect.element(restore).toBeDisabled();
+    await restore.click({ force: true });
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("cannot be restored from the trash in a read-only workspace", async () => {
+    const shell = seed({ readOnly: true });
+    shell.state.views.push(openWork({ tombstone: { deleted_at: 0, deleted_by: "u1" } }));
+    await renderApp("/trash");
+    const restore = page.getByRole("button", { name: "Restore Open work" });
+    await expect.element(restore).toBeInTheDocument();
+    await expect.element(restore).toBeDisabled();
+    await restore.click({ force: true });
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
   it("says no view was deleted when none was, and shows the failure of reading them", async () => {

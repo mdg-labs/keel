@@ -50,9 +50,10 @@ function CloseView({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The view is deleted: it says so, and offers to bring it back; the list shows what the URL says. */
+/** The view is deleted: it says so, and offers to bring it back unless the workspace is read-only; the list shows what the URL says. */
 function DeletedView({ view, onClose }: { view: SavedView_Serialize; onClose: () => void }) {
   const command = useViewCommand();
+  const readOnly = useReadOnly();
   const [failure, setFailure] = useState<string | null>(null);
 
   async function restore() {
@@ -71,7 +72,7 @@ function DeletedView({ view, onClose }: { view: SavedView_Serialize; onClose: ()
       <span className="text-muted-foreground">This view was deleted.</span>
       <Button
         className={SMALL_BUTTON}
-        disabled={command.isPending}
+        disabled={readOnly || command.isPending}
         onClick={() => void restore()}
         size="sm"
         variant="outline"

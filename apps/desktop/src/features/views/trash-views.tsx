@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize, SavedView_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { useScopedViews, useViewCommand } from "./use-views";
 
@@ -23,6 +24,7 @@ function DeletedView({
 }) {
   const command = useViewCommand();
   const [restoring, setRestoring] = useState(false);
+  const readOnly = useReadOnly();
 
   async function restore() {
     onFailed(null);
@@ -48,7 +50,7 @@ function DeletedView({
         <Button
           aria-label={`Restore ${view.name}`}
           className="text-ui sm:text-ui"
-          disabled={restoring}
+          disabled={restoring || readOnly}
           onClick={() => void restore()}
           size="sm"
           variant="ghost"
@@ -62,7 +64,8 @@ function DeletedView({
 }
 
 /**
- * The deleted saved views of the workspace and of its projects, each with a restore action. A
+ * The deleted saved views of the workspace and of its projects, each with a restore action (off in
+ * a read-only workspace). A
  * restored view leaves the list once the core reports the change; a refused restore is shown under
  * the list. The section tells `onEmpty` whether it has nothing to show (`null` while that is not
  * known, and when a read failed), and draws nothing while `hidden`, without ending its queries.
