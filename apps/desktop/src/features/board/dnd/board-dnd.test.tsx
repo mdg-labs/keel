@@ -647,6 +647,37 @@ describe("a column whose next page is not loaded", () => {
   });
 });
 
+describe("the instruction for a card", () => {
+  const INSTRUCTION =
+    "Cards are moved with the pointer. To move one with the keyboard, press Alt with the up or down arrow to move it within its column, or Alt with the left or right arrow to move it to the previous or next column.";
+
+  /** What a screen reader reads after the focused card's name: the element its title button points at. */
+  function describedBy(title: string): string | undefined {
+    const button = page.getByRole("button", { name: title, exact: true }).element();
+    const id = button.getAttribute("aria-describedby");
+    return id === null ? undefined : (document.getElementById(id)?.textContent ?? undefined);
+  }
+
+  it("is read on the focused card of every column and names the keyboard moves of the board", async () => {
+    const shell = seed();
+    task(shell, "1", TODO);
+    task(shell, "2", DOING);
+    task(shell, "3", DONE);
+    await renderBoard();
+    for (const title of ["Card 1", "Card 2", "Card 3"]) {
+      expect(describedBy(title)).toBe(INSTRUCTION);
+    }
+  });
+
+  it("is not read in a read-only workspace, whose board refuses those keys", async () => {
+    const shell = seed();
+    tasks(shell, TODO, ["1"]);
+    await renderBoard({ readOnly: true });
+    const button = page.getByRole("button", { name: "Card 1", exact: true }).element();
+    expect(button.hasAttribute("aria-describedby")).toBe(false);
+  });
+});
+
 describe("a read-only workspace", () => {
   it("does not let a card be dragged", async () => {
     const shell = seed();

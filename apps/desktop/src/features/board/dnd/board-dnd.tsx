@@ -305,7 +305,7 @@ export function BoardDnd({
           announcements,
           screenReaderInstructions: {
             draggable:
-              "Cards are moved with the pointer. To move one with the keyboard, change its status in the item's detail panel.",
+              "Cards are moved with the pointer. To move one with the keyboard, press Alt with the up or down arrow to move it within its column, or Alt with the left or right arrow to move it to the previous or next column.",
           },
         }}
         collisionDetection={collisionDetection}
@@ -359,7 +359,8 @@ export function SortableCard({
 }) {
   const { locked } = useBoardDnd();
   const markers = useMarkersOf(row.node.id);
-  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
+  const readOnly = useReadOnly();
+  const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: row.node.id,
     data: { type: "card", row, status, following } satisfies CardData,
     disabled: locked,
@@ -377,7 +378,15 @@ export function SortableCard({
       {...listeners}
     >
       <div className={cn("flex flex-col gap-1", isDragging && "invisible")}>
-        <ItemCard category={category} onOpen={onOpen} people={people} row={row} today={today} />
+        <ItemCard
+          category={category}
+          // A read-only board refuses the moves the instruction names, so it points at nothing.
+          describedBy={readOnly ? undefined : attributes["aria-describedby"]}
+          onOpen={onOpen}
+          people={people}
+          row={row}
+          today={today}
+        />
         <MarkerBadges markers={markers} />
       </div>
       {isDragging ? (

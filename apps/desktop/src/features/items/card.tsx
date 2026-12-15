@@ -36,6 +36,7 @@ export function ItemCard({
   category,
   today,
   lifted = false,
+  describedBy,
   onOpen,
 }: {
   row: ItemRow_Serialize;
@@ -43,6 +44,8 @@ export function ItemCard({
   category: StatusCategory;
   today: LocalDate;
   lifted?: boolean;
+  /** The id of the element that describes the card; the title button, the card's focus target, points at it. */
+  describedBy?: string;
   onOpen: (id: string) => void;
 }) {
   const { node } = row;
@@ -70,6 +73,7 @@ export function ItemCard({
         />
       </div>
       <button
+        aria-describedby={describedBy}
         className={cn(
           "break-words text-left font-medium text-ui outline-none after:absolute after:inset-0 after:rounded-card",
           done && "text-muted-foreground",
