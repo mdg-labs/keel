@@ -564,6 +564,30 @@ mod persist {
     }
 
     #[test]
+    fn a_released_slot_retired_while_it_is_waited_for_is_not_taken() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+        let (released, held) = released_slot(&dir);
+        let held = Rc::new(RefCell::new(Some(held)));
+
+        // The holder of the lock writes the mark and only then lets go, as a replacement of
+        // the slot does, so the lock is free when the mark is already there.
+        let waited = Rc::new(Cell::new(false));
+        let (late, flag, marked) = (held.clone(), waited.clone(), peer_dir(&dir, released));
+        let _hook = on_lock_busy(move || {
+            fs::write(marked.join("retired"), b"").unwrap();
+            drop(late.borrow_mut().take());
+            flag.set(true);
+        });
+        let (mut store, report) = Store::open(&dir, &policy(1).after_release_of(released)).unwrap();
+        assert!(waited.get(), "the open waited for the released slot");
+        assert_ne!(report.peer, released, "a retired slot is not taken");
+        assert!(report.is_clean() && has(&store, 0), "{report:?}");
+        add(&mut store, 1);
+    }
+
+    #[test]
     fn the_wait_for_a_released_slot_that_stays_held_is_bounded_and_ends_in_a_new_slot() {
         let tmp = TempDir::new();
         let dir = create(&tmp);

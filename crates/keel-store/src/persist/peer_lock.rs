@@ -244,7 +244,7 @@ pub(crate) fn allocate(
 /// Takes the slot of `peer`, waiting up to `wait` for its lock, when it is not retired, belongs
 /// to the owner `wanted` and its log is clean. The wait only decides how long a held lock is
 /// given to go; every check applies as for a slot found by the scan, and none is made before
-/// the owner file has shown the slot is there.
+/// the owner file has shown the slot is there. Retirement is checked again once the lock is held.
 fn take_slot(
     layout: &Layout,
     workspace: WorkspaceId,
@@ -266,6 +266,13 @@ fn take_slot(
     let Some(lock) = lock_exclusive(&layout.peer_lock(peer), wait)? else {
         return Ok(None);
     };
+    // The mark is looked at again: a process that replaces a slot writes it while it still
+    // holds the lock, so a mark written during the wait, or between the first look and the
+    // attempt, is there by the time the lock is ours. The first look stays, so that a retired
+    // slot's lock file is not opened for nothing.
+    if layout.peer_retired(peer).exists() {
+        return Ok(None);
+    }
     // With the lock held nobody else appends to the log, so what is read here is final.
     // A log that does not end cleanly is never written to again: the bytes after its last
     // record may be an append that never finished, or damage to records another process
