@@ -9,6 +9,7 @@ import { renderApp } from "@/features/shell/render-app";
 import { execute, openWorkspace } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, person, PERSON, refuse, workflow } from "@/test/mock-core";
+import { expectNeverShown, expectToastClosed } from "@/test/toast-absence";
 import { announceDestructive } from "./announce";
 import { undoSession, undoStack } from "./instance";
 
@@ -233,9 +234,7 @@ describe("the toast after a destructive action", () => {
     expect(
       shell.callsOf("core_execute:restore_project").map((call) => call.payload),
     ).toEqual([{ command: { type: "restore_project", id: "p2" } }]);
-    await expect
-      .element(page.getByRole("button", { name: "Undo", exact: true }))
-      .not.toBeInTheDocument();
+    await expectToastClosed(page.getByRole("button", { name: "Undo", exact: true }));
 
     // The restore is the redo of the delete.
     await redoKey();
@@ -250,7 +249,7 @@ describe("the toast after a destructive action", () => {
     await deleteProject(keel());
     await expect.element(keel()).not.toBeInTheDocument();
     // The toast of the first delete is gone; the one of the second offers its own undo.
-    await expect.element(page.getByText("Deleted Website", { exact: true })).not.toBeInTheDocument();
+    await expectToastClosed(page.getByText("Deleted Website", { exact: true }));
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await expect.element(keel()).toBeInTheDocument();
     expect(shell.callsOf("core_execute:restore_project").map((call) => call.payload)).toEqual([
@@ -278,9 +277,7 @@ describe("the toast after a destructive action", () => {
       { title: "Not recorded" },
     );
     await expect.element(page.getByText("Not recorded", { exact: true })).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("button", { name: "Undo", exact: true }))
-      .not.toBeInTheDocument();
+    await expectNeverShown(page.getByRole("button", { name: "Undo", exact: true }));
   });
 });
 
@@ -349,9 +346,7 @@ describe("another workspace", () => {
     release();
     await expect.element(page.getByText("Deleted Website", { exact: true })).toBeInTheDocument();
     expect(undoStack.canUndo).toBe(false);
-    await expect
-      .element(page.getByRole("button", { name: "Undo", exact: true }))
-      .not.toBeInTheDocument();
+    await expectNeverShown(page.getByRole("button", { name: "Undo", exact: true }));
     await undoKey();
     await settle();
     expect(shell.callsOf("core_execute:restore_project")).toEqual([]);
@@ -462,8 +457,8 @@ describe("a switch to another workspace that is under way", () => {
     release();
     await expect.poll(() => undoSession.busy).toBe(false);
     await settle();
-    expect(document.body.innerText).not.toContain("Could not undo");
-    expect(document.body.innerText).not.toContain("is no longer the open one");
+    await expectNeverShown("Could not undo");
+    await expectNeverShown("is no longer the open one");
     expect(undoStack.canUndo).toBe(false);
     expect(undoStack.canRedo).toBe(false);
   });
@@ -544,14 +539,14 @@ describe("a read-only workspace", () => {
     expect(undoStack.canUndo).toBe(false);
     expect(undoStack.canRedo).toBe(false);
     // The refusal is a toast of its own; nothing else follows from the keys.
-    await expect.element(page.getByText("Could not undo", { exact: false })).not.toBeInTheDocument();
+    await expectNeverShown("Could not undo");
 
     await undoKey();
     await redoKey();
     await redoShiftKey();
     await settle();
     expect(shell.callsOf("core_execute")).toEqual([]);
-    await expect.element(page.getByText("Could not undo", { exact: false })).not.toBeInTheDocument();
-    await expect.element(page.getByText("Could not redo", { exact: false })).not.toBeInTheDocument();
+    await expectNeverShown("Could not undo");
+    await expectNeverShown("Could not redo");
   });
 });
