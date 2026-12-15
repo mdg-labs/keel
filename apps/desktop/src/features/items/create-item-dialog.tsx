@@ -28,6 +28,7 @@ import type {
   Node_Serialize,
   NodeId,
   PersonId,
+  Person_Serialize,
   Priority,
   Query_Deserialize,
   StatusId,
@@ -61,6 +62,17 @@ const PARENT_LIMIT = 1000;
 /** The status a new item starts in, as the core picks it: the first live `todo` status. */
 function initialStatus(statuses: readonly Status_Serialize[]): StatusId | null {
   return statuses.find((status) => status.category === "todo")?.id ?? null;
+}
+
+/** `ids` without the people who are deleted or not people of the workspace. */
+function livePeople(
+  ids: readonly PersonId[],
+  people: ReadonlyMap<PersonId, Person_Serialize>,
+): PersonId[] {
+  return ids.filter((id) => {
+    const person = people.get(id);
+    return person !== undefined && !person.tombstone;
+  });
 }
 
 /** The epics or tasks of a project that an item of `kind` can go under. */
@@ -259,18 +271,14 @@ function CreateItemForm({
   const [kind, setKind] = useState<ItemKind>(presetKind ?? "task");
   const [chosenParent, setChosenParent] = useState<string | null>(presetParent ?? null);
   const [title, setTitle] = useState(initialTitle);
-  const [status, setStatus] = useState<StatusId | null>(
+  const [chosenStatus, setStatus] = useState<StatusId | null>(
     () =>
       lookups.statuses.find((candidate) => candidate.id === presetStatus)?.id ??
       initialStatus(lookups.statuses),
   );
   const [priority, setPriority] = useState<Priority | null>(presetPriority ?? null);
-  // A start assignee who is not a live person of the workspace is left out.
-  const [assignees, setAssignees] = useState<PersonId[]>(() =>
-    (presetAssignees ?? []).filter((id) => {
-      const person = lookups.people.get(id);
-      return person !== undefined && !person.tombstone;
-    }),
+  const [chosenAssignees, setAssignees] = useState<PersonId[]>(() =>
+    livePeople(presetAssignees ?? [], lookups.people),
   );
   const [startDate, setStartDate] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<string | null>(null);
@@ -291,18 +299,12 @@ function CreateItemForm({
       : parents.some((candidate) => candidate.id === chosenParent)
         ? chosenParent
         : null;
-  // The chooser puts its first value back (here, the project) when the item it shows disappears
-  // from its list and reports that as a choice. A parent that is gone starts its chooser over
-  // instead, so that nothing is chosen for the user.
-  const [goneParents, setGoneParents] = useState<string[]>([]);
-  if (
-    chosenParent !== null &&
-    parent === null &&
-    !candidates.isPending &&
-    !goneParents.includes(chosenParent)
-  ) {
-    setGoneParents([...goneParents, chosenParent]);
-  }
+  // A chosen status that the workflow no longer has falls back to the workflow's initial one, and
+  // a chosen person who was deleted is no assignee.
+  const status = lookups.statuses.some((candidate) => candidate.id === chosenStatus)
+    ? chosenStatus
+    : initialStatus(lookups.statuses);
+  const assignees = livePeople(chosenAssignees, lookups.people);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -386,7 +388,6 @@ function CreateItemForm({
               />
               <ParentChip
                 candidates={candidates}
-                key={goneParents.length}
                 describedBy={errors.parent !== undefined ? parentError : undefined}
                 invalid={errors.parent !== undefined}
                 onChange={setChosenParent}

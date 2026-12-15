@@ -591,6 +591,7 @@ describe("a parent that is no longer offered", () => {
     await shell.emitChange();
     await vi.waitFor(() => expect(shell.callsOf("core_query:items")).toHaveLength(2));
 
+    await expect.element(chip("Parent")).toHaveAccessibleName("Parent: none");
     await page.getByRole("textbox", { name: "Title", exact: true }).fill("Orphan");
     await page.getByRole("button", { name: "Create item" }).click();
     await expect.element(page.getByRole("alert")).toHaveTextContent("Choose a parent.");
@@ -626,6 +627,64 @@ describe("a parent that is no longer offered", () => {
     expect(
       (shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command,
     ).toMatchObject({ kind: "task", parent: "p1" });
+  });
+});
+
+describe("a chosen status or person that is deleted while the dialog is open", () => {
+  const DONE = "s-done";
+  const gone = { deleted_at: 0, deleted_by: PERSON };
+
+  async function createdCommand(shell: Shell) {
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Carry on");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    return (shell.callsOf("core_execute:create_item")[0]?.payload as { command: Record<string, unknown> })
+      .command;
+  }
+
+  it("makes the status chip show the workflow's initial status, and creates the item in it", async () => {
+    const shell = seed();
+    // The dialog opens in In progress, the value its status chooser would put back by itself.
+    shell.state.workflows = [
+      workflow("w1", [
+        { id: DOING, name: "In progress", category: "in_progress", color: "#3b82f6" },
+        { id: TODO, name: "To do", category: "todo", color: "#6b7280" },
+        { id: DONE, name: "Done", category: "done", color: "#22c55e" },
+      ]),
+    ];
+    await open("", DOING);
+    await choose("Status", "Done");
+    await expect.element(chip("Status")).toHaveAccessibleName("Status: Done");
+
+    shell.state.workflows = shell.state.workflows.map((flow) => ({
+      ...flow,
+      statuses: flow.statuses.map((status) =>
+        status.id === DONE ? { ...status, tombstone: gone } : status,
+      ),
+    }));
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:list_workflows")).toHaveLength(2));
+
+    await expect.element(chip("Status")).toHaveAccessibleName("Status: To do");
+    expect(await createdCommand(shell)).toMatchObject({ status: TODO });
+  });
+
+  it("drops a chosen person who is deleted from the assignees chip and from the create", async () => {
+    const shell = seed();
+    await open();
+    await chip("Assignees").click();
+    await page.getByRole("option", { name: "Ada Lovelace", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Ada Lovelace");
+
+    shell.state.people = shell.state.people.map((candidate) =>
+      candidate.id === "u1" ? { ...candidate, tombstone: gone } : candidate,
+    );
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:list_people")).toHaveLength(2));
+
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: none");
+    expect(await createdCommand(shell)).not.toHaveProperty("assignees");
   });
 });
 

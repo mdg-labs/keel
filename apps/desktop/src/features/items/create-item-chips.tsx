@@ -1,5 +1,5 @@
 import { SearchIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { AvatarStack, ChipButton } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -45,6 +45,10 @@ const CHIP_FIT = "min-w-0 max-w-56 aria-invalid:border-destructive/64";
  * chosen value's mark and name; with nothing chosen it reads `property` in muted text. Its
  * accessible name is "Property: value". `emptyValue` is the choice that means no value (it reads
  * as nothing chosen too).
+ *
+ * When the value the chip showed is no longer one of `choices` (the entry was deleted while the
+ * list was open elsewhere), the select puts a value of its own back and reports it like a choice;
+ * that report is dropped, so `onChange` only ever carries what the user picked.
  */
 export function ChoiceChip({
   property,
@@ -66,10 +70,21 @@ export function ChoiceChip({
   describedBy?: string | undefined;
 }) {
   const chosen = value === null || value === emptyValue ? undefined : choices.find((c) => c.value === value);
+  // The value the select holds is the one of the last render that was shown; an effect of this
+  // component runs after the select's own, which is where it notices a missing item.
+  const held = useRef(value);
+  useEffect(() => {
+    held.current = value;
+  }, [value]);
   return (
     <Select
       items={choices.map(({ value: id, label }) => ({ value: id, label }))}
-      onValueChange={(next) => {
+      onValueChange={(next, details) => {
+        const heldGone = held.current !== null && !choices.some((c) => c.value === held.current);
+        if (heldGone && details.reason === "none") {
+          details.cancel();
+          return;
+        }
         if (next !== null && next !== value) onChange(next);
       }}
       value={value}
