@@ -15,8 +15,8 @@ type Shell = ReturnType<typeof installMockCore>;
  * A shell with the app's own person "Me" (the one `workspace_info` names), the human "Ada
  * Lovelace", the agent "Claude via MCP" and the deleted human "Grace Hopper".
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const ada = person("u1", "Ada Lovelace");
   ada.email = "ada@example.com";
   const agent = person("u2", "Claude via MCP");
@@ -539,3 +539,29 @@ describe("dismissing the person dialog while its command runs", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 });
+
+describe("in a read-only workspace", () => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+  it("lists the people with Add person, the menus and Restore disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/people");
+    await expect.element(rowIn("People", "Ada Lovelace")).toBeInTheDocument();
+    await expect.element(rowIn("Deleted people", "Grace Hopper")).toBeInTheDocument();
+    await expect.element(button("Add person")).toBeDisabled();
+    await expect.element(button("Ada Lovelace actions")).toBeDisabled();
+    await expect.element(button("Claude via MCP actions")).toBeDisabled();
+    await expect.element(button("Restore Grace Hopper")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("disables the Add person action of the page that holds only the app's own person", async () => {
+    const shell = installMockCore({ readOnly: true });
+    shell.state.people.push(person(PERSON, "Me"));
+    await renderApp("/settings/people");
+    await expect.element(page.getByText("No one else yet", { exact: true })).toBeInTheDocument();
+    await expect.element(button("Add person")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

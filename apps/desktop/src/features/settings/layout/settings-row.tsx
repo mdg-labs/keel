@@ -17,6 +17,11 @@ type RowProps = {
   control?: ReactNode;
   /** Items of the "…" menu at the right edge, `MenuItem`s of the coss menu. */
   menu?: ReactNode;
+  /**
+   * The "…" button cannot be used, as when the workspace is read-only; the row's name and link
+   * stay as they are, unlike `disabled`.
+   */
+  menuDisabled?: boolean;
 };
 
 type Props =
@@ -72,14 +77,25 @@ function Text({
   );
 }
 
-function RowMenu({ name, children }: { name: string; children: ReactNode }) {
+function RowMenu({
+  name,
+  disabled,
+  children,
+}: {
+  name: string;
+  disabled: boolean;
+  children: ReactNode;
+}) {
   const label = `${name} actions`;
   return (
     <Menu>
       <Tooltip>
         <TooltipTrigger
           render={
-            <MenuTrigger render={<Button aria-label={label} size="icon-sm" variant="ghost" />} />
+            <MenuTrigger
+              disabled={disabled}
+              render={<Button aria-label={label} size="icon-sm" variant="ghost" />}
+            />
           }
         >
           <EllipsisIcon />
@@ -97,7 +113,7 @@ function RowMenu({ name, children }: { name: string; children: ReactNode }) {
  * draws the hairlines between them.
  */
 export function SettingsRow(props: Props) {
-  const { name, description, leading, disabled = false, control, menu, to } = props;
+  const { name, description, leading, disabled = false, control, menu, menuDisabled = false, to } = props;
   const descriptionId = useId();
   const hasEnd = Boolean(control || menu);
   const linked = to !== undefined && !disabled;
@@ -157,7 +173,11 @@ export function SettingsRow(props: Props) {
           inert={disabled}
         >
           {control}
-          {menu ? <RowMenu name={name}>{menu}</RowMenu> : null}
+          {menu ? (
+            <RowMenu disabled={menuDisabled} name={name}>
+              {menu}
+            </RowMenu>
+          ) : null}
         </div>
       ) : null}
     </li>

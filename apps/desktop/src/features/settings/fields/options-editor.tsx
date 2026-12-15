@@ -13,6 +13,7 @@ import type {
   FieldDef_Serialize,
   FieldOption_Serialize,
 } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { DeleteDialog } from "./delete-dialog";
 import { liveOptions } from "./field-data";
@@ -76,6 +77,7 @@ function OptionRow({
 }) {
   const option = options[index];
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!option) return null;
@@ -146,14 +148,14 @@ function OptionRow({
       control={
         <>
           <MoveButton
-            disabled={index === 0}
+            disabled={readOnly || index === 0}
             label={`Move ${option.name} up`}
             onClick={() => reorder([options[index - 2], options[index - 1]])}
           >
             <ArrowUpIcon />
           </MoveButton>
           <MoveButton
-            disabled={index === options.length - 1}
+            disabled={readOnly || index === options.length - 1}
             label={`Move ${option.name} down`}
             onClick={() => reorder([options[index + 1], options[index + 2]])}
           >
@@ -171,6 +173,7 @@ function OptionRow({
       menu={
         <>
           <MenuItem
+            disabled={readOnly}
             onClick={() => {
               setError(null);
               setEditing(option.name);
@@ -180,12 +183,13 @@ function OptionRow({
             Rename…
           </MenuItem>
           <MenuSeparator />
-          <MenuItem onClick={() => onDelete(option)} variant="destructive">
+          <MenuItem disabled={readOnly} onClick={() => onDelete(option)} variant="destructive">
             <Trash2Icon />
             Delete option
           </MenuItem>
         </>
       }
+      menuDisabled={readOnly}
       name={option.name}
     />
   );
@@ -199,6 +203,7 @@ function OptionRow({
  */
 function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -221,13 +226,14 @@ function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
           <Input
             aria-invalid={error !== null || undefined}
             aria-label="New option name"
+            disabled={readOnly}
             onChange={(event) => {
               setName(event.target.value);
               setError(null);
             }}
             value={name}
           />
-          <Button disabled={command.isPending} size="sm" type="submit" variant="outline">
+          <Button disabled={command.isPending || readOnly} size="sm" type="submit" variant="outline">
             <PlusIcon />
             Add option
           </Button>

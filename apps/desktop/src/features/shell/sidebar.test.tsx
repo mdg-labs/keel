@@ -23,8 +23,8 @@ afterEach(async () => {
   window.localStorage.clear();
 });
 
-function withProjects() {
-  const shell = installMockCore();
+function withProjects(options: { readOnly?: boolean } = {}) {
+  const shell = installMockCore(options);
   shell.state.projects.push(
     node("p1", "project", "KEEL", "Keel"),
     node("p2", "project", "WEB", "Website"),
@@ -150,5 +150,22 @@ describe("the rows of the sidebar", () => {
     expect(marker(other.element()).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(current.element()).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(other.element()).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  });
+});
+
+describe("the new project button", () => {
+  it("is enabled in a writable workspace and disabled in a read-only one, which has no project created from it", async () => {
+    withProjects();
+    await renderApp("/");
+    await expect.element(page.getByRole("button", { name: "New project", exact: true })).toBeEnabled();
+    await cleanup();
+
+    const shell = withProjects({ readOnly: true });
+    await renderApp("/");
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "New project", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
   });
 });

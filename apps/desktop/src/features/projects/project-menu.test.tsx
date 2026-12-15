@@ -19,8 +19,8 @@ const ALREADY_DELETED = "invalid: project p1 is already deleted";
 const READ_ONLY =
   "the document has schema version 9; this Keel supports up to 2 and opens it read-only";
 
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   shell.state.projects.push(
     node("p1", "project", "KEEL", "Keel"),
     node("p2", "project", "WEB", "Website"),
@@ -437,5 +437,43 @@ describe("dismissing a project dialog while its command runs", () => {
     await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("the menus of a project in a read-only workspace", () => {
+  const disabled = (name: string) =>
+    expect.element(page.getByRole("menuitem", { name, exact: true })).toHaveAttribute("aria-disabled", "true");
+
+  it("keep Project settings and disable Rename, Change key prefix and Delete, in the context menu and in the actions menu", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp();
+    await expect.element(keel()).toBeInTheDocument();
+
+    await keel().click({ button: "right" });
+    await expect
+      .element(page.getByRole("menuitem", { name: "Project settings", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    for (const name of ["Rename…", "Change key prefix…", "Delete…"]) await disabled(name);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Actions for Keel", exact: true }).click();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Project settings", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    for (const name of ["Rename…", "Change key prefix…", "Delete…"]) await disabled(name);
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("are enabled in a writable workspace", async () => {
+    seed();
+    await renderApp();
+    await expect.element(keel()).toBeInTheDocument();
+    await keel().click({ button: "right" });
+    for (const name of ["Rename…", "Change key prefix…", "Delete…"]) {
+      await expect
+        .element(page.getByRole("menuitem", { name, exact: true }))
+        .not.toHaveAttribute("aria-disabled", "true");
+    }
   });
 });

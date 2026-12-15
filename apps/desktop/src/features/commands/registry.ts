@@ -12,6 +12,8 @@ export type ActionContext = {
   projectId: string | undefined;
   /** The view of the project that is open: `null` on a page that is not its list or its board. */
   view: ProjectView | null;
+  /** Whether the open workspace is read-only: an action that writes to it is not available then. */
+  readOnly: boolean;
   navigate: UseNavigateResult<string>;
   toggleTheme: () => void;
   openCreateItem: (projectId: string) => void;

@@ -14,8 +14,8 @@ type Shell = ReturnType<typeof installMockCore>;
  * A shell with the project `p1` and three fields: `f1`, a single select with three options, `f2`,
  * a number field, and `f3`, a deleted text field.
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
   const deleted = field("f3", "Customer", "text");
   deleted.tombstone = { deleted_at: 0, deleted_by: "u" };
@@ -1014,3 +1014,49 @@ describe("dismissing a field dialog while its command runs", () => {
     await expect.element(dialog).not.toBeInTheDocument();
   });
 });
+
+describe("in a read-only workspace", () => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+  it("lists the fields with New field, the menus and Restore disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/fields");
+    await expect.element(page.getByRole("link", { name: "Severity", exact: true })).toBeInTheDocument();
+    await expect.element(rowIn("Fields", "Estimate")).toBeInTheDocument();
+    await expect.element(rowIn("Deleted fields", "Customer")).toBeInTheDocument();
+    await expect.element(button("New field")).toBeDisabled();
+    await expect.element(button("Severity actions")).toBeDisabled();
+    await expect.element(button("Estimate actions")).toBeDisabled();
+    await expect.element(button("Restore Customer")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("disables the create action of the empty list", async () => {
+    const shell = installMockCore({ readOnly: true });
+    await renderApp("/settings/fields");
+    await expect.element(page.getByText("No custom fields yet", { exact: true })).toBeInTheDocument();
+    await expect.element(button("Create a field")).toBeDisabled();
+    await expect.element(button("New field")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("shows the page of a field with its name, type, required switch and options, and none of their controls enabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/fields/f1");
+    await expect.poll(optionNames).toEqual(["Low", "Medium", "High"]);
+    await expect.element(page.getByRole("heading", { level: 1, name: "Severity", exact: true })).toBeInTheDocument();
+    await expect.element(button("Rename field")).toBeDisabled();
+    await expect.element(button("Change type…")).toBeDisabled();
+    await expect.element(button("Delete field")).toBeDisabled();
+    await expect.element(page.getByRole("switch", { name: "Required", exact: true })).toBeDisabled();
+    for (const name of ["Low", "Medium", "High"]) {
+      await expect.element(button(`Move ${name} up`)).toBeDisabled();
+      await expect.element(button(`Move ${name} down`)).toBeDisabled();
+      await expect.element(button(`${name} actions`)).toBeDisabled();
+    }
+    await expect.element(page.getByRole("textbox", { name: "New option name", exact: true })).toBeDisabled();
+    await expect.element(button("Add option")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

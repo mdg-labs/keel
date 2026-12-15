@@ -24,6 +24,7 @@ import {
   readRecentItems,
   storeRecentItem,
 } from "@/features/shell/device-state";
+import { useReadOnly } from "@/lib/read-only";
 import { useBuiltinActions } from "./builtin-actions";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
 import { type Action, type ActionContext, filterActions } from "./registry";
@@ -181,6 +182,7 @@ export function CommandPalette({
   const { projectId } = useParams({ strict: false });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { resolvedTheme, setTheme } = useTheme();
+  const readOnly = useReadOnly();
   const [creatingItemIn, setCreatingItemIn] = useState<string | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [showingShortcuts, setShowingShortcuts] = useState(false);
@@ -236,6 +238,7 @@ export function CommandPalette({
   const context: ActionContext = {
     projectId,
     view: view ?? null,
+    readOnly,
     navigate,
     toggleTheme: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
     openCreateItem: setCreatingItemIn,

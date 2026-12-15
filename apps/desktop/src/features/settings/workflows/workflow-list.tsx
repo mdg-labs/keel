@@ -8,6 +8,7 @@ import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { EmptyState, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize, Workflow_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { CreateWorkflowDialog } from "./create-workflow-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
 import { usedByLine, useWorkflowData } from "./workflow-data";
@@ -26,16 +27,18 @@ function WorkflowRow({
   projects: readonly Node_Serialize[];
   onRename: (workflow: Workflow_Serialize) => void;
 }) {
+  const readOnly = useReadOnly();
   return (
     <SettingsRow
       chevron
       description={usedByLine(projects)}
       menu={
-        <MenuItem onClick={() => onRename(workflow)}>
+        <MenuItem disabled={readOnly} onClick={() => onRename(workflow)}>
           <PencilIcon />
           Rename
         </MenuItem>
       }
+      menuDisabled={readOnly}
       name={workflow.name}
       params={{ workflowId: workflow.id }}
       to="/settings/workflows/$workflowId"
@@ -46,6 +49,7 @@ function WorkflowRow({
 /** The workflows of the workspace, each with the projects that follow it. */
 export function WorkflowList() {
   const data = useWorkflowData();
+  const readOnly = useReadOnly();
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<Workflow_Serialize | null>(null);
 
@@ -90,7 +94,7 @@ export function WorkflowList() {
   return (
     <>
       <HeaderActions>
-        <Button onClick={() => setCreating(true)} size="sm">
+        <Button disabled={readOnly} onClick={() => setCreating(true)} size="sm">
           <PlusIcon />
           New workflow
         </Button>

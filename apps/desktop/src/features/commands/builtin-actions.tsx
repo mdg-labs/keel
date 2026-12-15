@@ -79,7 +79,7 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["create", "add", "epic", "task", "subtask"],
     shortcut: shortcutOf("new-item"),
     icon: PlusIcon,
-    isAvailable: (context) => context.projectId !== undefined,
+    isAvailable: (context) => context.projectId !== undefined && !context.readOnly,
     run: (context) => {
       if (context.projectId !== undefined) context.openCreateItem(context.projectId);
     },
@@ -90,6 +90,7 @@ const FIXED_ACTIONS: readonly Action[] = [
     group: "Create",
     keywords: ["create", "add"],
     icon: FolderPlusIcon,
+    isAvailable: (context) => !context.readOnly,
     run: (context) => context.openCreateProject(),
   },
   {

@@ -20,6 +20,7 @@ import {
 import { SidebarMenuAction, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { DeleteProjectDialog } from "./delete-project-dialog";
 import { KeyPrefixDialog } from "./key-prefix-dialog";
 import { RenameProjectDialog } from "./rename-project-dialog";
@@ -36,6 +37,7 @@ function ProjectMenuItems({
 }: {
   Item: ComponentType<{
     children: ReactNode;
+    disabled?: boolean;
     onClick: () => void;
     variant?: "default" | "destructive";
   }>;
@@ -44,22 +46,23 @@ function ProjectMenuItems({
   projectId: string;
   onChoose: (dialog: ProjectDialog) => void;
 }) {
+  const readOnly = useReadOnly();
   return (
     <>
       <LinkItem render={<Link params={{ projectId }} to="/projects/$projectId/settings" />}>
         <SettingsIcon />
         Project settings
       </LinkItem>
-      <Item onClick={() => onChoose("rename")}>
+      <Item disabled={readOnly} onClick={() => onChoose("rename")}>
         <PencilIcon />
         Rename…
       </Item>
-      <Item onClick={() => onChoose("key-prefix")}>
+      <Item disabled={readOnly} onClick={() => onChoose("key-prefix")}>
         <KeyRoundIcon />
         Change key prefix…
       </Item>
       <Separator />
-      <Item onClick={() => onChoose("delete")} variant="destructive">
+      <Item disabled={readOnly} onClick={() => onChoose("delete")} variant="destructive">
         <Trash2Icon />
         Delete…
       </Item>

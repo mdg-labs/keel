@@ -18,8 +18,8 @@ const STORAGE_ERROR = { kind: "storage", message: "the index could not be read" 
  * with two statuses named Done (the one with the later rank is marked) and two fields named
  * Severity (the later one is marked).
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const later = node("p2", "project", "KEEL", "Website");
   later.audit = { ...later.audit, created_at: 1 };
   shell.state.projects.push(node("p1", "project", "KEEL", "Keel"), later);
@@ -316,3 +316,31 @@ describe("a duplicate field name", () => {
     await expect.element(hint()).not.toBeInTheDocument();
   });
 });
+
+describe("the fixes of a duplicate in a read-only workspace", () => {
+  it("disables the key prefix button of the alert and the Rename… button of a status and of a field", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/projects/p2/list");
+    await expect.element(page.getByText("Duplicate key prefix", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Change key prefix…", exact: true }))
+      .toBeDisabled();
+    await cleanup();
+
+    await page.viewport(640, 480);
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(() => nameBadges().elements().length).toBe(1);
+    await expect
+      .element(page.getByRole("listitem").filter({ hasText: "Duplicate name" }).getByRole("button", { name: "Rename…", exact: true }))
+      .toBeDisabled();
+    await cleanup();
+
+    await renderApp("/settings/fields");
+    await expect.poll(() => nameBadges().elements().length).toBe(1);
+    await expect
+      .element(page.getByRole("listitem").filter({ hasText: "Duplicate name" }).getByRole("button", { name: "Rename…", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

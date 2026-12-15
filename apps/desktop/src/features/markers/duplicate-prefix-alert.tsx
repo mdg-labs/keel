@@ -4,6 +4,7 @@ import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { KeyPrefixDialog } from "@/features/projects/key-prefix-dialog";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useDuplicateMarkers } from "./workspace-markers";
 
 /**
@@ -13,6 +14,7 @@ import { useDuplicateMarkers } from "./workspace-markers";
  */
 export function DuplicatePrefixAlert({ project }: { project: Node_Serialize }) {
   const { prefixes } = useDuplicateMarkers();
+  const readOnly = useReadOnly();
   const [changing, setChanging] = useState(false);
   if (!prefixes.has(project.id)) return null;
   return (
@@ -25,7 +27,7 @@ export function DuplicatePrefixAlert({ project }: { project: Node_Serialize }) {
           another prefix for this project to clear the marker.
         </AlertDescription>
         <AlertAction>
-          <Button onClick={() => setChanging(true)} size="sm" variant="outline">
+          <Button disabled={readOnly} onClick={() => setChanging(true)} size="sm" variant="outline">
             Change key prefix…
           </Button>
         </AlertAction>

@@ -9,6 +9,7 @@ import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize, Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 
 /** One live field with the switch that enables it for the project; the refusal shows under it. */
@@ -22,6 +23,7 @@ function FieldSwitch({
   enabled: boolean;
 }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [error, setError] = useState<string | null>(null);
 
   async function change(next: boolean) {
@@ -43,7 +45,7 @@ function FieldSwitch({
         <Switch
           aria-label={`Enable ${field.name}`}
           checked={enabled}
-          disabled={command.isPending}
+          disabled={command.isPending || readOnly}
           onCheckedChange={(next) => void change(next)}
         />
       }

@@ -15,8 +15,8 @@ const DOING = "s-doing";
 const DONE = "s-done";
 
 /** A shell with the workflow `w1` (three statuses) that the project `p1` follows, and `w2`, followed by none. */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const project = node("p1", "project", "KEEL", "Keel");
   project.workflow = "w1";
   shell.state.projects.push(project);
@@ -1071,5 +1071,55 @@ describe("dismissing a rename or status dialog while its command runs", () => {
     await expect.element(cancel()).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("in a read-only workspace", () => {
+  it("lists the workflows with their projects and disables New workflow and the menu of each row", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/workflows");
+    await expect
+      .element(page.getByRole("link", { name: "Default", exact: true }))
+      .toHaveAccessibleDescription("Used by KEEL Keel");
+    await expect.element(page.getByRole("link", { name: "Bugs", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "New workflow", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Bugs actions", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Default actions", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("shows the statuses on the workflow page with every control that changes them disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+    await expect.element(page.getByRole("button", { name: "Rename workflow", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Add status", exact: true })).toBeDisabled();
+    for (const name of ["To do", "In progress", "Done"]) {
+      await expect.element(page.getByRole("combobox", { name: `Category of ${name}`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `Move ${name} up`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `Move ${name} down`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `${name} actions`, exact: true })).toBeDisabled();
+    }
+    await expect.element(page.getByRole("radio", { name: "Any move allowed", exact: true })).toBeDisabled();
+    await expect
+      .element(page.getByRole("radio", { name: "Only the moves checked below", exact: true }))
+      .toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Save transitions", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Discard changes", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("disables the allow-list's cells, which still show the moves", async () => {
+    const shell = seed({ readOnly: true });
+    const [flow] = shell.state.workflows;
+    if (flow) flow.transitions = [[TODO, DOING]];
+    await renderApp("/settings/workflows/w1");
+    const cell = page.getByRole("checkbox", { name: "Allow moving from To do to In progress", exact: true });
+    await expect.element(cell).toBeChecked();
+    await expect.element(cell).toBeDisabled();
+    await expect
+      .element(page.getByRole("checkbox", { name: "Allow moving from Done to To do", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
   });
 });

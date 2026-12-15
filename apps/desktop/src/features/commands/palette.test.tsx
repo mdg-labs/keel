@@ -23,7 +23,11 @@ function task(id: string, key: string, title: string) {
 
 /** A shell with the projects `p1` (KEEL) and `p2` (WEB), a workflow, and the given items in `p1`. */
 function seed(...items: ReturnType<typeof node>[]): Shell {
-  const shell = installMockCore();
+  return seedWith({}, ...items);
+}
+
+function seedWith(options: { readOnly?: boolean }, ...items: ReturnType<typeof node>[]): Shell {
+  const shell = installMockCore(options);
   for (const [id, key, title] of [
     ["p1", "KEEL", "Keel"],
     ["p2", "WEB", "Website"],
@@ -528,5 +532,36 @@ describe("recent items", () => {
     await openPalette();
     await expect.element(option("Go to Trash")).toBeInTheDocument();
     await expect.element(page.getByText("Recent items")).not.toBeInTheDocument();
+  });
+});
+
+describe("the actions of a read-only workspace", () => {
+  it("do not offer the ones that write, and keep the ones that go somewhere or change the app", async () => {
+    const shell = seedWith({ readOnly: true });
+    await open("/projects/p1/list");
+    await openPalette();
+    // The options the palette renders: the writes are not among them.
+    await expect.element(option("Go to Trash")).toBeInTheDocument();
+    const offered = page.getByRole("option").elements().map((element) => element.textContent ?? "");
+    expect(offered.some((name) => name.startsWith("New item"))).toBe(false);
+    expect(offered.some((name) => name.startsWith("New project"))).toBe(false);
+    for (const name of ["Go to Settings", "Go to Keel", "Toggle theme", SWITCH_TO_BOARD, "Keyboard shortcuts ?"]) {
+      await expect.element(option(name)).toBeInTheDocument();
+    }
+
+    await userEvent.keyboard("new");
+    await expect.element(option("Go to Trash")).not.toBeInTheDocument();
+    expect(page.getByRole("option").elements().map((element) => element.textContent ?? "")).not.toContainEqual(
+      expect.stringMatching(/^New (item|project)/),
+    );
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("offer New item and New project in a writable workspace", async () => {
+    seed();
+    await open("/projects/p1/list");
+    await openPalette();
+    await expect.element(option(NEW_ITEM)).toBeInTheDocument();
+    await expect.element(option("New project")).toBeInTheDocument();
   });
 });

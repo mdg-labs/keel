@@ -38,6 +38,7 @@ import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { ProjectMenu } from "@/features/projects/project-menu";
 import { ViewsGroup } from "@/features/views/sidebar-views";
 import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { forgetLastOpen } from "./device-state";
 import { ErrorState } from "./states";
@@ -151,6 +152,7 @@ function Destinations({ items }: { items: Destination[] }) {
 
 /** The projects as a collapsible group whose label carries the button that creates one. */
 function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
+  const readOnly = useReadOnly();
   return (
     <Collapsible defaultOpen render={<SidebarGroup />}>
       <SidebarGroupLabel
@@ -162,7 +164,9 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
       </SidebarGroupLabel>
       <Tooltip>
         <TooltipTrigger
-          render={<SidebarGroupAction aria-label="New project" onClick={onAdd} />}
+          render={
+            <SidebarGroupAction aria-label="New project" disabled={readOnly} onClick={onAdd} />
+          }
         >
           <PlusIcon />
         </TooltipTrigger>

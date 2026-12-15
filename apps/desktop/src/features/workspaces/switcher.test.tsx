@@ -30,8 +30,8 @@ function summary(
 }
 
 /** A shell with the open workspace `w1` and, when asked, the others the switcher lists. */
-function seed(others: WorkspaceSummary_Serialize[] = []): Shell {
-  const shell = installMockCore();
+function seed(others: WorkspaceSummary_Serialize[] = [], options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   shell.state.workspaces.push(...others);
   shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
   return shell;
@@ -551,5 +551,32 @@ describe("dismissing a workspace dialog while its command runs", () => {
     await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("the menu in a read-only workspace", () => {
+  it("disables Rename workspace and keeps New workspace and the other workspaces usable", async () => {
+    const shell = seed([summary("w2", "Second")], { readOnly: true });
+    await renderApp();
+    await openMenu();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Rename workspace…", exact: true }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "New workspace…", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Second", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("offers Rename workspace in a writable one", async () => {
+    seed();
+    await renderApp();
+    await openMenu();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Rename workspace…", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
   });
 });

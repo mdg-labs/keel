@@ -16,8 +16,8 @@ const READ_ONLY =
   "the document has schema version 9; this Keel supports up to 2 and opens it read-only";
 
 /** A shell with the live project `KEEL` and the deleted `WEB` and `OLD`. */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const deleted = (id: string, key: string, title: string) => {
     const project = node(id, "project", key, title);
     project.tombstone = { deleted_at: 0, deleted_by: PERSON };
@@ -180,5 +180,21 @@ describe("the rows of the deleted projects", () => {
     const header = document.querySelector("[data-slot=section-header]");
     expect(header?.textContent).toBe("Projects2");
     expect(header?.getBoundingClientRect().height).toBe(28);
+  });
+});
+
+describe("the deleted projects in a read-only workspace", () => {
+  it("are listed with their Restore buttons disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/trash");
+    await expect.element(restoreButton("Website")).toBeDisabled();
+    await expect.element(restoreButton("Old thing")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("have Restore enabled in a writable workspace", async () => {
+    seed();
+    await renderApp("/trash");
+    await expect.element(restoreButton("Website")).toBeEnabled();
   });
 });

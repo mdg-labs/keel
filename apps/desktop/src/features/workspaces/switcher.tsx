@@ -13,6 +13,7 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { ErrorState, Loading } from "@/features/shell/states";
 import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 import { RenameWorkspaceDialog } from "./rename-workspace-dialog";
 import { folderName, useOpenWorkspace, useWorkspaces } from "./use-workspaces";
@@ -59,6 +60,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
   const [dialog, setDialog] = useState<"new" | "rename" | null>(null);
   const workspaces = useWorkspaces(open);
   const switching = useOpenWorkspace();
+  const readOnly = useReadOnly();
 
   function onOpenChange(next: boolean) {
     // The menu stays as it is while a workspace opens.
@@ -139,7 +141,7 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
                 <PlusIcon />
                 New workspace…
               </MenuItem>
-              <MenuItem disabled={switching.isPending} onClick={() => pick("rename")}>
+              <MenuItem disabled={switching.isPending || readOnly} onClick={() => pick("rename")}>
                 <PencilIcon />
                 Rename workspace…
               </MenuItem>

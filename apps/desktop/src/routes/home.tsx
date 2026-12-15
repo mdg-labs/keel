@@ -8,17 +8,19 @@ import { readLastOpen, readLastView } from "@/features/shell/device-state";
 import { PageHeader } from "@/features/shell/header-bar";
 import { ReadingPage } from "@/features/shell/reading-page";
 import { Delayed, EmptyState } from "@/features/shell/states";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
 
 function EmptyWorkspace() {
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
+  const readOnly = useReadOnly();
   return (
     <>
       <EmptyState
         action={
-          <Button onClick={() => setCreating(true)}>
+          <Button disabled={readOnly} onClick={() => setCreating(true)}>
             <PlusIcon />
             New project
           </Button>

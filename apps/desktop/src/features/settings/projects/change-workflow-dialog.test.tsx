@@ -20,8 +20,8 @@ const CLOSED = "b-closed";
  * A shell with the project `p1` that follows `w1` (To do, In progress, Done), and the workflow
  * `w2` "Bugs" (Open, Closed): two items on To do and one on Done, none on In progress.
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const project = node("p1", "project", "KEEL", "Keel");
   project.workflow = "w1";
   shell.state.projects.push(project);
@@ -429,3 +429,14 @@ describe("dismissing the Change workflow dialog while the command runs", () => {
     await expect.element(dialog()).not.toBeInTheDocument();
   });
 });
+
+describe("the Workflow section of the project settings in a read-only workspace", () => {
+  it("shows the workflow of the project and disables the button that changes it", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/projects/p1/settings");
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Change workflow…", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

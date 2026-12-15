@@ -16,8 +16,8 @@ import { inOverlay, stepOf, takesText } from "./shortcuts";
 const TODO = "s-todo";
 
 /** A shell with the projects `p1` (KEEL) and `p2` (WEB) and one task in `p1`. */
-function seed() {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}) {
+  const shell = installMockCore(options);
   for (const [id, key, title] of [
     ["p1", "KEEL", "Keel"],
     ["p2", "WEB", "Website"],
@@ -135,6 +135,17 @@ describe("the shortcuts that run an action", () => {
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveFocus();
     // The key that opened the dialog is not typed into it.
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("");
+  });
+
+  it("opens no dialog with c in a read-only workspace, and still goes to the board with g and b", async () => {
+    const shell = seed({ readOnly: true });
+    const { router } = await open("/projects/p1/list");
+    await userEvent.keyboard("c");
+    await settle();
+    expect(newItem().elements()).toEqual([]);
+    await userEvent.keyboard("gb");
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/board");
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
   });
 
   it("opens no dialog with c where there is no project", async () => {

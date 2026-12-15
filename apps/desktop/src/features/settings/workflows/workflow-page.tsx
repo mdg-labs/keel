@@ -7,6 +7,7 @@ import { MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-
 import { HeaderActions } from "@/features/shell/header-bar";
 import { EmptyState, ErrorState } from "@/features/shell/states";
 import type { Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { DeleteStatusDialog } from "./delete-status-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
 import { StatusDialog } from "./status-dialog";
@@ -29,6 +30,7 @@ type Dialog =
 export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   const data = useWorkflowData();
   const duplicates = useDuplicateMarkers();
+  const readOnly = useReadOnly();
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
   if (data.isPending) {
@@ -59,7 +61,12 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
   return (
     <>
       <HeaderActions>
-        <Button onClick={() => setDialog({ kind: "rename-workflow" })} size="sm" variant="outline">
+        <Button
+          disabled={readOnly}
+          onClick={() => setDialog({ kind: "rename-workflow" })}
+          size="sm"
+          variant="outline"
+        >
           <PencilIcon />
           Rename workflow
         </Button>
@@ -73,7 +80,12 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
         ) : null}
         <SettingsSection
           action={
-            <Button onClick={() => setDialog({ kind: "add" })} size="sm" variant="outline">
+            <Button
+              disabled={readOnly}
+              onClick={() => setDialog({ kind: "add" })}
+              size="sm"
+              variant="outline"
+            >
               <PlusIcon />
               Add status
             </Button>

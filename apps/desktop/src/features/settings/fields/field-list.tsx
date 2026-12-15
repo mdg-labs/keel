@@ -10,6 +10,7 @@ import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { ChangeTypeDialog } from "./change-type-dialog";
 import { CreateFieldDialog } from "./create-field-dialog";
@@ -21,6 +22,7 @@ import { FieldFacts, RowsSkeleton } from "@/features/settings/settings-parts";
 /** A deleted field with the button that restores it; the core's refusal is shown under its name. */
 function DeletedRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [error, setError] = useState<string | null>(null);
 
   async function restore() {
@@ -37,7 +39,7 @@ function DeletedRow({ field }: { field: FieldDef_Serialize }) {
       control={
         <Button
           aria-label={`Restore ${field.name}`}
-          disabled={command.isPending}
+          disabled={command.isPending || readOnly}
           onClick={() => void restore()}
           size="sm"
           variant="outline"
@@ -71,6 +73,7 @@ type Action = { type: "rename" | "type" | "delete"; field: FieldDef_Serialize };
 export function FieldList() {
   const data = useFieldData();
   const duplicates = useDuplicateMarkers();
+  const readOnly = useReadOnly();
   const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<Action | null>(null);
 
@@ -91,7 +94,7 @@ export function FieldList() {
         {data.live.length === 0 ? (
           <EmptyState
             action={
-              <Button onClick={() => setCreating(true)} size="sm" variant="outline">
+              <Button disabled={readOnly} onClick={() => setCreating(true)} size="sm" variant="outline">
                 <PlusIcon />
                 Create a field
               </Button>
@@ -113,6 +116,7 @@ export function FieldList() {
                     <>
                       <DuplicateBadge kind="name" />
                       <Button
+                        disabled={readOnly}
                         onClick={() => setAction({ type: "rename", field })}
                         size="xs"
                         variant="outline"
@@ -126,21 +130,26 @@ export function FieldList() {
                 key={field.id}
                 menu={
                   <>
-                    <MenuItem onClick={() => setAction({ type: "rename", field })}>
+                    <MenuItem disabled={readOnly} onClick={() => setAction({ type: "rename", field })}>
                       <PencilIcon />
                       Rename…
                     </MenuItem>
-                    <MenuItem onClick={() => setAction({ type: "type", field })}>
+                    <MenuItem disabled={readOnly} onClick={() => setAction({ type: "type", field })}>
                       <RepeatIcon />
                       Change type…
                     </MenuItem>
                     <MenuSeparator />
-                    <MenuItem onClick={() => setAction({ type: "delete", field })} variant="destructive">
+                    <MenuItem
+                      disabled={readOnly}
+                      onClick={() => setAction({ type: "delete", field })}
+                      variant="destructive"
+                    >
                       <Trash2Icon />
                       Delete field
                     </MenuItem>
                   </>
                 }
+                menuDisabled={readOnly}
                 name={field.name}
                 params={{ fieldId: field.id }}
                 to="/settings/fields/$fieldId"
@@ -162,7 +171,7 @@ export function FieldList() {
   return (
     <>
       <HeaderActions>
-        <Button onClick={() => setCreating(true)} size="sm">
+        <Button disabled={readOnly} onClick={() => setCreating(true)} size="sm">
           <PlusIcon />
           New field
         </Button>
