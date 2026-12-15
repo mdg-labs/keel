@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
-import { readLastOpen } from "@/features/shell/device-state";
+import { readLastOpen, readLastView } from "@/features/shell/device-state";
 import { PageHeader } from "@/features/shell/header-bar";
 import { ReadingPage } from "@/features/shell/reading-page";
 import { Delayed, EmptyState } from "@/features/shell/states";
@@ -71,26 +71,31 @@ function HomePage() {
   );
 }
 
-/** `/` goes to the project and view that were open last; without one it shows the empty state. */
+/**
+ * `/` goes to the project and view that were open last, and to the saved view that was open in
+ * that project, if one was; without a project it shows the empty state.
+ */
 export const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   beforeLoad: () => {
     const last = readLastOpen();
-    if (last?.view === "board") {
+    if (!last) return;
+    const view = readLastView(last.projectId) ?? undefined;
+    if (last.view === "board") {
       throw redirect({
         to: "/projects/$projectId/board",
         params: { projectId: last.projectId },
+        search: { view },
         replace: true,
       });
     }
-    if (last) {
-      throw redirect({
-        to: "/projects/$projectId/list",
-        params: { projectId: last.projectId },
-        replace: true,
-      });
-    }
+    throw redirect({
+      to: "/projects/$projectId/list",
+      params: { projectId: last.projectId },
+      search: { view },
+      replace: true,
+    });
   },
   component: HomePage,
 });

@@ -36,6 +36,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { ProjectMenu } from "@/features/projects/project-menu";
+import { ViewsGroup } from "@/features/views/sidebar-views";
 import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
 import { useCoreQuery } from "@/lib/use-core";
 import { forgetLastOpen } from "./device-state";
@@ -179,7 +180,7 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
 /**
  * The Keel mark and the workspace switcher, the button that opens the command palette, then Search
  * and Activity, the projects (a context menu
- * and a "…" menu on each) and the trash; at the foot Settings, the theme, the brand colour and the
+ * and a "…" menu on each), the saved views and the trash; at the foot Settings, the theme, the brand colour and the
  * version.
  */
 export function AppSidebar({
@@ -221,6 +222,7 @@ export function AppSidebar({
           </SidebarGroupContent>
         </SidebarGroup>
         <ProjectsGroup onAdd={() => setCreating(true)} />
+        <ViewsGroup />
         <SidebarGroup>
           <SidebarGroupContent>
             <Destinations items={[TRASH]} />

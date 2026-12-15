@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  forgetLastView,
+  LAST_VIEWS_KEY,
   MAX_RECENT_ITEMS,
+  readLastView,
   readRecentItems,
   RECENT_ITEMS_KEY,
   type RecentItem,
+  storeLastView,
   storeRecentItem,
 } from "./device-state";
 
@@ -51,5 +55,40 @@ describe("the recent items", () => {
       JSON.stringify({ w1: [recent(1), { id: "x", key: "K-1", title: "T", kind: "project" }, recent(2)] }),
     );
     expect(readRecentItems("w1").map((item) => item.id)).toEqual(["i1", "i2"]);
+  });
+});
+
+describe("the last saved view of a project", () => {
+  it("reads none when nothing is stored", () => {
+    expect(readLastView("p1")).toBeNull();
+  });
+
+  it("keeps one view for each project", () => {
+    storeLastView("p1", "v1");
+    storeLastView("p2", "v2");
+    storeLastView("p1", "v3");
+    expect(readLastView("p1")).toBe("v3");
+    expect(readLastView("p2")).toBe("v2");
+  });
+
+  it("is dropped for a project, and for a given view only when it is that one", () => {
+    storeLastView("p1", "v1");
+    storeLastView("p2", "v2");
+    forgetLastView("p1", "v9");
+    expect(readLastView("p1")).toBe("v1");
+    forgetLastView("p1", "v1");
+    expect(readLastView("p1")).toBeNull();
+    forgetLastView("p2");
+    expect(readLastView("p2")).toBeNull();
+  });
+
+  it("reads none of a value of another shape, and keeps the valid entries of a mixed one", () => {
+    for (const stored of ["not json", "[]", "null", '{"p1":3}', '{"p1":""}']) {
+      window.localStorage.setItem(LAST_VIEWS_KEY, stored);
+      expect(readLastView("p1")).toBeNull();
+    }
+    window.localStorage.setItem(LAST_VIEWS_KEY, '{"p1":"v1","p2":7}');
+    expect(readLastView("p1")).toBe("v1");
+    expect(readLastView("p2")).toBeNull();
   });
 });

@@ -98,15 +98,21 @@ describe("the filter of one condition", () => {
   });
 
   it("turns the next 7 days into today and the six days after it, both included", () => {
-    expect(conditionFilter({ field: "due", date: { op: "next7" } }, TODAY)).toEqual(
-      predicate({ type: "due_date", date: { type: "between", from: TODAY, to: "2026-12-19" } }),
-    );
-    expect(conditionFilter({ field: "start", date: { op: "next7" } }, "2026-12-28")).toEqual(
-      predicate({
-        type: "start_date",
-        date: { type: "between", from: "2026-12-28", to: "2027-01-03" },
-      }),
-    );
+    expect(conditionFilter({ field: "due", date: { op: "next7" } }, TODAY)).toEqual({
+      type: "and",
+      value: [
+        predicate({ type: "due_date", date: { type: "between", from: TODAY, to: "2026-12-19" } }),
+      ],
+    });
+    expect(conditionFilter({ field: "start", date: { op: "next7" } }, "2026-12-28")).toEqual({
+      type: "and",
+      value: [
+        predicate({
+          type: "start_date",
+          date: { type: "between", from: "2026-12-28", to: "2027-01-03" },
+        }),
+      ],
+    });
   });
 
   it("builds a title contains predicate from the trimmed text", () => {

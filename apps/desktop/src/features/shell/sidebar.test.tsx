@@ -53,6 +53,7 @@ describe("the order of the sidebar", () => {
       "Projects",
       "KEEL Keel",
       "WEB Website",
+      "Views",
       "Trash",
       "Settings",
     ]);

@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { Filter_Serialize } from "@/lib/bindings.gen";
 import type { Condition } from "./ast";
 import { MAX_FILTER_NODES } from "./ast";
-import { conditionsOf, parseFilterParam, parseGroup, toFilterParam } from "./url";
+import {
+  conditionsFilter,
+  conditionsOf,
+  conditionsOfFilter,
+  parseFilterParam,
+  parseGroup,
+  toFilterParam,
+} from "./url";
 
 /** One of every condition type, negated and not, with every optional part. */
 const EVERY_CONDITION: Condition[] = [
@@ -156,5 +164,77 @@ describe("the group parameter", () => {
     expect(parseGroup("custom")).toBeUndefined();
     expect(parseGroup(3)).toBeUndefined();
     expect(parseGroup(undefined)).toBeUndefined();
+  });
+});
+
+describe("the filter a saved view stores", () => {
+  const TODAY = "2026-05-10";
+
+  it("is read back as the conditions that were written, for every condition type", () => {
+    const written = conditionsFilter(EVERY_CONDITION, TODAY);
+    const read = conditionsOfFilter(through(written));
+    expect(read.unsupported).toBe(0);
+    expect(read.conditions).toEqual(EVERY_CONDITION);
+  });
+
+  it("keeps the relative presets relative: they are written as dates and read back as presets, whatever day it is", () => {
+    const overdue: Condition = { field: "due", date: { op: "overdue" } };
+    const next7: Condition = { not: true, field: "start", date: { op: "next7" } };
+    const written = conditionsFilter([overdue, next7], TODAY);
+    expect(JSON.stringify(written)).toContain(TODAY);
+    expect(JSON.stringify(written)).toContain("2026-05-16");
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([overdue, next7]);
+  });
+
+  it("keeps a literal seven-day range literal, whatever day it is saved on", () => {
+    const week: Condition = {
+      field: "due",
+      date: { op: "between", from: "2026-05-04", to: "2026-05-10" },
+    };
+    const startWeek: Condition = {
+      not: true,
+      field: "start",
+      date: { op: "between", from: TODAY, to: "2026-05-16" },
+    };
+    const written = conditionsFilter([week, startWeek], TODAY);
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([week, startWeek]);
+    const later = conditionsFilter([week], "2026-06-01");
+    expect(conditionsOfFilter(through(later)).conditions).toEqual([week]);
+  });
+
+  it("keeps a literal before date next to a separate category is not done condition literal", () => {
+    const before: Condition = { field: "due", date: { op: "before", date: TODAY } };
+    const open: Condition = { not: true, field: "category", is: ["done"] };
+    const read = conditionsOfFilter(through(conditionsFilter([before, open], TODAY)));
+    expect(read.unsupported).toBe(0);
+    expect(read.conditions).toEqual([before, open]);
+  });
+
+  it("is the empty filter, which matches everything, for no conditions", () => {
+    expect(conditionsFilter([], TODAY)).toEqual({ type: "and", value: [] });
+    expect(conditionsOfFilter({ type: "and", value: [] })).toEqual({ conditions: [], unsupported: 0 });
+  });
+
+  it("reads a single condition that is not inside an and", () => {
+    const filter: Filter_Serialize = {
+      type: "predicate",
+      value: { type: "status", statuses: ["s1"] },
+    };
+    expect(conditionsOfFilter(filter).conditions).toEqual([{ field: "status", is: ["s1"] }]);
+  });
+
+  it("counts the parts the bar cannot show instead of dropping them without a word", () => {
+    const read = conditionsOfFilter({
+      type: "and",
+      value: [
+        { type: "predicate", value: { type: "status", statuses: ["s1"] } },
+        { type: "predicate", value: { type: "project", projects: ["p1"] } },
+        { type: "or", value: [{ type: "predicate", value: { type: "unassigned" } }] },
+        { type: "predicate", value: { type: "title", op: "equals", value: "x" } },
+        { type: "predicate", value: { type: "status", statuses: [] } },
+      ],
+    });
+    expect(read.conditions).toEqual([{ field: "status", is: ["s1"] }]);
+    expect(read.unsupported).toBe(4);
   });
 });

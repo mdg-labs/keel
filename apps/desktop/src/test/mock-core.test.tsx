@@ -619,3 +619,99 @@ describe("the activity query of the mock core", () => {
     );
   });
 });
+
+describe("the saved views of the mock core", () => {
+  const views = async (scope?: string | null, includeDeleted = false) =>
+    (await query({ type: "list_views", scope, include_deleted: includeDeleted })) as {
+      type: "views";
+      value: { views: { id: string; name: string; rank: string }[] };
+    };
+
+  const create = (name: string, scope: unknown = { type: "workspace" }) =>
+    execute({
+      type: "create_view",
+      name,
+      kind: "list",
+      scope,
+      filter: { type: "and", value: [] },
+      sort: [{ key: { type: "custom", field: "f1" }, direction: "ascending" }],
+      group_by: { type: "custom", field: "f1" },
+      columns: [{ type: "custom", field: "f1" }, { type: "title" }],
+    });
+
+  it("creates views at the end of their scope, and lists the views of one scope by rank", async () => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    await create("First");
+    await create("Second");
+    await create("Of the project", { type: "project", project: "p1" });
+    expect((await views()).value.views.map((view) => view.name)).toEqual(["First", "Second"]);
+    expect((await views("p1")).value.views.map((view) => view.name)).toEqual(["Of the project"]);
+    await expect(query({ type: "get_view", id: "v1" })).resolves.toMatchObject({
+      type: "view",
+      value: { name: "First", columns: [{ type: "custom", field: "f1" }, { type: "title" }] },
+    });
+    await expect(query({ type: "get_view", id: "nope" })).resolves.toEqual({ type: "view", value: null });
+  });
+
+  it("refuses a blank name, an unknown project and a deleted one, as the core does", async () => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    core.state.projects[0].tombstone = { deleted_at: 0, deleted_by: "u1" };
+    await expect(create("  ")).rejects.toThrow("the name is empty");
+    await expect(create("A", { type: "project", project: "p9" })).rejects.toThrow("p9");
+    await expect(create("A", { type: "project", project: "p1" })).rejects.toThrow("is deleted");
+  });
+
+  it("renames, updates and reorders a live view, with the inverse the core gives", async () => {
+    await create("First");
+    await create("Second");
+    expect(await execute({ type: "rename_view", id: "v1", name: "One" })).toMatchObject({
+      inverse: { type: "rename_view", id: "v1", name: "First" },
+    });
+    expect(await execute({ type: "rename_view", id: "v1", name: "One" })).toMatchObject({ change: null });
+
+    const updated = await execute({
+      type: "update_view",
+      id: "v1",
+      filter: { type: "keep" },
+      sort: { type: "clear" },
+      group_by: { type: "clear" },
+      columns: { type: "keep" },
+    });
+    expect(updated.inverse).toMatchObject({
+      sort: { type: "set", value: [{ key: { type: "custom", field: "f1" }, direction: "ascending" }] },
+      group_by: { type: "set", value: { type: "custom", field: "f1" } },
+      filter: { type: "keep" },
+      columns: { type: "keep" },
+    });
+    expect(core.state.views[0]).toMatchObject({ sort: [], group_by: null });
+
+    await execute({ type: "reorder_view", id: "v1", between: ["v2", null] });
+    expect((await views()).value.views.map((view) => view.name)).toEqual(["Second", "One"]);
+    await expect(execute({ type: "reorder_view", id: "v1", between: ["v1", null] })).rejects.toThrow(
+      "not another view",
+    );
+  });
+
+  it("deletes and restores a view, and refuses what the core refuses", async () => {
+    await create("First");
+    expect(await execute({ type: "delete_view", id: "v1" })).toMatchObject({
+      inverse: { type: "restore_view", id: "v1" },
+    });
+    expect((await views()).value.views).toEqual([]);
+    expect((await views(null, true)).value.views.map((view) => view.id)).toEqual(["v1"]);
+    await expect(execute({ type: "delete_view", id: "v1" })).rejects.toThrow("already deleted");
+    await expect(execute({ type: "rename_view", id: "v1", name: "x" })).rejects.toThrow("is deleted");
+    await execute({ type: "restore_view", id: "v1" });
+    await expect(execute({ type: "restore_view", id: "v1" })).rejects.toThrow("is not deleted");
+    await expect(execute({ type: "delete_view", id: "v9" })).rejects.toThrow("v9");
+  });
+
+  it("refuses a field the core's view commands do not have", async () => {
+    expect(
+      await refusal(execute({ type: "create_view", name: "A", kind: "list", scope: { type: "workspace" }, color: "red" })),
+    ).toContain("unknown field `color`");
+    expect(
+      await refusal(execute({ type: "update_view", id: "v1", name: { type: "keep" } })),
+    ).toContain("unknown field `name`");
+  });
+});

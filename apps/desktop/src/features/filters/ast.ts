@@ -133,11 +133,18 @@ function dateFilter(field: "start" | "due", condition: DateCondition, today: Loc
     case "empty":
       return datePredicate(field, { type: "empty" });
     case "next7":
-      return datePredicate(field, {
-        type: "between",
-        from: today,
-        to: addDays(today, NEXT_DAYS - 1),
-      });
+      // Wrapped in an `and` of one part, which a literal range is never written as, so that a
+      // saved view reads the preset back as the preset and a literal week back as a range.
+      return {
+        type: "and",
+        value: [
+          datePredicate(field, {
+            type: "between",
+            from: today,
+            to: addDays(today, NEXT_DAYS - 1),
+          }),
+        ],
+      } satisfies Filter_Deserialize;
     case "overdue":
       // Strictly before today, and not in a done status: the due date of finished work is not late.
       return {

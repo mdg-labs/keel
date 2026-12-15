@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   ChangedEntity,
+  ColumnKey,
   CommandError,
   Command_Serialize,
   CustomOp,
@@ -11,6 +12,7 @@ import type {
   FieldDef_Serialize,
   FieldType,
   Filter_Serialize,
+  GroupKey,
   HistoryEntry_Serialize,
   Marker,
   NodeKind,
@@ -21,10 +23,12 @@ import type {
   Predicate_Serialize,
   QueryResult_Serialize,
   Query_Serialize,
+  SavedView_Serialize,
   SortKey,
   StatusCategory,
   Status_Serialize,
   SyncedFolder,
+  ViewScope,
   WorkspaceInfo_Serialize,
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
@@ -83,6 +87,28 @@ export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "na
     transitions: null,
     audit,
     tombstone: null,
+  };
+}
+
+/** A live saved view as the core answers it: a list of the workspace, with no filter, sort or grouping, unless `parts` says otherwise. */
+export function savedView(
+  id: string,
+  name: string,
+  parts: Partial<Omit<SavedView_Serialize, "id" | "name">> = {},
+): SavedView_Serialize {
+  return {
+    id,
+    name,
+    kind: "list",
+    scope: { type: "workspace" },
+    filter: { type: "and", value: [] },
+    sort: [],
+    group_by: null,
+    columns: [],
+    rank: "80",
+    audit,
+    tombstone: null,
+    ...parts,
   };
 }
 
@@ -216,6 +242,41 @@ const FILTER: Shape<Filter_Serialize> = {
     predicate: { type: true, value: PREDICATE },
   },
 };
+const VIEW_SCOPE: Shape<ViewScope> = {
+  tagged: { workspace: { type: true }, project: { type: true, project: true } },
+};
+const GROUP_KEY: Shape<GroupKey> = {
+  tagged: {
+    status: { type: true },
+    assignee: { type: true },
+    priority: { type: true },
+    kind: { type: true },
+    parent: { type: true },
+    custom: { type: true, field: true },
+  },
+};
+const COLUMN_KEY: Shape<ColumnKey> = {
+  tagged: {
+    title: { type: true },
+    key: { type: true },
+    kind: { type: true },
+    status: { type: true },
+    assignees: { type: true },
+    priority: { type: true },
+    start_date: { type: true },
+    due_date: { type: true },
+    created_at: { type: true },
+    updated_at: { type: true },
+    custom: { type: true, field: true },
+  },
+};
+const SORT_SPECS: Shape<{ key: SortKey; direction: "ascending" | "descending" }[]> = {
+  each: { fields: { key: SORT_KEY, direction: true } },
+};
+const patchOf = <T>(value: Shape<T>): Shape<Patch<T>> =>
+  ({
+    tagged: { keep: { type: true }, set: { type: true, value }, clear: { type: true } },
+  }) as unknown as Shape<Patch<T>>;
 const PLACE: Shape<Place> = {
   tagged: { first: { type: true }, last: { type: true }, after: { type: true, value: true } },
 };
@@ -265,7 +326,13 @@ const COMMAND_FIELDS: {
     | "create_person"
     | "update_person"
     | "delete_person"
-    | "restore_person"]: Variant<Command_Serialize, T>;
+    | "restore_person"
+    | "create_view"
+    | "rename_view"
+    | "update_view"
+    | "reorder_view"
+    | "delete_view"
+    | "restore_view"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -331,6 +398,28 @@ const COMMAND_FIELDS: {
   update_person: { type: true, id: true, display_name: true, email: true },
   delete_person: { type: true, id: true },
   restore_person: { type: true, id: true },
+  create_view: {
+    type: true,
+    name: true,
+    kind: true,
+    scope: VIEW_SCOPE,
+    filter: FILTER,
+    sort: SORT_SPECS,
+    group_by: GROUP_KEY,
+    columns: { each: COLUMN_KEY },
+  },
+  rename_view: { type: true, id: true, name: true },
+  update_view: {
+    type: true,
+    id: true,
+    filter: patchOf(FILTER),
+    sort: patchOf(SORT_SPECS),
+    group_by: patchOf(GROUP_KEY),
+    columns: patchOf({ each: COLUMN_KEY } as Shape<ColumnKey[]>),
+  },
+  reorder_view: { type: true, id: true, between: { each: true } },
+  delete_view: { type: true, id: true },
+  restore_view: { type: true, id: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -346,7 +435,9 @@ const QUERY_FIELDS: {
     | "search"
     | "markers"
     | "list_children"
-    | "activity"]: Variant<
+    | "activity"
+    | "list_views"
+    | "get_view"]: Variant<
     Query_Serialize,
     T
   >;
@@ -374,6 +465,8 @@ const QUERY_FIELDS: {
   markers: { type: true, nodes: { each: true } },
   list_children: { type: true, parent: true, include_deleted: true },
   activity: { type: true, since: true, page: { fields: { limit: true, offset: true } } },
+  list_views: { type: true, scope: true, include_deleted: true },
+  get_view: { type: true, id: true },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
@@ -419,6 +512,12 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     update_person: ["id", "display_name"],
     delete_person: ["id"],
     restore_person: ["id"],
+    create_view: ["name", "kind", "scope"],
+    rename_view: ["id", "name"],
+    update_view: ["id"],
+    reorder_view: ["id", "between"],
+    delete_view: ["id"],
+    restore_view: ["id"],
   },
   query: {
     list_projects: [],
@@ -432,6 +531,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     markers: [],
     list_children: ["parent"],
     activity: [],
+    list_views: [],
+    get_view: ["id"],
   },
 };
 
@@ -600,6 +701,14 @@ function byCreation(a: { id: string; audit: { created_at: number } }, b: { id: s
   return a.audit.created_at - b.audit.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+const sameScope = (a: ViewScope, b: ViewScope) =>
+  a.type === b.type && (a.type === "workspace" || (b.type === "project" && a.project === b.project));
+
+/** The core's order of views: by rank, then by ID. */
+function byRank(a: SavedView_Serialize, b: SavedView_Serialize) {
+  return Number(a.rank) - Number(b.rank) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** What the core answers after a command that wrote `changed`, with the command that undoes it, if any. */
 function executed(
   version: number,
@@ -640,6 +749,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     workflows: [] as Workflow_Serialize[],
     /** The fixtures `list_fields` answers from, whatever project it asks about. */
     fields: [] as FieldDef_Serialize[],
+    /** The saved views `list_views` and `get_view` answer from and the view commands change. */
+    views: [] as SavedView_Serialize[],
     /** The values the next `change_field_type` that changes the type reports as cleared. */
     droppedValues: [] as DroppedValue[],
     /** The project `get_item` answers an item with, by item ID; the first project when not set. */
@@ -752,6 +863,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    */
   const stamp = (item: Node_Serialize) => {
     item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+  };
+
+  /** The live view the core edits for a command that names `id`: not found, or deleted, is refused. */
+  function editableView(id: string): SavedView_Serialize {
+    const found = state.views.find((candidate) => candidate.id === id);
+    if (!found) throw notFound("view", id);
+    if (found.tombstone) throw refusal(`invalid: view ${id} is deleted`);
+    return found;
+  }
+  /** The core raises `audit.updated_at` of a view that a command changes. */
+  const stampView = (target: SavedView_Serialize) => {
+    target.audit = { ...target.audit, updated_at: target.audit.updated_at + 1 };
   };
 
   mockIPC(
@@ -1036,6 +1159,165 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             project: projectOf(item.id),
           }));
         return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
+      }
+      case "core_query:list_views": {
+        const { scope, include_deleted } = tagged as unknown as {
+          scope?: string | null;
+          include_deleted?: boolean;
+        };
+        const views = state.views
+          .filter(
+            (candidate) =>
+              (include_deleted || !candidate.tombstone) &&
+              (scope === undefined || scope === null
+                ? candidate.scope.type === "workspace"
+                : candidate.scope.type === "project" && candidate.scope.project === scope),
+          )
+          .sort(byRank);
+        return { type: "views", value: { views, unreadable: [] } } satisfies QueryResult_Serialize;
+      }
+      case "core_query:get_view": {
+        const { id } = tagged as unknown as { id: string };
+        return {
+          type: "view",
+          value: state.views.find((candidate) => candidate.id === id) ?? null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_execute:create_view": {
+        // The core's checks that the mock models, in its order (`crates/keel-core/src/commands/view.rs`).
+        const created = tagged as unknown as Pick<
+          SavedView_Serialize,
+          "name" | "kind" | "scope" | "filter" | "sort" | "group_by" | "columns"
+        >;
+        if (created.name.trim() === "") throw refusal("invalid: the name is empty");
+        if (created.scope.type === "project") {
+          const { project } = created.scope;
+          const owner = state.projects.find((candidate) => candidate.id === project);
+          if (!owner) throw notFound("project", project);
+          if (owner.tombstone) throw refusal(`invalid: project ${project} is deleted`);
+        }
+        // After every view of the scope, deleted ones included.
+        const ranks = state.views
+          .filter((candidate) => sameScope(candidate.scope, created.scope))
+          .map((candidate) => Number(candidate.rank));
+        const id = `v${state.views.length + 1}`;
+        state.views.push({
+          ...savedView(id, created.name),
+          kind: created.kind,
+          scope: created.scope,
+          filter: created.filter ?? { type: "and", value: [] },
+          sort: created.sort ?? [],
+          group_by: created.group_by ?? null,
+          columns: created.columns ?? [],
+          rank: String(Math.max(79, ...ranks) + 1),
+        });
+        return await sendChange([{ type: "view", id }], { type: "delete_view", id });
+      }
+      case "core_execute:rename_view": {
+        const { id, name } = tagged as unknown as { id: string; name: string };
+        const target = editableView(id);
+        if (name.trim() === "") throw refusal("invalid: the name is empty");
+        if (target.name === name) return executed(version, []);
+        const was = target.name;
+        target.name = name;
+        stampView(target);
+        return await sendChange([{ type: "view", id }], { type: "rename_view", id, name: was });
+      }
+      case "core_execute:update_view": {
+        const edit = tagged as unknown as {
+          id: string;
+          filter?: Patch<Filter_Serialize>;
+          sort?: Patch<SavedView_Serialize["sort"]>;
+          group_by?: Patch<NonNullable<SavedView_Serialize["group_by"]>>;
+          columns?: Patch<SavedView_Serialize["columns"]>;
+        };
+        const target = editableView(edit.id);
+        // A part that is `keep` stays; `clear` is the empty value of the part.
+        const apply = <T,>(held: T, patch: Patch<T> | undefined, empty: T): T =>
+          patch?.type === "set" ? patch.value : patch?.type === "clear" ? empty : held;
+        const next = {
+          filter: apply(target.filter, edit.filter, { type: "and", value: [] } as Filter_Serialize),
+          sort: apply(target.sort, edit.sort, []),
+          group_by: apply<SavedView_Serialize["group_by"]>(
+            target.group_by,
+            edit.group_by,
+            null,
+          ),
+          columns: apply(target.columns, edit.columns, []),
+        };
+        const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+        const changes = (["filter", "sort", "group_by", "columns"] as const).filter(
+          (part) => !same(target[part], next[part]),
+        );
+        if (changes.length === 0) return executed(version, []);
+        // The inverse sets each part that changed back, and leaves the others alone.
+        const inverse: Command_Serialize = {
+          type: "update_view",
+          id: edit.id,
+          filter: changes.includes("filter") ? { type: "set", value: target.filter } : { type: "keep" },
+          sort: changes.includes("sort") ? { type: "set", value: target.sort } : { type: "keep" },
+          group_by: !changes.includes("group_by")
+            ? { type: "keep" }
+            : target.group_by
+              ? { type: "set", value: target.group_by }
+              : { type: "clear" },
+          columns: changes.includes("columns")
+            ? { type: "set", value: target.columns }
+            : { type: "keep" },
+        };
+        Object.assign(target, next);
+        stampView(target);
+        return await sendChange([{ type: "view", id: edit.id }], inverse);
+      }
+      case "core_execute:reorder_view": {
+        const { id, between } = tagged as unknown as { id: string; between: (string | null)[] };
+        const target = editableView(id);
+        const [lowerId, upperId] = between;
+        const rankOf = (other: string | null) => {
+          if (other === null) return null;
+          const found = editableView(other);
+          if (other === id || !sameScope(found.scope, target.scope)) {
+            throw refusal(`invalid: ${other} is not another view of the same scope`);
+          }
+          return Number(found.rank);
+        };
+        const [lower, upper] = [rankOf(lowerId), rankOf(upperId)];
+        const held = Number(target.rank);
+        // As in the core, a view that is between its neighbours by rank already is not written.
+        if ((lower === null || lower < held) && (upper === null || held < upper)) {
+          return executed(version, []);
+        }
+        const live = state.views
+          .filter((other) => other !== target && !other.tombstone && sameScope(other.scope, target.scope))
+          .sort(byRank);
+        const below = [...live].reverse().find((other) => Number(other.rank) < held);
+        const above = live.find((other) => Number(other.rank) > held);
+        if (lower !== null && upper !== null) target.rank = String((lower + upper) / 2);
+        else if (lower !== null) target.rank = String(lower + 1);
+        else if (upper !== null) target.rank = String(upper - 1);
+        stampView(target);
+        return await sendChange([{ type: "view", id }], {
+          type: "reorder_view",
+          id,
+          between: [below?.id ?? null, above?.id ?? null],
+        });
+      }
+      case "core_execute:delete_view":
+      case "core_execute:restore_view": {
+        const { type, id } = tagged as unknown as { type: string; id: string };
+        const target = state.views.find((candidate) => candidate.id === id);
+        if (!target) throw notFound("view", id);
+        if (type === "delete_view") {
+          if (target.tombstone) throw refusal(`invalid: view ${id} is already deleted`);
+          target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+        } else {
+          if (!target.tombstone) throw refusal(`invalid: view ${id} is not deleted`);
+          target.tombstone = null;
+        }
+        return await sendChange([{ type: "view", id }], {
+          type: type === "delete_view" ? "restore_view" : "delete_view",
+          id,
+        });
       }
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };

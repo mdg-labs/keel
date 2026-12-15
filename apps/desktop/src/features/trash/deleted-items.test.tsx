@@ -113,7 +113,7 @@ describe("the items section of the trash", () => {
       .element(page.getByRole("heading", { level: 2, name: "Items", exact: true }))
       .toBeInTheDocument();
     const headings = [...document.querySelectorAll("h2")].map((heading) => heading.textContent);
-    expect(headings).toEqual(["Projects", "Items"]);
+    expect(headings).toEqual(["Projects", "Items", "Views"]);
   });
 
   it("asks for the deleted items of the workspace, newest first", async () => {
@@ -411,7 +411,7 @@ describe("the rows of the trash", () => {
     await renderApp("/trash");
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
     const headers = [...document.querySelectorAll("[data-slot=section-header]")];
-    expect(headers.map((header) => header.textContent)).toEqual(["Projects0", "Items4"]);
+    expect(headers.map((header) => header.textContent)).toEqual(["Projects0", "Items4", "Views0"]);
     for (const header of headers) expect(rect(header).height).toBe(28);
     await expect.element(page.getByText("No deleted projects", { exact: true })).toBeInTheDocument();
   });

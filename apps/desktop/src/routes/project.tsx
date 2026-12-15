@@ -12,22 +12,24 @@ import { ActiveFilters, FilterControl } from "@/features/filters/filter-bar";
 import { GroupMenu } from "@/features/filters/group-menu";
 import { SortMenu } from "@/features/filters/sort-menu";
 import { conditionsOf, type GroupBy, toFilterParam } from "@/features/filters/url";
-import {
-  type ListSearch,
-  type ListSort,
-  parseListSearch,
-  sortParams,
-  sortsOf,
-} from "@/features/list/list-search";
+import { type ListSort, sortParams, sortsOf } from "@/features/list/list-search";
 import { ListView } from "@/features/list/list-view";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { DuplicatePrefixAlert } from "@/features/markers/duplicate-prefix-alert";
-import { forgetLastOpen, type ProjectView, storeLastOpen } from "@/features/shell/device-state";
+import {
+  forgetLastOpen,
+  forgetLastView,
+  type ProjectView,
+  storeLastOpen,
+} from "@/features/shell/device-state";
 import { PageHeader } from "@/features/shell/header-bar";
 import { ProjectSwitch } from "@/features/shell/project-switch";
 import { ReadingPage } from "@/features/shell/reading-page";
 import { ErrorState, Loading } from "@/features/shell/states";
 import { Toolbar } from "@/features/shell/toolbar";
+import { SaveViewButton } from "@/features/views/save-view";
+import { OpenView } from "@/features/views/view-header";
+import { parseViewSearch, stateOfSearch, type ViewSearch } from "@/features/views/view-state";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
 import { rootRoute } from "./root";
@@ -35,9 +37,12 @@ import { rootRoute } from "./root";
 /** The type of a toolbar control: UI size, and the 24 px items a 28 px segmented control is made of. */
 const SWITCH_ITEM = "h-6 text-ui sm:h-6 sm:text-ui";
 
-/** The switch between the views of a project: each is a route, and the open item, the filter and the sort stay. */
+/**
+ * The switch between the pages of a project: each is a route, and the open item, the filter and
+ * the sort stay. A saved view is of one kind, so the other page leaves it.
+ */
 function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView }) {
-  const search = (previous: ListSearch) => ({ ...previous });
+  const search = (previous: ViewSearch) => ({ ...previous, view: undefined });
   return (
     <SegmentedControl aria-label="View" className="rounded-md" render={<nav />} size="sm">
       <SegmentedControlItem
@@ -74,14 +79,20 @@ function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView 
  * A project's page: the header bar names it, the toolbar carries the view switch, the count, the
  * view's `controls` (filter, sort and group) and the actions, and `children` draws the view once
  * the project is known to exist. The view tells the toolbar how many items match through
- * `onTotal`, or never does, and then no count is shown (never a zero in its place).
+ * `onTotal`, or never does, and then no count is shown (never a zero in its place). `search` is the
+ * URL's state: "Save view" keeps it as a view, and the row under the toolbar shows the saved view
+ * it names, if any; `onSearch` changes it.
  */
 function ProjectPage({
   view,
+  search,
+  onSearch,
   controls,
   children,
 }: {
   view: ProjectView;
+  search: ViewSearch;
+  onSearch: (patch: Partial<ViewSearch>) => void;
   controls: (project: Node_Serialize) => ReactNode;
   children: (project: Node_Serialize, onTotal: (total: number | null) => void) => ReactNode;
 }) {
@@ -101,6 +112,11 @@ function ProjectPage({
     if (project) storeLastOpen({ projectId, view });
     else forgetLastOpen(projectId);
   }, [projectId, known, project, view]);
+
+  const openView = search.view;
+  useEffect(() => {
+    if (projectId && known && openView === undefined) forgetLastView(projectId);
+  }, [projectId, known, openView]);
 
   if (projects.isPending) {
     return (
@@ -146,6 +162,14 @@ function ProjectPage({
         controls={controls(project)}
         end={
           <>
+            <SaveViewButton
+              kind={view}
+              onSaved={(id) => {
+                if (id) onSearch({ view: id });
+              }}
+              project={project}
+              state={stateOfSearch(search)}
+            />
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -180,6 +204,16 @@ function ProjectPage({
           </>
         }
       />
+      {openView === undefined ? null : (
+        <OpenView
+          key={openView}
+          kind={view}
+          onSearch={onSearch}
+          project={project}
+          search={search}
+          viewId={openView}
+        />
+      )}
       {children(project, setTotal)}
       <CreateItemDialog onOpenChange={setCreating} open={creating} projectId={project.id} />
     </section>
@@ -187,12 +221,12 @@ function ProjectPage({
 }
 
 /**
- * What the list and the board of a project share: the conditions kept in the URL (`ListSearch`)
- * next to the open item, and the function that changes them.
+ * What the list and the board of a project share: the conditions kept in the URL (`ViewSearch`)
+ * next to the open item and the open saved view, and the function that changes them.
  */
 function useViewSearch(from: typeof projectListRoute.fullPath | typeof projectBoardRoute.fullPath) {
   const navigate = useNavigate({ from });
-  return (patch: Partial<ListSearch>) =>
+  return (patch: Partial<ViewSearch>) =>
     void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
 }
 
@@ -241,7 +275,7 @@ function ProjectList({
 export const projectListRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/list",
-  validateSearch: parseListSearch,
+  validateSearch: parseViewSearch,
   component: ProjectListPage,
 });
 
@@ -261,6 +295,8 @@ function ProjectListPage() {
           <GroupMenu group={group} onChange={(next) => update({ group: next ?? undefined })} />
         </>
       )}
+      onSearch={update}
+      search={state.search}
       view="list"
     >
       {(project, onTotal) => <ProjectList onTotal={onTotal} project={project} state={state} />}
@@ -295,7 +331,7 @@ function ProjectBoard({
 export const projectBoardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/projects/$projectId/board",
-  validateSearch: parseListSearch,
+  validateSearch: parseViewSearch,
   component: ProjectBoardPage,
 });
 
@@ -309,6 +345,8 @@ function ProjectBoardPage() {
       controls={(project) => (
         <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
       )}
+      onSearch={update}
+      search={search}
       view="board"
     >
       {(project) => (

@@ -8,6 +8,7 @@ export const SIDEBAR_OPEN_KEY = "keel.sidebar-open";
 export const LAST_OPEN_KEY = "keel.last-open";
 export const DISMISSED_SYNC_WARNINGS_KEY = "keel.dismissed-sync-warnings";
 export const RECENT_ITEMS_KEY = "keel.recent-items";
+export const LAST_VIEWS_KEY = "keel.last-views";
 
 export const PROJECT_VIEWS = ["list", "board"] as const;
 export type ProjectView = (typeof PROJECT_VIEWS)[number];
@@ -70,6 +71,43 @@ export function forgetLastOpen(projectId: string): void {
   } catch {
     // Nothing to drop when storage is blocked.
   }
+}
+
+function readLastViews(): Record<string, string> {
+  const stored = read(LAST_VIEWS_KEY);
+  if (stored === null) return {};
+  try {
+    const value: unknown = JSON.parse(stored);
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+    const kept: Record<string, string> = {};
+    for (const [projectId, viewId] of Object.entries(value)) {
+      if (typeof viewId === "string" && viewId !== "") kept[projectId] = viewId;
+    }
+    return kept;
+  } catch {
+    return {};
+  }
+}
+
+/** The saved view that was open last in the project, if one was and none was closed since. */
+export function readLastView(projectId: string): string | null {
+  return readLastViews()[projectId] ?? null;
+}
+
+/** Remembers that the saved view `viewId` is the one open in the project. */
+export function storeLastView(projectId: string, viewId: string): void {
+  const all = readLastViews();
+  if (all[projectId] === viewId) return;
+  all[projectId] = viewId;
+  write(LAST_VIEWS_KEY, JSON.stringify(all));
+}
+
+/** Drops the project's remembered view; with `viewId`, only when it is that one. */
+export function forgetLastView(projectId: string, viewId?: string): void {
+  const all = readLastViews();
+  if (!(projectId in all) || (viewId !== undefined && all[projectId] !== viewId)) return;
+  delete all[projectId];
+  write(LAST_VIEWS_KEY, JSON.stringify(all));
 }
 
 /** The synced folders whose warning was dismissed, by the folder's path. */
