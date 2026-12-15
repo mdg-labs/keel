@@ -277,6 +277,11 @@ describe("the mock core judges the workspace a call names, as the shell does", (
     await openWorkspace("w2");
     release();
     await expect(held).resolves.toBeTruthy();
+    // The call acts on the workspace it was judged against; the switch did not move it.
+    expect(core.state.workspaces.map((workspace) => workspace.name)).toEqual([
+      "Renamed",
+      "Second",
+    ]);
   });
 
   it("records the workspace of a call apart from what it asked", async () => {

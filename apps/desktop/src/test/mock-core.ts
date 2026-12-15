@@ -927,12 +927,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
      * are told apart by the type of the query or command (`core_query:items`).
      */
     failNext: new Map<string, () => never>(),
-    /** A call waits for its gate before it answers; keyed like `failNext`. */
+    /**
+     * A call waits here after the workspace it names was judged and before it does its work,
+     * keyed like `failNext`. It acts on the workspace that was open when it was judged, even if
+     * another is open when the gate lets it go on. Its failure, the closed-workspace refusal and
+     * the read-only refusal come after the wait.
+     */
     gates: new Map<string, Promise<void>>(),
     /**
      * A call waits here before the shell has run it, keyed like `failNext`: it is sent and has not
      * reached the shell's task yet, so the workspace it names is judged after the wait, against
-     * the workspace that is open then. A call that a `gate` holds has been run and judged already.
+     * the workspace that is open then. A call that a gate holds has been judged already and has
+     * done nothing yet.
      */
     queued: new Map<string, Promise<void>>(),
     /** The answer of the next `list_projects` of another kind, once. */
@@ -1072,6 +1078,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         } satisfies CommandError;
       }
     }
+    // The workspace the call was judged against: what it does is done to this one, whichever is
+    // open when a gate lets it go on.
+    const judgedId = state.openWorkspaceId;
+    const judged = state.workspaces.find((workspace) => workspace.id === judgedId) as WorkspaceSummary_Serialize;
     await state.gates.get(key);
     const failure = state.failNext.get(key);
     if (failure) {
@@ -1084,7 +1094,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         message: "the workspace was closed after a failed write and could not be opened again",
       } satisfies CommandError;
     }
-    if (command === "core_execute" && isReadOnly(openWorkspace())) {
+    if (command === "core_execute" && isReadOnly(judged)) {
       throw {
         kind: "read_only",
         doc_version: 9,
@@ -1139,10 +1149,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };
-        const was = openWorkspace().name;
-        openWorkspace().name = name;
+        const was = judged.name;
+        judged.name = name;
         return await sendChange(
-          [{ type: "workspace", id: state.openWorkspaceId }],
+          [{ type: "workspace", id: judgedId }],
           // The core's inverse of a rename gives the name it replaced back; the first naming has none.
           was ? { type: "rename_workspace", name: was } : null,
         );
