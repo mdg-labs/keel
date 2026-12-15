@@ -433,6 +433,8 @@ describe("the toolbar's filter, sort and group controls", () => {
     await userEvent.keyboard("{Enter}");
     const items = page.getByRole("menuitem");
     await expect.element(items.first()).toBeInTheDocument();
+    // The menu takes the focus a frame after it appears, and a key sent before that goes to the control.
+    await expect.poll(() => document.activeElement?.closest("[role=menu]")).not.toBeNull();
     expect(items.elements()).toHaveLength(8);
     for (const item of items.elements()) {
       expect(box(item).height).toBe(32);

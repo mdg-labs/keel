@@ -77,6 +77,14 @@ async function open(path: string) {
   return rendered;
 }
 
+/**
+ * Waits until the detail panel has taken the focus, which it does a frame after it appears. A
+ * palette opened before that loses the input's focus to the panel when it arrives.
+ */
+async function panelHasFocus() {
+  await expect.poll(() => document.activeElement?.closest("[data-slot=drawer-popup]")).not.toBeNull();
+}
+
 async function openPalette() {
   await pressCtrlK();
   await expect.element(input()).toHaveFocus();
@@ -139,6 +147,7 @@ describe("with the detail panel of an item open", () => {
     seed(task("i1", "KEEL-1", "Storage layer"));
     const { router } = await renderApp("/projects/p1/list?item=i1");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toBeInTheDocument();
+    await panelHasFocus();
     await openPalette();
     await userEvent.keyboard("{Escape}");
     await expect.element(palette()).not.toBeInTheDocument();
@@ -150,6 +159,7 @@ describe("with the detail panel of an item open", () => {
     seed(task("i1", "KEEL-1", "Storage layer"), task("i2", "KEEL-2", "Login"));
     const { router } = await renderApp("/projects/p1/list?item=i1");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toBeInTheDocument();
+    await panelHasFocus();
     await openPalette();
     await userEvent.keyboard("KEEL-2");
     await expect.element(option(/KEEL-2 Login/)).toBeInTheDocument();

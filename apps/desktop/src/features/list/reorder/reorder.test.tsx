@@ -18,6 +18,7 @@ import {
   workspaceInfo,
 } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
+import { setViewport } from "@/test/viewport";
 import { DEFAULT_SORT, isManualOrder, type ListSort } from "../list-search";
 import { ListView } from "../list-view";
 import { applyReorder } from "./use-reorder";
@@ -100,6 +101,11 @@ function rowOf(id: string): HTMLElement {
   return title.closest("[data-slot=sortable-row]") as HTMLElement;
 }
 
+/** How far the library has moved a row to make room for the one that is carried, in px. */
+function shiftOf(id: string): number {
+  return Number(/translate3d\(0px, (-?[\d.]+)px/.exec(rowOf(id).style.transform)?.[1] ?? 0);
+}
+
 type Point = { x: number; y: number };
 
 function centre(element: Element): Point {
@@ -133,7 +139,7 @@ function settle() {
 
 /** Picks the row `id` up by its handle and carries it to the height of the middle of the row `over`. */
 async function dragTo(id: string, over: string, release = true) {
-  const grip = handle(id).element();
+  const grip = handle(id).element() as HTMLButtonElement;
   const start = centre(grip);
   fire(grip, "pointerdown", start);
   // Past the distance that tells a drag from a click.
@@ -141,7 +147,10 @@ async function dragTo(id: string, over: string, release = true) {
   await settle();
   const end = { x: start.x, y: centre(rowOf(over)).y };
   fire(document, "pointermove", end);
-  await settle();
+  // A drop goes where the last render put the row, not where the pointer is: the row it is over
+  // makes room once that render has happened. A handle that is disabled starts no drag.
+  if (grip.disabled || over === id) await settle();
+  else await expect.poll(() => shiftOf(over)).not.toBe(0);
   if (release) {
     fire(document, "pointerup", end);
     await settle();
@@ -160,7 +169,7 @@ async function shown(...expected: string[]) {
 
 beforeEach(async () => {
   // Wide enough for the whole row, which the stylesheet narrows below its breakpoints.
-  await page.viewport(1024, 800);
+  await setViewport(1024, 800);
   installMatchMedia(false);
   window.localStorage.clear();
 });
@@ -181,7 +190,7 @@ describe("dropping a row", () => {
     await renderList();
     await shown("1", "2", "3", "4");
     await dragTo("1", "3");
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["3", "4"] }]);
+    await expect.poll(() => executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["3", "4"] }]);
     await shown("2", "3", "1", "4");
     expect(shell.state.items.map((item) => item.id)).toEqual(["2", "3", "1", "4"]);
   });
@@ -191,7 +200,7 @@ describe("dropping a row", () => {
     await renderList();
     await shown("1", "2", "3", "4");
     await dragTo("4", "1");
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "4", between: [null, "1"] }]);
+    await expect.poll(() => executed(shell)).toEqual([{ type: "reorder_item", id: "4", between: [null, "1"] }]);
     await shown("4", "1", "2", "3");
   });
 
@@ -200,7 +209,7 @@ describe("dropping a row", () => {
     await renderList();
     await shown("1", "2", "3", "4");
     await dragTo("1", "4");
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["4", null] }]);
+    await expect.poll(() => executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["4", null] }]);
     await shown("2", "3", "4", "1");
   });
 
@@ -210,7 +219,7 @@ describe("dropping a row", () => {
     await renderList({ conditions: [{ field: "status", is: [DOING] }] });
     await shown("1", "3", "4");
     await dragTo("1", "3");
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["3", "4"] }]);
+    await expect.poll(() => executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["3", "4"] }]);
     await shown("3", "1", "4");
   });
 
@@ -228,7 +237,7 @@ describe("dropping a row", () => {
     await shown("1", "2");
 
     await dragTo("1", "2");
-    expect(executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["2", "3"] }]);
+    await expect.poll(() => executed(shell)).toEqual([{ type: "reorder_item", id: "1", between: ["2", "3"] }]);
     await expect.poll(() => shell.state.items.map((item) => item.id)).toEqual(["2", "1", "3", "4"]);
   });
 

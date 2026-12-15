@@ -215,7 +215,11 @@ describe("the board", () => {
     await renderBoard();
     await expect.element(page.getByRole("button", { name: "Focus me" })).toBeInTheDocument();
     const card = cardOf("Focus me");
-    expect(getComputedStyle(card).borderTopColor).toBe(tokenColor("card-border"));
+    // The pointer stays where an earlier test left it, and a card that is drawn under it takes the
+    // hover border a moment later. The lane of another status takes the pointer off the card, and
+    // the border settles on its resting colour.
+    await column("Done").hover();
+    await expect.poll(() => getComputedStyle(card).borderTopColor).toBe(tokenColor("card-border"));
     const resting = getComputedStyle(card).boxShadow;
     expect(resting).not.toContain("0px 0px 0px 2px");
 
