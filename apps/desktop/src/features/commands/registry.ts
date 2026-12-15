@@ -16,6 +16,7 @@ export type ActionContext = {
   toggleTheme: () => void;
   openCreateItem: (projectId: string) => void;
   openCreateProject: () => void;
+  openShortcuts: () => void;
 };
 
 /** One thing the palette can do. */
@@ -27,7 +28,10 @@ export type Action = {
   group: string;
   /** Words besides the title that find the action. */
   keywords?: readonly string[];
-  /** The keys that run the action elsewhere, shown beside it (`["Ctrl", "N"]`). */
+  /**
+   * The keys that run the action, shown beside it (`["Ctrl", "N"]`) and listed in the shortcuts
+   * dialog. Taken from the keymap (`shortcutOf`), which is where the key is bound.
+   */
   shortcut?: readonly string[];
   icon?: LucideIcon;
   /** Whether the action is offered now; an action that is not is hidden. Offered when absent. */

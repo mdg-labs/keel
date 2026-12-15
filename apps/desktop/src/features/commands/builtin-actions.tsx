@@ -3,6 +3,7 @@ import {
   ColumnsIcon,
   FolderIcon,
   FolderPlusIcon,
+  KeyboardIcon,
   ListIcon,
   PlusIcon,
   SearchIcon,
@@ -14,6 +15,7 @@ import { useMemo } from "react";
 import type { ProjectView } from "@/features/shell/device-state";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
+import { shortcutOf } from "./keymap";
 import { type Action, type ActionContext } from "./registry";
 import { useRegisterActions } from "./registry-context";
 
@@ -56,8 +58,17 @@ function goTo(
   };
 }
 
+/** Moves the focus to the search field of the page that is open, for a page that was already open. */
+function focusSearchField() {
+  document.querySelector<HTMLInputElement>("input[type=search]")?.focus();
+}
+
 const FIXED_ACTIONS: readonly Action[] = [
-  goTo("search", "Search", "/search", SearchIcon),
+  {
+    ...goTo("search", "Search", "/search", SearchIcon),
+    shortcut: shortcutOf("go-to:search"),
+    run: (context) => void context.navigate({ to: "/search" }).then(focusSearchField),
+  },
   goTo("activity", "Activity", "/activity", ActivityIcon),
   goTo("trash", "Trash", "/trash", Trash2Icon),
   goTo("settings", "Settings", "/settings", SettingsIcon),
@@ -66,6 +77,7 @@ const FIXED_ACTIONS: readonly Action[] = [
     title: "New item",
     group: "Create",
     keywords: ["create", "add", "epic", "task", "subtask"],
+    shortcut: shortcutOf("new-item"),
     icon: PlusIcon,
     isAvailable: (context) => context.projectId !== undefined,
     run: (context) => {
@@ -93,6 +105,7 @@ const FIXED_ACTIONS: readonly Action[] = [
     title: "Switch to board",
     group: "View",
     keywords: ["kanban", "columns"],
+    shortcut: shortcutOf("view:board"),
     icon: ColumnsIcon,
     isAvailable: (context) => context.view === "list" && context.projectId !== undefined,
     run: (context) => {
@@ -104,11 +117,21 @@ const FIXED_ACTIONS: readonly Action[] = [
     title: "Switch to list",
     group: "View",
     keywords: ["rows"],
+    shortcut: shortcutOf("view:list"),
     icon: ListIcon,
     isAvailable: (context) => context.view === "board" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "list", true);
     },
+  },
+  {
+    id: "shortcuts",
+    title: "Keyboard shortcuts",
+    group: "Help",
+    keywords: ["keys", "keyboard", "help", "hotkeys"],
+    shortcut: shortcutOf("shortcuts"),
+    icon: KeyboardIcon,
+    run: (context) => context.openShortcuts(),
   },
 ];
 
@@ -125,7 +148,7 @@ function projectAction(project: Node_Serialize): Action {
 
 /**
  * Registers the actions the app has of its own: going to a page or a project, creating an item or
- * a project, the theme and the view of the open project. The projects are listed from the core, so
+ * a project, the theme, the view of the open project and the list of shortcuts. The projects are listed from the core, so
  * an action exists for each live project.
  */
 export function useBuiltinActions(): void {

@@ -57,6 +57,10 @@ afterEach(async () => {
 const palette = () => page.getByRole("dialog", { name: "Command palette", exact: true });
 const input = () => page.getByRole("combobox", { name: "Search items or run a command" });
 const option = (name: string | RegExp) => page.getByRole("option", { name });
+// An action that has a shortcut shows it beside its title, and the shortcut is part of its name.
+const NEW_ITEM = "New item C";
+const SWITCH_TO_BOARD = "Switch to board G B";
+const SWITCH_TO_LIST = "Switch to list G L";
 /** The text of the one element the locator finds, or `null` while there is none. */
 function text(locator: { query: () => Element | null }): string | null {
   return locator.query()?.textContent ?? null;
@@ -169,7 +173,7 @@ describe("the actions", () => {
     await open("/");
     await openPalette();
     for (const name of [
-      "Go to Search",
+      "Go to Search /",
       "Go to Activity",
       "Go to Trash",
       "Go to Settings",
@@ -177,6 +181,7 @@ describe("the actions", () => {
       "Go to Website",
       "New project",
       "Toggle theme",
+      "Keyboard shortcuts ?",
     ]) {
       await expect.element(option(name)).toBeInTheDocument();
     }
@@ -218,18 +223,18 @@ describe("the actions", () => {
     await open("/");
     await openPalette();
     await expect.element(option("New project")).toBeInTheDocument();
-    await expect.element(option("New item")).not.toBeInTheDocument();
-    await expect.element(option("Switch to board")).not.toBeInTheDocument();
-    await expect.element(option("Switch to list")).not.toBeInTheDocument();
+    await expect.element(option(NEW_ITEM)).not.toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_BOARD)).not.toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_LIST)).not.toBeInTheDocument();
   });
 
   it("offers New item and the other view inside a project, and not the view it is in", async () => {
     seed();
     await open("/projects/p1/list");
     await openPalette();
-    await expect.element(option("New item")).toBeInTheDocument();
-    await expect.element(option("Switch to board")).toBeInTheDocument();
-    await expect.element(option("Switch to list")).not.toBeInTheDocument();
+    await expect.element(option(NEW_ITEM)).toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_BOARD)).toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_LIST)).not.toBeInTheDocument();
   });
 
   it("switches from the list to the board of the project and keeps the grouping in the address", async () => {
@@ -240,8 +245,8 @@ describe("the actions", () => {
     await expect.poll(() => router.state.location.pathname).toBe("/projects/p1/board");
     expect(router.state.location.search).toMatchObject({ group: "status" });
     await openPalette();
-    await expect.element(option("Switch to list")).toBeInTheDocument();
-    await expect.element(option("Switch to board")).not.toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_LIST)).toBeInTheDocument();
+    await expect.element(option(SWITCH_TO_BOARD)).not.toBeInTheDocument();
   });
 
   it("goes to a project in the view that is open", async () => {

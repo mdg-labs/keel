@@ -28,6 +28,8 @@ import { useBuiltinActions } from "./builtin-actions";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
 import { type Action, type ActionContext, filterActions } from "./registry";
 import { useRegisteredActions } from "./registry-context";
+import { ShortcutsDialog } from "./shortcuts-dialog";
+import { useShortcuts } from "./shortcuts";
 
 type Entry = { value: string; label: string } & (
   | { kind: "action"; action: Action }
@@ -162,7 +164,8 @@ const PROJECT_VIEW_PATH = /^\/projects\/[^/]+\/(list|board)\/?$/;
 
 /**
  * The command palette: the dialog that Ctrl+K and the sidebar button open, the built-in actions
- * it registers, and the dialogs those actions open. The registry it lists is the one above it
+ * it registers, the dialogs those actions open (the shortcuts dialog among them), and the shortcut
+ * layer that runs the actions by their keys. The registry it lists is the one above it
  * (`ActionRegistryProvider`), so a feature registers its actions without knowing the palette.
  */
 export function CommandPalette({
@@ -180,6 +183,7 @@ export function CommandPalette({
   const { resolvedTheme, setTheme } = useTheme();
   const [creatingItemIn, setCreatingItemIn] = useState<string | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
+  const [showingShortcuts, setShowingShortcuts] = useState(false);
   // Each opening starts a palette of its own, also one that comes while the last is still closing.
   const [session, setSession] = useState(0);
   const [wasOpen, setWasOpen] = useState(open);
@@ -236,7 +240,9 @@ export function CommandPalette({
     toggleTheme: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
     openCreateItem: setCreatingItemIn,
     openCreateProject: () => setCreatingProject(true),
+    openShortcuts: () => setShowingShortcuts(true),
   };
+  useShortcuts(context, !open && creatingItemIn === null && !creatingProject && !showingShortcuts);
 
   return (
     <>
@@ -265,6 +271,7 @@ export function CommandPalette({
         onOpenChange={setCreatingProject}
         open={creatingProject}
       />
+      <ShortcutsDialog onOpenChange={setShowingShortcuts} open={showingShortcuts} />
     </>
   );
 }

@@ -25,6 +25,7 @@ import {
   statusGroups,
   useParentCandidates,
 } from "./groups";
+import { useRowKeyboard } from "./keyboard";
 import { ListRow } from "./list-row";
 import { DEFAULT_SORT, isManualOrder, type ListSort, nextSorts, toSortSpecs } from "./list-search";
 import { readCollapsed, readScroll, storeCollapsed, storeScroll } from "./list-state";
@@ -246,6 +247,7 @@ export function ListView({
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
   const addRow = useRef<HTMLInputElement>(null);
+  const { tableRef, onKeyDown } = useRowKeyboard(scroller, openItem);
 
   // The next page is asked for when the end of the loaded rows comes into view, once nothing is
   // being fetched: the loaded pages are refreshed first, and asking in the middle of that would
@@ -463,7 +465,13 @@ export function ListView({
           )
         ) : null}
         <ItemMarkersProvider markers={markers.byItem}>
-          <div aria-label="Items" className="shrink-0" role="table">
+          <div
+            aria-label="Items"
+            className="shrink-0"
+            onKeyDown={onKeyDown}
+            ref={tableRef}
+            role="table"
+          >
             {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
             {grouped
               ? groups.map((entry) => (

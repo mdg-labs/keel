@@ -213,6 +213,14 @@ The one pattern for an item in a list, in search results and in the trash:
 - Hover: `--accent` background. Selected (its panel is open): `--brand-subtle`. Keyboard focus: an
   inset 2 px `--brand-ring`. The three are distinguishable from each other.
 - Rows are separated by a hairline, not by gaps.
+- A list's rows take the keyboard as one: the title of a row is its focus target for the row's
+  keys, and only one title at a time is a tab stop (the one that had the focus last). The cell
+  controls and the drag handle of every row stay tab stops, so Tab goes on through them. The
+  arrows or `J` and `K` move between rows, Home and End go to the first and the last, PageUp and
+  PageDown move by a page, Enter opens the panel, and `S`, `P`, `A` and `D` open the editor of the
+  row's status, priority, assignees and due date, Delete asks to delete it. Esc closes the panel
+  and the focus is on its row again. The keys are for a focused row, not for a field or an
+  editor, and a list that is loading, empty or failed has no row for them.
 - A search result whose match is in the description carries a second line under its title: an
   excerpt of the description in Small, muted, on one line that truncates. The matched words are
   marked, with `--brand-subtle` behind them and the text colour unchanged (on a selected row, whose
@@ -274,6 +282,11 @@ gets drag and drop.
 - A field's error (a refusal of the core, or a missing required value) shows under that field with
   the control marked invalid, and goes, with the mark, as soon as the field is edited. An error
   about the whole action, or about no single field, stays until the next submit.
+- The shortcuts dialog (`?`) lists every shortcut under headings: the actions that have one, in the
+  order they are registered, then the keys of the list and the ones other parts handle (Ctrl K, Ctrl
+  B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
+  between its keys, and a second way to press it "or". The focus starts on the dialog, and Esc
+  closes it.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
   required custom fields follow as fields.
 - Menu items are 32 px with a 14 px muted icon and an optional shortcut hint on the right;
