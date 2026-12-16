@@ -68,6 +68,19 @@ pub struct CompactionPolicy {
     pub max_bytes: u64,
 }
 
+impl CompactionPolicy {
+    /// A policy under which the core never starts a compaction, for a process that runs one
+    /// command and ends: another process that has the workspace open makes a compaction wait for
+    /// its lock and fail, and the process would pay that wait on every call.
+    #[must_use]
+    pub const fn never() -> Self {
+        Self {
+            max_records: usize::MAX,
+            max_bytes: u64::MAX,
+        }
+    }
+}
+
 impl Default for CompactionPolicy {
     fn default() -> Self {
         Self {

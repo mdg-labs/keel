@@ -82,6 +82,15 @@ The data model follows these rules from M1, even in single-user, single-device u
   register; a document of version 3 or below has no set and its version is its register. A writing
   open, an import and a compaction that find the register below the version rewrite it in a commit
   of the system identity (`repair:schema-register`).
+- **2026-12-16:** rule 1's exception, an ID computed from existing IDs, also covers the person of an
+  agent identity ("Claude via MCP"): its ID is `derived_id` of the workspace and a purpose made of
+  the client (`cli` or `mcp`) and the trimmed, lower-cased name of the identity, so a CLI or MCP
+  process knows its author before it opens the workspace, and two processes or devices that use the
+  identity for the first time at the same moment write one person row, which merges into one. The
+  person is written by the first command of the identity that changes the document, in a commit of
+  its own named `create_person` and authored by the new person, right before that command's commit;
+  opening and reading write nothing (`keel-core` `agent`, `Core::open_as_agent`). A person that is
+  deleted stays deleted: the identity's commands are refused until it is restored.
 
 ## Alternatives considered
 

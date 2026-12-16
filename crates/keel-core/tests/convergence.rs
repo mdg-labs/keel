@@ -3,7 +3,9 @@
 //! and must end in the same state.
 //!
 //! A case (`support::collide::Case`) is a starting workspace, 2 to 4 replicas and 1 to 3 rounds
-//! of commands per replica. After each round's commands the incrementally updated index of
+//! of commands per replica. Replica 1 runs as an agent identity ("Claude via MCP"), opened with
+//! `Core::open_as_agent`: its person is written by its first command that changes the document, in
+//! a commit of its own, and `checks::agent_person` holds the converged document to having it. After each round's commands the incrementally updated index of
 //! every replica that changed its document is compared with a rebuild; then the replicas
 //! exchange updates, either each taking in a random subset of what the others exported, or
 //! paired at random and exchanging everything at the same moment (so that each of the two
@@ -62,7 +64,9 @@ mod convergence {
     use crate::common::{TempDir, author, copy_dir, create};
     use crate::support::checks;
     use crate::support::collide::{self, Case, KINDS, MAX_REPLICAS, Setup};
-    use crate::support::delivery::{self, Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case};
+    use crate::support::delivery::{
+        self, AGENT_REPLICA, Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case,
+    };
     use crate::support::generator::{command, seed, world};
 
     const DEFAULT_CASES: u32 = 128;
@@ -126,6 +130,12 @@ mod convergence {
             )
         })?;
         checks::documents(&cluster.cores())?;
+        if cluster.stats.agent_commands > 0 {
+            checks::agent_person(
+                &cluster.replicas[0].core,
+                cluster.replicas[AGENT_REPLICA].author.person,
+            )?;
+        }
         checks::queries(&cluster.cores())?;
         checks::invariants(&cluster.cores())?;
         checks::index(&cluster.cores(), "after the final exchange")?;
@@ -149,7 +159,8 @@ mod convergence {
     /// commands accepted, key prefix changes accepted and written while another replica wrote
     /// to the same project, entities written by two replicas in one round, views among them,
     /// updates delivered twice and delivered before the ones they build on, simultaneous
-    /// deliveries, deliveries in which two replicas repaired the same merged document on their
+    /// deliveries, cases in which the agent replica ran a command that changed its document,
+    /// deliveries in which two replicas repaired the same merged document on their
     /// own, cases that made a repair during delivery and that ended with a tolerated violation,
     /// batches that created an item and then deleted or restored one, item creations to the first
     /// place among the siblings and, counted apart from them, item moves to it, and, from 64
@@ -238,6 +249,11 @@ mod convergence {
         need(
             "deliveries were simultaneous",
             stats.simultaneous_passes,
+            cases / 2,
+        );
+        need(
+            "cases ran a command that changed the document on the agent replica",
+            stats.cases_with_agent_commands,
             cases / 2,
         );
         need(

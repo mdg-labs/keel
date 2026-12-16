@@ -27,13 +27,13 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError, NodeId,
-    Place, SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version,
-    ViewKind, ViewScope,
+    AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter,
+    KeelError, NodeId, Place, Query, QueryResult, SeededIdSource, SeededPeerIds, SteppingClock,
+    Timestamp, ValidationError, Version, ViewKind, ViewScope, WorkspaceId, WorkspaceSummary,
 };
 
 use crate::common::{TempDir, author, config_for, copy_dir, person};
@@ -142,6 +142,9 @@ pub struct Stats {
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
     pub cases_with_deleted_nodes: u64,
+    /// The commands the agent replica ran that changed its document, and the cases that held one.
+    pub agent_commands: u64,
+    pub cases_with_agent_commands: u64,
     /// Batches the core accepted that created an item and then deleted or restored the node it
     /// was created under or an ancestor of that node, so that the batch deleted or restored a
     /// node below which it had created items.
@@ -189,6 +192,8 @@ impl Stats {
             cases_with_markers: 0,
             cases_with_tolerated: 0,
             cases_with_deleted_nodes: 0,
+            agent_commands: 0,
+            cases_with_agent_commands: 0,
             batches_creating_then_deleting: 0,
             first_creates: 0,
             first_moves: 0,
@@ -227,6 +232,8 @@ impl Stats {
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
+        self.agent_commands += other.agent_commands;
+        self.cases_with_agent_commands += other.cases_with_agent_commands;
         self.batches_creating_then_deleting += other.batches_creating_then_deleting;
         self.first_creates += other.first_creates;
         self.first_moves += other.first_moves;
@@ -267,7 +274,37 @@ fn fail(what: &str, error: &impl std::fmt::Debug) -> String {
 }
 
 fn client_of(replica: usize) -> Client {
-    [Client::Cli, Client::App, Client::Mcp, Client::Cli][replica % 4]
+    [Client::Cli, Client::Mcp, Client::App, Client::Cli][replica % 4]
+}
+
+/// The replica that runs as an agent identity ("Claude via MCP") opened with
+/// `Core::open_as_agent`: its person is written by its first command that changes the document,
+/// in a commit of its own, and the other replicas and the checks see it like any other person.
+/// Every case has at least two replicas.
+pub const AGENT_REPLICA: usize = 1;
+
+/// The replica `at` of `case`, opened on `dir`: as the agent identity when it is the agent
+/// replica, as its own person otherwise.
+fn open_replica(
+    case: &Case,
+    at: usize,
+    dir: &Path,
+    workspace: WorkspaceId,
+) -> Result<Core, KeelError> {
+    let config = replica_config(case, at);
+    if at != AGENT_REPLICA {
+        return Core::open(dir, config);
+    }
+    let summary = WorkspaceSummary {
+        id: Some(workspace),
+        dir: dir.to_path_buf(),
+        name: None,
+        read_only: false,
+        problem: None,
+    };
+    let identity = AgentIdentity::new("Claude", client_of(at))?;
+    // The settings are the replica's own; the author is the identity's.
+    Core::open_as_agent_with(&summary, &identity, |_| config)
 }
 
 fn replica_config(case: &Case, replica: usize) -> CoreConfig {
@@ -478,6 +515,10 @@ impl Cluster {
         )
         .map_err(|error| fail("create the workspace", &error))?;
         build_base(&mut base, &case.setup)?;
+        let workspace = match base.query(&Query::Workspace) {
+            Ok(QueryResult::Workspace(Some(row))) => row.id,
+            other => return Err(fail("read the workspace row", &other)),
+        };
         drop(base);
         let mut replicas = Vec::new();
         for at in 0..case.replicas {
@@ -485,10 +526,9 @@ impl Cluster {
             if at > 0 {
                 copy_dir(&first, &dir);
             }
-            let config = replica_config(case, at);
-            let by = config.peer_policy.author;
-            let core = Core::open(&dir, config)
+            let core = open_replica(case, at, &dir, workspace)
                 .map_err(|error| fail(&format!("open replica {at}"), &error))?;
+            let by = core.author();
             let exported = core
                 .version()
                 .map_err(|error| fail("read a version", &error))?;
@@ -539,6 +579,7 @@ impl Cluster {
                 match replica.core.execute(&replica.author, next) {
                     Ok(done) if done.change.is_some() => {
                         *self.stats.accepted.entry(name).or_default() += 1;
+                        self.stats.agent_commands += u64::from(at == AGENT_REPLICA);
                         self.stats.batches_creating_then_deleting += u64::from(shaped);
                         self.stats.first_creates += firsts.0;
                         self.stats.first_moves += firsts.1;
@@ -976,6 +1017,9 @@ pub fn run_case(
     }
     if cluster.stats.independent_repairs > 0 {
         cluster.stats.cases_with_independent_repairs = 1;
+    }
+    if cluster.stats.agent_commands > 0 {
+        cluster.stats.cases_with_agent_commands = 1;
     }
     Ok(cluster)
 }

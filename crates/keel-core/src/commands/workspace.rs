@@ -12,7 +12,9 @@ use keel_domain::{
 use serde::{Deserialize, Serialize};
 
 use super::{Env, Plan, Step, check_name};
-use crate::error::{KeelError, ValidationError};
+use crate::error::{
+    Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError,
+};
 
 /// The person who creates a workspace: its first human person, who is also the author of the
 /// creation. Their ID is the person the creating process writes as.
@@ -210,6 +212,171 @@ pub fn list_workspaces(data_dir: &Path) -> Result<Vec<WorkspaceSummary>, KeelErr
         (a.name.is_none(), &a.name, a.id, &a.dir).cmp(&(b.name.is_none(), &b.name, b.id, &b.dir))
     });
     Ok(found)
+}
+
+/// The workspace of `data_dir` that `text` names, for a client that opens one of the user's
+/// workspaces without being told its folder (the CLI and the MCP server).
+///
+/// `text` is the ID of the workspace or its name; it is trimmed, and compared ignoring case
+/// (Unicode lower-casing). A text that is the ID of a workspace names it; otherwise the
+/// workspaces whose name it is are the candidates, and one candidate is chosen. A blank text is
+/// no text. Without a text the choice is the only workspace there is.
+///
+/// Everything else is an error that says what is available (at most [`MAX_CANDIDATES`], with
+/// their number), and each combination has one:
+///
+/// * No workspace in the data folder: [`ValidationError::NoWorkspace`].
+/// * A text that names none: [`ValidationError::NoMatch`]; one that names several workspaces
+///   (several names, or one name in several workspaces): [`ValidationError::Ambiguous`].
+/// * Several workspaces and no text: [`ValidationError::WorkspaceNotChosen`], unless they are all
+///   one workspace ID in several folders (see below).
+/// * A workspace ID that more than one folder of the data folder holds (a workspace folder that
+///   was copied): [`ValidationError::WorkspaceCopied`], which names the folders. It is raised
+///   for a text that is the ID, for a name that one of the copies has, even when the other
+///   copies are named otherwise, and without a text when the copies are all there is. It comes before any other error for the
+///   matched workspaces, so a text that matches a copied pair and a third workspace of the same
+///   name is refused, and a copy with a `problem` still counts as a folder that holds the ID.
+///   Without a text, a copied pair next to other workspaces is
+///   [`ValidationError::WorkspaceNotChosen`], which lists them all. A workspace that is not
+///   matched by the text is not looked at: a copied pair does not stop another workspace from
+///   being chosen by its name or its ID.
+/// * The chosen workspace has a `problem`: [`ValidationError::WorkspaceUnreadable`], with the
+///   `problem` [`list_workspaces`] reported. A workspace with a problem counts as a workspace
+///   when there is no text, and is chosen only by its ID.
+///
+/// Nothing is created, opened or changed: the choice is made from [`list_workspaces`], which is
+/// a read.
+///
+/// # Errors
+///
+/// Those above, and [`KeelError::Storage`] when the workspaces cannot be listed.
+pub fn choose_workspace(
+    data_dir: &Path,
+    text: Option<&str>,
+) -> Result<WorkspaceSummary, KeelError> {
+    let found = list_workspaces(data_dir)?;
+    let wanted = text.map(fold).filter(|text| !text.is_empty());
+    let chosen = match wanted {
+        None => match found.len() {
+            0 => {
+                return Err(ValidationError::NoWorkspace {
+                    data_dir: data_dir.display().to_string(),
+                }
+                .into());
+            }
+            1 => 0,
+            _ => {
+                if found.iter().all(|summary| summary.id == found[0].id)
+                    && let Some(error) = copied(&found, &(0..found.len()).collect::<Vec<_>>())
+                {
+                    return Err(error.into());
+                }
+                return Err(ValidationError::WorkspaceNotChosen {
+                    candidates: candidates(&found),
+                }
+                .into());
+            }
+        },
+        Some(wanted) => {
+            let by_id: Vec<usize> = (0..found.len())
+                .filter(|at| found[*at].id.is_some_and(|id| id.to_string() == wanted))
+                .collect();
+            let matching: Vec<usize> = if by_id.is_empty() {
+                (0..found.len())
+                    .filter(|at| found[*at].name.as_deref().map(fold).as_ref() == Some(&wanted))
+                    .collect()
+            } else {
+                by_id
+            };
+            if let Some(error) = copied(&found, &matching) {
+                return Err(error.into());
+            }
+            let shown = text.map_or_else(String::new, |text| text.trim().to_owned());
+            match matching[..] {
+                [at] => at,
+                [] => {
+                    return Err(ValidationError::NoMatch {
+                        kind: ResolveKind::Workspace,
+                        text: shown,
+                        candidates: candidates(&found),
+                    }
+                    .into());
+                }
+                _ => {
+                    let named: Vec<WorkspaceSummary> =
+                        matching.iter().map(|at| found[*at].clone()).collect();
+                    return Err(ValidationError::Ambiguous {
+                        kind: ResolveKind::Workspace,
+                        text: shown,
+                        candidates: candidates(&named),
+                    }
+                    .into());
+                }
+            }
+        }
+    };
+    let summary = &found[chosen];
+    if let Some(problem) = &summary.problem {
+        let others: Vec<WorkspaceSummary> = found
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != chosen)
+            .map(|(_, other)| other.clone())
+            .collect();
+        return Err(ValidationError::WorkspaceUnreadable {
+            workspace: label(summary),
+            problem: problem.clone(),
+            available: candidates(&others),
+        }
+        .into());
+    }
+    Ok(summary.clone())
+}
+
+/// The error for the first of the workspaces `among` (indexes into `found`) whose ID more than
+/// one of all the `found` folders holds, if there is one.
+fn copied(found: &[WorkspaceSummary], among: &[usize]) -> Option<ValidationError> {
+    among.iter().find_map(|at| {
+        let id = found[*at].id?;
+        let folders: Vec<String> = found
+            .iter()
+            .filter(|other| other.id == Some(id))
+            .map(|other| other.dir.display().to_string())
+            .collect();
+        (folders.len() > 1).then(|| ValidationError::WorkspaceCopied {
+            workspace: id.to_string(),
+            folders,
+        })
+    })
+}
+
+fn fold(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
+/// How a workspace is named in a message: its ID, or its folder when the ID cannot be read.
+fn label(summary: &WorkspaceSummary) -> String {
+    summary
+        .id
+        .map_or_else(|| summary.dir.display().to_string(), |id| id.to_string())
+}
+
+fn candidates(found: &[WorkspaceSummary]) -> Candidates {
+    Candidates {
+        shown: found
+            .iter()
+            .take(MAX_CANDIDATES)
+            .map(|summary| Candidate {
+                id: label(summary),
+                name: match (&summary.name, &summary.problem) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(problem)) => format!("(cannot be read: {problem})"),
+                    (None, None) => "(no name)".to_owned(),
+                },
+            })
+            .collect(),
+        total: found.len(),
+    }
 }
 
 fn unlisted(dir: PathBuf, problem: String) -> WorkspaceSummary {

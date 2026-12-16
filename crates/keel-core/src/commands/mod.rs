@@ -95,7 +95,8 @@ pub(crate) use project::{project_nodes, rekeyed};
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
 pub use workspace::{
-    NewPerson, WorkspaceSummary, default_data_dir, default_data_dir_with, list_workspaces,
+    NewPerson, WorkspaceSummary, choose_workspace, default_data_dir, default_data_dir_with,
+    list_workspaces,
 };
 
 /// Where an item goes among its new siblings, deleted ones included: first, last, or right after
@@ -927,6 +928,63 @@ enum Step {
     Rederived {
         node: NodeId,
     },
+}
+
+impl Plan {
+    /// A plan that writes `person`, which is the author of its own creation. The first command of an agent
+    /// identity is preceded by it (see [`Core::execute`](crate::Core::execute)).
+    pub(crate) fn create_person(person: Person) -> Self {
+        Self {
+            name: "create_person",
+            steps: vec![Step::PutPerson(person)],
+            inverse: None,
+        }
+    }
+
+    /// Whether [`apply`] would write anything to `doc`, without writing. The steps are read in
+    /// order up to the first that writes: the steps before it write nothing, so `doc` is what
+    /// [`apply`] would find at that step, and the answer is the one [`apply`] gives.
+    pub(crate) fn writes(
+        &self,
+        doc: &WorkspaceDoc,
+        at: Timestamp,
+        by: PersonId,
+    ) -> Result<bool, StoreError> {
+        for step in &self.steps {
+            let writes = match step {
+                Step::RenameWorkspace { name } => rename(doc, name, at, by)?.1,
+                Step::PutPerson(person) => doc.get_person(person.id)?.as_ref() != Some(person),
+                Step::PutWorkflow(workflow) => {
+                    doc.get_workflow(workflow.id)?.as_ref() != Some(workflow)
+                }
+                Step::PutField(field) => doc.get_field(field.id)?.as_ref() != Some(field),
+                Step::PutView(view) => doc.get_view(view.id)?.as_ref() != Some(view),
+                Step::PutProject(project) => doc
+                    .get_node(project.id)?
+                    .is_none_or(|current| current != *project),
+                Step::CreateItem { .. } => true,
+                Step::PutItem(item) | Step::PutItemDropping { item, .. } => {
+                    let current = doc
+                        .get_node(item.id)?
+                        .ok_or(StoreError::UnknownNode(item.id))?;
+                    current != *item
+                }
+                Step::MoveItem { id, parent, place } => {
+                    !doc.is_placed(*id, Some(*parent), place.position())?
+                }
+                Step::SetDescription { id, text } => doc.description_text(*id)? != *text,
+                Step::Mark { node, root } => doc.mark_of(*node)? != Some(*root),
+                Step::Unmark { node, root } => doc
+                    .mark_of(*node)?
+                    .is_some_and(|held| root.is_none_or(|wanted| wanted == held)),
+                Step::Rederived { .. } => false,
+            };
+            if writes {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// What [`apply`] wrote.

@@ -497,7 +497,19 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
   later). Each tool maps to one core command or query, with the same validation.
 - **Identity:** each agent client runs as a person of kind `agent` (e.g. "Claude via MCP"), created
-  on first use, so history shows who did what.
+  on first use, so history shows who did what. An identity is a name and a client (`cli` or `mcp`);
+  its person is called "<name> via CLI" or "<name> via MCP" and has an ID derived from the workspace,
+  the client and the trimmed, lower-cased name (ADR-0005, rule 1), so the process knows it before it
+  opens the workspace, two processes that use it for the first time at once write one person, and
+  renaming the person does not make the next call create another. `keel_core::choose_workspace`
+  picks the workspace of the data folder by ID or name (the only one when no text is given) and
+  `Core::open_as_agent` opens it as the identity. Opening and reading write nothing: the first
+  command that changes the document makes two commits, `create_person` (authored by the new person,
+  which also records the peer's row) and the command; a command that is refused or changes nothing
+  makes none, a later one makes one. A deleted person refuses every command of its identity, naming
+  the person, until it is restored. A process that runs once can open with
+  `CompactionPolicy::never()`, so that it never pays for a compaction that another open process
+  makes fail.
 - **Process model:** independent peers ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
   The app, the CLI and the MCP server each open the workspace folder themselves as their own CRDT
   peer, write their own per-peer update log and import the other peers' logs; there is no IPC

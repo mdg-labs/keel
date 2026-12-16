@@ -8,6 +8,11 @@
 //! [`Core::import_updates`] exchange changes with other replicas. Nothing that can write
 //! around the commands is exported: the storage crates' types do not appear in this API.
 //!
+//! [`choose_workspace`] picks one workspace of a data folder by the text a person gives (its ID or
+//! its name), and [`Core::open_as_agent`] opens it as an [`AgentIdentity`] ("Claude via MCP"), the
+//! way the CLI and the MCP server do: the identity's person is written by the first command that
+//! changes the document, see [`AgentIdentity`] and the `core` module's rules.
+//!
 //! The `resolve_*` functions read the names clients use (a project's key prefix, an item's key, a
 //! status or person by name) into the entities and IDs the commands and queries take; see the
 //! `resolve` module's rules, which are the same for every kind.
@@ -119,6 +124,7 @@
 //! assert_eq!(read_value(&estimate, &stored_as_text), FieldRead::Invalid);
 //! ```
 
+mod agent;
 mod commands;
 mod config;
 mod core;
@@ -134,9 +140,10 @@ mod resolve;
 #[doc(hidden)]
 pub mod test_support;
 
+pub use agent::AgentIdentity;
 pub use commands::{
-    Command, NewPerson, NewStatus, Patch, Place, WorkspaceSummary, default_data_dir,
-    default_data_dir_with, list_workspaces,
+    Command, NewPerson, NewStatus, Patch, Place, WorkspaceSummary, choose_workspace,
+    default_data_dir, default_data_dir_with, list_workspaces,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};

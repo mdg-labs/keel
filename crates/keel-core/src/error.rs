@@ -1,9 +1,9 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError, NodeId,
-    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, ViewError, ViewId,
-    WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, Client, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError,
+    NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError, StatusId,
+    ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
@@ -42,6 +42,39 @@ pub enum ValidationError {
     /// `SYSTEM_PERSON` owns changes the system makes and is not managed by commands.
     #[error("the system person cannot be changed")]
     SystemPerson,
+    /// An agent identity is a person of the `cli` or the `mcp` client.
+    #[error("an agent identity runs as the cli or the mcp client, not {0:?}")]
+    AgentClient(Client),
+    /// The person of the agent identity this core runs as is deleted, so every command it runs
+    /// is refused until the person is restored. Reads still work.
+    #[error(
+        "the agent identity {name:?} (person {person}) is deleted; restore the person to run commands as it again"
+    )]
+    AgentPersonDeleted { person: PersonId, name: String },
+    /// The data folder holds no workspace.
+    #[error("there is no workspace in {data_dir}")]
+    NoWorkspace { data_dir: String },
+    /// The data folder holds several workspaces and no text named one.
+    #[error("the data folder holds several workspaces; name one by its ID or its name{candidates}")]
+    WorkspaceNotChosen { candidates: Candidates },
+    /// The folders hold one workspace more than once (a workspace folder that was copied), so
+    /// none of them is chosen, whether by the workspace's ID, by a name or without a text.
+    #[error(
+        "workspace {workspace} is in more than one folder: {}; none of them is chosen, so move or remove the copies until one folder holds it",
+        .folders.join(", ")
+    )]
+    WorkspaceCopied {
+        workspace: String,
+        folders: Vec<String>,
+    },
+    /// The chosen workspace cannot be read as one, so it is not opened. `available` are the
+    /// workspaces of the data folder.
+    #[error("workspace {workspace} cannot be opened: {problem}{available}")]
+    WorkspaceUnreadable {
+        workspace: String,
+        problem: String,
+        available: Candidates,
+    },
     #[error("the key prefix {0} is already used by a project")]
     KeyPrefixTaken(ProjectKey),
     #[error("workflow {0} does not exist or is deleted")]
@@ -139,6 +172,7 @@ pub enum ResolveKind {
     Field,
     Option,
     View,
+    Workspace,
 }
 
 impl fmt::Display for ResolveKind {
@@ -152,6 +186,7 @@ impl fmt::Display for ResolveKind {
             Self::Field => "field",
             Self::Option => "option",
             Self::View => "view",
+            Self::Workspace => "workspace",
         })
     }
 }

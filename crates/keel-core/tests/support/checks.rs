@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 
 use keel_core::{
-    AuthorContext, Command, Compare, Core, CustomOp, Direction, FieldType, Filter, HistoryEntity,
-    ItemQuery, KeelError, Node, NodeKey, NodeKind, Page, Predicate, Query, QueryResult,
-    SearchQuery, SortKey, SortSpec, StatusCategory, TextOp,
+    AuthorContext, AuthorKind, Command, Compare, Core, CustomOp, Direction, FieldType, Filter,
+    HistoryEntity, ItemQuery, KeelError, Node, NodeKey, NodeKind, Page, PersonId, PersonKind,
+    Predicate, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory, TextOp,
 };
-use keel_domain::Handling;
+use keel_domain::{Handling, MAX_PAGE_LIMIT};
 
 use crate::support::generator::world;
 
@@ -850,4 +850,49 @@ pub fn merge_states(core: &Core) -> (bool, bool, bool) {
                 .any(|(up, _)| up.id == *parent && !up.is_live())
     });
     (markers, tolerated, deleted_with_live_below)
+}
+
+/// The person of an agent identity that ran a command on one replica is in the converged
+/// document as a person of kind agent, and history has the commit that wrote it, authored by
+/// itself: the first command of the identity wrote it, whatever the other replicas did meanwhile.
+/// (Its name and whether it is deleted are the other replicas' to change.)
+pub fn agent_person(core: &Core, person: PersonId) -> Result<(), String> {
+    let found = match core.query(&Query::ListPeople {
+        include_deleted: true,
+    }) {
+        Ok(QueryResult::People(people)) => people.into_iter().find(|found| found.id == person),
+        other => return Err(format!("[agent] the people could not be read: {other:?}")),
+    };
+    match found {
+        Some(found) if found.kind == PersonKind::Agent => {}
+        other => {
+            return Err(format!(
+                "[agent] the person {person} of the agent replica is not an agent in the \
+                 converged document: {other:?}"
+            ));
+        }
+    }
+    let page = Page {
+        limit: MAX_PAGE_LIMIT,
+        offset: 0,
+    };
+    let created = match core.query(&Query::History {
+        entity: HistoryEntity::Person(person),
+        page,
+    }) {
+        Ok(QueryResult::History(page)) => page.entries.iter().any(|entry| {
+            entry.command == "create_person"
+                && entry.author == person
+                && entry.author_kind == AuthorKind::Agent
+        }),
+        other => return Err(format!("[agent] the history could not be read: {other:?}")),
+    };
+    if created {
+        Ok(())
+    } else {
+        Err(format!(
+            "[agent] no create_person commit of {person} by itself in the history of the converged \
+             document"
+        ))
+    }
 }

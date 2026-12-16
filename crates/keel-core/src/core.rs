@@ -6,7 +6,9 @@
 //! then hands the writes to the store as one command: the store commits them once, with the
 //! command's ID, author, client, name and timestamp as the commit's metadata, and returns only
 //! after the update is flushed to this peer's log. Only then are the subscribers told. Every
-//! failure before that point leaves the document and the logs as they were.
+//! failure before that point leaves the document and the logs as they were. The one command that
+//! is preceded by a commit of the core's own is the first that changes the document of an agent
+//! identity (see "An agent identity" below).
 //!
 //! # Who a command runs as
 //!
@@ -16,9 +18,38 @@
 //! run as any other author ([`ValidationError::ForeignAuthor`]): it would put one person in the
 //! commit's metadata under a peer the document credits to another, and history could not tell
 //! an agent's commit from a human's. To act as another identity (an agent), open the workspace
-//! with a [`CoreConfig`] for that identity; it writes as its own peer. That the author is a live
-//! person of the workspace is not checked by `execute`: the rule above is about which peer
-//! writes, and the first commit of a peer records the person behind it.
+//! with a [`CoreConfig`] for that identity, or with [`Core::open_as_agent`]; it writes as its own
+//! peer. That the author is a live person of the workspace is not checked by `execute`, except
+//! for an agent identity (below): the rule above is about which peer writes, and the first commit
+//! of a peer records the person behind it.
+//!
+//! # An agent identity
+//!
+//! [`Core::open_as_agent`] opens a workspace as an [`AgentIdentity`](crate::AgentIdentity), whose
+//! person has an ID computed from the workspace, the client and the name, so the process knows its
+//! author before it opens anything. Opening writes nothing. [`Core::execute`] looks up that person
+//! in the document before every command:
+//!
+//! * **Live** (renamed or not): the command runs as one commit, as for any core.
+//! * **Not in the document:** the command is checked first. A command that is refused, or that
+//!   would write nothing, makes no commit and no person. Otherwise `execute` makes two commits,
+//!   both as the identity: `create_person`, which writes the person row (kind `agent`, named
+//!   "<name> via CLI" or "<name> via MCP") and, as every first commit of a peer does, the peer's
+//!   row naming that person, and then the command. Subscribers get one event for each, the last
+//!   naming the version [`Core::version`] answers. The [`Executed`] it returns is the command's:
+//!   its `inverse` undoes the command, and the person is in neither `created` nor `changed`.
+//!   If the second commit fails, the person stays: the caller is told the command's error, and
+//!   the next command finds the person and makes one commit. If the process ends between the two,
+//!   the same holds.
+//! * **Deleted:** every command is refused with [`ValidationError::AgentPersonDeleted`], which
+//!   names the person and says to restore it; queries still work. A person another process
+//!   deleted that this core has not taken in yet is not seen: the command runs, and the merge
+//!   leaves the person deleted.
+//!
+//! Two processes that use an identity for the first time before either has taken in the other's
+//! changes both write the same person row, which merges into one. A deletion of that row by
+//! either survives the merge, since writing a person that has no tombstone writes no operation
+//! for the tombstone.
 //!
 //! # A command that changes nothing
 //!
@@ -152,14 +183,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
-    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Timestamp, WorkspaceId,
+    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
+    Timestamp, WorkspaceId,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
 use serde::Serialize;
 
-use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan};
-use crate::config::{CoreConfig, SharedClock, SharedIds};
-use crate::error::{KeelError, ValidationError};
+use crate::agent::AgentIdentity;
+use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan, WorkspaceSummary};
+use crate::config::{CoreConfig, PeerPolicy, SharedClock, SharedIds};
+use crate::error::{Candidates, KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
 use crate::normalize::{self, Normalized};
 use crate::pipeline::IndexPipeline;
@@ -238,6 +271,18 @@ pub struct Core {
     fail_repair: Option<(usize, usize)>,
     /// The most passes an import's normalization makes.
     max_passes: u32,
+    /// The agent identity this core was opened as, which `execute` writes the person of before
+    /// the first command that changes the document; `None` for any other core.
+    agent: Option<AgentSeat>,
+    /// How many times a compaction was started since this core was opened or created.
+    compaction_attempts: u64,
+}
+
+/// An agent identity and the workspace its person is derived in.
+struct AgentSeat {
+    identity: AgentIdentity,
+    workspace: WorkspaceId,
+    person: PersonId,
 }
 
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
@@ -343,6 +388,8 @@ impl Core {
             published: None,
             fail_repair: None,
             max_passes: normalize::MAX_PASSES,
+            agent: None,
+            compaction_attempts: 0,
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
@@ -449,7 +496,89 @@ impl Core {
             published,
             fail_repair: None,
             max_passes,
+            agent: None,
+            compaction_attempts: 0,
         })
+    }
+
+    /// Opens `workspace`, as [`choose_workspace`](crate::choose_workspace) or
+    /// [`list_workspaces`](crate::list_workspaces) found it, as the agent identity `identity`:
+    /// the core writes as the identity's person and client (see [`author`](Self::author)), and
+    /// the opening is otherwise [`open`](Self::open)'s, read-only workspaces included.
+    ///
+    /// The person is not written by the open. The first command that changes the document writes
+    /// it (see the module docs), so a core that only reads, or whose first command is refused or
+    /// changes nothing, leaves the people of the workspace and its version as they were.
+    ///
+    /// # Errors
+    ///
+    /// [`ValidationError::WorkspaceUnreadable`] for a workspace that has a `problem` or no ID,
+    /// and [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened.
+    pub fn open_as_agent(
+        workspace: &WorkspaceSummary,
+        identity: &AgentIdentity,
+    ) -> Result<Self, KeelError> {
+        Self::open_as_agent_with(workspace, identity, |config| config)
+    }
+
+    /// [`open_as_agent`](Self::open_as_agent) with the settings `tune` changes: it gets the
+    /// configuration of the identity and returns the one the core is opened with, for another
+    /// clock, ID source, device label or compaction policy (a process that runs once and ends
+    /// takes [`CompactionPolicy::never`](crate::CompactionPolicy::never)). What it does to the
+    /// config's peer policy is undone: the core writes as the identity.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`open_as_agent`](Self::open_as_agent).
+    pub fn open_as_agent_with(
+        workspace: &WorkspaceSummary,
+        identity: &AgentIdentity,
+        tune: impl FnOnce(CoreConfig) -> CoreConfig,
+    ) -> Result<Self, KeelError> {
+        let unreadable = |problem: &str| {
+            KeelError::from(ValidationError::WorkspaceUnreadable {
+                workspace: workspace
+                    .id
+                    .map_or_else(|| workspace.dir.display().to_string(), |id| id.to_string()),
+                problem: problem.to_owned(),
+                available: Candidates {
+                    shown: Vec::new(),
+                    total: 0,
+                },
+            })
+        };
+        if let Some(problem) = &workspace.problem {
+            return Err(unreadable(problem));
+        }
+        let Some(id) = workspace.id else {
+            return Err(unreadable("its ID is not known"));
+        };
+        let author = identity.author(id);
+        let mut config = tune(CoreConfig::new(author));
+        config.peer_policy = PeerPolicy::new(author);
+        let mut core = Self::open_inner(&workspace.dir, config, normalize::MAX_PASSES, None, None)?;
+        // The person is derived from the ID the caller was told; the folder has to hold that
+        // workspace.
+        let held = core.store()?.doc().workspace_id()?;
+        if held != id {
+            return Err(KeelError::Storage(format!(
+                "the folder {} holds workspace {held}, not {id}",
+                workspace.dir.display()
+            )));
+        }
+        core.agent = Some(AgentSeat {
+            identity: identity.clone(),
+            workspace: id,
+            person: author.person,
+        });
+        Ok(core)
+    }
+
+    /// The author this core writes as, and the only one [`execute`](Self::execute) accepts: for
+    /// a core opened as an agent identity, the identity's person and client.
+    #[must_use]
+    pub const fn author(&self) -> AuthorContext {
+        self.config.peer_policy.author
     }
 
     fn store(&self) -> Result<&Store, KeelError> {
@@ -524,11 +653,15 @@ impl Core {
     }
 
     /// Runs `command` as `author`: checks it, makes one commit, flushes it and tells the
-    /// subscribers. See the module docs for what happens when it changes nothing or fails.
+    /// subscribers. See the module docs for what happens when it changes nothing or fails, and
+    /// for the second commit that comes first when the core is an agent identity's and its person
+    /// is not in the document yet.
     ///
     /// # Errors
     ///
-    /// [`KeelError::Validation`] when the command breaks a rule (nothing is written),
+    /// [`KeelError::Validation`] when the command breaks a rule (nothing is written), and
+    /// [`ValidationError::AgentPersonDeleted`] for every command of an agent identity whose
+    /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
     /// [`KeelError::Storage`] when writing fails; the workspace is then opened again, so the
     /// failed command left nothing behind.
@@ -553,6 +686,8 @@ impl Core {
             .into());
         }
         let at = self.config.clock.now();
+        let missing = self.agent_person_to_create(at)?;
+        let store = self.store.as_ref().ok_or_else(closed)?;
         let ids = SharedIds(self.config.ids.clone());
         let env = Env {
             at,
@@ -561,7 +696,26 @@ impl Core {
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         let (plan, ranks_after) = commands::plan(command, store.doc(), &env, known)?;
+        // The command is judged before the person is written: one that is refused (above) or
+        // changes nothing leaves the document as it is.
+        let person_missing = missing.is_some();
+        let creating = match missing {
+            Some(person) if plan.writes(store.doc(), at, author.person)? => Some(person),
+            _ => None,
+        };
+        let creates_person = creating.is_some();
+        if let Some(person) = creating {
+            // The hook that fails the next command's writes is for the command, not the person.
+            let hook = self.fail_after.take();
+            let created = self.commit_plan(author, &Plan::create_person(person), at);
+            self.fail_after = hook;
+            created?;
+        }
         let executed = self.commit_plan(author, &plan, at)?;
+        debug_assert!(
+            !person_missing || creates_person == executed.change.is_some(),
+            "the judgement of whether the first command of an identity writes was wrong"
+        );
         if executed.change.is_some() {
             self.rank_cache = ranks_after.map(|ranks| RankCache {
                 version: executed.version.0.clone(),
@@ -570,6 +724,30 @@ impl Core {
         }
         self.compact_if_due();
         Ok(executed)
+    }
+
+    /// The row the core writes before its next command that changes the document: the person of
+    /// the agent identity this core was opened as, when the document does not hold it. `None`
+    /// for a core that is not an agent's and for a person that is in the document.
+    ///
+    /// # Errors
+    ///
+    /// [`ValidationError::AgentPersonDeleted`] when the person is deleted.
+    fn agent_person_to_create(&self, at: Timestamp) -> Result<Option<Person>, KeelError> {
+        let Some(seat) = &self.agent else {
+            return Ok(None);
+        };
+        Ok(match self.store()?.doc().get_person(seat.person)? {
+            Some(person) if person.is_live() => None,
+            Some(person) => {
+                return Err(ValidationError::AgentPersonDeleted {
+                    person: person.id,
+                    name: person.display_name,
+                }
+                .into());
+            }
+            None => Some(seat.identity.person(seat.workspace, at)),
+        })
     }
 
     /// The cached item ranks when they were computed for exactly the version `doc` is at.
@@ -844,6 +1022,7 @@ impl Core {
             return;
         }
         let before = store.doc().version().ok();
+        self.compaction_attempts += 1;
         let outcome = store.compact();
         let reopen = match outcome {
             Ok(_) => {
@@ -913,6 +1092,14 @@ impl Core {
             drop(self.failed(err));
         }
         (outcome.report, outcome.committed, failed)
+    }
+
+    /// How many times a compaction was started since this core was opened or created. Not part of
+    /// the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn compaction_attempts(&self) -> u64 {
+        self.compaction_attempts
     }
 
     /// A test hook: the next command fails once `steps` of its steps are written, as the
