@@ -562,6 +562,9 @@ impl<'de> Deserialize<'de> for Command {
 // object key the latter lacks at the same place is refused. That covers every type a command or
 // a query carries, and one added later.
 //
+// An object that repeats a key is refused too, wherever it is, free-form data included. That is
+// seen only while the JSON is read as text; see [`Unrepeated`] for which readers do.
+//
 // The keys of free-form data (the `fields` map of `CreateItem`, the `mapping` of
 // `SetProjectWorkflow`, the value of `SetFieldValue`) are in the serialized value too: an ID key
 // is only read in its canonical form, and a JSON value serializes to itself. A field a client
@@ -615,8 +618,105 @@ fn unknown_field(
     }
 }
 
-/// Reads a `T` with `read` from the JSON `deserializer` holds, and refuses the input when it has
-/// an object key that `T` serializes without.
+/// A JSON value read from `deserializer` that refuses an object with a repeated key, at any
+/// depth, as `serde`'s derived readers refuse a repeated field. [`serde_json::Value`] keeps one
+/// entry per key, so reading through it would let the last value win.
+///
+/// The check sees the keys one by one, so it applies when the deserializer reads JSON text
+/// (`serde_json::from_str`, `from_slice`, `from_reader`). A deserializer that walks a value
+/// already parsed (`serde_json::from_value`, a Tauri IPC payload, an MCP tool's arguments) hands
+/// over each key once, and nothing is refused there.
+struct Unrepeated(serde_json::Value);
+
+impl<'de> Deserialize<'de> for Unrepeated {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde_json::{Map, Number, Value};
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Unrepeated;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any valid JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Bool(value)))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Number(value.into())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Number(value.into())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(
+                    Number::from_f64(value).map_or(Value::Null, Value::Number),
+                ))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::String(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::String(value)))
+            }
+
+            fn visit_none<E>(self) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Null))
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Unrepeated, D::Error> {
+                Unrepeated::deserialize(deserializer)
+            }
+
+            fn visit_unit<E>(self) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Null))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Unrepeated, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(Unrepeated(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Unrepeated(Value::Array(items)))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Unrepeated, A::Error> {
+                use serde::de::Error as _;
+
+                let mut object = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let Unrepeated(value) = map.next_value()?;
+                    if object.contains_key(&key) {
+                        return Err(A::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    object.insert(key, value);
+                }
+                Ok(Unrepeated(Value::Object(object)))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Reads a `T` with `read` from the JSON `deserializer` holds, and refuses the input when an
+/// object repeats a key (see [`Unrepeated`]) or has a key that `T` serializes without.
 pub(crate) fn read_strictly<'de, D, T>(
     deserializer: D,
     read: fn(&serde_json::Value) -> Result<T, serde_json::Error>,
@@ -627,7 +727,7 @@ where
 {
     use serde::de::Error;
 
-    let given = serde_json::Value::deserialize(deserializer)?;
+    let Unrepeated(given) = Unrepeated::deserialize(deserializer)?;
     let value = read(&given).map_err(D::Error::custom)?;
     let read = serde_json::to_value(&value).map_err(D::Error::custom)?;
     match unknown_field(&given, &read, &mut String::new()) {

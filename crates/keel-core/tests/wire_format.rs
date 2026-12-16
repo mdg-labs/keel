@@ -1962,6 +1962,163 @@ fn an_unknown_field_in_a_command_of_a_batch_is_refused() {
     refused_for(&error, "project");
 }
 
+fn refused_as_repeated(error: &serde_json::Error, key: &str) {
+    assert_eq!(
+        error.classify(),
+        serde_json::error::Category::Data,
+        "{error}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("duplicate field `{key}`")),
+        "not refused as a repeated key {key}: {message}"
+    );
+}
+
+#[test]
+fn a_command_that_repeats_a_key_is_refused_when_read_from_text() {
+    // At the top of the command.
+    let error = serde_json::from_str::<Command>(
+        r#"{"type":"rename_workspace","name":"Home","name":"Work"}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "name");
+
+    // The repeated key is the tag.
+    let error = serde_json::from_str::<Command>(
+        r#"{"type":"rename_workspace","type":"rename_workspace","name":"Home"}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "type");
+
+    // Spelled differently in the text, the same key.
+    let error = serde_json::from_str::<Command>(
+        r#"{"type":"rename_workspace","name":"Home","n\u0061me":"Work"}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "name");
+
+    // In a nested payload object.
+    let error = serde_json::from_str::<Command>(
+        r#"{"type":"update_view","id":"018f0000-0000-7000-8000-000000000009",
+            "sort":{"type":"set","value":[{"key":{"type":"title"},"dir":"asc","dir":"desc"}]}}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "dir");
+
+    // In a command of a batch.
+    let error = serde_json::from_str::<Command>(
+        r#"{"type":"batch","commands":[
+            {"type":"rename_workspace","name":"Home"},
+            {"type":"rename_workspace","name":"A","name":"B"}]}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "name");
+
+    // From the other readers of text.
+    let text = r#"{"type":"rename_workspace","name":"Home","name":"Work"}"#;
+    refused_as_repeated(
+        &serde_json::from_slice::<Command>(text.as_bytes()).unwrap_err(),
+        "name",
+    );
+    refused_as_repeated(
+        &serde_json::from_reader::<_, Command>(text.as_bytes()).unwrap_err(),
+        "name",
+    );
+}
+
+#[test]
+fn a_query_that_repeats_a_key_is_refused_when_read_from_text() {
+    let error = serde_json::from_str::<Query>(
+        r#"{"type":"list_projects","include_deleted":false,"include_deleted":true}"#,
+    )
+    .unwrap_err();
+    refused_as_repeated(&error, "include_deleted");
+
+    // Nested, in the page of an items query.
+    let error = serde_json::from_str::<Query>(r#"{"type":"items","page":{"limit":10,"limit":20}}"#)
+        .unwrap_err();
+    refused_as_repeated(&error, "limit");
+
+    // In a unit variant, which has no fields.
+    let error = serde_json::from_str::<Query>(r#"{"type":"peers","type":"peers"}"#).unwrap_err();
+    refused_as_repeated(&error, "type");
+}
+
+#[test]
+fn free_form_data_that_repeats_a_key_is_refused_when_read_from_text() {
+    let project = id::<NodeId>(1).to_string();
+    let field = id::<keel_core::FieldId>(5).to_string();
+    let status = id::<keel_core::StatusId>(3).to_string();
+    let other = id::<keel_core::StatusId>(8).to_string();
+
+    // The `fields` map of a new item, keyed by field ID.
+    let error = serde_json::from_str::<Command>(&format!(
+        r#"{{"type":"create_item","kind":"task","parent":"{project}","title":"T",
+            "fields":{{"{field}":1,"{field}":2}}}}"#
+    ))
+    .unwrap_err();
+    refused_as_repeated(&error, &field);
+
+    // A key inside a value of that map.
+    let error = serde_json::from_str::<Command>(&format!(
+        r#"{{"type":"create_item","kind":"task","parent":"{project}","title":"T",
+            "fields":{{"{field}":{{"a":1,"a":2}}}}}}"#
+    ))
+    .unwrap_err();
+    refused_as_repeated(&error, "a");
+
+    // The status mapping of a workflow change.
+    let error = serde_json::from_str::<Command>(&format!(
+        r#"{{"type":"set_project_workflow","project":"{project}",
+            "workflow":"{workflow}","mapping":{{"{status}":"{other}","{status}":"{status}"}}}}"#,
+        workflow = id::<keel_core::WorkflowId>(2),
+    ))
+    .unwrap_err();
+    refused_as_repeated(&error, &status);
+
+    // The value of a custom field, at any depth.
+    for value in [r#"{"k":1,"k":2}"#, r#"[{"x":{"k":1,"k":2}}]"#] {
+        let error = serde_json::from_str::<Command>(&format!(
+            r#"{{"type":"set_field_value","item":"{item}","field":"{field}","value":{value}}}"#,
+            item = id::<NodeId>(6),
+        ))
+        .unwrap_err();
+        refused_as_repeated(&error, "k");
+    }
+}
+
+// What is read from an already parsed value has one entry per key, and is read as before.
+#[test]
+fn a_value_that_is_already_parsed_is_read_as_before() {
+    let text = r#"{"type":"rename_workspace","name":"Home","name":"Work"}"#;
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Command>(parsed).unwrap(),
+        Command::RenameWorkspace {
+            name: "Work".to_owned()
+        }
+    );
+
+    // Text without a repeated key is read the same way as the value parsed from it.
+    for (name, command) in commands() {
+        let text = serde_json::to_string(&command).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Command>(&text).unwrap(),
+            command,
+            "{name}"
+        );
+    }
+    for (name, query) in queries() {
+        let text = serde_json::to_string(&query).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Query>(&text).unwrap(),
+            query,
+            "{name}"
+        );
+    }
+}
+
 // What the serialized form leaves out or writes as `null`, and the maps and values whose keys are
 // data, are read as before: only a key no type has is refused.
 #[test]
