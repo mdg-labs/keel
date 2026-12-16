@@ -50,21 +50,30 @@ export type EditorHost = {
  *   closed or another item was open. The saver therefore reads the item itself when it is
  *   activated (each time the section is shown, whatever brought it: the panel opening, another item
  *   opening in it, a workspace being opened again), and sends nothing before that first read has
- *   been taken. A save that is asked for earlier (typing, blur, the panel closing) waits for it,
- *   and the read is merged first (see below), also when the editor is gone by then. When that read
- *   fails while a save is waiting for it, the text is kept, the failure is shown with a retry (a
- *   toast when the section is gone), and nothing is sent; a later save asked for reads again.
- * - After that the saver reads the item each time `core-changed` says it may have changed, and
- *   numbers its reads in the order it issues them. `epoch` counts the saver's own sends and
- *   answers (it moves when a save starts and when it ends), and every read remembers the epoch it
- *   was issued in. No value of the core's clock is used to order anything. A read that is delivered
- *   in the epoch it was issued in cannot have been overtaken by one of the saver's writes, and is
- *   taken as the core's text: it is dropped only when a read issued later has been taken already
- *   (reads are applied in the order they were issued). A read that is delivered in a later epoch
- *   may show the core from before a save: when it shows what the saver already believes the core
- *   holds nothing changes, and when it shows anything else it is not used and the saver reads
- *   again at once, in the epoch it is in; that read is the core's text. A save's own change of the
- *   core always raises `core-changed`, so a read follows every save.
+ *   been taken.
+ * - The saver then reads the item each time `core-changed` says it may have changed, and numbers
+ *   its reads in the order it issues them. `epoch` counts the saver's own sends and answers (it
+ *   moves when a save starts and when it ends), and every read remembers the epoch it was issued
+ *   in. No value of the core's clock is used to order anything. A read that is delivered in the
+ *   epoch it was issued in cannot have been overtaken by one of the saver's writes, and is taken
+ *   as the core's text: it is dropped only when a read issued later has been taken already (reads
+ *   are applied in the order they were issued). A read that is delivered in a later epoch may show
+ *   the core from before a save: when it shows what the saver already believes the core holds
+ *   nothing changes, and when it shows anything else it is not used and the saver reads again at
+ *   once, in the epoch it is in; that read is the core's text. A save's own change of the core
+ *   always raises `core-changed`, so a read follows every save.
+ * - A save is sent only while no read is out. A save that is asked for while one is (typing
+ *   pause, blur, the panel closing, the next save of a queue) waits for it: the whole text is sent,
+ *   so it has to be built on the core's text, and a change that the read shows is merged into the
+ *   editor first (see below), also when the editor is gone by then. Every way a read can end lets
+ *   the waiting save go on: it is taken, it equals the baseline, it is not used and the saver reads
+ *   again (that read is then waited for), it is overtaken by a newer one that was taken, it is
+ *   answered after the workspace was switched (the save then finds that, and offers the text), and
+ *   it is answered after the section went away. When the reads a save is waiting for fail or find
+ *   no item, the text is kept, the failure is shown with a retry (a toast when the section is
+ *   gone), and nothing is sent: the item has to be read again first, which the retry and the next
+ *   text typed do. A read that fails while no save waits for it changes nothing: the detail panel
+ *   asks the core for the same item and shows its failure.
  * - A taken read that equals the baseline changes nothing. One that equals the text of the save
  *   that is running is the save's own write: it moves the baseline there and is not merged into the
  *   editor, which has moved on. Any other taken read is a change by someone else and is merged
@@ -73,8 +82,6 @@ export type EditorHost = {
  *   the baseline is its text, since the core holds exactly that then; anything of someone else's
  *   that the editor took over meanwhile is saved with the next save. A remote change built on top
  *   of a save that is still running is merged against the text from before that save.
- * - A read after the first one that fails changes nothing: the detail panel asks the core for the
- *   same item and shows its failure.
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
@@ -109,9 +116,12 @@ export class DescriptionSaver {
   private issued = 0;
   private taken = 0;
   private listening: Promise<() => void> | null = null;
-  /** Whether the first read of this activation has been taken: nothing is sent before. */
+  /**
+   * Whether the text of the core is known well enough to send: the first read of this activation
+   * has been taken, and no read that a save waited for has failed since. Nothing is sent otherwise.
+   */
   private ready = false;
-  /** A save was asked for while the first read was out. */
+  /** A save was asked for while a read was out, or before the text of the core was known. */
   private flushWanted = false;
   /** The reads that have been issued and not answered. */
   private reading = 0;
@@ -175,22 +185,31 @@ export class DescriptionSaver {
           this.ready = true;
           this.release();
         } else if (!detail) {
-          this.unreadable("The item was not found.");
-        } else if (this.mounted || !this.ready) {
+          this.unreadable(number, "The item was not found.");
+        } else if (this.mounted || this.flushWanted || this.running || !this.ready) {
           this.deliver(detail.description, number, epoch);
         }
       },
       (error: unknown) => {
         this.reading -= 1;
-        this.unreadable(error instanceof Error ? error.message : String(error));
+        this.unreadable(number, error instanceof Error ? error.message : String(error));
       },
     );
   }
 
-  /** A read gave no text. It matters while nothing has been read yet and a save is waiting for it. */
-  private unreadable(reason: string) {
-    if (this.ready || !this.flushWanted) return;
+  /**
+   * A read gave no text. It matters when a save waits for the text of the core and no other read
+   * is out: the text is kept and the failure shown, and the item has to be read again before
+   * anything is sent.
+   */
+  private unreadable(number: number, reason: string) {
+    if (number < this.taken) {
+      this.release();
+      return;
+    }
+    if (!this.flushWanted || this.reading > 0) return;
     this.flushWanted = false;
+    this.ready = false;
     const message = `The description could not be read before it was saved: ${reason}`;
     this.failed = { text: this.current ?? "", message };
     this.state({ status: "failed", message });
@@ -198,9 +217,13 @@ export class DescriptionSaver {
   }
 
   private deliver(value: string, number: number, epoch: number) {
-    if (number < this.taken) return;
+    if (number < this.taken) {
+      this.release();
+      return;
+    }
     if (epoch !== this.epoch) {
       if (value !== this.baseline) this.read();
+      else this.release();
       return;
     }
     this.taken = number;
@@ -307,11 +330,6 @@ export class DescriptionSaver {
   private async flush() {
     this.cancel();
     if (this.readOnly) return;
-    if (!this.ready) {
-      this.flushWanted = true;
-      if (this.reading === 0) this.read();
-      return;
-    }
     if (this.running) {
       this.again = true;
       return;
@@ -326,6 +344,7 @@ export class DescriptionSaver {
         if (this.readOnly) return;
         const text = this.current;
         if (text === null || !this.dirty() || text === this.failed?.text) return;
+        if (this.waitForRead()) return;
         if (this.switches !== workspaceSwitches()) {
           this.offer(SWITCHED);
           return;
@@ -359,6 +378,17 @@ export class DescriptionSaver {
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * Holds the save back while the text of the core is not known or a read of it is out: `release`
+   * goes on with it once the read has ended. Reads the item itself when none is out.
+   */
+  private waitForRead(): boolean {
+    if (this.ready && this.reading === 0) return false;
+    this.flushWanted = true;
+    if (this.reading === 0) this.read();
+    return true;
   }
 
   private state(state: SaveState) {
