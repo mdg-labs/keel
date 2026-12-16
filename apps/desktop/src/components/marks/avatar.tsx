@@ -29,26 +29,34 @@ function initialsOf(name: string): string {
 }
 
 // The Meta size with the coss avatar's own line height.
-const AVATAR = "border border-avatar-border text-avatar-foreground text-meta/none";
+const AVATAR = "border border-avatar-border text-meta/none";
+
+// A muted avatar is the card colour with muted initials, which keeps their contrast; it is drawn
+// without an opacity.
+const TEXT = { normal: "text-avatar-foreground", muted: "text-muted-foreground" };
+const FILL = { normal: "bg-avatar", muted: "bg-card" };
 
 /** A person as initials on the avatar colour, named for assistive technology. */
 export function Avatar({
   person,
   size = "default",
+  muted,
   className,
 }: {
   person: AvatarPerson;
   size?: AvatarSize;
+  /** The avatar of a done item's card: muted initials on the card colour. */
+  muted?: boolean;
   className?: string;
 }) {
   return (
     <AvatarRoot
       aria-label={person.name}
-      className={cn(AVATAR, SIZES[size], className)}
+      className={cn(AVATAR, SIZES[size], TEXT[muted ? "muted" : "normal"], className)}
       data-slot="avatar-mark"
       role="img"
     >
-      <AvatarFallback className="bg-avatar">
+      <AvatarFallback className={FILL[muted ? "muted" : "normal"]}>
         {person.initials ?? initialsOf(person.name)}
       </AvatarFallback>
     </AvatarRoot>
@@ -62,10 +70,13 @@ export function Avatar({
 export function AvatarStack({
   people,
   size = "default",
+  muted,
   className,
 }: {
   people: readonly AvatarPerson[];
   size?: AvatarSize;
+  /** The avatars of a done item's card: muted initials on the card colour, with no opacity. */
+  muted?: boolean;
   className?: string;
 }) {
   if (people.length === 0) {
@@ -87,16 +98,16 @@ export function AvatarStack({
   return (
     <AvatarGroup className={cn(SIZES[size], className)} data-slot="avatar-stack">
       {shown.map((person) => (
-        <Avatar key={person.id} person={person} size={size} />
+        <Avatar key={person.id} muted={muted} person={person} size={size} />
       ))}
       {rest > 0 ? (
         <AvatarRoot
           aria-label={`${rest} more`}
-          className={cn(AVATAR, SIZES[size])}
+          className={cn(AVATAR, SIZES[size], TEXT[muted ? "muted" : "normal"])}
           data-slot="avatar-more"
           role="img"
         >
-          <AvatarFallback className="bg-avatar">+{rest}</AvatarFallback>
+          <AvatarFallback className={FILL[muted ? "muted" : "normal"]}>+{rest}</AvatarFallback>
         </AvatarRoot>
       ) : null}
     </AvatarGroup>

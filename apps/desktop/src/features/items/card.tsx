@@ -27,7 +27,8 @@ function DueDate({ date }: { date: LocalDate }) {
 /**
  * An item as a card (docs/design.md section 6.4): its key and assignees, then its title, then its
  * priority and due date when set, and `badges` at the end of that line. The title is the button that opens the item; its click area is
- * the whole card. A card in a done `category` is dimmed (a muted title, which keeps its contrast),
+ * the whole card. A card in a done `category` is dimmed with muted colours for its title, avatars,
+ * priority mark and due date, which keep their contrast, never with an opacity,
  * and a due date before `today` is overdue unless the item is done. `lifted` draws the card as
  * the one in the hand of a drag.
  */
@@ -67,7 +68,7 @@ export function ItemCard({
       <div className="flex items-center justify-between gap-2">
         <ItemKey>{node.key}</ItemKey>
         <AvatarStack
-          className={done ? "opacity-70" : undefined}
+          muted={done}
           people={node.assignees.map((id) => {
             const person = people.get(id);
             return person && !person.tombstone
@@ -90,10 +91,14 @@ export function ItemCard({
       {node.priority || node.due_date || badges ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {node.priority || node.due_date ? (
-            <div className={cn("flex items-center gap-2", done && "opacity-70")}>
-              {node.priority ? <PriorityMark priority={node.priority} /> : null}
+            <div className="flex items-center gap-2">
+              {node.priority ? <PriorityMark muted={done} priority={node.priority} /> : null}
               {node.due_date ? (
-                <Chip icon={<CalendarCheckIcon />} overdue={overdue}>
+                <Chip
+                  className={done ? "text-muted-foreground [&_svg]:text-muted-foreground" : undefined}
+                  icon={<CalendarCheckIcon />}
+                  overdue={overdue}
+                >
                   <DueDate date={node.due_date} />
                 </Chip>
               ) : null}
