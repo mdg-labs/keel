@@ -779,10 +779,19 @@ pub fn invariants(cores: &[&Core]) -> Result<(), String> {
 pub fn compare_dumps(held: &keel_index::Dump, fresh: &keel_index::Dump) -> Result<(), String> {
     for (table, rows) in fresh {
         if held.get(table) != Some(rows) {
-            let held_rows = held.get(table).map_or(0, Vec::len);
+            let held_rows = held.get(table).map_or(&[][..], Vec::as_slice);
+            let first = |from: &[String], other: &[String]| {
+                from.iter()
+                    .find(|row| !other.contains(row))
+                    .map_or_else(|| "none".to_owned(), Clone::clone)
+            };
             return Err(format!(
-                "table {table} holds {held_rows} rows where a rebuild holds {}",
-                rows.len()
+                "table {table} holds {} rows where a rebuild holds {}; first row it holds that a \
+                 rebuild does not: {}; first row a rebuild holds that it does not: {}",
+                held_rows.len(),
+                rows.len(),
+                first(held_rows, rows),
+                first(rows, held_rows),
             ));
         }
     }

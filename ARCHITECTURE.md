@@ -131,11 +131,22 @@ sequenceDiagram
   history rows of its commit, in one transaction together with the document version the index then
   reflects. That version is a version vector of the document (for each peer that has written, how
   much of its history the document holds, as bytes; not Loro's frontiers), compared byte for byte.
-  If the process dies between the commit and the index update, the recorded version differs from the
-  document's and the next open rebuilds the index in full. A catch-up from the entities changed
-  since the recorded version does not exist yet (#54).
-- An index update that fails never fails the command, which is durable. The core rebuilds the index
-  at once; if that fails too, the index is unavailable and queries are answered from the document
+  If the process dies between the commit and the index update, the recorded version is one the
+  document holds and has gone past, and the next open catches the index up from it (3.3).
+- The local processes of a workspace (the app, the CLI, the MCP server) share one index file,
+  `index.sqlite`, and the version it records is the rule for who may use or write it: a process uses
+  the file only when it records the version of its own document, brings it forward when it records
+  an older version of that document, and leaves it alone when it records a version its document has
+  not reached (it answers from its document, 3.2, until it has taken in the changes). A file another
+  process already brought to this process's version is used as it is. The index is not per process:
+  two processes that take in each other's changes do not rebuild it after one another. Every write
+  checks in its own SQLite transaction that the file still records what the decision was made on,
+  so a process that brought the file forward in between is not overwritten: the writer reads the
+  record again and decides again (a bounded number of times, after which it leaves the file alone
+  and answers from its document).
+- An index update that fails never fails the command, which is durable. The core brings the index
+  current at once (a catch-up from the recorded version, a full rebuild when that cannot be done);
+  if that fails too, the index is unavailable and queries are answered from the document
   (see 3.2) until the next command that reaches the commit stage, import or open brings it current.
 - Batch commands (multi-select edits) are still one commit.
 
@@ -218,7 +229,7 @@ sequenceDiagram
   S->>S: append the blob to this peer's log + fsync
   K->>N: normalize (reads the whole document)
   N->>S: repair commits if a domain rule broke (system author)
-  K->>I: rebuild the index (catch-up: #54)
+  K->>I: catch the index up from its recorded version
   K-->>U: change events (the import, then one per repair)
 ```
 
@@ -237,8 +248,17 @@ sequenceDiagram
   the same normalization and index steps. Importing another running process's new log
   records while the workspace is open is not implemented.
 - An import that took in changes, a compaction that took in changes, and an open that finds the
-  recorded version different from the document's rebuild the index in full, once, after the
-  repairs. Catching the index up from the changes since its recorded version is #54.
+  index recording another version than the document's bring it current once, after the repairs,
+  from the version the file records: the history records of the commits the file lacks name the
+  entities to write again and are written themselves, in one transaction, so the cost grows with
+  the commits taken in and not with the workspace (`Index::apply_changes`; the commits are found by
+  `WorkspaceDoc::history_since`). A file that records the document's version is used as it is, also
+  when this process holds a handle on it from before, and one that records a version the document
+  is behind is not written to. The index is rebuilt in full instead when the catch-up cannot be
+  done safely: no completed rebuild, another index schema, a recorded version the document does
+  not hold and is not behind, a change history cannot place, a commit that began before the recorded version, a
+  commit that wrote the `peers` map while the index holds history rows of commits without
+  metadata (it can change their author), or a failing step.
 
 ## 4. Data model sketch
 
@@ -355,7 +375,7 @@ index materializes it in its `history` table for the entity and activity views
   that grow faster than the commit; Keel never writes such a structure. Keeping the core working
   after an import of a malformed update, which covers this cost, is #56.
 
-**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 4):
+**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 5):
 
 - `index_meta`: one row with the index schema version and the document version the index reflects
   (bytes; absent until a rebuild has completed).
@@ -363,7 +383,9 @@ index materializes it in its `history` table for the entity and activity views
   status is keyed by its workflow and ID, and has an index on its ID alone.
 - `nodes`: one row per node with its kind, key, title, parent, project, sibling position, workflow,
   status and the status's category, dates, priority, `rank`, a deleted flag with when and by whom
-  (the node's own tombstone or a deletion mark), and its audit fields. `key_aliases`, `assignees`
+  (the node's own tombstone or a deletion mark), the node whose deletion mark it reads its tombstone
+  from (`cascaded_from`, with a partial index on it: when that node's own deletion changes, the
+  nodes it marked are written again), and its audit fields. `key_aliases`, `assignees`
   and `field_values` (one row per value that reads as a value of the field's current type; a multi
   select has a row per chosen option) belong to it.
   Indexes cover the parent and sibling position, the project and rank, the status, the key and
@@ -375,7 +397,9 @@ index materializes it in its `history` table for the entity and activity views
   Lamport time, command ID, time, author, client, attribution (`commit`, `peer` or `unknown`),
   command name, entity kind and ID, and the field changes as JSON. The author's kind is read from
   `people` when history is read. Two indexes serve it, one keyed on entity kind and ID and one on
-  time; both end in the order history is read in, newest first, then by change and entity.
+  time; both end in the order history is read in, newest first, then by change and entity. A
+  partial index on the attribution holds only the rows of commits without readable metadata, whose
+  author the `peers` map names, so that asking whether there are any is a lookup.
 - `nodes_fts`: FTS5 over title and description (tokenizer `unicode61 remove_diacritics 2`, prefix
   indexes for 2 to 4 characters). `search_rows` holds the rowid each node's entry is stored
   under, so an entry is found, replaced and deleted by rowid, not by a scan of the FTS table.
@@ -395,7 +419,7 @@ idempotent when two replicas both apply them).
 
 - **When it runs:** after every `Core::import_updates` that took in changes, in `Core::open`, and
   after a compaction that took in the changes of other processes; in each case before the index is
-  brought current, so a repair costs no second rebuild. The two-replica scenarios in
+  brought current, so a repair costs no second index update. The two-replica scenarios in
   `crates/keel-core/tests/normalize.rs` exercise it; the randomized convergence tests of ADR-0006
   are #36. A workspace written by a newer Keel is read-only and is never repaired. Ordinary
   commands do not run it.

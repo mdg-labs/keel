@@ -152,6 +152,13 @@ pub struct Stats {
     /// The item moves to the first place among the siblings that the accepted commands held,
     /// those inside an accepted batch included.
     pub first_moves: u64,
+    /// The imports that changed the document and left an index equal to a rebuild without
+    /// rebuilding it: a catch-up from the version it recorded.
+    pub caught_up_imports: u64,
+    /// The imports that changed the document and rebuilt the index in full: one whose changes
+    /// history cannot place, or that wrote the `peers` map while the index holds history rows of
+    /// commits without metadata, or whose catch-up failed.
+    pub rebuilt_imports: u64,
 }
 
 impl Stats {
@@ -185,6 +192,8 @@ impl Stats {
             batches_creating_then_deleting: 0,
             first_creates: 0,
             first_moves: 0,
+            caught_up_imports: 0,
+            rebuilt_imports: 0,
         }
     }
 
@@ -221,6 +230,8 @@ impl Stats {
         self.batches_creating_then_deleting += other.batches_creating_then_deleting;
         self.first_creates += other.first_creates;
         self.first_moves += other.first_moves;
+        self.caught_up_imports += other.caught_up_imports;
+        self.rebuilt_imports += other.rebuilt_imports;
     }
 }
 
@@ -612,8 +623,17 @@ impl Cluster {
             .version()
             .map_err(|error| fail("read a version", &error))?;
         self.stats.imports += 1;
+        let rebuilds = core.index_rebuilds();
         match core.import_updates(bytes) {
             Ok(done) => {
+                checks::index_of(core, &format!("replica {to}"), "after an import")?;
+                if done.changed {
+                    if core.index_rebuilds() == rebuilds {
+                        self.stats.caught_up_imports += 1;
+                    } else {
+                        self.stats.rebuilt_imports += 1;
+                    }
+                }
                 if done.pending {
                     return Err(format!("[exchange] replica {to} holds changes that wait"));
                 }

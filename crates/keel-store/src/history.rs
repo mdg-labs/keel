@@ -18,7 +18,8 @@
 //! peer, the counter and the Lamport time of the commit's first operation, the same on every
 //! replica and after a rebuild. A replica that holds only some parts of a commit (a blob that
 //! ends inside one) describes the parts it holds; the record is complete again at the rebuild
-//! that follows the import of the rest, which every import triggers.
+//! that follows the import of the rest: [`WorkspaceDoc::history_since`] gives no history for a
+//! version inside a commit, so the index is rebuilt from the whole log then.
 //!
 //! # How a commit becomes records
 //!
@@ -132,7 +133,7 @@ use loro::{
 };
 
 use crate::codec::Result;
-use crate::doc::{ChangeId, TREE, WorkspaceDoc};
+use crate::doc::{ChangeId, TREE, Version, WorkspaceDoc};
 use crate::error::StoreError;
 
 /// Keys every row carries that restate the record's own author and time.
@@ -266,6 +267,19 @@ pub struct HistoryWalk<'a> {
     /// learned from the operations that create containers, so no commit looks up the path of a
     /// container nested deep.
     depths: HashMap<ContainerID, u8>,
+    /// Whether a commit the walk described wrote to the `peers` map, which history leaves out.
+    peers_touched: bool,
+}
+
+/// The history of the commits a document holds that another version of it does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySince {
+    /// The records of those commits, each commit after the commits it builds on.
+    pub records: Vec<HistoryRecord>,
+    /// Whether any of those commits wrote to the `peers` map. Which person and client a commit
+    /// without readable metadata is attributed to is read from that map, so the records of
+    /// earlier commits without metadata can read differently now.
+    pub peers_written: bool,
 }
 
 impl WorkspaceDoc {
@@ -339,6 +353,71 @@ impl WorkspaceDoc {
         }
         let mut walk = HistoryWalk::new(self, vec![Commit { parts }], None)?;
         Ok(walk.next_commit())
+    }
+
+    /// The records of the commits the document holds that `since` does not, each commit after the
+    /// commits it builds on, or `None` when they cannot be told commit by commit: `since` is not
+    /// a version this document holds (it has a change the document lacks), or a commit began
+    /// before `since` and goes on after it (the rest of a commit whose first parts `since` holds,
+    /// whose record has to be derived again with them).
+    ///
+    /// The records are those [`history_walk`](Self::history_walk) gives for the same commits.
+    /// Each commit is diffed on the document itself, as [`history_of`](Self::history_of) does, so
+    /// the cost of a commit grows with the operations that came after it (see the module docs):
+    /// for a version recent enough to hold most of the document it does not grow with the length
+    /// of the change log.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UncommittedWrites`] with writes pending, [`StoreError::Malformed`] when the
+    /// document has no workspace ID.
+    pub fn history_since(&self, since: &Version) -> Result<Option<HistorySince>> {
+        self.require_committed("reading the history")?;
+        let now = self.doc.oplog_vv();
+        if !matches!(
+            since.0.partial_cmp(&now),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return Ok(None);
+        }
+        let mut changes = Vec::new();
+        for (peer, end) in now.iter() {
+            let held = since.0.get(peer).copied().unwrap_or(0).max(0);
+            let mut counter = held;
+            while counter < *end {
+                let Some(change) = self.doc.get_change(ID::new(*peer, counter)) else {
+                    return Ok(None);
+                };
+                if change.id.counter != counter {
+                    return Ok(None);
+                }
+                if counter == held
+                    && held > 0
+                    && self
+                        .doc
+                        .get_change(ID::new(*peer, held - 1))
+                        .is_some_and(|before| continues(&before, &change))
+                {
+                    return Ok(None);
+                }
+                match end_of(&change) {
+                    Some(next) if next > counter => counter = next,
+                    _ => return Ok(None),
+                }
+                changes.push(change);
+            }
+        }
+        // A change builds on changes of a lower Lamport time.
+        changes.sort_by_key(|change| (change.lamport, change.id.peer, change.id.counter));
+        let mut walk = HistoryWalk::new(self, commits_of(changes), None)?;
+        let mut records = Vec::new();
+        while !walk.commits.as_slice().is_empty() {
+            records.extend(walk.next_commit());
+        }
+        Ok(Some(HistorySince {
+            records,
+            peers_written: walk.peers_touched,
+        }))
     }
 
     /// Walks the whole history and checks every container depth the walk learned from operations
@@ -589,6 +668,7 @@ impl<'a> HistoryWalk<'a> {
             buffer: VecDeque::new(),
             places: HashMap::new(),
             depths: HashMap::new(),
+            peers_touched: false,
         })
     }
 
@@ -834,7 +914,7 @@ impl<'a> HistoryWalk<'a> {
         staged: &mut Vec<(HistoryEntity, Vec<FieldChange>)>,
     ) -> Placed<()> {
         match (self.place(container)?, diff) {
-            (Place::Skipped, _) => {}
+            (Place::Skipped, _) => self.peers_touched = true,
             (Place::Rows, Diff::Map(delta)) => ensure_only_rows(delta)?,
             (Place::Tree, Diff::Tree(tree)) => {
                 for item in &tree.diff {

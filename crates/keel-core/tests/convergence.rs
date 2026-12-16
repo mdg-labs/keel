@@ -226,6 +226,11 @@ mod convergence {
             cases / 32,
         );
         need(
+            "imports that changed the document were followed by an index caught up, not rebuilt",
+            stats.caught_up_imports,
+            cases,
+        );
+        need(
             "cases made a repair during delivery",
             stats.cases_with_repairs,
             cases / 32,

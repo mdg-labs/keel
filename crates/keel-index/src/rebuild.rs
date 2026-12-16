@@ -7,12 +7,21 @@ use keel_domain::{
     FieldDef, FieldId, FieldType, NodeEntry, NodeId, NodeKind, Person, PersonKind, Priority,
     StatusCategory, Workflow, WorkflowId, WorkspaceRead,
 };
-use rusqlite::{Transaction, params};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::error::IndexError;
 use crate::history::write_history;
 use crate::open::Index;
 use crate::schema::TABLES;
+
+/// What a rebuild requires of the version the file records when it writes.
+#[derive(Clone, Copy)]
+pub(crate) enum Expect<'a> {
+    /// Nothing: the file is replaced whatever it records.
+    Anything,
+    /// This record (`None`: no completed rebuild), or nothing is written.
+    Recorded(Option<&'a [u8]>),
+}
 
 /// Everything a rebuild writes, read from the document before the first write, so a document
 /// that cannot be read leaves the index as it was.
@@ -65,20 +74,53 @@ impl Index {
         doc: &dyn WorkspaceRead,
         doc_version: &[u8],
     ) -> Result<(), IndexError> {
-        self.rebuild(doc, doc_version, true)
+        self.rebuild(doc, doc_version, true, Expect::Anything)
+            .map(|_| ())
+    }
+
+    /// [`rebuild_from`](Self::rebuild_from), written only when the file still records `expected`
+    /// (`None`: no completed rebuild), checked inside the write transaction. Returns whether it
+    /// wrote; `Ok(false)` means another process changed the record since the caller read it, and
+    /// the index is unchanged. The index does not interpret the bytes: the caller decided on
+    /// what it read, and this makes that decision hold when the write happens.
+    ///
+    /// # Errors
+    ///
+    /// As [`rebuild_from`](Self::rebuild_from).
+    pub fn rebuild_from_if_recorded(
+        &mut self,
+        doc: &dyn WorkspaceRead,
+        doc_version: &[u8],
+        expected: Option<&[u8]>,
+    ) -> Result<bool, IndexError> {
+        self.rebuild(doc, doc_version, true, Expect::Recorded(expected))
     }
 
     /// [`rebuild_from`](Self::rebuild_from), with the history rows only when `with_history`: the
     /// index an item query is answered from in memory has no use for them, and deriving them
-    /// walks the whole change log.
+    /// walks the whole change log. With `expected`, the write happens only when the recorded
+    /// version is what it names, and the result says whether it did.
     pub(crate) fn rebuild(
         &mut self,
         doc: &dyn WorkspaceRead,
         doc_version: &[u8],
         with_history: bool,
-    ) -> Result<(), IndexError> {
+        expected: Expect<'_>,
+    ) -> Result<bool, IndexError> {
         let snapshot = Snapshot::read(doc)?;
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Expect::Recorded(expected) = expected {
+            let recorded: Option<Vec<u8>> = tx.query_row(
+                "SELECT doc_version FROM index_meta WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            if recorded.as_deref() != expected {
+                return Ok(false);
+            }
+        }
         for table in TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
@@ -94,7 +136,7 @@ impl Index {
             [doc_version],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -311,9 +353,10 @@ impl<'t> NodeWriter<'t> {
             node: tx.prepare_cached(
                 "INSERT INTO nodes (id, kind, key, title, parent_id, project_id, position, \
                  workflow_id, status_id, status_category, start_date, due_date, priority, rank, \
-                 deleted, deleted_at, deleted_by, created_at, created_by, updated_at, updated_by) \
+                 deleted, deleted_at, deleted_by, created_at, created_by, updated_at, updated_by, \
+                 cascaded_from) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                 ?17, ?18, ?19, ?20, ?21)",
+                 ?17, ?18, ?19, ?20, ?21, ?22)",
             )?,
             alias: tx.prepare_cached(
                 "INSERT INTO key_aliases (node_id, ordinal, alias) VALUES (?1, ?2, ?3)",
@@ -369,6 +412,10 @@ impl<'t> NodeWriter<'t> {
             item.audit.created_by.to_string(),
             item.audit.updated_at.as_millis(),
             item.audit.updated_by.to_string(),
+            item.tombstone
+                .as_ref()
+                .and_then(|t| t.cascaded_from)
+                .map(|root| root.to_string()),
         ])?;
         for (ordinal, key) in item.key_aliases.iter().enumerate() {
             self.alias

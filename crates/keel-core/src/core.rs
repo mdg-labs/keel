@@ -107,13 +107,19 @@
 //! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
 //! command that made a commit updates the index with the entities it changed before the
 //! subscribers are told, so a query issued on an event sees the change; an import and a
-//! compaction that took in changes rebuild it, because the changes they bring are not itemised
-//! (an import rebuilds once, after its repairs).
-//! [`Core::open`] brings the index current before it returns: a file that is missing, damaged,
-//! of another schema or recorded at another document version is rebuilt. The `pipeline` module
-//! docs say what a failing index does (queries use the document until the index is rebuilt,
-//! and no command fails for it, so an index that could not be built does not stop a workspace
-//! from opening) and what a workspace that is read-only or still being created has.
+//! compaction that took in changes catch it up once, after their repairs, from the history
+//! records of the commits the file does not hold yet, which is as much work as those commits
+//! and not as much as the workspace.
+//! [`Core::open`] brings the index current before it returns the same way: a file that is
+//! missing, damaged, of another schema, or recorded at a version the document does not hold and
+//! is not behind is rebuilt in full, one recorded at the document's own version is used as it is,
+//! one recorded at an earlier version of the document is caught up, and one recorded at a version
+//! the document is behind is left alone (the document answers until it has taken that in). The
+//! `pipeline` module docs say
+//! what a failing index does (queries use the document until the index is rebuilt, and no
+//! command fails for it, so an index that could not be built does not stop a workspace from
+//! opening), what a workspace that is read-only or still being created has, and how the
+//! processes of one workspace share the file.
 //!
 //! [`Query::Items`], [`Query::Search`] and [`Query::ListProjects`], and [`Query::ListChildren`]
 //! without `include_deleted`, are answered by the index; every other query, and `ListChildren`
@@ -139,7 +145,7 @@
 //! process has the workspace open) or fails never fails the command that triggered it; it is
 //! tried again after the log has grown by a quarter of the record threshold. A compaction that
 //! took in the changes of processes that ended since this one loaded is followed by
-//! normalization, as an import is, before the index is brought current (one rebuild for both),
+//! normalization, as an import is, before the index is brought current (one catch-up for both),
 //! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
 
 use std::path::{Path, PathBuf};
@@ -412,7 +418,7 @@ impl Core {
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
         }
-        // Before the index catches up, so that a repair costs no second rebuild.
+        // Before the index catches up, so that a repair costs no second index update.
         let outcome = normalize::run(&mut store, &config, fail_at, max_passes);
         if outcome.failed.is_some() {
             // The failed commit may have left writes pending in the document: it is read again
@@ -906,6 +912,13 @@ impl Core {
         self.after_commit = Some(Box::new(hook));
     }
 
+    /// A test hook: `hook` runs after the core has decided how to write to the index file and
+    /// before it writes, so that a test can have another process write to the file in between.
+    #[doc(hidden)]
+    pub fn set_index_before_write_hook(&mut self, hook: impl FnMut() + Send + 'static) {
+        self.index.set_before_write(Box::new(hook));
+    }
+
     /// A test hook: `probe` runs right before each change event is sent, with the core as a
     /// subscriber would find it, and may query it.
     #[doc(hidden)]
@@ -941,6 +954,22 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_index_update(&mut self) {
         self.index.fail_next_update();
+    }
+
+    /// How many times the whole index was rebuilt from the document since this core was opened
+    /// or created. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn index_rebuilds(&self) -> u64 {
+        self.index.rebuilds()
+    }
+
+    /// How long the last index sync (the catch-up of an import, a compaction or an open) took.
+    /// Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn last_index_sync(&self) -> std::time::Duration {
+        self.index.last_sync()
     }
 
     /// Whether the index is usable and the file records the version of this document right now.

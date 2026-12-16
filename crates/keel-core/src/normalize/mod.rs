@@ -41,7 +41,7 @@
 //! After every [`Core::import_updates`](crate::Core::import_updates) that took in changes, after
 //! a compaction that took in the changes of other processes, and in
 //! [`Core::open`](crate::Core::open), before the index catches up, so an import or a compaction
-//! that repairs rebuilds the index once. A workspace written by a newer Keel is never repaired:
+//! that repairs updates the index once. A workspace written by a newer Keel is never repaired:
 //! it is read-only. Ordinary commands do not run it. A command's plan is checked against the
 //! document, so none of the commands makes a state above on a document that holds none of
 //! them, apart from these: `ReorderItem` gives two items the same rank when two reorders into

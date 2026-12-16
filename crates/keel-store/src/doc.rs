@@ -51,7 +51,7 @@ const BLOB_MIN_LEN: usize = 22;
 
 /// A version of the document: which changes of which peers it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Version(VersionVector);
+pub struct Version(pub(crate) VersionVector);
 
 impl Version {
     /// The version of a document without any change.
@@ -63,7 +63,7 @@ impl Version {
     /// The version as bytes, the same for equal versions: every peer that has made a change,
     /// in ascending order of peer ID, with the number of its changes the version holds (8 bytes
     /// of peer ID and 4 of count, big endian). Whoever stores a version to compare it with a
-    /// later one compares these bytes; they cannot be turned back into a version.
+    /// later one compares these bytes, or turns them back with [`from_bytes`](Self::from_bytes).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut entries: Vec<(u64, i32)> = self
@@ -79,6 +79,36 @@ impl Version {
             bytes.extend_from_slice(&counter.to_be_bytes());
         }
         bytes
+    }
+
+    /// The version [`to_bytes`](Self::to_bytes) wrote, or `None` for bytes that are not one: a
+    /// length that is not a whole number of entries, peers that are not in ascending order, or a
+    /// count that is not above 0.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (entries, rest) = bytes.as_chunks::<12>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let mut found: Vec<(u64, i32)> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let (peer, counter) = entry.split_at(8);
+            let peer = u64::from_be_bytes(peer.try_into().ok()?);
+            let counter = i32::from_be_bytes(counter.try_into().ok()?);
+            if counter <= 0 || found.last().is_some_and(|(last, _)| *last >= peer) {
+                return None;
+            }
+            found.push((peer, counter));
+        }
+        Some(Self(found.into_iter().collect()))
+    }
+
+    /// How this version relates to `other`: `Greater` when it holds every change `other` holds
+    /// and more, `Less` when `other` holds every change it holds and more, `Equal` for the same
+    /// changes, and `None` when each holds changes the other lacks.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        self.0.partial_cmp(&other.0)
     }
 }
 

@@ -131,6 +131,20 @@ impl Index {
         )?)
     }
 
+    /// Whether the index holds a history row of a commit without readable metadata, whose author
+    /// and client the document's `peers` map names. A change to that map can change such rows.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::Sqlite`] when the database cannot be read.
+    pub fn has_unattributed_history(&self) -> Result<bool, IndexError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM history WHERE attribution <> 'commit')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// An index in memory, complete and empty, for comparing a rebuild with the file's content.
     pub(crate) fn in_memory() -> Result<Self, IndexError> {
         let conn = Connection::open_in_memory()?;

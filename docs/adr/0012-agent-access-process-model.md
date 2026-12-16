@@ -106,6 +106,25 @@ for "app not running"; both A and B are far inside the targets.
   the number of calls.
 - MCP tool definitions map 1:1 to core commands and queries; write tools are a risk path.
 
+## Note (2026-12-16): the local processes share one index file
+
+The context left open whether each process keeps its own index or they share one. They share one:
+every process of a workspace uses `index.sqlite`, and the document version the file records, written
+in the same SQLite transaction as the rows it describes, decides who may use or write it. A process
+uses the file only when it records the version of its own document; it brings the file forward from
+the version it records when that is an earlier version of its document (the history records of the
+commits since name the entities to write again); a file another process already brought to its
+version is used as it is, also when it holds a handle on the file from before; and it does not
+write to a file that records a version its document has not reached, answering from its document
+instead until it has taken in the changes. When neither document holds what the other has, or the
+catch-up cannot be done safely, the file is rebuilt in full from the process's own document. The
+rule holds when the write happens and not only when it was decided: every write, a catch-up and a
+rebuild alike, checks inside its own SQLite transaction that the file still records what the
+decision was made on, and a file that moved is read again and decided on again (at most four times
+for one sync, then it stays unwritten and the document answers).
+ARCHITECTURE.md sections 3.1 and 3.3 and the module docs of `crates/keel-core/src/pipeline.rs` have
+the details (#54).
+
 ## References
 
 - rmcp: <https://github.com/modelcontextprotocol/rust-sdk>, <https://crates.io/crates/rmcp>

@@ -191,4 +191,28 @@ mod history {
             Err(IndexError::Query(FilterError::PageLimit))
         ));
     }
+
+    #[test]
+    fn the_index_says_whether_it_holds_history_of_commits_without_metadata() {
+        let mut generated = generate(10);
+        let dir = TempDir::new();
+        let version = token(&generated.doc);
+        let (mut index, _) = Index::open(&dir.path("index.sqlite"), &version).unwrap();
+        index.rebuild_from(&generated.doc, &version).unwrap();
+        assert!(!index.has_unattributed_history().unwrap());
+
+        // A commit that carries no metadata, attributed through the `peers` map or to nobody.
+        let first = generated.doc.children(None).unwrap()[0];
+        let mut edited = generated.doc.get_node(first).unwrap().unwrap();
+        edited.title = "Edited by a client that writes no metadata".to_owned();
+        generated.doc.put_node_fields(&edited).unwrap();
+        generated
+            .doc
+            .commit_without_metadata(Some("not a command"))
+            .unwrap()
+            .unwrap();
+        let version = token(&generated.doc);
+        index.rebuild_from(&generated.doc, &version).unwrap();
+        assert!(index.has_unattributed_history().unwrap());
+    }
 }

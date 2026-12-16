@@ -9,11 +9,15 @@
 //!   ([`IndexState`]): a missing, corrupt, outdated or half-built file is replaced and reported as
 //!   needing a rebuild, never as an error.
 //! * [`Index::rebuild_from`] replaces the whole content from a document in one transaction and
-//!   records the document version last.
+//!   records the document version last; [`Index::rebuild_from_if_recorded`] does so only when the
+//!   file still records the version the caller decided on.
 //! * [`Index::apply_changes`] writes again the rows of the entities a command changed, and what
 //!   depends on them, in one transaction that records the new document version (see the
 //!   `incremental` module docs for which rows depend on which). It reads the document through
 //!   [`IndexSource`], the per-entity reads next to [`keel_domain::WorkspaceRead`].
+//!   [`IndexChange::from_history`] names the entities to write again from the history records of
+//!   the commits since the version the index records, which is how a caller catches an index up
+//!   after an import, a compaction or an open.
 //! * [`Index::visible_children`] answers the children a default (non-deleted) listing shows, which
 //!   needs the visibility of the whole ancestor chain, and [`Index::root_projects`] the projects.
 //! * [`Index::item_by_key`] resolves an item key, current or earlier, to the item that holds it.
