@@ -16,8 +16,9 @@ import { RowMenu } from "./row-menu";
  * is the row whose item is open in the detail panel. `handle` is the drag handle of a list in
  * manual order, drawn in the row's left padding from inside its first cell. The keys of the
  * focused row that change it (`s`, `p`, `a`, `d` and Delete) open the same editors and the same
- * confirmation as the context menu. A row that scrolls into view stops below what is sticky above
- * it: the column-name line, and in a group (`grouped`) the group header under it as well.
+ * confirmation as the context menu. A row, or a control in it, that scrolls into view stops below
+ * what is sticky above it: the column-name line, and in a group (`grouped`) the group header under
+ * it as well.
  */
 export function ListRow({
   row,
@@ -52,10 +53,14 @@ export function ListRow({
         row={
           <ItemRow
             // 36 px, plus the error slot's line while a refusal shows. The scroll margin is what is
-            // sticky above the rows: the 28 px column-name line, and in a group the 32 px header.
+            // sticky above the rows: the 28 px column-name line, and in a group the 32 px header. The
+            // row has it, and so has every control in it, because the browser scrolls for the
+            // control that gets the focus with Tab, not for its row.
             className={cn(
               "group/row relative h-auto grid-rows-[calc(--spacing(9)-1px)_auto] cursor-pointer",
-              grouped ? "scroll-mt-15" : "scroll-mt-7",
+              grouped
+                ? "scroll-mt-15 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mt-15"
+                : "scroll-mt-7 [&_:is(a,button,input,select,textarea,[tabindex])]:scroll-mt-7",
             )}
             data-item-id={row.node.id}
             onClick={() => onOpenItem(row.node.id)}

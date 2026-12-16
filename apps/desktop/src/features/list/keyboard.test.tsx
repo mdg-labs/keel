@@ -200,6 +200,74 @@ describe("the row that scrolls into view", () => {
   });
 });
 
+/**
+ * Presses Tab (or Shift+Tab) until the focus leaves the rows, and checks after each press that the
+ * element that has it is whole inside the pane and below `above`, the bottom of what sticks to the
+ * top. Returns the elements the focus stopped on inside the rows.
+ */
+async function tabThroughRows(options: { back: boolean; above: () => number }) {
+  const scroller = document.querySelector("[data-testid=list-scroller]") as HTMLElement;
+  const stops: HTMLElement[] = [];
+  for (let press = 0; press < 2000; press += 1) {
+    await userEvent.keyboard(options.back ? "{Shift>}{Tab}{/Shift}" : "{Tab}");
+    const active = document.activeElement as HTMLElement;
+    if (!active.closest("[data-item-id]")) break;
+    stops.push(active);
+    const box = active.getBoundingClientRect();
+    const label = `${active.closest("[data-item-id]")?.getAttribute("data-item-id")} ${active.getAttribute("aria-label") ?? active.textContent}`;
+    expect(box.top, label).toBeGreaterThanOrEqual(options.above() - 0.5);
+    expect(box.bottom, label).toBeLessThanOrEqual(scroller.getBoundingClientRect().bottom + 0.5);
+  }
+  return stops;
+}
+
+describe("a row reached with Tab or Shift+Tab", () => {
+  it("stays whole below the sticky column names, going up from the last row and back down", async () => {
+    seed(30);
+    await openList();
+    await focusRow(1);
+    await userEvent.keyboard("{End}");
+    await expect.poll(focused).toBe("Task 30");
+    const scroller = document.querySelector("[data-testid=list-scroller]") as HTMLElement;
+    const names = document.querySelector("[role=row]") as HTMLElement;
+    expect(getComputedStyle(names).position).toBe("sticky");
+    const above = () => names.getBoundingClientRect().bottom;
+
+    const up = await tabThroughRows({ back: true, above });
+    // Every row's controls were met, and the pane scrolled to the first row on the way.
+    expect(up.length).toBeGreaterThan(30 * 4);
+    expect(scroller.scrollTop).toBe(0);
+
+    await focusRow(1);
+    const down = await tabThroughRows({ back: false, above });
+    expect(down.length).toBeGreaterThan(30 * 4);
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("does not scroll the pane when the focus comes to the names in the sticky line", async () => {
+    seed(60);
+    await openList();
+    await focusRow(1);
+    await userEvent.keyboard("{End}");
+    await expect.poll(focused).toBe("Task 60");
+    const scroller = document.querySelector("[data-testid=list-scroller]") as HTMLElement;
+    const buttons = [...document.querySelectorAll<HTMLElement>(
+        "[role=columnheader] :is(button, [tabindex=\"0\"])",
+      )];
+    expect(buttons.length).toBeGreaterThan(2);
+    const top = scroller.scrollTop;
+    expect(top).toBeGreaterThan(0);
+    buttons[0]!.focus();
+    await expect.poll(() => document.activeElement).toBe(buttons[0]);
+    for (const button of buttons.slice(1)) {
+      await userEvent.keyboard("{Tab}");
+      await expect.poll(() => document.activeElement).toBe(button);
+    }
+    await settle();
+    expect(scroller.scrollTop).toBe(top);
+  });
+});
+
 describe("the item's panel", () => {
   it("opens with Enter on the focused row", async () => {
     seed(3);

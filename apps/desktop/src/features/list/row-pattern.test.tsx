@@ -421,6 +421,66 @@ describe("a grouped list", () => {
     expect(rect(header).bottom - rect(scroller()).top).toBe(60);
   });
 
+  it("keeps every control reached with Shift+Tab and Tab below the column names and the group header", async () => {
+    seed(30);
+    await renderList({ group: "status", pageSize: 100 });
+    await expect.element(page.getByRole("heading", { name: "To do" })).toBeInTheDocument();
+    const names = document.querySelector("[role=row]") as HTMLElement;
+    const group = document.querySelector("[data-testid=list-group]") as HTMLElement;
+    const header = group.querySelector("[role=row]") as HTMLElement;
+    const rows = [...group.querySelectorAll<HTMLElement>("[data-item-id]")];
+    expect(rows).toHaveLength(30);
+    const titleOf = (index: number) => rows[index]!.querySelector<HTMLElement>("[data-row-focus]")!;
+    // Presses Tab until the focus leaves the rows, checking each element that has it on the way.
+    const tabThrough = async (back: boolean) => {
+      let stops = 0;
+      for (let press = 0; press < 1000; press += 1) {
+        await userEvent.keyboard(back ? "{Shift>}{Tab}{/Shift}" : "{Tab}");
+        const active = document.activeElement as HTMLElement;
+        const row = active.closest("[data-item-id]");
+        if (!row || !group.contains(row)) break;
+        stops += 1;
+        const label = `${row.getAttribute("data-item-id")} ${active.getAttribute("aria-label") ?? active.textContent}`;
+        expect(rect(active).top, label).toBeGreaterThanOrEqual(
+          Math.max(rect(names).bottom, rect(header).bottom) - 0.5,
+        );
+        expect(rect(active).bottom, label).toBeLessThanOrEqual(rect(scroller()).bottom + 0.5);
+      }
+      return stops;
+    };
+    titleOf(29).focus();
+    await expect.poll(() => document.activeElement).toBe(titleOf(29));
+    expect(scroller().scrollTop).toBeGreaterThan(0);
+
+    expect(await tabThrough(true)).toBeGreaterThan(29 * 4);
+    // The focus is on the group's header now, which sticks under the column names.
+    expect(rect(header).top - rect(scroller()).top).toBe(28);
+    titleOf(0).focus();
+    await expect.poll(() => document.activeElement).toBe(titleOf(0));
+    expect(await tabThrough(false)).toBeGreaterThan(29 * 4);
+    expect(scroller().scrollTop).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("does not scroll the pane when the focus comes to the group's header", async () => {
+    seed(40);
+    await renderList({ group: "status", pageSize: 100 });
+    await expect.element(page.getByRole("heading", { name: "To do" })).toBeInTheDocument();
+    const group = document.querySelector("[data-testid=list-group]") as HTMLElement;
+    const header = group.querySelector("[role=row]") as HTMLElement;
+    scroller().scrollTop = 600;
+    await expect.poll(() => scroller().scrollTop).toBe(600);
+    expect(rect(header).top - rect(scroller()).top).toBe(28);
+    const toggle = page.getByRole("button", { name: "Collapse To do", exact: true });
+    toggle.element().focus();
+    await expect.poll(() => document.activeElement).toBe(toggle.element());
+    await userEvent.keyboard("{Tab}");
+    await expect
+      .element(page.getByRole("button", { name: "Add item to To do", exact: true }))
+      .toHaveFocus();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(scroller().scrollTop).toBe(600);
+  });
+
   it("collapses a group on this device without a query or a URL change, and expands it again", async () => {
     const shell = seed(3);
     await renderList({ group: "status" });
