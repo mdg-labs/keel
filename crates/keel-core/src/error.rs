@@ -7,6 +7,7 @@ use keel_domain::{
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
+use std::fmt;
 
 /// Why a command or an import is not valid. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -97,10 +98,99 @@ pub enum ValidationError {
     EmptyBatch,
     #[error("a batch holds another batch")]
     NestedBatch,
+    /// A text names no entity of the kind (see [`ResolveKind`]). `candidates` are the entities
+    /// the text could have named in the place it was looked up in, none for an item.
+    #[error("no {kind} matches {text:?}{candidates}")]
+    NoMatch {
+        kind: ResolveKind,
+        text: String,
+        candidates: Candidates,
+    },
+    /// A text names more than one entity of the kind, and none is picked. `candidates` are the
+    /// entities it names.
+    #[error("{kind} {text:?} is ambiguous{candidates}")]
+    Ambiguous {
+        kind: ResolveKind,
+        text: String,
+        candidates: Candidates,
+    },
+    /// Two keys of a map of custom values name one field, so one of the values would be dropped.
+    #[error("the keys {first:?} and {second:?} both name field {field}")]
+    RepeatedField {
+        field: FieldId,
+        first: String,
+        second: String,
+    },
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]
     InvalidUpdates(String),
+}
+
+/// What kind of entity a text was resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ResolveKind {
+    Project,
+    Item,
+    Status,
+    Workflow,
+    Person,
+    Field,
+    Option,
+    View,
+}
+
+impl fmt::Display for ResolveKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Project => "project",
+            Self::Item => "item",
+            Self::Status => "status",
+            Self::Workflow => "workflow",
+            Self::Person => "person",
+            Self::Field => "field",
+            Self::Option => "option",
+            Self::View => "view",
+        })
+    }
+}
+
+/// The most candidates a [`ValidationError::NoMatch`] or [`ValidationError::Ambiguous`] lists.
+pub const MAX_CANDIDATES: usize = 20;
+
+/// An entity a text could have named: its ID and the name it is shown by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+}
+
+/// The candidates of a resolution that found no single entity: the first [`MAX_CANDIDATES`] of
+/// them, in the order the entities are listed in, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidates {
+    pub shown: Vec<Candidate>,
+    pub total: usize,
+}
+
+impl fmt::Display for Candidates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.total == 0 {
+            return Ok(());
+        }
+        write!(f, "; candidates ({} in all): ", self.total)?;
+        for (at, candidate) in self.shown.iter().enumerate() {
+            if at > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{} {:?}", candidate.id, candidate.name)?;
+        }
+        if self.total > self.shown.len() {
+            write!(f, ", and {} more", self.total - self.shown.len())?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a command, query or import failed.

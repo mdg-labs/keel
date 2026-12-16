@@ -8,6 +8,10 @@
 //! [`Core::import_updates`] exchange changes with other replicas. Nothing that can write
 //! around the commands is exported: the storage crates' types do not appear in this API.
 //!
+//! The `resolve_*` functions read the names clients use (a project's key prefix, an item's key, a
+//! status or person by name) into the entities and IDs the commands and queries take; see the
+//! `resolve` module's rules, which are the same for every kind.
+//!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
 //! ```
@@ -120,6 +124,7 @@ mod hazard;
 pub mod normalize;
 mod pipeline;
 mod query;
+mod resolve;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support;
@@ -130,7 +135,7 @@ pub use commands::{
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{Core, Executed, Imported};
-pub use error::{KeelError, ValidationError};
+pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
 };
@@ -139,6 +144,10 @@ pub use normalize::Normalized;
 pub use query::{
     ItemDetail, ItemPage, ItemRow, Query, QueryResult, SearchExcerpt, SearchMatch, TextRange,
     ViewList,
+};
+pub use resolve::{
+    resolve_field, resolve_field_values, resolve_item, resolve_option, resolve_person,
+    resolve_project, resolve_status, resolve_view, resolve_workflow,
 };
 
 pub use keel_domain::{
