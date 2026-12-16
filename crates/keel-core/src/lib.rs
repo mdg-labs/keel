@@ -12,6 +12,10 @@
 //! status or person by name) into the entities and IDs the commands and queries take; see the
 //! `resolve` module's rules, which are the same for every kind.
 //!
+//! The `view_*` functions build, from what a query answered, the views an agent reads without a
+//! second lookup: items, projects and history entries with the names of their status, people,
+//! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
+//!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
 //! ```
@@ -124,6 +128,7 @@ mod hazard;
 pub mod normalize;
 mod pipeline;
 mod query;
+mod readable;
 mod resolve;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -144,6 +149,12 @@ pub use normalize::Normalized;
 pub use query::{
     ItemDetail, ItemPage, ItemRow, Query, QueryResult, SearchExcerpt, SearchMatch, TextRange,
     ViewList,
+};
+pub use readable::{
+    AuditView, AuthorRef, ChangeView, DeletionView, EntityView, FieldRef, FieldValueView,
+    HistoryEntryView, HistoryPageView, ItemDetailView, ItemPageView, ItemView, NamedRef, OptionRef,
+    ParentRef, PersonRef, ProjectRef, ProjectView, StatusRef, WorkflowRef, view_history, view_item,
+    view_item_page, view_project, view_projects,
 };
 pub use resolve::{
     resolve_field, resolve_field_values, resolve_item, resolve_option, resolve_person,
