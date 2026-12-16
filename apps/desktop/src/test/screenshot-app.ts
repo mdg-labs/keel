@@ -18,6 +18,7 @@ import { installMockCore } from "@/test/mock-core";
 import {
   canMatchScreenshots,
   fontsReady,
+  releasePointer,
   SCREENSHOT_SKIP_REASON,
 } from "@/test/screenshot";
 import { setViewport } from "@/test/viewport";
@@ -92,7 +93,7 @@ export async function openForScreenshot(
 /**
  * Returns once the page shows what was asked for and nothing is still arriving: every request is
  * answered and drawn, no placeholder is left, the fonts are loaded and no field holds the focus,
- * so no caret, focus ring or hover is in the picture.
+ * and the pointer is off the page, so no caret, focus ring or hover is in the picture.
  */
 export async function settle(client: QueryClient, options: { keepFocus?: boolean } = {}): Promise<void> {
   await answersDrawn(client);
@@ -102,6 +103,7 @@ export async function settle(client: QueryClient, options: { keepFocus?: boolean
     expect(document.fonts.status).toBe("loaded");
   });
   if (!options.keepFocus && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  await releasePointer();
   // Two frames, so that what the last answer changed is painted.
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
