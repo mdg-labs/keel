@@ -35,15 +35,18 @@ function bar(index: number) {
  * A priority as four bars, 14 px: none, one, two, three or all four are filled, in the
  * priority's colour. A bar that is not filled is an outline in the muted colour, so the level
  * reads from the shapes as well as from the colour. `label` is the accessible name and defaults
- * to the level's ("High priority"); `null` is no priority.
+ * to the level's ("High priority"); `null` is no priority. `muted` draws the filled bars in the
+ * muted colour instead, for the card of a done item.
  */
 export function PriorityMark({
   priority,
   label,
+  muted,
   className,
 }: {
   priority: Priority | null;
   label?: string;
+  muted?: boolean;
   className?: string;
 }) {
   const level = priority ?? "none";
@@ -62,7 +65,7 @@ export function PriorityMark({
         const on = index < filled && priority !== null;
         return on ? (
           <rect
-            className={FILL[priority]}
+            className={muted ? "fill-muted-foreground" : FILL[priority]}
             data-filled="true"
             height={height}
             key={index}
