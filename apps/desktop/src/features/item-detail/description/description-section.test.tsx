@@ -770,6 +770,139 @@ describe("reads of the core while a save runs", () => {
       expect(shownText()).toBe("a\nX\nY!");
       expect(core.state.descriptions.get("t1")).toBe("a\nX\nY!");
     });
+
+    /** Another writer appends each of `lines` in turn, and the read of each is taken before the save is answered. */
+    async function appendWhileRunning(core: Core, text: string, lines: string[]) {
+      let current = text;
+      for (const line of lines) {
+        current = `${current}\n${line}`;
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", current);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      return current;
+    }
+
+    it.each([
+      ["two", ["Z"], "a\nX\nY\nZ"],
+      ["three", ["Z", "V"], "a\nX\nY\nZ\nV"],
+    ])("merges a change made after %s reads taken during the save against the last of them", async (_name, more, text) => {
+      const { core, answer } = await saveRunning();
+      await appendWhileRunning(core, "a\nX\nY", more);
+      expect(shownText()).toBe(text);
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe(text);
+      await core.changeDescription("t1", `${text}\nW`);
+      await expect.poll(shownText).toBe(`${text}\nW`);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe(`${text}\nW`);
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+
+    it("sends nothing after the answer when several reads were taken during the save", async () => {
+      const { core, answer } = await saveRunning();
+      await appendWhileRunning(core, "a\nX\nY", ["Z", "V"]);
+      answer();
+      await settled();
+      await frames();
+      await userEvent.click(editor());
+      blur();
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY\nZ\nV");
+    });
+  });
+
+  describe("a change built on a save whose own change was read first", () => {
+    /** Starts a save of "a" plus the line X, and takes the read that its own change raised, before the save is answered. */
+    async function saveRunningAfterOwnRead() {
+      const core = await openEditing("a");
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      const before = core.queriesOf("get_item").length;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe("a\nX");
+      return {
+        core,
+        answer() {
+          core.state.ackGates.delete("set_description");
+          ack.release();
+        },
+      };
+    }
+
+    async function append(core: Core, lines: string[]) {
+      let current = core.state.descriptions.get("t1") ?? "";
+      for (const line of lines) {
+        current = `${current}\n${line}`;
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", current);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      return current;
+    }
+
+    it.each([
+      ["one", ["Y"]],
+      ["two", ["Y", "Z"]],
+      ["three", ["Y", "Z", "V"]],
+    ])("merges a later change against the last of %s reads taken before the answer", async (_name, lines) => {
+      const { core, answer } = await saveRunningAfterOwnRead();
+      const text = await append(core, lines);
+      expect(shownText()).toBe(text);
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe(text);
+      await core.changeDescription("t1", `${text}\nW`);
+      await expect.poll(shownText).toBe(`${text}\nW`);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe(`${text}\nW`);
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+  });
+
+  describe("a save that fails after reads of the core were taken", () => {
+    it("keeps the typed text and the other writer's changes, and sends both when tried again", async () => {
+      const core = await openEditing("a");
+      const applied = gate();
+      core.state.commandGates.set("set_description", applied.held);
+      core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      for (const text of ["a\nY", "a\nY\nZ"]) {
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", text);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      expect(shownText()).toBe("a\nX\nY\nZ");
+      core.state.commandGates.delete("set_description");
+      applied.release();
+      await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY\nZ");
+      expect(core.state.descriptions.get("t1")).toBe("a\nY\nZ");
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY\nZ" });
+    });
   });
 });
 

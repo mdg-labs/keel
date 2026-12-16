@@ -84,9 +84,12 @@ export type EditorHost = {
  *   by lines (`changedLines`), the baseline or the text being sent (the baseline when it is as
  *   close to both): a read that is the text being sent with someone else's change on top of it is
  *   then not merged against the text from before the save, which would bring the saved lines in
- *   twice. When the save is acknowledged the baseline is the last such read, or else its text, since
- *   the core holds exactly that then; anything of someone else's that the editor took over
- *   meanwhile is saved with the next save.
+ *   twice. Once a read has shown the core with the save applied (the save's own write, or a change
+ *   on top of it), every read taken after that during the same save is merged against the one
+ *   before it, however near it is to the text being sent. When the save is acknowledged the
+ *   baseline is the last read taken that way, or else the text of the save, since the core holds
+ *   exactly that then; anything of someone else's that the editor took over meanwhile is saved with
+ *   the next save.
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
@@ -238,14 +241,19 @@ export class DescriptionSaver {
     }
     this.taken = number;
     if (number > this.unknownFrom) this.ready = true;
-    if (value === this.sending) {
+    if (value === this.sending && this.after === null) {
       this.baseline = value;
-      this.after = null;
+      this.after = value;
     } else if (value !== this.baseline) {
-      const onSave = this.sending !== null && changedLines(this.sending, value) < changedLines(this.baseline, value);
+      // Once a read has shown the core with the save applied (`after`), the core stays ahead of it:
+      // every later read is built on that one, the baseline.
+      const onSave =
+        this.after === null &&
+        this.sending !== null &&
+        changedLines(this.sending, value) < changedLines(this.baseline, value);
       const previous = onSave ? (this.sending as string) : this.baseline;
       this.baseline = value;
-      this.after = onSave ? value : null;
+      this.after = onSave || this.after !== null ? value : null;
       if (this.port) this.port.merge(previous, value);
       else if (this.current !== null) this.current = this.mergeText(previous, value, this.current);
     }
