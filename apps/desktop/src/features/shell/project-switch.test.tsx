@@ -168,6 +168,35 @@ describe("the project switch in the header bar", () => {
     expect(page.getByRole("menuitem", { name: "Could not load projects" }).elements()).toHaveLength(0);
   });
 
+  it.each([
+    ["the list", "/projects/p1/list"],
+    ["the board", "/projects/p1/board"],
+  ])("shows the name in full on %s when there is room", async (_view, path) => {
+    seed();
+    await page.viewport(1280, 800);
+    await renderApp(path);
+    await expect.element(switcher()).toBeInTheDocument();
+    await document.fonts.ready;
+    const name = bar()?.querySelector("h1 span.truncate") as HTMLElement;
+    expect(name.textContent).toBe("Keel");
+    expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
+  });
+
+  it("keeps the padding of the button around the name", async () => {
+    seed();
+    await page.viewport(1280, 800);
+    await renderApp("/projects/p1/list");
+    await expect.element(switcher()).toBeInTheDocument();
+    await document.fonts.ready;
+    const button = switcher().element().getBoundingClientRect();
+    const name = (bar()?.querySelector("h1 span.truncate") as HTMLElement).getBoundingClientRect();
+    const title = (bar()?.querySelector("h1") as HTMLElement).getBoundingClientRect();
+    expect(name.left - button.left).toBeGreaterThanOrEqual(8);
+    expect(button.right - name.right).toBeGreaterThanOrEqual(8);
+    expect(button.left).toBeGreaterThanOrEqual(title.left);
+    expect(button.right).toBeLessThanOrEqual(title.right);
+  });
+
   it("truncates a long name at 1024 px and keeps the bar's actions in view", async () => {
     seed("A project whose name is far too long to fit in the header bar of a narrow window ".repeat(3));
     await renderApp("/projects/p1/list");
@@ -176,7 +205,11 @@ describe("the project switch in the header bar", () => {
     expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
     const name = element.querySelector("h1 span.truncate") as HTMLElement;
     expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+    expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
     const slot = element.querySelector("[data-slot=header-actions]") as HTMLElement;
+    expect(
+      (element.querySelector("h1") as HTMLElement).getBoundingClientRect().right,
+    ).toBeLessThanOrEqual(slot.getBoundingClientRect().left);
     expect(slot.getBoundingClientRect().right).toBeLessThanOrEqual(element.getBoundingClientRect().right);
   });
 });

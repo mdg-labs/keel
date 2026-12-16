@@ -22,7 +22,7 @@ export function ProjectSwitch({ project, view }: { project: Node_Serialize; view
       <MenuTrigger
         render={
           <Button
-            className="-ms-2 max-w-full min-w-0 font-semibold text-title sm:text-title"
+            className="max-w-full min-w-0 font-semibold text-title sm:text-title"
             size="sm"
             variant="ghost"
           />

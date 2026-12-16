@@ -80,7 +80,7 @@ export function EditableCell({
       aria-busy={pending}
       aria-label={`${label}: ${summary}`}
       className={cn(
-        "-mx-1 inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1 outline-none",
+        "inline-flex min-h-7 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 outline-none",
         "hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",
         "disabled:cursor-default disabled:hover:bg-transparent",
       )}
@@ -97,7 +97,14 @@ export function EditableCell({
   );
   return (
     <div
-      className="inline-flex max-w-full items-center"
+      // The quiet button's 4 px of padding hangs out into the column's gap, so the value lines up
+      // with the column name. The margin is the wrapper's: a negative margin on a button inside a
+      // wrapper that takes its content's width leaves the button's text that much short of room.
+      // A chip has no padding to hang out, so it stays inside the column.
+      className={cn(
+        "inline-flex items-center",
+        chip ? "max-w-full" : "-mx-1 max-w-[calc(100%+--spacing(2))]",
+      )}
       onClick={(event) => event.stopPropagation()}
     >
       {editor(trigger, {
