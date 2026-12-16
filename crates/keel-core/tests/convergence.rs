@@ -690,6 +690,59 @@ mod convergence {
     }
 
     #[test]
+    fn the_invariants_check_tolerates_a_workflow_that_a_merge_left_without_a_todo_status() {
+        let (_tmp, mut a, mut b) = two_cores();
+        let workflow = crate::common::list_workflows(&a, false).remove(0);
+        a.execute(
+            &author(1),
+            Command::AddStatus {
+                workflow: workflow.id,
+                name: "Second".to_owned(),
+                category: keel_core::StatusCategory::Todo,
+                color: "blue".to_owned(),
+                after: None,
+            },
+        )
+        .unwrap();
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        b.import_updates(&for_b).unwrap();
+        let todos: Vec<_> = crate::common::list_workflows(&b, false)
+            .remove(0)
+            .live_statuses()
+            .into_iter()
+            .filter(|status| status.category == keel_core::StatusCategory::Todo)
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(todos.len(), 2);
+        for (core, person, status, to) in [
+            (&mut a, 1, todos[0], todos[1]),
+            (&mut b, 2, todos[1], todos[0]),
+        ] {
+            core.execute(
+                &author(person),
+                Command::DeleteStatus {
+                    status,
+                    move_items_to: to,
+                },
+            )
+            .unwrap();
+        }
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        a.import_updates(&for_a).unwrap();
+        b.import_updates(&for_b).unwrap();
+        assert_eq!(checks::documents(&[&a, &b]), Ok(()));
+        assert_eq!(checks::invariants(&[&a, &b]), Ok(()));
+        let tolerated = a.check_invariants().unwrap();
+        let missing = keel_domain::Violation::WorkflowWithoutCategory {
+            workflow: workflow.id,
+            category: keel_core::StatusCategory::Todo,
+        };
+        assert!(tolerated.contains(&missing), "{tolerated:?}");
+        assert_eq!(missing.handling(), Handling::Tolerated);
+    }
+
+    #[test]
     fn the_invariants_check_fails_for_a_violation_that_a_failed_repair_leaves() {
         let (_tmp, mut a, mut b) = two_cores();
         let project = seed_project(&a);

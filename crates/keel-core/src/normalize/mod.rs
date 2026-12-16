@@ -23,12 +23,17 @@
 //!   whatever its kind, and shows it nowhere only when it has none, below a deleted project;
 //!   when its kind does not fit where it is shown it is also misplaced), and the states
 //!   [`Query::Markers`](crate::Query::Markers) reports: a node of the wrong kind for the node
-//!   it is shown under, a project prefix, a status name or a field name used twice, an item
-//!   without a value for a required field. A value of a field's former type reads as empty. A
-//!   node that an ancestor's deletion marked and that was moved out of the ancestor's subtree
-//!   meanwhile, or whose marking node was restored meanwhile, is deleted (its mark says so),
-//!   is reported as a stale deletion mark, and comes back when the marking node is restored,
-//!   if that node is deleted, or when it is restored on its own.
+//!   it is shown under, a project prefix, a status name or a field name used twice, a workflow
+//!   with no live `todo` or no live `done` status (two replicas each took a different one of the
+//!   last two away, by deleting it or by moving it to another category: workflow commands are
+//!   refused for it only when they take the last live status of a category away, so the workflow
+//!   stays editable, and adding a status of the category or moving one into it clears the state;
+//!   `CreateItem` without a status, which starts the item in the first live `todo` status, stays
+//!   refused with none, and an item whose status is gone reads with none), an item without a value for a required field. A value of a field's former
+//!   type reads as empty. A node that an ancestor's deletion marked and that was moved out of
+//!   the ancestor's subtree meanwhile, or whose marking node was restored meanwhile, is deleted
+//!   (its mark says so), is reported as a stale deletion mark, and comes back when the marking
+//!   node is restored, if that node is deleted, or when it is restored on its own.
 //! * **Unhandled**: a state no sequence of Keel commands on any number of replicas produces. It
 //!   is reported by [`check_invariants`] and [`Normalized::unhandled`] and left alone.
 //!

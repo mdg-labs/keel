@@ -1,7 +1,10 @@
 //! Status workflows: the ordered statuses a project's items move through, each in a category,
 //! with an optional allow-list of transitions.
 //!
-//! A workflow always keeps a live `todo` status (where new items start) and a live `done` status.
+//! A workflow keeps a live `todo` status (where new items start) and a live `done` status: every
+//! command leaves it so, and [`Workflow::validate_edit`] refuses only an edit that takes the last
+//! one of a category away. Two replicas that each take a different one away leave a merged
+//! workflow without one ([`Workflow::missing_categories`]), which merge normalization tolerates.
 //! Statuses are soft-deleted, so an item can still point at a status that no longer exists in
 //! its workflow, or at one that belongs to the project's previous workflow; [`fallback_status`]
 //! gives such an item the status it is shown with.
@@ -26,6 +29,10 @@ pub enum StatusCategory {
     InProgress,
     Done,
 }
+
+/// The categories every workflow keeps a live status in: where new items start and where they
+/// end.
+pub const REQUIRED_CATEGORIES: [StatusCategory; 2] = [StatusCategory::Todo, StatusCategory::Done];
 
 /// Why a workflow, a status change or a workflow switch is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -154,6 +161,35 @@ impl Workflow {
     ///
     /// A [`WorkflowError`] naming the first rule the workflow breaks.
     pub fn validate(&self) -> Result<(), WorkflowError> {
+        self.check(None)
+    }
+
+    /// Checks the workflow an edit of `before` leaves: [`validate`](Self::validate), except that
+    /// a required category (see [`REQUIRED_CATEGORIES`]) that `before` already had no live
+    /// status in is not held against it. A merge can leave a workflow in that state (see
+    /// [`missing_categories`](Self::missing_categories)); an edit of it is refused for what the
+    /// edit itself takes away, not for what it found.
+    ///
+    /// # Errors
+    ///
+    /// A [`WorkflowError`] naming the first rule the edit breaks.
+    pub fn validate_edit(&self, before: &Self) -> Result<(), WorkflowError> {
+        self.check(Some(before))
+    }
+
+    /// The required categories (see [`REQUIRED_CATEGORIES`]) that have no live status, `todo`
+    /// first. Empty for a workflow that [`validate`](Self::validate) accepts for them. Commands
+    /// keep it empty; only a merge of two replicas that each took a different status away can
+    /// leave one here.
+    #[must_use]
+    pub fn missing_categories(&self) -> Vec<StatusCategory> {
+        REQUIRED_CATEGORIES
+            .into_iter()
+            .filter(|&category| self.live_count_in(category) == 0)
+            .collect()
+    }
+
+    fn check(&self, before: Option<&Self>) -> Result<(), WorkflowError> {
         if self.name.trim().is_empty() {
             return Err(WorkflowError::EmptyName);
         }
@@ -171,10 +207,15 @@ impl Workflow {
                 return Err(WorkflowError::DuplicateStatusName(name.to_owned()));
             }
         }
-        if self.live_count_in(StatusCategory::Todo) == 0 {
+        // A category `before` had no live status in is not this edit's doing.
+        let took_away = |category| {
+            self.live_count_in(category) == 0
+                && before.is_none_or(|before| before.live_count_in(category) > 0)
+        };
+        if took_away(StatusCategory::Todo) {
             return Err(WorkflowError::NoLiveTodoStatus);
         }
-        if self.live_count_in(StatusCategory::Done) == 0 {
+        if took_away(StatusCategory::Done) {
             return Err(WorkflowError::NoLiveDoneStatus);
         }
         for &(from, to) in self.transitions.iter().flatten() {
@@ -229,7 +270,8 @@ impl Workflow {
 }
 
 /// The status a new item starts in: the first live `todo` status by rank. `None` only for a
-/// workflow that [`Workflow::validate`] refuses.
+/// workflow without a live `todo` status, which [`Workflow::validate`] refuses and a merge can
+/// leave.
 #[must_use]
 pub fn initial_status(workflow: &Workflow) -> Option<StatusId> {
     workflow
@@ -267,7 +309,8 @@ pub fn check_transition(
 /// belongs to another workflow (the project's `previous` one), and it resolves to the first live
 /// status of the same category; when that category has no live status left, or the category is
 /// unknown because neither workflow holds the status, to [`initial_status`]. `None` only when the
-/// workflow has no live `todo` status to fall back to, which [`Workflow::validate`] refuses.
+/// workflow has no live `todo` status to fall back to, which [`Workflow::validate`] refuses and
+/// a merge can leave.
 #[must_use]
 pub fn fallback_status(
     workflow: &Workflow,
@@ -504,6 +547,69 @@ mod invariants {
         assert_eq!(deleted.validate(), Err(WorkflowError::NoLiveDoneStatus));
     }
 
+    #[test]
+    fn missing_categories_lists_the_required_categories_without_a_live_status() {
+        assert_eq!(standard().missing_categories(), []);
+        let flow = workflow(
+            1,
+            vec![
+                status(1, "To do", Todo, true),
+                status(2, "Doing", InProgress, false),
+                status(3, "Done", Done, true),
+            ],
+        );
+        assert_eq!(flow.missing_categories(), [Todo, Done]);
+    }
+
+    #[test]
+    fn an_edit_is_refused_for_a_required_category_it_takes_the_last_status_of_away() {
+        let before = standard();
+        let mut after = before.clone();
+        after.statuses[0].tombstone = Some(tombstone());
+        assert_eq!(
+            after.validate_edit(&before),
+            Err(WorkflowError::NoLiveTodoStatus)
+        );
+        let mut after = before.clone();
+        after.statuses[2].category = InProgress;
+        assert_eq!(
+            after.validate_edit(&before),
+            Err(WorkflowError::NoLiveDoneStatus)
+        );
+    }
+
+    #[test]
+    fn an_edit_of_a_workflow_that_lacks_a_category_is_judged_by_the_other_rules() {
+        let before = workflow(
+            1,
+            vec![
+                status(1, "To do", Todo, true),
+                status(2, "Doing", InProgress, false),
+                status(3, "Done", Done, false),
+            ],
+        );
+        assert_eq!(before.validate(), Err(WorkflowError::NoLiveTodoStatus));
+        let mut renamed = before.clone();
+        renamed.name = "Renamed".to_owned();
+        assert_eq!(renamed.validate_edit(&before), Ok(()));
+        // The category it lacks is not held against it, but the one it has still is.
+        let mut without_done = before.clone();
+        without_done.statuses[2].category = InProgress;
+        assert_eq!(
+            without_done.validate_edit(&before),
+            Err(WorkflowError::NoLiveDoneStatus)
+        );
+        // The other rules still apply.
+        let mut empty = before.clone();
+        empty.name = " ".to_owned();
+        assert_eq!(empty.validate_edit(&before), Err(WorkflowError::EmptyName));
+        let mut duplicate = before.clone();
+        duplicate.statuses[1].name = "done".to_owned();
+        assert_eq!(
+            duplicate.validate_edit(&before),
+            Err(WorkflowError::DuplicateStatusName("Done".to_owned()))
+        );
+    }
     #[test]
     fn duplicate_names_are_refused_case_insensitively() {
         for second in ["done", "DONE", " Done ", "Done"] {

@@ -14,10 +14,10 @@
 //!   prefix.
 //! * **Tolerated**: the state is left in the document and has a read-time interpretation: a
 //!   deleted status, a status of another workflow, an item under a deleted parent, a misplaced
-//!   node, a project prefix or a status or field name used twice, an item without a value for a
-//!   required field, a value of a field's former type and a deletion mark whose node is not above
-//!   the marked one any more. [`markers`] lists the ones a client
-//!   shows with a marker.
+//!   node, a project prefix or a status or field name used twice, a workflow without a live
+//!   `todo` or `done` status, an item without a value for a required field, a value of a field's
+//!   former type and a deletion mark whose node is not above the marked one any more.
+//!   [`markers`] lists the ones a client shows with a marker.
 //! * **Unhandled**: a state no Keel command produces on any number of replicas (a node outside
 //!   every project, a project without a usable workflow, ...). It is reported and left alone;
 //!   it is tracked as a separate problem.
@@ -55,7 +55,7 @@ use crate::keys::{ItemKey, NodeKey, ProjectKey};
 use crate::node::{Node, NodeKind};
 use crate::rank::Rank;
 use crate::read::NodeEntry;
-use crate::workflow::Workflow;
+use crate::workflow::{StatusCategory, Workflow};
 
 /// What normalization does about a [`Violation`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +144,19 @@ pub enum Violation {
         name: String,
         first: StatusId,
     },
+    /// A live workflow has no live status in a required category (`todo` or `done`): two
+    /// replicas each took a different one of the last two away, by deleting it or by moving it to
+    /// another category. Every command on one replica keeps one. The workflow stays editable: an
+    /// edit is refused only when it takes the last live status of a category away, and adding a
+    /// status of the category or moving one into it clears the state. Items read as
+    /// [`fallback_status_among`](crate::fallback_status_among) says, so with no `todo` status an
+    /// item whose status is gone reads with none, and `CreateItem` without a status, which starts
+    /// the item in the first live `todo` status, is refused for a project that follows the
+    /// workflow.
+    WorkflowWithoutCategory {
+        workflow: WorkflowId,
+        category: StatusCategory,
+    },
     /// A live field has the name of an earlier live field. `first` is the field that is not
     /// marked.
     DuplicateFieldName {
@@ -195,6 +208,7 @@ impl Violation {
             | Self::Misplaced { .. }
             | Self::DuplicatePrefix { .. }
             | Self::DuplicateStatusName { .. }
+            | Self::WorkflowWithoutCategory { .. }
             | Self::DuplicateFieldName { .. }
             | Self::Incomplete { .. }
             | Self::StaleFieldValue { .. }
@@ -235,6 +249,12 @@ pub enum Marker {
     DuplicatePrefix { project: NodeId },
     /// The status or field has the name of an earlier one; the fix is to rename one.
     DuplicateName { entity: NamedEntity },
+    /// The workflow has no live status of the category (`todo` or `done`); the fix is to add a
+    /// status of the category, or to change the category of one.
+    MissingCategory {
+        workflow: WorkflowId,
+        category: StatusCategory,
+    },
     /// The item has no usable value for these required fields, in field ID order.
     Incomplete { item: NodeId, fields: Vec<FieldId> },
 }
@@ -479,6 +499,7 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
     }
     prefixes(&projects, &mut analysis);
     names(snapshot, &mut analysis);
+    required_categories(snapshot, &mut analysis);
     analysis
 }
 
@@ -880,6 +901,26 @@ fn names(snapshot: &Snapshot<'_>, analysis: &mut Analysis) {
     }
 }
 
+/// A live workflow without a live status of a required category, by workflow ID, `todo` first.
+fn required_categories(snapshot: &Snapshot<'_>, analysis: &mut Analysis) {
+    let mut workflows: Vec<&Workflow> = snapshot
+        .workflows
+        .iter()
+        .filter(|workflow| workflow.is_live())
+        .collect();
+    workflows.sort_by_key(|workflow| workflow.id);
+    for workflow in workflows {
+        for category in workflow.missing_categories() {
+            analysis
+                .violations
+                .push(Violation::WorkflowWithoutCategory {
+                    workflow: workflow.id,
+                    category,
+                });
+        }
+    }
+}
+
 /// The markers the tolerated violations stand for, in a fixed order.
 #[must_use]
 pub fn markers(violations: &[Violation]) -> Vec<Marker> {
@@ -902,6 +943,12 @@ pub fn markers(violations: &[Violation]) -> Vec<Marker> {
             Violation::DuplicateFieldName { field, .. } => found.push(Marker::DuplicateName {
                 entity: NamedEntity::Field { field: *field },
             }),
+            Violation::WorkflowWithoutCategory { workflow, category } => {
+                found.push(Marker::MissingCategory {
+                    workflow: *workflow,
+                    category: *category,
+                });
+            }
             Violation::Incomplete { item, field } => {
                 incomplete.entry(*item).or_default().push(*field);
             }
@@ -1514,6 +1561,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_workflow_without_a_live_todo_or_done_status_is_tolerated_and_marked() {
+        let tombstone = Some(Tombstone::new(Timestamp::from_millis(50), id(0x10)));
+        let mut both = workflow();
+        both.statuses[0].tombstone = tombstone;
+        both.statuses[1].category = StatusCategory::InProgress;
+        let mut done_only = workflow();
+        done_only.id = id(0x21);
+        done_only.statuses[1].tombstone = tombstone;
+        let mut deleted = workflow();
+        deleted.id = id(0x22);
+        deleted.statuses[0].tombstone = tombstone;
+        deleted.tombstone = tombstone;
+        let analysis = analyze(&Snapshot {
+            nodes: &[project(1)],
+            workflows: &[deleted, done_only, both],
+            fields: &[],
+        });
+        // A deleted workflow is not reported; the others in workflow ID order, `todo` first.
+        let expected = [
+            Violation::WorkflowWithoutCategory {
+                workflow: id(0x20),
+                category: StatusCategory::Todo,
+            },
+            Violation::WorkflowWithoutCategory {
+                workflow: id(0x20),
+                category: StatusCategory::Done,
+            },
+            Violation::WorkflowWithoutCategory {
+                workflow: id(0x21),
+                category: StatusCategory::Done,
+            },
+        ];
+        assert_eq!(analysis.violations, expected);
+        assert!(analysis.repairs.is_empty());
+        assert!(
+            analysis
+                .violations
+                .iter()
+                .all(|violation| violation.handling() == Handling::Tolerated)
+        );
+        assert_eq!(
+            markers(&analysis.violations),
+            [
+                Marker::MissingCategory {
+                    workflow: id(0x20),
+                    category: StatusCategory::Todo,
+                },
+                Marker::MissingCategory {
+                    workflow: id(0x20),
+                    category: StatusCategory::Done,
+                },
+                Marker::MissingCategory {
+                    workflow: id(0x21),
+                    category: StatusCategory::Done,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workflow_with_both_required_categories_reports_no_missing_category() {
+        let analysis = run(&[project(1)]);
+        assert_eq!(analysis.violations, []);
+        assert_eq!(markers(&analysis.violations), []);
+    }
     #[test]
     fn a_node_outside_every_project_is_unhandled() {
         let orphan = entry(node(9, NodeKind::Epic, "KEEL-1", 1), None);

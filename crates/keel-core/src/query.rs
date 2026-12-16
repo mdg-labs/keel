@@ -204,14 +204,15 @@ pub enum Query {
     /// [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
     /// shown under (its parent, or the nearest live ancestor when the parent is deleted), a
     /// project whose key prefix an earlier live project has, an item without a value for a
-    /// required field, and a status or a field whose name an earlier live one has. With `nodes`
-    /// they are those of the nodes named, in that order (the nodes of the page of items a
-    /// client shows): that reads each node, its ancestors up to its project, every field
-    /// definition and, when a project is named, the root nodes of the tree, and no other node
-    /// and no workflow, so the cost follows the list, its nodes' depth and the number of
-    /// projects, not the size of the workspace. The markers on statuses and fields belong to no
-    /// node, so they are in the answer only without `nodes`, which reads the whole document. At
-    /// most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
+    /// required field, a status or a field whose name an earlier live one has, and a workflow
+    /// without a live `todo` or `done` status. With `nodes` they are those of the nodes named,
+    /// in that order (the nodes of the page of items a client shows): that reads each node, its
+    /// ancestors up to its project, every field definition and, when a project is named, the root
+    /// nodes of the tree, and no other node and no workflow, so the cost follows the list, its
+    /// nodes' depth and the number of projects, not the size of the workspace. The markers on
+    /// statuses, fields and workflows belong to no node, so they are in the answer only without
+    /// `nodes`, which reads the whole document. At most
+    /// [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
     /// with [`ValidationError::Filter`]. The markers are read from the document on every call,
     /// never from the index, so they are the same with and without a usable index. The answer
     /// is [`QueryResult::Markers`].

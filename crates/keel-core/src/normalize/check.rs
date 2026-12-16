@@ -66,8 +66,8 @@ pub fn check_invariants(doc: &dyn WorkspaceRead) -> Result<Vec<Violation>, KeelE
 /// the top of the tree (to find where it is shown, see [`keel_domain::placement`], and its
 /// project), every field definition, and, when a project is named, the project nodes (the roots
 /// of the tree, one read each); it reads no other node of the workspace and no workflow. A node that does not exist has none. The
-/// markers on statuses and fields (a name used twice) belong to no node and are only in the
-/// answer for `None`.
+/// markers on statuses, fields and workflows (a name used twice, a category without a live status)
+/// belong to no node and are only in the answer for `None`.
 pub(crate) fn read_markers(
     doc: &WorkspaceDoc,
     nodes: Option<&[NodeId]>,

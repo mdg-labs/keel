@@ -1,7 +1,17 @@
 //! The workflow commands: editing a workflow's statuses and switching the workflow a project
 //! follows (ARCHITECTURE.md section 4, Q13). The domain rules of `keel-domain` decide what a
 //! valid workflow is; every edit here builds the workflow it would leave and checks it with
-//! [`Workflow::validate`] before it plans a write, so a refused edit writes nothing.
+//! [`Workflow::validate_edit`] before it plans a write, so a refused edit writes nothing.
+//!
+//! # A workflow a merge left without a `todo` or `done` status
+//!
+//! Two replicas that each take a different one of the last two live statuses of a category away
+//! leave the merged workflow without one (ARCHITECTURE.md section 4.1). An edit of such a
+//! workflow is judged by what it takes away: it is refused for a missing category only when the
+//! workflow had a live status in it and the edit leaves none, so renaming, reordering and
+//! setting the allow-list work, and adding a status of the category, or moving one into it,
+//! brings the category back. `CreateItem` without a status, which starts the item in the
+//! first live `todo` status, is refused while there is none; with a live status given it works.
 //!
 //! # Finding the workflow
 //!
@@ -178,7 +188,7 @@ fn edited(
         audit: current.audit.touched(env.at, env.by),
         ..updated
     };
-    updated.validate().map_err(invalid)?;
+    updated.validate_edit(current).map_err(invalid)?;
     put(draft, updated, steps);
     Ok(true)
 }
@@ -460,7 +470,7 @@ pub(super) fn delete_status(
     updated
         .delete_status(status, Tombstone::new(env.at, env.by))
         .map_err(invalid)?;
-    updated.validate().map_err(invalid)?;
+    updated.validate_edit(&current).map_err(invalid)?;
 
     // Every project that follows the workflow, deleted ones too: a restored project must not
     // hold an item on a deleted status.

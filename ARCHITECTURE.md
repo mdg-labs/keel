@@ -208,8 +208,8 @@ candidates comes after: a current key before an alias, then the earlier by creat
 answers `GetItem`'s `ItemDetail`.
 
 `Query::Markers` lists the tolerated states of section 4.1 that a client shows with a marker
-(misplaced, duplicate prefix, duplicate name, incomplete). It is read from the document on every
-call, never from the index.
+(misplaced, duplicate prefix, duplicate name, missing category, incomplete). It is read from the
+document on every call, never from the index.
 
 The UI caches query results with TanStack Query and invalidates them on change events from the
 core.
@@ -442,6 +442,7 @@ idempotent when two replicas both apply them).
 | Several items of a project with the same `rank` | Repair: the item with the highest ID keeps the rank, the others get ranks between the next smaller rank and it, in ID order, so no item changes place. `ReorderItem` re-spaces tied neighbours it meets by the same rule |
 | Two live projects with the same key prefix | Shown as-is with a "duplicate prefix" marker on the later project by `(created_at, id)`; offered rename; no write |
 | Two live statuses in one workflow, or two live fields, with the same name | Shown as-is with a "duplicate name" marker; offered rename; no write |
+| A live workflow with no live `todo` status, or none of `done` (two replicas each deleted, or moved to another category, a different one of the last two) | Reported (`Violation::WorkflowWithoutCategory`) and shown with a "missing category" marker on the workflow; offered fix: add a status of the category or change a status's category; no write. A command on the workflow is refused for it only when the command takes the last live status of a category away, so rename, reorder and `SetTransitions` work and `AddStatus` or `SetStatusCategory` into the category clears the state. `CreateItem` without a status (which starts the item in the first live `todo` status) in a project that follows it is refused (`NoLiveTodoStatus`) while no live `todo` status exists, and with a live status given it succeeds, and an item whose status is gone reads with no status when the workflow has no live `todo` status to fall back to |
 | Item without a value for a required field | Shown as incomplete; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
 | Node whose `deleted_with` names a node that is no longer above it (it was moved out of the subtree concurrently with the deletion) or that is not deleted now (it was restored concurrently) | The node is deleted, as its mark says, wherever it is; reported as a stale deletion mark; restoring the marking node, if it is deleted, or the node itself clears the mark; no write |
@@ -451,10 +452,11 @@ project, a project without a usable workflow, ...) is unhandled: `check_invarian
 `Normalized::unhandled` report it and nothing writes it away.
 
 `Query::Markers` returns the markers of the tolerated states above that a client shows: misplaced,
-duplicate prefix, duplicate name and incomplete. They are read from the document, not the index.
-Asked for named nodes, it reads those nodes, their ancestors up to the project and, when a project
-is named, the project roots, rather than the whole workspace; the markers on statuses and fields
-(which belong to no node) are only in the answer without a list of nodes.
+duplicate prefix, duplicate name, missing category and incomplete. They are read from the
+document, not the index. Asked for named nodes, it reads those nodes, their ancestors up to the
+project and, when a project is named, the project roots, rather than the whole workspace; the
+markers on statuses, fields and workflows (which belong to no node) are only in the answer
+without a list of nodes.
 
 ## 5. Sync readiness
 

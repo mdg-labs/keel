@@ -25,7 +25,7 @@ mod normalize {
         HistoryEntity, Imported, ItemQuery, KeelError, Marker, NamedEntity, NewStatus, Node,
         NodeId, NodeKind, Page, PeerId, Place, Predicate, Query, QueryResult, Rank, SYSTEM_PERSON,
         SeededIdSource, StatusCategory, StatusId, TextOp, Timestamp, ValidationError, Violation,
-        Workflow,
+        Workflow, WorkflowError, WorkflowId,
     };
     use keel_domain::{Handling, IdSourceExt};
     use keel_store::test_support::{Migration, on_lock_busy};
@@ -1608,6 +1608,359 @@ mod normalize {
                 assert_clean(core);
             }
         }
+    }
+
+    // ---- a workflow without a live todo or done status ---------------------------------------
+
+    /// What the two replicas do to the two live statuses of one category.
+    #[derive(Clone, Copy, Debug)]
+    enum Concurrent {
+        /// Each deletes a different one, moving its items to the other.
+        Delete,
+        /// Each moves a different one to `in_progress`.
+        Recategorise,
+    }
+
+    /// The live statuses of a category in display order.
+    fn live_in(workflow: &Workflow, category: StatusCategory) -> Vec<StatusId> {
+        workflow
+            .live_statuses()
+            .into_iter()
+            .filter(|status| status.category == category)
+            .map(|status| status.id)
+            .collect()
+    }
+
+    /// Two replicas of a workflow with two live statuses of `category`, which each take one of
+    /// them away from the category, with one item in the project. Returns the pair, the project
+    /// and the workflow, before the replicas exchange anything.
+    fn without_category_pair(
+        category: StatusCategory,
+        how: Concurrent,
+    ) -> (Pair, NodeId, WorkflowId) {
+        let mut project = None;
+        let mut p = pair(|core| {
+            let keel = keel(core);
+            project = Some(keel);
+            let workflow = workflow_of(core);
+            run(
+                core,
+                Command::AddStatus {
+                    workflow: workflow.id,
+                    name: "Second".to_owned(),
+                    category,
+                    color: "blue".to_owned(),
+                    after: None,
+                },
+            );
+            make(core, NodeKind::Task, keel, "Task");
+        });
+        let workflow = workflow_of(&p.a);
+        let held = live_in(&workflow, category);
+        assert_eq!(held.len(), 2);
+        let (first, second) = (held[0], held[1]);
+        let (on_a, on_b) = match how {
+            Concurrent::Delete => (
+                Command::DeleteStatus {
+                    status: first,
+                    move_items_to: second,
+                },
+                Command::DeleteStatus {
+                    status: second,
+                    move_items_to: first,
+                },
+            ),
+            Concurrent::Recategorise => (
+                Command::SetStatusCategory {
+                    status: first,
+                    category: StatusCategory::InProgress,
+                },
+                Command::SetStatusCategory {
+                    status: second,
+                    category: StatusCategory::InProgress,
+                },
+            ),
+        };
+        run(&mut p.a, on_a);
+        p.b.execute(&author(2), on_b).unwrap();
+        for core in [&p.a, &p.b] {
+            assert_eq!(violations(core, Handling::Tolerated), []);
+            assert_clean(core);
+            assert_eq!(marked(core), []);
+        }
+        (p, project.unwrap(), workflow.id)
+    }
+
+    fn the_workflow_is_marked(core: &Core, workflow: WorkflowId, category: StatusCategory) {
+        let missing = Violation::WorkflowWithoutCategory { workflow, category };
+        assert!(violations(core, Handling::Tolerated).contains(&missing));
+        assert_clean(core);
+        assert_eq!(
+            marked(core),
+            [Marker::MissingCategory { workflow, category }]
+        );
+    }
+
+    fn the_workflow_is_not_marked(core: &Core) {
+        assert!(
+            !violations(core, Handling::Tolerated)
+                .iter()
+                .any(|violation| matches!(violation, Violation::WorkflowWithoutCategory { .. }))
+        );
+        assert_eq!(marked(core), []);
+    }
+
+    fn without_category(category: StatusCategory, how: Concurrent) {
+        let (mut p, project, workflow_id) = without_category_pair(category, how);
+        let (into_a, into_b) = exchange(&mut p.a, &mut p.b);
+        assert_eq!(
+            (into_a.normalized.commits, into_b.normalized.commits),
+            (0, 0)
+        );
+        assert_eq!(p.a.version().unwrap(), p.b.version().unwrap(), "no write");
+        for core in [&p.a, &p.b] {
+            the_workflow_is_marked(core, workflow_id, category);
+            assert_eq!(
+                live_in(&workflow_of(core), category),
+                Vec::<StatusId>::new()
+            );
+        }
+
+        // Opening the folder reports it the same way and writes nothing.
+        let Pair { tmp, a_dir, a, b } = p;
+        drop(a);
+        let reopened = Core::open(&a_dir, config(1, 31)).unwrap();
+        assert_eq!(reopened.normalization().commits, 0);
+        the_workflow_is_marked(&reopened, workflow_id, category);
+        drop(reopened);
+        let mut a = Core::open(&a_dir, config(1, 32)).unwrap();
+        let mut b = b;
+
+        // Edits that do not take the last status of a category away are accepted.
+        let workflow = workflow_of(&a);
+        let live = workflow.live_statuses();
+        let (first, last) = (live[0].id, live[live.len() - 1].id);
+        run(
+            &mut a,
+            Command::RenameWorkflow {
+                id: workflow.id,
+                name: "Renamed".to_owned(),
+            },
+        );
+        run(
+            &mut a,
+            Command::RenameStatus {
+                status: last,
+                name: "Last renamed".to_owned(),
+            },
+        );
+        run(
+            &mut a,
+            Command::ReorderStatus {
+                status: last,
+                between: (None, Some(first)),
+            },
+        );
+        run(
+            &mut a,
+            Command::SetTransitions {
+                workflow: workflow.id,
+                transitions: Some(vec![(first, last)]),
+            },
+        );
+        run(
+            &mut a,
+            Command::SetTransitions {
+                workflow: workflow.id,
+                transitions: None,
+            },
+        );
+        the_workflow_is_marked(&a, workflow_id, category);
+
+        // The other required category still has its last live status, which stays.
+        let (other, rule) = if category == StatusCategory::Todo {
+            (StatusCategory::Done, WorkflowError::NoLiveDoneStatus)
+        } else {
+            (StatusCategory::Todo, WorkflowError::NoLiveTodoStatus)
+        };
+        let only = live_in(&workflow_of(&a), other)[0];
+        let error = a
+            .execute(
+                &author(1),
+                Command::DeleteStatus {
+                    status: only,
+                    move_items_to: last,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            refused(error),
+            ValidationError::Workflow(WorkflowError::LastStatusOfCategory {
+                status: only,
+                category: other,
+            })
+        );
+        let error = a
+            .execute(
+                &author(1),
+                Command::SetStatusCategory {
+                    status: only,
+                    category: StatusCategory::InProgress,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(refused(error), ValidationError::Workflow(rule));
+        the_workflow_is_marked(&a, workflow_id, category);
+
+        // A new item with no status starts in the first live todo status, so it is refused
+        // without one; with a live status given it is created whatever the workflow lacks.
+        let create = create_item(NodeKind::Task, project, "New");
+        if category == StatusCategory::Todo {
+            let error = b.execute(&author(2), create.clone()).unwrap_err();
+            assert_eq!(
+                refused(error),
+                ValidationError::Workflow(WorkflowError::NoLiveTodoStatus)
+            );
+        } else {
+            b.execute(&author(2), create.clone()).unwrap();
+        }
+        let mut explicit = create_item(NodeKind::Task, project, "Explicit");
+        if let Command::CreateItem { status, .. } = &mut explicit {
+            *status = Some(live_in(&workflow_of(&b), StatusCategory::InProgress)[0]);
+        }
+        b.execute(&author(2), explicit).unwrap();
+
+        // Any command that brings a live status of the category back clears the state.
+        let doing = live_in(&workflow_of(&a), StatusCategory::InProgress)[0];
+        run(
+            &mut a,
+            Command::SetStatusCategory {
+                status: doing,
+                category,
+            },
+        );
+        the_workflow_is_not_marked(&a);
+        assert_clean(&a);
+        b.execute(
+            &author(2),
+            Command::AddStatus {
+                workflow: workflow_id,
+                name: "Back".to_owned(),
+                category,
+                color: "blue".to_owned(),
+                after: None,
+            },
+        )
+        .unwrap();
+        the_workflow_is_not_marked(&b);
+        assert_clean(&b);
+        if category == StatusCategory::Todo {
+            b.execute(&author(2), create).unwrap();
+        }
+        drop(tmp);
+    }
+
+    #[test]
+    fn a_workflow_whose_todo_statuses_were_each_deleted_by_one_replica_is_marked_and_stays_editable()
+     {
+        without_category(StatusCategory::Todo, Concurrent::Delete);
+    }
+
+    #[test]
+    fn a_workflow_whose_todo_statuses_were_each_recategorised_by_one_replica_is_marked_and_stays_editable()
+     {
+        without_category(StatusCategory::Todo, Concurrent::Recategorise);
+    }
+
+    #[test]
+    fn a_workflow_whose_done_statuses_were_each_deleted_by_one_replica_is_marked_and_stays_editable()
+     {
+        without_category(StatusCategory::Done, Concurrent::Delete);
+    }
+
+    #[test]
+    fn a_workflow_whose_done_statuses_were_each_recategorised_by_one_replica_is_marked_and_stays_editable()
+     {
+        without_category(StatusCategory::Done, Concurrent::Recategorise);
+    }
+
+    #[test]
+    fn a_workflow_without_both_required_categories_reports_each_and_keeps_its_last_statuses_in_other_ones()
+     {
+        let mut p = pair(|core| {
+            let workflow = workflow_of(core);
+            for (name, category) in [
+                ("Second todo", StatusCategory::Todo),
+                ("Second done", StatusCategory::Done),
+            ] {
+                run(
+                    core,
+                    Command::AddStatus {
+                        workflow: workflow.id,
+                        name: name.to_owned(),
+                        category,
+                        color: "blue".to_owned(),
+                        after: None,
+                    },
+                );
+            }
+        });
+        let workflow = workflow_of(&p.a);
+        let todos = live_in(&workflow, StatusCategory::Todo);
+        let dones = live_in(&workflow, StatusCategory::Done);
+        run(
+            &mut p.a,
+            Command::DeleteStatus {
+                status: todos[0],
+                move_items_to: todos[1],
+            },
+        );
+        run(
+            &mut p.a,
+            Command::DeleteStatus {
+                status: dones[0],
+                move_items_to: dones[1],
+            },
+        );
+        p.b.execute(
+            &author(2),
+            Command::DeleteStatus {
+                status: todos[1],
+                move_items_to: todos[0],
+            },
+        )
+        .unwrap();
+        p.b.execute(
+            &author(2),
+            Command::DeleteStatus {
+                status: dones[1],
+                move_items_to: dones[0],
+            },
+        )
+        .unwrap();
+        exchange(&mut p.a, &mut p.b);
+        for core in [&p.a, &p.b] {
+            assert_eq!(
+                marked(core),
+                [
+                    Marker::MissingCategory {
+                        workflow: workflow.id,
+                        category: StatusCategory::Todo,
+                    },
+                    Marker::MissingCategory {
+                        workflow: workflow.id,
+                        category: StatusCategory::Done,
+                    },
+                ]
+            );
+        }
+        run(
+            &mut p.a,
+            Command::RenameWorkflow {
+                id: workflow.id,
+                name: "Still editable".to_owned(),
+            },
+        );
     }
 
     // ---- delete_vs_edit ------------------------------------------------------------------------
