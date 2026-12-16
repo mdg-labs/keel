@@ -23,20 +23,23 @@ import { refusalOf, STATUS_COLORS } from "./workflow-data";
  * The dialog that adds a status to a workflow (last in its order), or, with `status`, renames
  * that one. It is mounted while it is open, and `onClose` unmounts it. The core's refusal (a name
  * another status has) is shown at the name, and editing the name clears it.
- * It cannot be dismissed while the command runs.
+ * It cannot be dismissed while the command runs. An added status starts with the category
+ * `initialCategory`, "In progress" when there is none.
  */
 export function StatusDialog({
   workflowId,
   status,
+  initialCategory = "in_progress",
   onClose,
 }: {
   workflowId: WorkflowId;
   status?: Status_Serialize;
+  initialCategory?: StatusCategory;
   onClose: () => void;
 }) {
   const command = useCoreCommand();
   const [name, setName] = useState(status?.name ?? "");
-  const [category, setCategory] = useState<StatusCategory>("in_progress");
+  const [category, setCategory] = useState<StatusCategory>(initialCategory);
   const [color, setColor] = useState<string>(STATUS_COLORS[1].value);
   const [error, setError] = useState<string | null>(null);
   const renaming = status !== undefined;

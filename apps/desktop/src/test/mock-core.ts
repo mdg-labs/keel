@@ -976,7 +976,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    * The duplicate markers of the fixtures, as the core derives them (`crates/keel-domain/src/normalize.rs`):
    * of two live projects with a prefix, the later by creation is marked; of two live statuses of a
    * workflow or two live fields whose names are equal ignoring case and surrounding spaces, the later one
-   * (by rank for statuses, by creation for fields). The earlier one is not marked.
+   * (by rank for statuses, by creation for fields). The earlier one is not marked. A live workflow with
+   * no live status of the category `todo`, or none of `done`, has a `missing_category` marker for each
+   * (`todo` first).
    */
   function duplicateMarkers(): Marker[] {
     const found: Marker[] = [];
@@ -996,6 +998,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           found.push({ type: "duplicate_name", entity: { type: "status", workflow: owner.id, status: status.id } });
         }
         names.add(nameKey(status.name));
+      }
+    }
+    for (const owner of state.workflows.filter((candidate) => !candidate.tombstone)) {
+      for (const category of ["todo", "done"] as const) {
+        if (!owner.statuses.some((status) => !status.tombstone && status.category === category)) {
+          found.push({ type: "missing_category", workflow: owner.id, category });
+        }
       }
     }
     const fieldNames = new Set<string>();

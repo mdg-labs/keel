@@ -3,10 +3,11 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
+import { MissingCategoryAlert } from "@/features/markers/missing-category-alert";
 import { MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { EmptyState, ErrorState } from "@/features/shell/states";
-import type { Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
+import type { StatusCategory, Status_Serialize, WorkflowId } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { DeleteStatusDialog } from "./delete-status-dialog";
 import { RenameWorkflowDialog } from "./rename-workflow-dialog";
@@ -17,7 +18,7 @@ import { liveStatuses, usedByLine, useWorkflowData } from "./workflow-data";
 import { LoadingRows } from "./workflow-parts";
 
 type Dialog =
-  | { kind: "add" }
+  | { kind: "add"; category?: StatusCategory }
   | { kind: "rename-status"; status: Status_Serialize }
   | { kind: "delete-status"; status: Status_Serialize }
   | { kind: "rename-workflow" };
@@ -76,8 +77,16 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
         title={workflow.name}
       >
         {duplicates.error ? (
-          <MarkersError error={duplicates.error} onRetry={duplicates.retry} />
+          <MarkersError
+            error={duplicates.error}
+            message="Warnings about this workflow could not be checked."
+            onRetry={duplicates.retry}
+          />
         ) : null}
+        <MissingCategoryAlert
+          categories={duplicates.missing.get(workflow.id) ?? []}
+          onAdd={(category) => setDialog({ kind: "add", category })}
+        />
         <SettingsSection
           action={
             <Button
@@ -107,7 +116,11 @@ export function WorkflowPage({ workflowId }: { workflowId: WorkflowId }) {
         <TransitionsSection statuses={statuses} workflow={workflow} />
       </SettingsPage>
       {dialog?.kind === "add" ? (
-        <StatusDialog onClose={() => setDialog(null)} workflowId={workflow.id} />
+        <StatusDialog
+          initialCategory={dialog.category}
+          onClose={() => setDialog(null)}
+          workflowId={workflow.id}
+        />
       ) : null}
       {dialog?.kind === "rename-status" ? (
         <StatusDialog

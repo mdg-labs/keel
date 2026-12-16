@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
+import { answersDrawn } from "@/test/answers-drawn";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
 
@@ -1119,5 +1120,208 @@ describe("in a read-only workspace", () => {
       .element(page.getByRole("checkbox", { name: "Allow moving from Done to To do", exact: true }))
       .toBeDisabled();
     expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+
+describe("a workflow without a live status of a required category", () => {
+  /** Moves every live status of `categories` of the workflow `w1` to "In progress", as a merge can leave it. */
+  function lack(shell: Shell, ...categories: string[]) {
+    for (const status of shell.state.workflows[0]?.statuses ?? []) {
+      if (categories.includes(status.category)) status.category = "in_progress";
+    }
+  }
+  const textOf = (locator: { element: () => Element }) => locator.element().textContent ?? "";
+  const alert = (title: string) => page.getByRole("alert").filter({ hasText: title });
+  const anyAlert = () => page.getByText(/^No (To do|Done)( or Done)? status$/);
+  const hint = (message: string) => page.getByText(message, { exact: false });
+  const PAGE_HINT = "Warnings about this workflow could not be checked.";
+  const LIST_HINT = "Warnings about the workflows could not be checked.";
+
+  it("names a missing To do category, says what follows and how to fix it", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    await renderApp("/settings/workflows/w1");
+    const box = alert("No To do status");
+    await expect.element(box).toBeInTheDocument();
+    expect(textOf(box)).toContain(
+      "Without a To do status, a new item has no status to start in unless one is chosen.",
+    );
+    expect(textOf(box)).toContain(
+      "Add a status of this category, or change the category of an existing status",
+    );
+    expect(box.element().closest("[data-slot=settings-page]")).not.toBeNull();
+    const alertBeforeStatuses = box
+      .element()
+      .compareDocumentPosition(document.querySelector("li[data-slot=settings-row]") as Element);
+    expect(alertBeforeStatuses & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("names a missing Done category", async () => {
+    const shell = seed();
+    lack(shell, "done");
+    await renderApp("/settings/workflows/w1");
+    const box = alert("No Done status");
+    await expect.element(box).toBeInTheDocument();
+    expect(textOf(box)).toContain("Without a Done status, no status marks an item as finished.");
+    await expect.element(page.getByRole("button", { name: "Add a Done status…", exact: true })).toBeInTheDocument();
+  });
+
+  it("names both categories when both are missing, and the button starts with To do", async () => {
+    const shell = seed();
+    lack(shell, "todo", "done");
+    await renderApp("/settings/workflows/w1");
+    const box = alert("No To do or Done status");
+    await expect.element(box).toBeInTheDocument();
+    expect(textOf(box)).toContain("Without a To do status, a new item has no status to start in");
+    expect(textOf(box)).toContain("Without a Done status, no status marks an item as finished.");
+    await expect.element(page.getByRole("button", { name: "Add a To do status…", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Add a Done status…" }).elements()).toHaveLength(0);
+  });
+
+  it("shows nothing when the workflow has both categories", async () => {
+    const shell = seed();
+    const { client } = await renderApp("/settings/workflows/w1");
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+    await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(client);
+    expect(anyAlert().elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: /^Add a .* status…$/ }).elements()).toHaveLength(0);
+  });
+
+  it("opens the add dialog with the missing category chosen, and the alert goes once a status is added", async () => {
+    const shell = seed();
+    lack(shell, "todo", "done");
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add a To do status…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add status" });
+    await expect.element(dialog).toBeInTheDocument();
+    await expect.element(dialog.getByRole("combobox", { name: "Category", exact: true })).toHaveTextContent("To do");
+    await dialog.getByRole("textbox", { name: "Status name", exact: true }).fill("Backlog");
+    await dialog.getByRole("button", { name: "Add status", exact: true }).click();
+
+    expect(lastCommand(shell, "add_status")).toMatchObject({
+      type: "add_status",
+      workflow: "w1",
+      name: "Backlog",
+      category: "todo",
+    });
+    await expect.element(alert("No Done status")).toBeInTheDocument();
+    await expect.element(alert("No To do or Done status")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Add a Done status…", exact: true }).click();
+    await expect
+      .element(page.getByRole("dialog", { name: "Add status" }).getByRole("combobox", { name: "Category", exact: true }))
+      .toHaveTextContent("Done");
+  });
+
+  it("goes without a reload when a status is moved into the missing category", async () => {
+    const shell = seed();
+    lack(shell, "done");
+    await renderApp("/settings/workflows/w1");
+    await expect.element(alert("No Done status")).toBeInTheDocument();
+    await choose("Category of In progress", "Done");
+    await expect.element(alert("No Done status")).not.toBeInTheDocument();
+    expect(lastCommand(shell, "set_status_category")).toMatchObject({ category: "done" });
+  });
+
+  it("keeps the add dialog's default category on the Add status button", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    await expect
+      .element(page.getByRole("dialog").getByRole("combobox", { name: "Category", exact: true }))
+      .toHaveTextContent("In progress");
+  });
+
+  it("disables the button in a read-only workspace", async () => {
+    const shell = seed({ readOnly: true });
+    lack(shell, "todo");
+    await renderApp("/settings/workflows/w1");
+    await expect.element(alert("No To do status")).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Add a To do status…", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("claims nothing while the markers load", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:markers",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+    await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(1);
+    expect(anyAlert().elements()).toHaveLength(0);
+    expect(hint(PAGE_HINT).elements()).toHaveLength(0);
+    release();
+    await expect.element(alert("No To do status")).toBeInTheDocument();
+  });
+
+  it("says so and offers a retry when the markers cannot be read, on the page", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    shell.state.failNext.set(
+      "core_query:markers",
+      refuse({ kind: "storage", message: "the index could not be read" }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await expect.element(hint(PAGE_HINT)).toBeInTheDocument();
+    expect(anyAlert().elements()).toHaveLength(0);
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(alert("No To do status")).toBeInTheDocument();
+    await expect.element(hint(PAGE_HINT)).not.toBeInTheDocument();
+  });
+
+  it("marks the workflow in the list with a badge, and only that one", async () => {
+    const shell = seed();
+    lack(shell, "done");
+    await renderApp("/settings/workflows");
+    const badge = page.getByText("No Done status", { exact: true });
+    await expect.element(badge).toBeInTheDocument();
+    expect(badge.element().closest("li")?.textContent).toContain("Default");
+    expect(page.getByText(/^No .* status$/).elements()).toHaveLength(1);
+  });
+
+  it("clears the badge in the list without a reload once the workflow is fixed", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    const { router } = await renderApp("/settings/workflows");
+    await expect.element(page.getByText("No To do status", { exact: true })).toBeInTheDocument();
+    await router.navigate({ to: "/settings/workflows/$workflowId", params: { workflowId: "w1" } });
+    await choose("Category of In progress", "To do");
+    await expect.element(alert("No To do status")).not.toBeInTheDocument();
+    await router.navigate({ to: "/settings/workflows" });
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+    expect(page.getByText(/^No .* status$/).elements()).toHaveLength(0);
+  });
+
+  it("shows no badge in the list without the marker", async () => {
+    const shell = seed();
+    const { client } = await renderApp("/settings/workflows");
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+    await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(client);
+    expect(page.getByText(/^No .* status$/).elements()).toHaveLength(0);
+    expect(hint(LIST_HINT).elements()).toHaveLength(0);
+  });
+
+  it("says so and offers a retry when the markers cannot be read, in the list", async () => {
+    const shell = seed();
+    lack(shell, "todo");
+    shell.state.failNext.set(
+      "core_query:markers",
+      refuse({ kind: "storage", message: "the index could not be read" }),
+    );
+    await renderApp("/settings/workflows");
+    await expect.element(hint(LIST_HINT)).toBeInTheDocument();
+    expect(page.getByText(/^No .* status$/).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("link", { name: "Default", exact: true })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("No To do status", { exact: true })).toBeInTheDocument();
+    await expect.element(hint(LIST_HINT)).not.toBeInTheDocument();
   });
 });

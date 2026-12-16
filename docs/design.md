@@ -94,7 +94,7 @@ shadow.
 | Colour | Tokens | Means |
 |--------|--------|-------|
 | Red | `--destructive`, `--overdue` | Destructive actions, refusals, overdue dates |
-| Amber | `--warning` | Warnings, markers that need attention (duplicate, misplaced, incomplete), read-only |
+| Amber | `--warning` | Warnings, markers that need attention (duplicate, missing category, misplaced, incomplete), read-only |
 | Green | `--success` | Success confirmations, the done category |
 | Blue | `--info` | Neutral information |
 | Priority | `--priority-urgent`, `--priority-high`, `--priority-medium`, `--priority-low` | Only inside the priority mark |
@@ -180,6 +180,15 @@ shows that marker's name; an item with both shows a single badge that names both
 incomplete"), in list rows, board cards and the detail panel's header alike. The badge's tooltip
 says what each marker means, and the detail panel carries one alert for each marker with its fix,
 so nothing is hidden by there being one badge.
+
+The markers on settings entities (duplicate prefix, duplicate name, missing category) are not part
+of that badge; each is its own warning `Badge`. A workflow without a live `todo` or `done` status
+has the badge "No To do status", "No Done status" or "No To do or Done status" on its row in the
+workflow list, and on its page an alert above the statuses that says what follows (a new item has
+no status to start in unless one is chosen; no status marks an item as finished), how to fix it
+(add a status of the category, or change the category of an existing one), and a button that opens
+"Add status" with the missing category chosen (the first, when both are missing). Badge and alert
+go away when the core stops reporting the marker.
 
 ## 6. Patterns
 
