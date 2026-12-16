@@ -1,12 +1,15 @@
 // The frame, the placeholder and the alert are laid out by the stylesheet, and the editor takes its
 // colours from the theme tokens it defines.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { StrictMode, useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { toastManager } from "@/components/ui/toast";
 import { query } from "@/lib/core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { workspaceInfo } from "@/test/mock-core";
+import { expectNeverShown } from "@/test/toast-absence";
 import { installMatchMedia } from "@/test/match-media";
 import { renderWithCore } from "@/test/render-core";
 import { seed } from "../hierarchy/test-harness";
@@ -39,10 +42,15 @@ function Harness({ itemId, load, delay, onCloser }: HarnessProps) {
   );
 }
 
-async function open(options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean } = {}) {
-  const { itemId = "t1", strict = false, ...rest } = options;
+/** Opens the panel; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(
+  options: Omit<Partial<HarnessProps>, "itemId"> & { itemId?: string; strict?: boolean; readOnly?: boolean } = {},
+) {
+  const { itemId = "t1", strict = false, readOnly = false, ...rest } = options;
   const panel = <Harness itemId={itemId} {...rest} />;
-  await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
+  const { client } = await renderWithCore(strict ? <StrictMode>{panel}</StrictMode> : panel);
+  if (readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+  return client;
 }
 
 const editor = () => page.getByRole("textbox", { name: "Description" });
@@ -175,7 +183,8 @@ describe("saving", () => {
     expect(described(core)).toEqual([
       { type: "set_description", id: "t1", text: "First line\n\nSecond line\nThird" },
     ]);
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    // A save is a command, not a query of the client: there is no state to wait on for its answer.
+    await expectNeverShown(page.getByRole("alert"));
   });
 
   it("sends nothing when the typed text is typed away again", async () => {
@@ -254,7 +263,8 @@ describe("saving", () => {
     release();
     await expect.poll(() => described(core)).toHaveLength(2);
     expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
-    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    // The answer of the second save is a command's, not a query of the client: nothing to wait on.
+    await expectNeverShown(page.getByRole("alert"));
     expect(shownText()).toBe("Start12");
   });
 
@@ -339,6 +349,136 @@ describe("saving", () => {
     blur();
     await expect.poll(() => described(core)).toHaveLength(2);
     expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "Text12" });
+  });
+});
+
+describe("in a read-only workspace", () => {
+  async function openReadOnly(text: string, delay = 20) {
+    const core = seed();
+    core.state.descriptions.set("t1", text);
+    await open({ delay, readOnly: true });
+    await expect.element(editor()).toBeVisible();
+    await expect.poll(() => editorElement()?.getAttribute("aria-readonly")).toBe("true");
+    return core;
+  }
+
+  it("shows the text, which cannot be typed into, pasted over or cut, and can be selected", async () => {
+    const core = await openReadOnly("Some text\nSecond line");
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    await userEvent.keyboard("typed{Backspace}{Enter}");
+    await userEvent.keyboard("{Control>}a{/Control}");
+    expect(window.getSelection()?.toString()).toBe("Some text\nSecond line");
+    await userEvent.keyboard("{Control>}x{/Control}{Delete}");
+    expect(shownText()).toBe("Some text\nSecond line");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("sends nothing after the debounce, on blur or when the panel is closed", async () => {
+    const core = await openReadOnly("Text");
+    await typeAtEnd(" more");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(core.calls.filter((call) => call.command === "core_execute")).toEqual([]);
+  });
+
+  it("keeps a text typed before the workspace became read-only out of the core, and offers it in a toast", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = seed();
+    core.state.descriptions.set("t1", "Text");
+    const client = await open({ delay: 100 });
+    await expect.element(editor()).toBeVisible();
+    await typeAtEnd(" more");
+    // The workspace turns read-only before the debounce has run.
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    blur();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(described(core)).toEqual([]);
+    expect(add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringMatching(/^The description of .* was not saved$/),
+        description: "The workspace is read-only.",
+      }),
+    );
+  });
+
+  describe("when it turns read-only while a save runs", () => {
+    /**
+     * Holds the save of "Start1", types "2" and blurs so that a second save is asked for while the
+     * first runs, turns the workspace read-only and lets the first save end (refused when `refuse`
+     * is set).
+     */
+    async function readOnlyDuringSave(refuse: boolean) {
+      const core = seed();
+      core.state.descriptions.set("t1", "Start");
+      const client = await open({ delay: 200 });
+      await expect.element(editor()).toBeVisible();
+      let release: () => void = () => {};
+      core.state.commandGates.set(
+        "set_description",
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      if (refuse) core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+      await typeAtEnd("1");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await userEvent.click(editor());
+      await userEvent.keyboard("2");
+      blur();
+      await settled();
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+      await expect.poll(() => editorElement()?.getAttribute("aria-readonly")).toBe("true");
+      core.state.commandGates.delete("set_description");
+      release();
+      return { core, client };
+    }
+
+    it("sends no second command, and sends the text typed meanwhile once the workspace is writable", async () => {
+      const { core, client } = await readOnlyDuringSave(false);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start1");
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(shownText()).toBe("Start12");
+
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(false));
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start12");
+    });
+
+    it("does the same when the save that was running fails", async () => {
+      const { core, client } = await readOnlyDuringSave(true);
+      await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(shownText()).toBe("Start12");
+
+      client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(false));
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("Start12");
+      await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    });
+  });
+
+  it("can be typed into in a writable workspace", async () => {
+    const core = await openEditing("Text");
+    await typeAtEnd("!");
+    expect(shownText()).toBe("Text!");
+    expect(editorElement()?.getAttribute("aria-readonly")).toBeNull();
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
   });
 });
 

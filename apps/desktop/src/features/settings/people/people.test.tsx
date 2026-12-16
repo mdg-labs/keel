@@ -1,13 +1,11 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, PERSON, person, refuse } from "@/test/mock-core";
 import { SYSTEM_PERSON } from "./use-people";
-// The popups of Base UI have no size rules without the stylesheet.
-import "@/styles/globals.css";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -15,14 +13,19 @@ type Shell = ReturnType<typeof installMockCore>;
  * A shell with the app's own person "Me" (the one `workspace_info` names), the human "Ada
  * Lovelace", the agent "Claude via MCP" and the deleted human "Grace Hopper".
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const ada = person("u1", "Ada Lovelace");
   ada.email = "ada@example.com";
   const agent = person("u2", "Claude via MCP");
   agent.kind = "agent";
   shell.state.people.push(person(PERSON, "Me"), ada, agent, person("u3", "Grace Hopper", true));
   return shell;
+}
+
+/** The core's refusal of `email` (`PersonError::InvalidEmail`). */
+function emailRefusal(email: string): string {
+  return `invalid: the email "${email}" is not valid: it needs text before and after one @, no whitespace, and at most 254 characters`;
 }
 
 /** The command of the last `core_execute` of `type`. */
@@ -240,7 +243,7 @@ describe("adding and editing a person", () => {
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
   });
 
-  it("shows an invalid email at the email, without asking the core", async () => {
+  it("shows the core's refusal of an email at the email and sends the corrected one", async () => {
     const shell = seed();
     await renderApp("/settings/people");
     await page.getByRole("button", { name: "Add person", exact: true }).click();
@@ -249,13 +252,33 @@ describe("adding and editing a person", () => {
     await page.getByRole("button", { name: "Create person", exact: true }).click();
 
     const alert = page.getByRole("alert");
-    await expect.element(alert).toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(alert).toHaveTextContent(emailRefusal("alan at example"));
     expect(fieldOf("Email")?.contains(alert.element())).toBe(true);
-    expect(shell.callsOf("core_execute:create_person")).toHaveLength(0);
+    expect(shell.callsOf("core_execute:create_person")).toHaveLength(1);
+    expect(page.getByRole("dialog").elements()).toHaveLength(1);
 
-    await page.getByRole("textbox", { name: "Email", exact: true }).fill("alan@example.com");
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("alan@localhost");
     await page.getByRole("button", { name: "Create person", exact: true }).click();
     await expect.element(rowIn("People", "Alan Turing")).toBeInTheDocument();
+    expect(lastCommand(shell, "create_person")).toEqual({
+      type: "create_person",
+      kind: "human",
+      display_name: "Alan Turing",
+      email: "alan@localhost",
+    });
+  });
+
+  it("shows the core's refusal of a changed email at the email when a person is edited", async () => {
+    const shell = seed();
+    await renderApp("/settings/people");
+    await chooseAction("Ada Lovelace", "Edit…");
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("ada@");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    const alert = page.getByRole("alert");
+    await expect.element(alert).toHaveTextContent(emailRefusal("ada@"));
+    expect(fieldOf("Email")?.contains(alert.element())).toBe(true);
+    expect(shell.state.people.find((candidate) => candidate.id === "u1")?.email).toBe("ada@example.com");
   });
 
   it("clears the refusal shown at the name once the name is edited, and keeps the one at the email", async () => {
@@ -290,15 +313,11 @@ describe("adding and editing a person", () => {
     await name.fill("Alan Turing");
     await email.fill("alan at example");
     await page.getByRole("button", { name: "Create person", exact: true }).click();
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(emailRefusal("alan at example"));
     await expect.element(email).toHaveAttribute("aria-invalid", "true");
 
     await name.fill("Alan Turing 2");
-    await expect
-      .element(page.getByRole("alert"))
-      .toHaveTextContent("Enter a valid email address, or leave it empty.");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(emailRefusal("alan at example"));
 
     await email.fill("alan@example.com");
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
@@ -324,12 +343,12 @@ describe("adding and editing a person", () => {
       .toHaveTextContent("invalid: the system person cannot be changed");
   });
 
-  it("saves a person whose stored email has an unusual shape when the email is not changed", async () => {
+  it("saves a person whose stored email breaks the core's rule when the email is not changed", async () => {
     const shell = seed();
-    shell.state.people.find((candidate) => candidate.id === "u1")!.email = "bob@localhost";
+    shell.state.people.find((candidate) => candidate.id === "u1")!.email = "bob at work ";
     await renderApp("/settings/people");
     await chooseAction("Ada Lovelace", "Edit…");
-    await expect.element(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue("bob@localhost");
+    await expect.element(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue("bob at work ");
     await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ada King");
     await page.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -338,7 +357,7 @@ describe("adding and editing a person", () => {
       type: "update_person",
       id: "u1",
       display_name: "Ada King",
-      email: "bob@localhost",
+      email: "bob at work ",
     });
   });
 
@@ -435,3 +454,112 @@ describe("deleting and restoring a person", () => {
       .toHaveTextContent("invalid: person u3 is not deleted");
   });
 });
+
+describe("dismissing the person dialog while its command runs", () => {
+  /** Holds the command `key` until `release` is called. */
+  function hold(shell: Shell, key: string) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      key,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+
+  async function tryToDismiss(dialog: ReturnType<typeof page.getByRole>) {
+    await expect.element(cancel()).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(dialog).toBeInTheDocument();
+  }
+
+  async function openAdd() {
+    await renderApp("/settings/people");
+    await page.getByRole("button", { name: "Add person", exact: true }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Alan Turing");
+    return page.getByRole("dialog", { name: "New person" });
+  }
+
+  async function openEdit() {
+    await renderApp("/settings/people");
+    await chooseAction("Ada Lovelace", "Edit…");
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Ada King");
+    return page.getByRole("dialog", { name: "Edit person" });
+  }
+
+  it("keeps the new person dialog open until the person is created", async () => {
+    const shell = seed();
+    const dialog = await openAdd();
+    const release = hold(shell, "core_execute:create_person");
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(rowIn("People", "Alan Turing")).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:create_person")).toHaveLength(1);
+  });
+
+  it("keeps the edit person dialog open until the person is saved", async () => {
+    const shell = seed();
+    const dialog = await openEdit();
+    const release = hold(shell, "core_execute:update_person");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(rowIn("People", "Ada King")).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:update_person")).toHaveLength(1);
+  });
+
+  it("can dismiss the person dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openAdd();
+    await page.getByRole("textbox", { name: "Email", exact: true }).fill("not an address");
+    shell.state.failNext.set(
+      "core_execute:create_person",
+      refuse({ kind: "validation", message: emailRefusal("not an address") }),
+    );
+    const release = hold(shell, "core_execute:create_person");
+    await page.getByRole("button", { name: "Create person", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog.getByText(emailRefusal("not an address"))).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("in a read-only workspace", () => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+  it("lists the people with Add person, the menus and Restore disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/people");
+    await expect.element(rowIn("People", "Ada Lovelace")).toBeInTheDocument();
+    await expect.element(rowIn("Deleted people", "Grace Hopper")).toBeInTheDocument();
+    await expect.element(button("Add person")).toBeDisabled();
+    await expect.element(button("Ada Lovelace actions")).toBeDisabled();
+    await expect.element(button("Claude via MCP actions")).toBeDisabled();
+    await expect.element(button("Restore Grace Hopper")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("disables the Add person action of the page that holds only the app's own person", async () => {
+    const shell = installMockCore({ readOnly: true });
+    shell.state.people.push(person(PERSON, "Me"));
+    await renderApp("/settings/people");
+    await expect.element(page.getByText("No one else yet", { exact: true })).toBeInTheDocument();
+    await expect.element(button("Add person")).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

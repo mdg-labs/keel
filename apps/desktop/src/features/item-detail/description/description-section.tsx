@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { PanelSection } from "../panel-section";
 import { SAVE_DELAY_MS, useDescriptionSaver } from "./use-save";
 
@@ -74,7 +75,8 @@ function LoadingDescription() {
  * The description of an item, edited as Markdown source and saved while it is typed (see
  * `DescriptionSaver`). `initial` is the description the item had when the section was shown; the
  * saver reads the item again when it changes and merges what it finds into the editor, without
- * touching what is typed.
+ * touching what is typed. In a read-only workspace the text is shown and selectable, cannot be
+ * typed into and is not sent.
  */
 export function DescriptionSection({
   itemId,
@@ -92,6 +94,7 @@ export function DescriptionSection({
 }) {
   const { saver, state } = useDescriptionSaver(itemId, itemKey, initial, delay);
   const { editor, retry } = useEditorModule(load);
+  const readOnly = useReadOnly();
 
   let body: ReactNode;
   if (editor.status === "failed") {
@@ -113,7 +116,12 @@ export function DescriptionSection({
         className="relative w-full rounded-card border border-transparent bg-transparent text-sm ring-ring/24 transition-shadow has-focus-visible:border-ring has-focus-visible:bg-background has-focus-visible:ring-[3px] has-[[aria-invalid]]:border-destructive/36 has-focus-visible:has-[[aria-invalid]]:border-destructive/64 has-focus-visible:has-[[aria-invalid]]:ring-destructive/16 dark:has-focus-visible:bg-background dark:has-[[aria-invalid]]:ring-destructive/24"
         data-slot="description-frame"
       >
-        <DescriptionEditor host={saver} initial={saver.held()} invalid={state.status === "failed"} />
+        <DescriptionEditor
+          host={saver}
+          initial={saver.held()}
+          invalid={state.status === "failed"}
+          readOnly={readOnly}
+        />
       </div>
     );
   }

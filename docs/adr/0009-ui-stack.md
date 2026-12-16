@@ -108,17 +108,20 @@ Set up by the M0 coss setup spike ([report](../spikes/coss-setup.md)); the decis
   `@atlaskit/pragmatic-drag-and-drop` are not used. Checked: `board-dnd.test.tsx` mounts the board
   under `StrictMode` in Chromium and drives the pointer sensor with pointer events (same-column
   drops, cross-column drops, refusals, a drop on its way, a refetch under a drag); the end-to-end
-  smoke test drags a card in the built app in WebView2 (Edge 158) with pointer events sent from
-  the page and reads the order again after a reload. Not checked: a physical mouse or touch drag in
-  WebView2. The board is a `DndContext`, each column a drop target holding a `SortableContext`.
+  spec `e2e/board.e2e.ts` drags cards in the built app in WebView2 with pointer actions sent
+  through WebDriver (press, move past the drag threshold, move onto the target, release) and reads
+  the order again after a reload. Not checked: a physical mouse or touch drag in WebView2. The
+  board is a `DndContext`, each column a drop target holding a `SortableContext`.
   Ranks belong to the whole project (`ReorderItem`), so a drop names the two cards shown next to
-  the card, whatever lies between them in rank (cards a filter hides, items of other columns); a
-  drop at the end of a column with unloaded pages names the last loaded card and nothing, which
-  the core answers with a rank after that card (`Rank::after` takes the first byte after it, so
-  the card may sort behind unloaded cards of the same rank prefix). A drop in the column is one
-  `ReorderItem`; a drop in another column is one `Batch` of `SetStatus` and `ReorderItem`, so one
-  undo takes it back. Columns the workflow's allow-list forbids are not drop targets. The keyboard
-  way to change a status stays the detail panel's status control until #89.
+  the card, whatever lies between them in rank (cards a filter hides, items of other columns). A
+  drop at the end of the loaded cards of a column with more pages reads the one card after them
+  from the core when the card is let go and names it as the lower neighbour, so the card stays
+  where it was dropped, before the cards that are not loaded; a column without more pages names
+  the last card and nothing. A read that fails is a refused move: the card goes back to its place
+  and the board shows the error. A drop in the column is one `ReorderItem`; a drop in another
+  column is one `Batch` of `SetStatus` and `ReorderItem`, so one undo takes it back. Columns the
+  workflow's allow-list forbids are not drop targets. The keyboard moves a card with Alt and an
+  arrow and sends the same commands through the same code (`use-move-card.ts`).
 - **Design guide:** how Keel uses the tokens and primitives (colour and the brand colour, type, size,
   marks, patterns) is specified in [`docs/design.md`](../design.md).
 

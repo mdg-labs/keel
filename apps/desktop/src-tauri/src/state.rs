@@ -418,20 +418,44 @@ impl AppState {
         Ok(info)
     }
 
-    /// Creates a workspace named `name` in a new folder of the data directory, with the app
-    /// person of the open workspace as its first person, and gives its summary. The open
-    /// workspace stays open.
+    /// Creates a workspace named `name` in a new folder of the data directory and gives its
+    /// summary. Its first person is made from the app person of the open workspace; when starting
+    /// failed and none is open, there is no such person, and it is the one a first start creates
+    /// ("Me", without an email). The open workspace, if any, stays open.
     pub fn create_workspace(&self, name: &str) -> Result<WorkspaceSummary, CommandError> {
-        let person = self.session()?.info()?.person;
+        match self.session() {
+            Ok(session) => self.create_workspace_for(session.info()?.person, name),
+            Err(_) => self.create_workspace_with(&default_first_person(), name),
+        }
+    }
+
+    /// Creates the workspace `name` with a person made from `person` as its first person. The
+    /// email goes with it only when it passes the rule a new email has to pass: a stored value
+    /// that breaks it stays readable where it is, and would make the core refuse the creation.
+    fn create_workspace_for(
+        &self,
+        person: Person,
+        name: &str,
+    ) -> Result<WorkspaceSummary, CommandError> {
         let first = NewPerson {
             display_name: person.display_name,
-            email: person.email,
+            email: person
+                .email
+                .filter(|email| Person::validate_email(email).is_ok()),
         };
+        self.create_workspace_with(&first, name)
+    }
+
+    fn create_workspace_with(
+        &self,
+        first: &NewPerson,
+        name: &str,
+    ) -> Result<WorkspaceSummary, CommandError> {
         let data_dir = self.data_dir()?;
         fs::create_dir_all(data_dir)
             .map_err(|err| startup_error("cannot create", data_dir, &err))?;
         let lock = lock_data_dir(&data_dir.join(LOCK_FILE), LOCK_WAIT)?;
-        let created = create_in(&data_dir.join(WORKSPACES_DIR), None, name, &first);
+        let created = create_in(&data_dir.join(WORKSPACES_DIR), None, name, first);
         drop(lock);
         let (session, _changes) = created?;
         session.summary()
@@ -769,16 +793,20 @@ fn create_default(
     workspaces: &Path,
     unfinished: Option<PathBuf>,
 ) -> Result<(Session, Subscription), CommandError> {
-    let first_person = NewPerson {
-        display_name: DEFAULT_PERSON_NAME.to_owned(),
-        email: None,
-    };
     create_in(
         workspaces,
         unfinished,
         DEFAULT_WORKSPACE_NAME,
-        &first_person,
+        &default_first_person(),
     )
+}
+
+/// The first person of a workspace that is created without an app person to take over.
+fn default_first_person() -> NewPerson {
+    NewPerson {
+        display_name: DEFAULT_PERSON_NAME.to_owned(),
+        email: None,
+    }
 }
 
 /// Creates the workspace `name` with `first` as its one human person, in the folder of the
@@ -1407,6 +1435,55 @@ mod tests {
         assert_eq!(project_titles(&reopened), ["Alpha"]);
 
         drop((session, reopened));
+        state.close();
+    }
+
+    /// The person of an open workspace, with the stored email `email`.
+    fn app_person(state: &AppState, email: Option<&str>) -> Person {
+        Person {
+            email: email.map(str::to_owned),
+            ..state.session().unwrap().info().unwrap().person
+        }
+    }
+
+    fn first_person_of(state: &AppState, id: WorkspaceId) -> Person {
+        let opened = state.open_workspace(id).unwrap();
+        opened.person
+    }
+
+    #[test]
+    fn a_stored_email_that_breaks_the_rule_is_not_passed_on_to_a_new_workspace() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let legacy = Person {
+            display_name: "Ada".to_owned(),
+            ..app_person(&state, Some("ada at work"))
+        };
+
+        let created = state.create_workspace_for(legacy, "Second").unwrap();
+
+        let first = first_person_of(&state, created.id.unwrap());
+        assert_eq!(first.display_name, "Ada");
+        assert_eq!(first.email, None);
+        state.close();
+    }
+
+    #[test]
+    fn an_email_that_passes_the_rule_is_passed_on_to_a_new_workspace() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let person = Person {
+            display_name: "Ada".to_owned(),
+            ..app_person(&state, Some("ada@example.com"))
+        };
+
+        let created = state.create_workspace_for(person, "Second").unwrap();
+
+        let first = first_person_of(&state, created.id.unwrap());
+        assert_eq!(first.display_name, "Ada");
+        assert_eq!(first.email.as_deref(), Some("ada@example.com"));
         state.close();
     }
 

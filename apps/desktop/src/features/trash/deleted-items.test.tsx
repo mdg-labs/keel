@@ -1,4 +1,3 @@
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -8,7 +7,8 @@ import { renderApp } from "@/features/shell/render-app";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse } from "@/test/mock-core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
+import { installMockCore, node, PERSON, person, refuse, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { DeletedItems } from "./deleted-items";
 
@@ -43,8 +43,9 @@ function deleted(
 
 /**
  * The project `KEEL`, the people `Me` and `Ada` (and a deleted `Gone`), the live task `i0`, and
- * deleted ones: `i1` (by Ada, changed first), `i2` (by Me), `i3` (hidden by the deletion of `i1`)
- * and `i4` (by Gone, changed last).
+ * deleted ones: `i1` (by Ada), `i2` (by Me), `i3` (hidden by the deletion of `i1`, deleted with it)
+ * and `i4` (by Gone, deleted last). The last change runs the other way round: `i4` was changed
+ * longest ago and `i1` most recently, so an order by it is not the order of the deletions.
  */
 function seed(): Shell {
   const shell = installMockCore();
@@ -56,10 +57,10 @@ function seed(): Shell {
   );
   shell.state.items.push(
     node("i0", "task", "KEEL-1", "Still here"),
-    deleted("i1", "KEEL-2", "Old epic", T0 + 1, T0 + 10 * DAY, "u1"),
-    deleted("i2", "KEEL-3", "Stale task", T0 + 2, T0 + 11 * DAY),
-    deleted("i3", "KEEL-4", "Child of the old epic", T0 + 3, T0 + 10 * DAY, "u1", "i1"),
-    deleted("i4", "KEEL-5", "Latest removal", T0 + 4, T0 + 12 * DAY, "u2"),
+    deleted("i3", "KEEL-4", "Child of the old epic", T0 + 2, T0 + 10 * DAY, "u1", "i1"),
+    deleted("i1", "KEEL-2", "Old epic", T0 + 4, T0 + 10 * DAY, "u1"),
+    deleted("i2", "KEEL-3", "Stale task", T0 + 3, T0 + 11 * DAY),
+    deleted("i4", "KEEL-5", "Latest removal", T0 + 1, T0 + 12 * DAY, "u2"),
   );
   return shell;
 }
@@ -113,7 +114,7 @@ describe("the items section of the trash", () => {
       .element(page.getByRole("heading", { level: 2, name: "Items", exact: true }))
       .toBeInTheDocument();
     const headings = [...document.querySelectorAll("h2")].map((heading) => heading.textContent);
-    expect(headings).toEqual(["Projects", "Items"]);
+    expect(headings).toEqual(["Projects", "Items", "Views"]);
   });
 
   it("asks for the deleted items of the workspace, newest first", async () => {
@@ -125,7 +126,7 @@ describe("the items section of the trash", () => {
     expect(query).toMatchObject({
       type: "items",
       include_deleted: true,
-      sort: [{ key: { type: "updated_at" }, direction: "descending" }],
+      sort: [{ key: { type: "deleted_at" }, direction: "descending" }],
       page: { offset: 0 },
     });
     expect(JSON.stringify(query.filter)).toContain('{"type":"deleted","deleted":true}');
@@ -136,14 +137,16 @@ describe("the items section of the trash", () => {
     seed();
     await renderApp("/trash");
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
-    expect(rowTitles()).toEqual(["Latest removal", "Child of the old epic", "Stale task", "Old epic"]);
+    // The item changed longest ago was deleted last and is first. The two deleted together tie; the
+    // mock keeps its fixtures' order for them, as the core orders ties by rank and ID.
+    expect(rowTitles()).toEqual(["Latest removal", "Stale task", "Child of the old epic", "Old epic"]);
     expect(page.getByText("Still here").elements()).toEqual([]);
 
     const rows = itemRows().map((row) => row.textContent ?? "");
     expect(rows[0]).toContain(`Deleted by Gone Person, ${formatRelative(T0 + 12 * DAY)}`);
     expect(rows[0]).toContain("Keel");
     expect(rows[0]).toContain("KEEL-5");
-    expect(rows[2]).toContain(`Deleted by Me, ${formatRelative(T0 + 11 * DAY)}`);
+    expect(rows[1]).toContain(`Deleted by Me, ${formatRelative(T0 + 11 * DAY)}`);
     expect(rows[3]).toContain(`Deleted by Ada Lovelace, ${formatRelative(T0 + 10 * DAY)}`);
     await expect.element(page.getByText("4 of 4", { exact: true })).toBeInTheDocument();
   });
@@ -178,8 +181,8 @@ describe("the items section of the trash", () => {
 
   it("brings the page of the item above it in, when it is not loaded yet", async () => {
     seed();
-    await renderWithCore(<DeletedItems pageSize={2} />);
-    await expect.element(page.getByText("2 of 4", { exact: true })).toBeInTheDocument();
+    await renderWithCore(<DeletedItems pageSize={3} />);
+    await expect.element(page.getByText("3 of 4", { exact: true })).toBeInTheDocument();
     expect(document.getElementById("deleted-item-i1")).toBeNull();
     await page.getByRole("button", { name: "KEEL-2 Old epic", exact: true }).click();
     await expect.poll(() => document.activeElement?.id).toBe("deleted-item-i1");
@@ -224,6 +227,28 @@ describe("the items section of the trash", () => {
     await restoreButton("Stale task").click();
     await expect.element(page.getByRole("alert")).toHaveTextContent(`KEEL-3 was not restored: ${READ_ONLY}`);
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
+  });
+});
+
+describe("the trash in a read-only workspace", () => {
+  it("lists what is deleted, disables every restore and sends nothing", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(<DeletedItems />);
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByText("Stale task", { exact: true })).toBeInTheDocument();
+    expect(rowTitles()).toEqual(["Latest removal", "Stale task", "Child of the old epic", "Old epic"]);
+    await expect.element(restoreButton("Old epic")).toBeDisabled();
+    await expect.element(restoreButton("Stale task")).toBeDisabled();
+    await expect.element(restoreButton("Latest removal")).toBeDisabled();
+    await restoreButton("Stale task").click({ force: true });
+    expect(shell.callsOf("core_execute")).toEqual([]);
+    expect(page.getByRole("alert").elements()).toEqual([]);
+  });
+
+  it("keeps the restore actions enabled in a writable workspace", async () => {
+    seed();
+    await renderWithCore(<DeletedItems />);
+    await expect.element(restoreButton("Stale task")).toBeEnabled();
   });
 });
 
@@ -402,7 +427,7 @@ describe("the rows of the trash", () => {
     seed();
     await renderApp("/trash");
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
-    const when = itemRows()[2]?.querySelector("[title]");
+    const when = itemRows()[1]?.querySelector("[title]");
     expect(when?.getAttribute("title")).toBe(formatTimestamp(T0 + 11 * DAY));
   });
 
@@ -411,7 +436,7 @@ describe("the rows of the trash", () => {
     await renderApp("/trash");
     await expect.element(restoreButton("Stale task")).toBeInTheDocument();
     const headers = [...document.querySelectorAll("[data-slot=section-header]")];
-    expect(headers.map((header) => header.textContent)).toEqual(["Projects0", "Items4"]);
+    expect(headers.map((header) => header.textContent)).toEqual(["Projects0", "Items4", "Views0"]);
     for (const header of headers) expect(rect(header).height).toBe(28);
     await expect.element(page.getByText("No deleted projects", { exact: true })).toBeInTheDocument();
   });

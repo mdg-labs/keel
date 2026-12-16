@@ -7,6 +7,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { DuplicateBadge } from "@/features/markers/workspace-markers";
 import type { Command_Deserialize, Status_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { CategorySelect } from "./status-controls";
 import { refusalOf } from "./workflow-data";
@@ -64,6 +65,7 @@ export function StatusRow({
 }) {
   const status = statuses[index];
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [error, setError] = useState<string | null>(null);
   if (!status) return null;
 
@@ -90,13 +92,14 @@ export function StatusRow({
           {duplicate ? (
             <>
               <DuplicateBadge kind="name" />
-              <Button onClick={() => onRename(status)} size="xs" variant="outline">
+              <Button disabled={readOnly} onClick={() => onRename(status)} size="xs" variant="outline">
                 Rename…
               </Button>
             </>
           ) : null}
           <div className="w-36">
             <CategorySelect
+              disabled={readOnly}
               invalid={error !== null}
               label={`Category of ${status.name}`}
               onChange={(category) =>
@@ -106,14 +109,14 @@ export function StatusRow({
             />
           </div>
           <MoveButton
-            disabled={index === 0}
+            disabled={readOnly || index === 0}
             label={`Move ${status.name} up`}
             onClick={() => reorder([statuses[index - 2], statuses[index - 1]])}
           >
             <ArrowUpIcon />
           </MoveButton>
           <MoveButton
-            disabled={index === statuses.length - 1}
+            disabled={readOnly || index === statuses.length - 1}
             label={`Move ${status.name} down`}
             onClick={() => reorder([statuses[index + 1], statuses[index + 2]])}
           >
@@ -131,17 +134,18 @@ export function StatusRow({
       leading={<StatusMark category={status.category} color={status.color} label={status.name} />}
       menu={
         <>
-          <MenuItem onClick={() => onRename(status)}>
+          <MenuItem disabled={readOnly} onClick={() => onRename(status)}>
             <PencilIcon />
             Rename
           </MenuItem>
           <MenuSeparator />
-          <MenuItem onClick={() => onDelete(status)} variant="destructive">
+          <MenuItem disabled={readOnly} onClick={() => onDelete(status)} variant="destructive">
             <Trash2Icon />
             Delete
           </MenuItem>
         </>
       }
+      menuDisabled={readOnly}
       name={status.name}
     />
   );

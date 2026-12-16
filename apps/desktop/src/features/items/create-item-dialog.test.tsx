@@ -4,10 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { CreateItemDialog } from "./create-item-dialog";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -91,16 +99,31 @@ async function choose(property: string, option: string) {
 
 async function parentOptions(): Promise<string[]> {
   await chip("Parent").click();
-  // A popup that was just closed can still be leaving the page: the one opened last is the parent's.
-  return listedOptions();
+  return openedOptions("Parent");
 }
 
-/** The names of the options of the list opened last. */
-function listedOptions(): string[] {
-  const popup = [...document.querySelectorAll("[role=listbox]")].at(-1);
-  return [...(popup?.querySelectorAll("[role=option]") ?? [])].map((option) =>
+/** The list a chip has open, or `null` while it has none: a chip names its list in `aria-controls` only while it is open. */
+function listOf(property: string): Element | null {
+  const id = chip(property).element().getAttribute("aria-controls");
+  return id === null ? null : document.getElementById(id);
+}
+
+/**
+ * The names of the options of the list a chip has open. Another chooser's list can still be on the
+ * page (the one that was just closed, or the one that stays mounted hidden), and a list opens a
+ * moment after the click that opened it, so the list is the one the chip names.
+ */
+function listedOptions(property: string): string[] {
+  const list = listOf(property);
+  return [...(list?.querySelectorAll("[role=option]") ?? [])].map((option) =>
     (option.textContent ?? "").trim(),
   );
+}
+
+/** Waits for the chip's list to be open, then reads its options. */
+async function openedOptions(property: string): Promise<string[]> {
+  await expect.poll(() => listOf(property)).not.toBeNull();
+  return listedOptions(property);
 }
 
 function parentKindsAsked(shell: Shell): unknown[] {
@@ -289,6 +312,37 @@ describe("creating an item", () => {
     expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
+  it("clears the error at the title, at the parent and at a required field once each is edited", async () => {
+    const shell = seed();
+    shell.state.fields.push(field("f3", "Component", "single_select", ["Core", "UI"]));
+    shell.state.items.push(node("t2", "task", "KEEL-4", "Task two"));
+    await open();
+    await choose("Kind", "Subtask");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => errorAt("Title")).toBe("Enter a title.");
+    await expect.poll(() => errorAt("Component")).toBe("Component is required.");
+    await expect.element(chip("Parent")).toHaveAttribute("aria-invalid", "true");
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toHaveAttribute("aria-invalid", "true");
+
+    await title.fill("A subtask");
+    await expect.poll(() => errorAt("Title") ?? "").toBe("");
+    await expect.element(title).not.toHaveAttribute("aria-invalid", "true");
+    expect(errorAt("Component")).toBe("Component is required.");
+
+    await choose("Parent", "KEEL-2 Task one");
+    await expect.element(chip("Parent")).not.toHaveAttribute("aria-invalid", "true");
+    expect(page.getByText("Choose a parent.", { exact: true }).elements()).toHaveLength(0);
+
+    const component = page.getByRole("combobox", { name: "Component", exact: true });
+    await expect.element(component).toHaveAttribute("aria-invalid", "true");
+    await component.click();
+    await page.getByRole("option", { name: "UI", exact: true }).click();
+    await expect.poll(() => errorAt("Component") ?? "").toBe("");
+    await expect.element(component).not.toHaveAttribute("aria-invalid", "true");
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
   it("shows a validation error of the core at the required field it names", async () => {
     const shell = seed();
     shell.state.fields.push(field("f1", "Notes", "text"));
@@ -408,11 +462,13 @@ describe("loading and failing to load", () => {
     );
     await renderWithCore(<CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />);
     await expect.element(page.getByRole("status", { name: "Loading the form" })).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("textbox", { name: "Title", exact: true }))
-      .not.toBeInTheDocument();
-    release();
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+    expect(page.getByRole("group", { name: "Properties" }).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Loading the form" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeEnabled();
   });
 
   it("shows a pending state while the parents load", async () => {
@@ -440,6 +496,131 @@ describe("loading and failing to load", () => {
     await expect.element(page.getByText("The fields could not be read.")).toBeInTheDocument();
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("typing while the form loads", () => {
+  const QUERIES = [
+    "core_query:get_project",
+    "core_query:list_fields",
+    "core_query:list_workflows",
+    "core_query:list_people",
+  ];
+
+  /** Holds the four queries the form is built from, and returns what lets them answer. */
+  function holdQueries(shell: Shell): () => void {
+    const releases = QUERIES.map((key) => {
+      let release: () => void = () => {};
+      shell.state.gates.set(
+        key,
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      return release;
+    });
+    return () => {
+      for (const release of releases) release();
+    };
+  }
+
+  const titleField = () => page.getByRole("textbox", { name: "Title", exact: true });
+
+  it("keeps it in the same field, with the focus never leaving it, and creates the item with it", async () => {
+    const shell = seed();
+    const release = holdQueries(shell);
+    const onOpenChange = vi.fn();
+    await renderWithCore(<CreateItemDialog onOpenChange={onOpenChange} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    const input = titleField().element();
+
+    // Enter submits nothing and Space closes nothing while the form is not ready.
+    await userEvent.keyboard("abc{Enter} def");
+    expect(page.getByRole("status", { name: "Loading the form" }).elements()).toHaveLength(1);
+    await expect.element(page.getByRole("dialog", { name: "New item", exact: true })).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue("abc def");
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    expect(titleField().element()).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(errorAt("Title")).toBeNull();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+
+    await userEvent.keyboard(" ghi");
+    await expect.element(titleField()).toHaveValue("abc def ghi");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect((shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command).toEqual({
+      type: "create_item",
+      kind: "task",
+      parent: "p1",
+      title: "abc def ghi",
+      status: TODO,
+    });
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it("adds to a title the opener handed in, and does not replace what was typed once the form loads", async () => {
+    const shell = seed();
+    const release = holdQueries(shell);
+    await renderWithCore(
+      <CreateItemDialog initialTitle="From the quick add" onOpenChange={vi.fn()} open projectId="p1" />,
+    );
+    await expect.element(titleField()).toHaveFocus();
+    await expect.element(titleField()).toHaveValue("From the quick add");
+    await userEvent.keyboard("!");
+    const typed = (titleField().element() as HTMLInputElement).value;
+    expect(typed).toContain("From the quick add");
+    expect(typed).toContain("!");
+
+    release();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue(typed);
+    await expect.element(titleField()).toHaveFocus();
+  });
+
+  it("leaves the dialog closable with Escape and with its close button", async () => {
+    const shell = seed();
+    holdQueries(shell);
+    const onOpenChange = vi.fn();
+    await renderWithCore(<CreateItemDialog onOpenChange={onOpenChange} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    onOpenChange.mockClear();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("keeps what was typed for the retry when the first load fails", async () => {
+    const shell = seed();
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    shell.state.failNext.set(
+      "core_query:list_fields",
+      refuse({ kind: "storage", message: "The fields could not be read." }),
+    );
+    await renderWithCore(<CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />);
+    await expect.element(titleField()).toHaveFocus();
+    await userEvent.keyboard("Kept for later");
+    release();
+    await expect.element(page.getByText("The fields could not be read.")).toBeInTheDocument();
+    shell.state.gates.delete("core_query:list_fields");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(chip("Kind")).toBeInTheDocument();
+    await expect.element(titleField()).toHaveValue("Kept for later");
+    await expect.element(titleField()).toHaveFocus();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });
 
@@ -526,6 +707,60 @@ describe("a preset kind and parent", () => {
   });
 });
 
+describe("a preset priority and assignees", () => {
+  async function openPreset(preset: { priority?: "high"; assignees?: string[] }) {
+    await renderWithCore(
+      <CreateItemDialog
+        initialAssignees={preset.assignees}
+        initialPriority={preset.priority}
+        onOpenChange={vi.fn()}
+        open
+        projectId="p1"
+      />,
+    );
+    await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  }
+
+  async function created(shell: Shell) {
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("In the group");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    return (shell.callsOf("core_execute:create_item")[0]?.payload as { command: Record<string, unknown> })
+      .command;
+  }
+
+  it("starts on the priority and the people it was given, and creates the item with them", async () => {
+    const shell = seed();
+    await openPreset({ priority: "high", assignees: ["u1"] });
+    await expect.element(chip("Priority")).toHaveAccessibleName("Priority: High");
+    await expect.element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
+    expect(await created(shell)).toMatchObject({ priority: "high", assignees: ["u1"] });
+  });
+
+  it("leaves the priority and the assignees to the user to change", async () => {
+    const shell = seed();
+    await openPreset({ priority: "high", assignees: ["u1"] });
+    await choose("Priority", "Low");
+    await expect.element(chip("Priority")).toHaveAccessibleName("Priority: Low");
+    await page.getByRole("combobox", { name: "Assignees: Ada Lovelace" }).click();
+    await page.getByRole("option", { name: "Ada Lovelace", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("combobox", { name: "Assignees: none" })).toBeInTheDocument();
+    const command = await created(shell);
+    expect(command).toMatchObject({ priority: "low" });
+    expect(command).not.toHaveProperty("assignees");
+  });
+
+  it("leaves out a start assignee who is deleted or not a person of the workspace", async () => {
+    const shell = seed();
+    await openPreset({ assignees: ["u2", "u-unknown", "u1"] });
+    await expect.element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
+    const command = await created(shell);
+    expect(command).toMatchObject({ assignees: ["u1"] });
+    expect(command).not.toHaveProperty("priority");
+  });
+});
+
 describe("a parent that is no longer offered", () => {
   it("is not replaced by the default parent: the form asks for one and creates nothing", async () => {
     const shell = seed();
@@ -537,6 +772,7 @@ describe("a parent that is no longer offered", () => {
     await shell.emitChange();
     await vi.waitFor(() => expect(shell.callsOf("core_query:items")).toHaveLength(2));
 
+    await expect.element(chip("Parent")).toHaveAccessibleName("Parent: none");
     await page.getByRole("textbox", { name: "Title", exact: true }).fill("Orphan");
     await page.getByRole("button", { name: "Create item" }).click();
     await expect.element(page.getByRole("alert")).toHaveTextContent("Choose a parent.");
@@ -572,6 +808,64 @@ describe("a parent that is no longer offered", () => {
     expect(
       (shell.callsOf("core_execute:create_item")[0]?.payload as { command: unknown }).command,
     ).toMatchObject({ kind: "task", parent: "p1" });
+  });
+});
+
+describe("a chosen status or person that is deleted while the dialog is open", () => {
+  const DONE = "s-done";
+  const gone = { deleted_at: 0, deleted_by: PERSON };
+
+  async function createdCommand(shell: Shell) {
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Carry on");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    return (shell.callsOf("core_execute:create_item")[0]?.payload as { command: Record<string, unknown> })
+      .command;
+  }
+
+  it("makes the status chip show the workflow's initial status, and creates the item in it", async () => {
+    const shell = seed();
+    // The dialog opens in In progress, the value its status chooser would put back by itself.
+    shell.state.workflows = [
+      workflow("w1", [
+        { id: DOING, name: "In progress", category: "in_progress", color: "#3b82f6" },
+        { id: TODO, name: "To do", category: "todo", color: "#6b7280" },
+        { id: DONE, name: "Done", category: "done", color: "#22c55e" },
+      ]),
+    ];
+    await open("", DOING);
+    await choose("Status", "Done");
+    await expect.element(chip("Status")).toHaveAccessibleName("Status: Done");
+
+    shell.state.workflows = shell.state.workflows.map((flow) => ({
+      ...flow,
+      statuses: flow.statuses.map((status) =>
+        status.id === DONE ? { ...status, tombstone: gone } : status,
+      ),
+    }));
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:list_workflows")).toHaveLength(2));
+
+    await expect.element(chip("Status")).toHaveAccessibleName("Status: To do");
+    expect(await createdCommand(shell)).toMatchObject({ status: TODO });
+  });
+
+  it("drops a chosen person who is deleted from the assignees chip and from the create", async () => {
+    const shell = seed();
+    await open();
+    await chip("Assignees").click();
+    await page.getByRole("option", { name: "Ada Lovelace", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Ada Lovelace");
+
+    shell.state.people = shell.state.people.map((candidate) =>
+      candidate.id === "u1" ? { ...candidate, tombstone: gone } : candidate,
+    );
+    await shell.emitChange();
+    await vi.waitFor(() => expect(shell.callsOf("core_query:list_people")).toHaveLength(2));
+
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: none");
+    expect(await createdCommand(shell)).not.toHaveProperty("assignees");
   });
 });
 
@@ -619,10 +913,10 @@ describe("the chips", () => {
     seed();
     await open();
     await chip("Status").click();
-    expect(listedOptions()).toEqual(["To do", "In progress"]);
+    expect(await openedOptions("Status")).toEqual(["To do", "In progress"]);
     await userEvent.keyboard("{Escape}");
     await chip("Assignees").click();
-    expect(listedOptions()).toEqual(["Ada Lovelace"]);
+    expect(await openedOptions("Assignees")).toEqual(["Ada Lovelace"]);
   });
 
   it("open their chooser from the keyboard", async () => {
@@ -630,11 +924,64 @@ describe("the chips", () => {
     await open();
     chip("Status").element().focus();
     await userEvent.keyboard("{Enter}");
+    // The list takes the focus a moment after it appears, and a key sent before that goes to the chip.
+    await expect.poll(() => document.activeElement?.closest("[role=listbox]")).not.toBeNull();
     await userEvent.keyboard("{ArrowDown}{Enter}");
     await expect.element(chip("Status")).toHaveAccessibleName("Status: In progress");
     dateChip("Due date").element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(page.getByRole("grid")).toBeInTheDocument();
+  });
+
+  it("search the people of the assignees chooser by name, from a field focused when it opens", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"), person("u4", "Alan Turing"));
+    await open();
+    await chip("Assignees").click();
+    const search = page.getByRole("combobox", { name: "Search people" });
+    await expect.element(search).toHaveFocus();
+    expect(await openedOptions("Assignees")).toEqual(["Ada Lovelace", "Grace Hopper", "Alan Turing"]);
+
+    await search.fill("hop");
+    await expect.poll(() => listedOptions("Assignees")).toEqual(["Grace Hopper"]);
+    await search.fill("LOVE");
+    await expect.poll(() => listedOptions("Assignees")).toEqual(["Ada Lovelace"]);
+
+    await search.fill("nobody");
+    await expect.element(page.getByText("No people found.")).toBeInTheDocument();
+    expect(listedOptions("Assignees")).toEqual([]);
+  });
+
+  it("add the person chosen from the filtered assignees list", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"));
+    await open();
+    await page.getByRole("textbox", { name: "Title", exact: true }).fill("Pair on it");
+    await chip("Assignees").click();
+    await page.getByRole("combobox", { name: "Search people" }).fill("hop");
+    await page.getByRole("option", { name: "Grace Hopper", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Grace Hopper");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => shell.callsOf("core_execute:create_item").length).toBe(1);
+    expect(
+      (shell.callsOf("core_execute:create_item")[0]?.payload as { command: { assignees: string[] } })
+        .command.assignees,
+    ).toEqual(["u3"]);
+  });
+
+  it("choose and remove an assignee from the keyboard alone", async () => {
+    const shell = seed();
+    shell.state.people.push(person("u3", "Grace Hopper"));
+    await open();
+    chip("Assignees").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("combobox", { name: "Search people" })).toHaveFocus();
+    await userEvent.keyboard("hop{ArrowDown}{Enter}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: Grace Hopper");
+    // The filter is still "hop": the highlighted person is the one chosen, and Enter again removes them.
+    await userEvent.keyboard("{Enter}");
+    await expect.element(chip("Assignees")).toHaveAccessibleName("Assignees: none");
   });
 
   it("are reached by Tab after the title, in order, ahead of the required fields and the buttons", async () => {
@@ -760,5 +1107,28 @@ describe("dismissing the dialog while the item is created", () => {
     await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("the dialog in a read-only workspace", () => {
+  it("disables Create item, and creates nothing for Enter in the title", async () => {
+    const shell = seed();
+    const { client } = await renderWithCore(
+      <CreateItemDialog onOpenChange={vi.fn()} open projectId="p1" />,
+    );
+    const title = page.getByRole("textbox", { name: "Title", exact: true });
+    await expect.element(title).toBeInTheDocument();
+    await title.fill("Typed");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeDisabled();
+    await userEvent.keyboard("{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("keeps Create item enabled in a writable workspace", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("button", { name: "Create item" })).toBeEnabled();
   });
 });

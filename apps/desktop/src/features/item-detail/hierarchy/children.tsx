@@ -16,6 +16,7 @@ import type {
   Place,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { PanelSection, PanelSectionAdd } from "../panel-section";
 import { WithTooltip } from "../property-row";
@@ -150,6 +151,7 @@ export function ChildrenSection({
   const children = useCoreQuery({ type: "list_children", parent: parent.id }, "items");
   const { statuses, people } = useDetailLookups(detail.project);
   const { run, errors, pending } = useItemEdits();
+  const readOnly = useReadOnly();
   const [adding, setAdding] = useState(false);
   const kind = parent.kind === "project" ? null : childKind(parent.kind);
 
@@ -180,7 +182,7 @@ export function ChildrenSection({
         {rows.map((row, index) => (
           <ChildRow
             count={rows.length}
-            disabled={pending}
+            disabled={pending || readOnly}
             index={index}
             key={row.node.id}
             onMove={(direction) =>
@@ -203,7 +205,11 @@ export function ChildrenSection({
 
   return (
     <PanelSection
-      action={kind !== null ? <PanelSectionAdd label="Add child" onClick={() => setAdding(true)} /> : null}
+      action={
+        kind !== null ? (
+          <PanelSectionAdd disabled={readOnly} label="Add child" onClick={() => setAdding(true)} />
+        ) : null
+      }
       count={children.isSuccess ? children.data.rows.length : undefined}
       title="Sub-items"
     >

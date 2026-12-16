@@ -1,7 +1,17 @@
-import { type ReactElement, type ReactNode, useState } from "react";
+import { SearchIcon } from "lucide-react";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { AvatarStack, ChipButton } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxTrigger,
+} from "@/components/ui/combobox";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectItem, SelectPopup, SelectPrimitive } from "@/components/ui/select";
 import type { LocalDate, PersonId, Person_Serialize } from "@/lib/bindings.gen";
@@ -35,6 +45,10 @@ const CHIP_FIT = "min-w-0 max-w-56 aria-invalid:border-destructive/64";
  * chosen value's mark and name; with nothing chosen it reads `property` in muted text. Its
  * accessible name is "Property: value". `emptyValue` is the choice that means no value (it reads
  * as nothing chosen too).
+ *
+ * When the value the chip showed is no longer one of `choices` (the entry was deleted while the
+ * list was open elsewhere), the select puts a value of its own back and reports it like a choice;
+ * that report is dropped, so `onChange` only ever carries what the user picked.
  */
 export function ChoiceChip({
   property,
@@ -56,10 +70,21 @@ export function ChoiceChip({
   describedBy?: string | undefined;
 }) {
   const chosen = value === null || value === emptyValue ? undefined : choices.find((c) => c.value === value);
+  // The value the select holds is the one of the last render that was shown; an effect of this
+  // component runs after the select's own, which is where it notices a missing item.
+  const held = useRef(value);
+  useEffect(() => {
+    held.current = value;
+  }, [value]);
   return (
     <Select
       items={choices.map(({ value: id, label }) => ({ value: id, label }))}
-      onValueChange={(next) => {
+      onValueChange={(next, details) => {
+        const heldGone = held.current !== null && !choices.some((c) => c.value === held.current);
+        if (heldGone && details.reason === "none") {
+          details.cancel();
+          return;
+        }
         if (next !== null && next !== value) onChange(next);
       }}
       value={value}
@@ -95,8 +120,9 @@ export function personLabel(person: Person_Serialize | undefined): string {
 
 /**
  * The people of an item, as a chip that opens the list of the workspace's people, any number of
- * which can be ticked. The chip shows the avatar stack and the name (or the count); with nobody
- * chosen it reads "Assignees" in muted text.
+ * which can be ticked. A search field at the top of the list, focused when it opens, narrows the
+ * people by name the way the detail panel's assignee editor does. The chip shows the avatar stack
+ * and the name (or the count); with nobody chosen it reads "Assignees" in muted text.
  */
 export function AssigneesChip({
   value,
@@ -107,17 +133,18 @@ export function AssigneesChip({
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onChange: (people: PersonId[]) => void;
 }) {
-  const live = [...people.values()].filter((person) => !person.tombstone);
+  const options = [...people.values()].filter((person) => !person.tombstone).map((person) => person.id);
   const names = value.map((id) => personLabel(people.get(id)));
   const summary = value.length > 1 ? `${value.length} people` : (names[0] ?? null);
   return (
-    <Select
-      items={live.map((person) => ({ value: person.id, label: person.display_name }))}
+    <Combobox
+      items={options}
+      itemToStringLabel={(id: PersonId) => personLabel(people.get(id))}
       multiple
-      onValueChange={(next: string[]) => onChange(next)}
+      onValueChange={(next: PersonId[]) => onChange(next)}
       value={[...value]}
     >
-      <SelectPrimitive.Trigger
+      <ComboboxTrigger
         render={
           <ChipButton
             aria-label={`Assignees: ${names.length > 0 ? names.join(", ") : "none"}`}
@@ -131,15 +158,26 @@ export function AssigneesChip({
         }
       >
         {summary ? <span className="min-w-0 truncate">{summary}</span> : <Empty property="Assignees" />}
-      </SelectPrimitive.Trigger>
-      <SelectPopup alignItemWithTrigger={false}>
-        {live.map((person) => (
-          <SelectItem key={person.id} value={person.id}>
-            {person.display_name}
-          </SelectItem>
-        ))}
-      </SelectPopup>
-    </Select>
+      </ComboboxTrigger>
+      <ComboboxPopup aria-label="Assignees">
+        <div className="border-b p-2">
+          <ComboboxInput
+            aria-label="Search people"
+            placeholder="Search people"
+            showTrigger={false}
+            startAddon={<SearchIcon />}
+          />
+        </div>
+        <ComboboxEmpty>No people found.</ComboboxEmpty>
+        <ComboboxList>
+          {(id: PersonId) => (
+            <ComboboxItem key={id} value={id}>
+              {personLabel(people.get(id))}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
   );
 }
 

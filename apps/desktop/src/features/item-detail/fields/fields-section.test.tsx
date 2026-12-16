@@ -1,6 +1,5 @@
 // The calendar and select popups of the editors are placed by the stylesheet; without it they
 // flip between sides while they open, so a click can miss.
-import "@/styles/globals.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +7,9 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { FieldDef_Serialize, FieldType, JsonValue } from "@/lib/bindings.gen";
 import { query } from "@/lib/core";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { field as plainField, node, PERSON, person, workflow } from "@/test/mock-core";
+import { field as plainField, node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { installDetailCore } from "../detail-core";
 import { ItemDetailPanel } from "../panel";
@@ -43,6 +43,7 @@ function field(id: string, name: string, type: FieldType, options: string[] = []
 /** The messages the core gives for these refusals (`FieldError` behind `invalid: `). */
 const REQUIRED = (id: string) => `invalid: field ${id} is required and needs a value`;
 const NOT_FINITE = "invalid: a number must be finite";
+const DOES_NOT_FIT = "does not fit this field's type";
 const BAD_URL = "invalid: a URL must be absolute and start with http:// or https://";
 
 /** A value as the document stores it: written together with the type it was written as. */
@@ -73,14 +74,16 @@ function seed(fields: FieldDef_Serialize[], held: Record<string, JsonValue> = {}
 
 const onOpenProjectSettings = vi.fn();
 
-async function open() {
-  await renderWithCore(
+/** Opens the panel; `readOnly` has it know the workspace is read-only, as the shell does once it has opened it. */
+async function open(options: { readOnly?: boolean } = {}) {
+  const { client } = await renderWithCore(
     <ItemDetailPanel
       itemId="i1"
       onClose={() => {}}
       slots={{ customFields: customFieldsSlot({ onOpenProjectSettings }) }}
     />,
   );
+  if (options.readOnly) client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
 }
 
 /** The Enter that confirms a candidate of an input method: the browser marks it as composing. */
@@ -556,27 +559,29 @@ describe("a URL field", () => {
     await expect
       .element(page.getByRole("textbox", { name: "Link", exact: true }))
       .toHaveValue("HTTPS://example.com/spec");
-    await expect.element(page.getByText(/does not fit this field's type/)).not.toBeInTheDocument();
+    expect(document.body.innerText).not.toContain(DOES_NOT_FIT);
     await expect.element(page.getByRole("button", { name: "Open Link in the browser" })).not.toBeInTheDocument();
     expect(openUrl).not.toHaveBeenCalled();
   });
 
-  it.each(["http://1.2.3.256/", "http://foo%20bar.com", "http://[not-ip]/", "http://example.com:0080/"])(
-    "shows %j, which the core reads as an address, and offers to open it",
+  it.each(["http://1.2.3.256/", "http://[not-ip]/", "http://[::1]:8080/x"])(
+    "shows %j as the core answers it, which reads it, and offers to open it",
     async (url) => {
-      seed([link], { "f-link": stored("url", url) });
+      const core = seed([link], { "f-link": stored("url", url) });
+      core.state.unreadable.set("i1", []);
       await open();
       await expect.element(page.getByRole("textbox", { name: "Link", exact: true })).toHaveValue(url);
-      await expect.element(page.getByText(/does not fit this field's type/)).not.toBeInTheDocument();
+      expect(document.body.innerText).not.toContain(DOES_NOT_FIT);
       await page.getByRole("button", { name: "Open Link in the browser" }).click();
       expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
     },
   );
 
   it.each(["http://example.com:", "http:example.com", "http://example.com:99999/", "ftp://example.com"])(
-    "shows %j, which the core does not read as an address, as empty with a hint",
+    "shows %j as empty with a hint when the core answers that it does not read it",
     async (url) => {
-      seed([link], { "f-link": stored("url", url) });
+      const core = seed([link], { "f-link": stored("url", url) });
+      core.state.unreadable.set("i1", ["f-link"]);
       await open();
       await expect.element(page.getByRole("textbox", { name: "Link", exact: true })).toHaveValue("");
       await expect.element(page.getByText(/does not fit this field's type/)).toBeInTheDocument();
@@ -603,9 +608,11 @@ describe("openInBrowser", () => {
     "mailto:someone@example.com",
     "keel://open/x",
     "example.com",
-    "https://exa mple.com",
     "HTTPS://example.com",
     "Http://example.com",
+    "https://exa mple.com",
+    "https://example.com/a\u0001b",
+    "https://",
     "",
   ])("refuses %j and calls nothing", async (url) => {
     await expect(openInBrowser(url)).rejects.toThrow("Only http and https addresses are opened.");
@@ -672,7 +679,7 @@ describe("a value that is not readable for the field's type", () => {
     await input.fill("10");
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => held(core, "f-est")).toEqual(stored("number", 10));
-    await expect.element(page.getByText(/does not fit this field's type/)).not.toBeInTheDocument();
+    await expect.poll(() => document.body.innerText).not.toContain(DOES_NOT_FIT);
   });
 
   it("covers a stored form that is not well formed, and an option the field never had", async () => {
@@ -684,6 +691,18 @@ describe("a value that is not readable for the field's type", () => {
     await expect.element(page.getByRole("textbox", { name: "Alpha", exact: true })).toHaveValue("");
     await expect.element(page.getByRole("combobox", { name: "Beta", exact: true })).toHaveTextContent("None");
     expect(page.getByText(/does not fit this field's type/).elements()).toHaveLength(2);
+  });
+
+  it("is the core's answer that decides, not the stored value", async () => {
+    const core = seed(
+      [field("f-a", "Alpha", "text"), field("f-b", "Beta", "text")],
+      { "f-a": stored("text", "looks fine"), "f-b": stored("text", "also fine") },
+    );
+    core.state.unreadable.set("i1", ["f-a"]);
+    await open();
+    await expect.element(page.getByRole("textbox", { name: "Alpha", exact: true })).toHaveValue("");
+    await expect.element(page.getByRole("textbox", { name: "Beta", exact: true })).toHaveValue("also fine");
+    expect(page.getByText(/does not fit this field's type/).elements()).toHaveLength(1);
   });
 });
 
@@ -732,5 +751,84 @@ describe("the section's states", () => {
     await expect.element(page.getByRole("button", { name: "Gamma", exact: true })).toBeInTheDocument();
     const rows = [...document.querySelectorAll("[data-field]")].map((row) => row.getAttribute("data-field"));
     expect(rows).toEqual(["f-a", "f-b", "f-c"]);
+  });
+});
+
+describe("the fields in a read-only workspace", () => {
+  const fields = [
+    field("f-notes", "Notes", "text"),
+    field("f-link", "Link", "url"),
+    field("f-est", "Estimate", "number"),
+    field("f-due", "Due by", "date"),
+    field("f-comp", "Component", "single_select", ["Core", "UI"]),
+    field("f-labels", "Labels", "multi_select", ["Backend", "Docs"]),
+    field("f-rev", "Reviewer", "person"),
+    field("f-bill", "Billable", "checkbox"),
+  ];
+  const values = {
+    "f-notes": stored("text", "Remember"),
+    "f-link": stored("url", "https://example.com/spec"),
+    "f-est": stored("number", 3),
+    "f-due": stored("date", "2026-03-10"),
+    "f-comp": stored("single_select", opt("f-comp", 1)),
+    "f-labels": stored("multi_select", [opt("f-labels", 2)]),
+    "f-rev": stored("person", U1),
+    "f-bill": stored("checkbox", true),
+  };
+
+  it("makes the text and URL inputs read-only and every other editor disabled, and keeps the values readable", async () => {
+    const core = seed(fields, values);
+    await open({ readOnly: true });
+    const notes = page.getByRole("textbox", { name: "Notes", exact: true });
+    const link = page.getByRole("textbox", { name: "Link", exact: true });
+    const estimate = page.getByRole("textbox", { name: "Estimate", exact: true });
+    await expect.element(notes).toHaveValue("Remember");
+    await expect.element(link).toHaveValue("https://example.com/spec");
+    await expect.element(estimate).toHaveValue("3");
+    for (const input of [notes, link]) await expect.element(input).toHaveAttribute("readonly");
+    await expect.element(estimate).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Decrease Estimate" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Increase Estimate" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toHaveTextContent("Mar 10, 2026");
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toHaveTextContent("Core");
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeChecked();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toHaveValue("Ada Lovelace");
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeChecked();
+    await expect.element(page.getByRole("button", { name: "Clear Billable" })).toBeDisabled();
+    expect(sent(core)).toEqual([]);
+  });
+
+  it("sends nothing for a blur or an Enter in a text or URL input", async () => {
+    const core = seed(fields, values);
+    await open({ readOnly: true });
+    await page.getByRole("textbox", { name: "Notes", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    await page.getByRole("textbox", { name: "Link", exact: true }).click();
+    await userEvent.keyboard("{Enter}");
+    await query({ type: "list_people" });
+    expect(sent(core)).toEqual([]);
+  });
+
+  it("keeps the link that opens an address enabled, since it writes nothing", async () => {
+    seed(fields, values);
+    await open({ readOnly: true });
+    await expect.element(page.getByRole("button", { name: "Open Link in the browser" })).toBeEnabled();
+  });
+
+  it("keeps every editor enabled in a writable workspace", async () => {
+    seed(fields, values);
+    await open();
+    await expect.element(page.getByRole("textbox", { name: "Notes", exact: true })).not.toHaveAttribute("readonly");
+    await expect.element(page.getByRole("button", { name: "Increase Estimate" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("checkbox", { name: "Docs", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toBeEnabled();
+    await expect.element(page.getByRole("checkbox", { name: "Billable", exact: true })).toBeEnabled();
   });
 });

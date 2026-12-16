@@ -23,7 +23,8 @@ Keel is a tool people keep open all day and drive from the keyboard. Its look fo
    eye learns where to look.
 5. **Keyboard-visible.** Focus is always visible, shortcuts are shown where the action is, and
    nothing is reachable by mouse only.
-6. **The same everywhere.** A row is a row in the list, in search and in the trash. A new surface
+6. **The same everywhere.** A row is a row in the list, in search and in the trash: the same
+   height, hairline and states, with the slots each place needs. A new surface
    is assembled from the patterns in section 6, not drawn afresh.
 
 ## 2. Colour
@@ -50,7 +51,8 @@ and `--sidebar-ring` are set from these, so coss primitives follow the brand wit
 
 The default brand is **Keel teal, the colour of the logo: `#14b8a6`** (`assets/keel-logo-transparent.svg`;
 Tailwind's `teal-500`). The logo's other two colours are the neutrals the app already uses,
-`#262626` and `#fafafa`.
+`#262626` and `#fafafa`. The Keel mark's teal is fixed: it is `--logo-teal` (`#14b8a6`) in light and in
+dark and does not follow the brand colour the user picks.
 
 - `--brand` is `#14b8a6` in light and in dark, so a primary button is the logo's colour.
 - `--brand-foreground` is the logo's dark neutral, `#262626`, in both themes, as on the app icon:
@@ -136,7 +138,7 @@ A 4 px grid. The sizes that recur:
 |-------|------|
 | Header bar | 44 px high, `border-b` |
 | Toolbar | 40 px high, `border-b` |
-| Row (list, search, trash, sidebar item, menu item) | **32 px** high; 36 px where a row holds editors (list) |
+| Row (list, search, trash, sidebar item, menu item) | **32 px** high; 36 px where a row holds editors (list); a search row with an excerpt line is as tall as its two lines need |
 | Compact control (toolbar buttons, chips' parents, segmented control) | 28 px high |
 | Default control (forms, dialogs) | 32 px high |
 | Chip | 22 px high |
@@ -173,6 +175,12 @@ Small fixed-size elements that mean the same thing everywhere. They live in one 
 Badges (`Badge`) are for states of a thing that are not one of the marks above: "read-only",
 "deleted", "current", "agent". They are small and outlined; a row never has more than one.
 
+The markers that need attention (misplaced, incomplete) are one badge. An item with one marker
+shows that marker's name; an item with both shows a single badge that names both ("Misplaced,
+incomplete"), in list rows, board cards and the detail panel's header alike. The badge's tooltip
+says what each marker means, and the detail panel carries one alert for each marker with its fix,
+so nothing is hidden by there being one badge.
+
 ## 6. Patterns
 
 ### 6.1 Frame
@@ -189,14 +197,21 @@ Badges (`Badge`) are for states of a thing that are not one of the marks above: 
 
 ### 6.2 Sidebar
 
-Workspace switcher at the top; then Search, Activity; then Projects as a collapsible group with an
-add button in its label; then Trash; Settings, theme and version at the foot. Items are 32 px rows:
-icon, name, optional count or mark on the right. The current item has `--brand-subtle` behind it and
+Workspace switcher at the top; under it the **command palette button**: a full-width outline button,
+28 px high, with a 16 px command icon and the label "Command palette" in UI size, muted, and its shortcut
+hint (Ctrl and K, two hints, section 5.8) at the right edge; it opens the palette (6.10). Then
+Search, Activity; then Projects as a collapsible group with an add button in its label; then Views as
+a collapsible group; then Trash; Settings, the theme switch, the brand colour picker and the version
+at the foot. Items are 32 px rows: icon, name, optional count or mark on the right. The Views group
+lists the saved views of the workspace, then those of each project, each scope under a Small, muted
+label (the workspace, or the project's name); a view is a row with a bookmark icon, its name and a
+"…" menu, and the group reads "No saved views yet" when there are none. The current item has `--brand-subtle` behind it and
 a 2 px `--brand` marker at its left edge. Row actions ("…") appear on hover and on keyboard focus.
+The Keel mark, 20 px, sits before the workspace switcher.
 
 ### 6.3 Row
 
-The one pattern for an item in a list, in search results and in the trash:
+The pattern for an item in a list:
 
 `[priority mark] [key] [kind icon] title ………… [chips] [status mark + name] [due chip] [avatars]`
 
@@ -205,6 +220,36 @@ The one pattern for an item in a list, in search results and in the trash:
 - Hover: `--accent` background. Selected (its panel is open): `--brand-subtle`. Keyboard focus: an
   inset 2 px `--brand-ring`. The three are distinguishable from each other.
 - Rows are separated by a hairline, not by gaps.
+- A list's rows take the keyboard as one: the title of a row is its focus target for the row's
+  keys, and only one title at a time is a tab stop (the one that had the focus last). The cell
+  controls and the drag handle of every row stay tab stops, so Tab goes on through them. The
+  arrows or `J` and `K` move between rows, Home and End go to the first and the last, PageUp and
+  PageDown move by a page, Enter opens the panel, and `S`, `P`, `A` and `D` open the editor of the
+  row's status, priority, assignees and due date, Delete asks to delete it. Esc closes the panel
+  and the focus is on its row again. The keys are for a focused row, not for a field or an
+  editor, and a list that is loading, empty or failed has no row for them.
+- A search result is the same row with slots of its own, because a search spans projects and a
+  list does not:
+  `[status mark] [key] [kind icon] title ………… [project]`. The status mark comes first, and there
+  are no chips, due date or avatars. The right-hand slot is the name of the project, in Small,
+  muted, which truncates; a search limited to one project leaves it out. Height, hairline, hover,
+  selected and focus are the row's own, as above.
+- An item in the trash is the same row with slots of its own, because the trash needs who deleted
+  the item, when, and the way back, which a list row has no slot for:
+  `[key] [kind icon] title ………… [project] [deleted by, when] [Restore]`. There is no priority
+  mark, chip, status mark, due date or avatar. The project and the deletion line are in Small,
+  muted, and truncate; Restore is a small ghost button, and the right-hand slot is empty for an
+  item that is hidden only because an item above it was deleted. That row carries a second line,
+  under its title, that names the item above as a link to it and says that restoring that item
+  restores this one; the row grows to hold both lines and keeps its hairline. Height, hairline,
+  hover, selected and focus are the row's own, as above.
+- A search result whose match is in the description carries a second line under its title: an
+  excerpt of the description in Small, muted, on one line that truncates. The matched words are
+  marked, with `--brand-subtle` behind them and the text colour unchanged (on a selected row, whose
+  own background is `--brand-subtle`, they are underlined in `--brand-ring` as well), and `…` stands
+  at the side where the excerpt is cut out of a longer description. Matches in the title are marked
+  the same way. A result that matched in its title alone stays one 32 px line; one with an excerpt
+  grows to hold both lines and keeps its hairline.
 - A group header is a 32 px row on `--surface-sunken`: collapse arrow, the group's mark, name,
   count, and an add button at the right.
 - A list keeps a 28 px header line of column names in Small, muted; a sortable name is a button and
@@ -222,10 +267,22 @@ people, fields, workflows and deleted things are rows.
   mark, name, count, add button. An empty lane is just the lane; it does not say "No items".
 - A card is `--card`, hairline `--card-border`, 8 px radius, 12 px padding: first line key and
   avatars, then the title (UI size, weight 500, up to three lines), then one line of marks and
-  chips. Hover changes the border to `--card-border-hover`; focus is the brand ring; a card of a
-  done status is dimmed.
-- While dragged, a card lifts (larger shadow, 2 degree tilt) and its place stays visible as a dashed
-  outline. A lane that cannot take it is dimmed.
+  chips. The line ends with the item's marker badge (section 5), inside the card, and wraps below
+  the chips only when the lane is too narrow for both. Hover changes the border to
+  `--card-border-hover`; focus is the brand ring; a card of a done status is dimmed.
+- While dragged, a card lifts (larger shadow, 2 degree tilt, its marker badge kept) and its place
+  stays visible as a dashed outline. A lane that cannot take it is dimmed.
+- A board's cards take the keyboard: the title of a card is its focus target for the card's keys.
+  Unlike the list, no card is a tab stop of its own kind: Tab goes through every card title and
+  control in page order. The arrows or `H`, `J`, `K` and `L` move between the cards of a lane, and
+  across to the card at the same place in the next lane that has cards (its last card when the lane
+  is shorter), so an empty lane is passed through; Enter opens the panel. Alt with Up or Down moves
+  the card in its lane, Alt with Left or Right into the lane beside it, placed last there. A move
+  that sends nothing says why: the workflow does not allow it, there is no lane that way, the card
+  is already first or last, or the workspace is read-only. A move that is made, and the core's
+  message when it refuses one, are announced as well, all in a live region, and the card has the
+  focus again where it is drawn. The keys are for a focused card, not for a field or an editor, and
+  `G` then `L` still goes to the list. A lane that is loading has no card for the keys.
 
 ### 6.5 Detail panel
 
@@ -256,6 +313,14 @@ gets drag and drop.
 - A dialog has a Title, at most one sentence of explanation, Body-size fields, and its actions at
   the bottom right with the primary one last. Destructive confirmations name what is affected and
   say whether it can be undone.
+- A field's error (a refusal of the core, or a missing required value) shows under that field with
+  the control marked invalid, and goes, with the mark, as soon as the field is edited. An error
+  about the whole action, or about no single field, stays until the next submit.
+- The shortcuts dialog (`?`) lists every shortcut under headings: the actions that have one, in the
+  order they are registered, then the keys of the list and of the board and the ones other parts
+  handle (Ctrl K, Ctrl B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
+  between its keys, and a second way to press it "or". The focus starts on the dialog, and Esc
+  closes it.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
   required custom fields follow as fields.
 - Menu items are 32 px with a 14 px muted icon and an optional shortcut hint on the right;
@@ -277,11 +342,46 @@ gets drag and drop.
 
 - **Empty:** an icon, one line saying what is not there, one line or button saying how to add it.
   "Nothing matches the filter" is different from "nothing here yet" and offers "Clear filters".
+  A search that finds nothing has no adding to offer, so its second line says what to try.
 - **Loading:** skeletons in the shape of what is coming (rows, cards, properties), shown only after
-  200 ms. A spinner only inside a button or for a whole-window start.
+  200 ms. A spinner only inside the button (or menu item) that was pressed, or for a whole-window
+  start.
 - **Error:** in place of the content, an icon, what failed in plain words, the core's message, and
   "Try again". An inline error under a control is text in `--destructive-foreground` with the
   control marked invalid. A failed request is never shown as an empty state.
+- **Whole-window start and error:** the whole-window start and its error show the Keel mark, 40 px,
+  above the message.
+
+### 6.10 Command palette
+
+One dialog for going somewhere or doing something without the pointer. Ctrl K opens it from
+anywhere, also from a field, and closes it again; the sidebar's button (6.2) opens it too. Esc
+closes it, and focus returns to what had it before.
+
+- The search field is at the top (search icon, placeholder "Search items or run a command", focused
+  when the palette opens), the list is under it, and a footer line of shortcut hints, in Small,
+  muted, closes it: up and down arrows "Move", Enter "Run", Esc "Close".
+- The list is **sections**, each a Small, medium-weight, muted label over its rows. Items come
+  first: "Recent items" (the last five opened here) while the field is empty, "Items" once it holds
+  text. Text that is an item key (`KEEL-12`) finds that item, also by a key it had before; other text
+  is searched once the typing has rested, and at most eight matches are listed. After the items come
+  the actions, in sections named by what they do: Go to, Create, Appearance, View and Projects for
+  the built-in ones, in the order they are registered. An action that does not apply where the user
+  is (New item outside a project) is not listed; typed text keeps the actions whose title or keywords
+  have a word that begins with each of its words.
+- An item row is its kind icon (5.5), its item key (5.4) and its title in UI size, which truncates;
+  when the item was found by a key it had before, "was KEEL-3" stands at the right in Meta, muted.
+  An action row is its icon (14 px, muted), its title in UI size and, at the right, its shortcut
+  hint when it has one.
+- The highlighted row has `--accent` behind it. The first row is highlighted when the list
+  changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
+  Choosing an item opens its detail panel over the current page.
+- **States:** while text is being searched the field is followed, after 200 ms, by three skeleton
+  rows in the shape of item rows (kind icon, key and title), announced as "Searching items", and
+  the actions stay listed. When the search fails the error state "The items could not
+  be searched" follows the field with the core's message and "Try again"; the actions stay listed.
+  When nothing matches, and the search has finished, the list is replaced by the compact empty
+  state: a search icon, "No matches" and the hint "Try other words, or the key of an item.".
 
 ## 7. Motion
 

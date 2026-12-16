@@ -1,11 +1,11 @@
 // The bars are sized by the stylesheet, and the sidebar is hidden below the `md` breakpoint.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { LAST_OPEN_KEY } from "@/features/shell/device-state";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
 import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
 import { renderApp } from "./render-app";
@@ -146,8 +146,12 @@ describe("the toolbar of a project", () => {
 
   it("shows no count on the board", async () => {
     seed(2);
-    await renderApp("/projects/p1/board");
+    const { client } = await renderApp("/projects/p1/board");
     await expect.element(page.getByRole("region", { name: "To do", exact: true })).toBeInTheDocument();
+    // The count of a list comes with the items; the board shows its items too, so none is shown
+    // once they are drawn.
+    await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
+    await answersDrawn(client);
     expect(document.querySelector("[data-slot=toolbar] [data-slot=count]")).toBeNull();
   });
 
@@ -284,8 +288,23 @@ describe("the project route's own states", () => {
     const shell = seed();
     shell.state.gates.set("core_query:list_projects", new Promise<void>(() => {}));
     await renderApp("/projects/p1/list");
-    await expect.element(page.getByText("Loading project", { exact: true })).toBeInTheDocument();
+    expect(page.getByRole("status", { name: "Loading project", exact: true }).elements()).toHaveLength(0);
+    await expect.element(page.getByRole("status", { name: "Loading project", exact: true })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading project", exact: true }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
+    expect(loading.querySelector("[data-testid=board-skeleton]")).toBeNull();
     expect(toolbar()).toBeNull();
+  });
+
+  it("shows the lanes of a board while the projects load on the board", async () => {
+    const shell = seed();
+    shell.state.gates.set("core_query:list_projects", new Promise<void>(() => {}));
+    await renderApp("/projects/p1/board");
+    await expect.element(page.getByRole("status", { name: "Loading project", exact: true })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading project", exact: true }).element();
+    expect(loading.querySelectorAll("[data-testid=board-skeleton] > div")).toHaveLength(3);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
   });
 
   it("shows the error with a retry when the projects cannot be read", async () => {

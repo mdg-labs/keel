@@ -3,6 +3,7 @@ import { toastManager } from "@/components/ui/toast";
 import { events, type NodeId } from "@/lib/bindings.gen";
 import { ask, execute, workspaceSwitches } from "@/lib/core";
 import { affects } from "@/lib/core-events";
+import { useReadOnly } from "@/lib/read-only";
 import { applyEdits, remoteEdits } from "./merge";
 import { isCrlfOnly, normalizeBreaks } from "./text";
 
@@ -10,6 +11,7 @@ import { isCrlfOnly, normalizeBreaks } from "./text";
 export const SAVE_DELAY_MS = 800;
 
 const SWITCHED = "The workspace was switched before it was sent.";
+const READ_ONLY = "The workspace is read-only.";
 
 export type SaveState = { status: "idle" } | { status: "saving" } | { status: "failed"; message: string };
 
@@ -76,6 +78,10 @@ export type EditorHost = {
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
+ * - While the workspace is read-only nothing is sent, whatever asks for it, and a save that runs when
+ *   it turns read-only is the last one: text typed while it ran is not sent after it. A text typed
+ *   before the workspace became read-only, or while a save ran, is kept, and offered to the user in
+ *   a toast when the section goes away; it is sent again once the workspace is writable.
  * - A refused or failed command keeps the text, reports its message and sends nothing more until
  *   the text changes or the user retries. A save that was asked for while it ran goes on when the
  *   text is no longer the refused one.
@@ -109,6 +115,8 @@ export class DescriptionSaver {
   private flushWanted = false;
   /** The reads that have been issued and not answered. */
   private reading = 0;
+  /** Whether the workspace is read-only: nothing is sent while it is. */
+  private readOnly = false;
 
   constructor(
     private readonly itemId: NodeId,
@@ -118,6 +126,13 @@ export class DescriptionSaver {
     private readonly delay = SAVE_DELAY_MS,
   ) {
     this.baseline = initial;
+  }
+
+  /** The workspace became read-only, or writable again. */
+  setReadOnly(readOnly: boolean) {
+    if (this.readOnly === readOnly) return;
+    this.readOnly = readOnly;
+    if (!readOnly) this.evaluate();
   }
 
   /** The text of the core as far as the saver knows; what a new editor starts with. */
@@ -251,6 +266,10 @@ export class DescriptionSaver {
     );
     this.listening = null;
     if (!this.dirty()) return;
+    if (this.readOnly) {
+      this.offer(READ_ONLY);
+      return;
+    }
     if (this.failed?.text === this.current) {
       this.offer(this.failed.message);
       return;
@@ -287,6 +306,7 @@ export class DescriptionSaver {
 
   private async flush() {
     this.cancel();
+    if (this.readOnly) return;
     if (!this.ready) {
       this.flushWanted = true;
       if (this.reading === 0) this.read();
@@ -300,6 +320,10 @@ export class DescriptionSaver {
     try {
       for (;;) {
         this.again = false;
+        // The workspace may have turned read-only while the last save ran: what was typed since
+        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it
+        // (`deactivate` has offered it by then when the section went away).
+        if (this.readOnly) return;
         const text = this.current;
         if (text === null || !this.dirty() || text === this.failed?.text) return;
         if (this.switches !== workspaceSwitches()) {
@@ -369,6 +393,11 @@ export class DescriptionSaver {
 export function useDescriptionSaver(itemId: NodeId, itemKey: string, initial: string, delay = SAVE_DELAY_MS) {
   const [state, setState] = useState<SaveState>({ status: "idle" });
   const [saver] = useState(() => new DescriptionSaver(itemId, itemKey, initial, setState, delay));
+  const readOnly = useReadOnly();
+
+  useEffect(() => {
+    saver.setReadOnly(readOnly);
+  }, [saver, readOnly]);
 
   useEffect(() => {
     saver.activate();

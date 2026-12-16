@@ -6,7 +6,6 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { ToastProvider } from "@/components/ui/toast";
 import { BRAND_LABELS, BRAND_STORAGE_KEY, BRANDS } from "@/lib/brand";
 import { installMatchMedia } from "@/test/match-media";
-import "@/styles/globals.css";
 
 const root = document.documentElement;
 
@@ -138,6 +137,8 @@ describe("BrandPicker", () => {
     trigger().element().focus();
     await userEvent.keyboard("{Enter}");
     await expect.element(option("Keel teal")).toBeInTheDocument();
+    // The menu takes the focus a frame after it appears, and a key sent before that goes to the control.
+    await expect.poll(() => document.activeElement?.closest("[role=menu]")).not.toBeNull();
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(root.getAttribute("data-brand")).toBe("graphite");

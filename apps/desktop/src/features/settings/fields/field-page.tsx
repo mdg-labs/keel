@@ -11,6 +11,7 @@ import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import { PageHeader } from "@/features/shell/header-bar";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { FieldDef_Serialize, FieldId } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { ChangeTypeDialog } from "./change-type-dialog";
 import { DeleteDialog } from "./delete-dialog";
@@ -44,6 +45,7 @@ export function DeleteFieldDialog({
 /** The row with the switch that makes a field required or optional; a refusal shows under its note. */
 function RequiredRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [error, setError] = useState<string | null>(null);
 
   async function change(required: boolean) {
@@ -61,7 +63,7 @@ function RequiredRow({ field }: { field: FieldDef_Serialize }) {
         <Switch
           aria-label="Required"
           checked={field.required}
-          disabled={command.isPending}
+          disabled={command.isPending || readOnly}
           onCheckedChange={(next) => void change(next)}
         />
       }
@@ -90,6 +92,7 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
   const data = useFieldData();
   const duplicates = useDuplicateMarkers();
   const navigate = useNavigate();
+  const readOnly = useReadOnly();
   const [dialog, setDialog] = useState<"rename" | "type" | "delete" | null>(null);
 
   if (data.isPending) {
@@ -148,7 +151,12 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
             control={
               <>
                 {duplicates.fields.has(field.id) ? <DuplicateBadge kind="name" /> : null}
-                <Button onClick={() => setDialog("rename")} size="sm" variant="outline">
+                <Button
+                  disabled={readOnly}
+                  onClick={() => setDialog("rename")}
+                  size="sm"
+                  variant="outline"
+                >
                   Rename field
                 </Button>
               </>
@@ -158,7 +166,7 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
           />
           <SettingsRow
             control={
-              <Button onClick={() => setDialog("type")} size="sm" variant="outline">
+              <Button disabled={readOnly} onClick={() => setDialog("type")} size="sm" variant="outline">
                 Change type…
               </Button>
             }
@@ -168,7 +176,12 @@ export function FieldPage({ fieldId }: { fieldId: FieldId }) {
           <RequiredRow field={field} />
           <SettingsRow
             control={
-              <Button onClick={() => setDialog("delete")} size="sm" variant="destructive-outline">
+              <Button
+                disabled={readOnly}
+                onClick={() => setDialog("delete")}
+                size="sm"
+                variant="destructive-outline"
+              >
                 Delete field
               </Button>
             }

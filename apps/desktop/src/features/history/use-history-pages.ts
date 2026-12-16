@@ -11,7 +11,7 @@ import { CORE_QUERY_KEY } from "@/lib/query-client";
 export const HISTORY_PAGE_SIZE = 25;
 
 /** One entry is one commit's effect on one entity: the commit and the entity name it. */
-function entryKey(entry: HistoryEntry_Serialize): string {
+export function entryKey(entry: HistoryEntry_Serialize): string {
   const { peer, counter } = entry.change;
   return `${peer}:${counter}:${entry.entity.type}:${"id" in entry.entity ? entry.entity.id : ""}`;
 }

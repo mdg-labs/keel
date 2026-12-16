@@ -1,13 +1,15 @@
 import { mkdirSync, rmSync } from "node:fs";
-import { createServer } from "node:net";
 import path from "node:path";
 import process from "node:process";
 import type { TauriCapabilities, TauriServiceOptions } from "@wdio/tauri-service";
 import { SevereServiceError } from "webdriverio";
+import { freePort, SCREENSHOT_DIR, saveDefaultScreenshot, saveScreenshots } from "./e2e/support/app";
 
 // E2E tests against the built app in WebView2 (ADR-0013). `pnpm run e2e` builds the app with the
 // `e2e` Cargo feature, which embeds the WebDriver server of tauri-plugin-wdio-webdriver, and then
-// runs this config; @wdio/tauri-service starts the app and connects to that server.
+// runs this config; @wdio/tauri-service starts the app and connects to that server. The smoke spec
+// uses that app. The other specs start an app of their own with a data folder of their own
+// (e2e/support/app.ts), so that they can restart it and leave nothing behind.
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const appBinary = path.join(repoRoot, "target/debug/keel-desktop.exe");
@@ -19,21 +21,6 @@ const webviewDataDir = path.join(repoRoot, "target/e2e/webview2");
 // KEEL_E2E_DATA_DIR to check that the variable arrived.
 const appDataDir = path.join(repoRoot, "target/e2e/data");
 process.env.KEEL_E2E_DATA_DIR = appDataDir;
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() =>
-        typeof address === "object" && address !== null
-          ? resolve(address.port)
-          : reject(new Error("could not read the port of a free socket")),
-      );
-    });
-  });
-}
 
 // A free port per run, so a Keel app left running by another run can never answer for this one.
 // The launcher picks it; the workers inherit it through the environment.
@@ -67,6 +54,10 @@ export const config: WebdriverIO.Config = {
   framework: "mocha",
   reporters: ["spec"],
   mochaOpts: { ui: "bdd", timeout: 120_000 },
+  // A spec file that fails runs once more, from the start (a spec that starts its own app gets a
+  // new data folder for it): never more than once, so a flaky spec cannot hide behind retries
+  // (mocha's own per-test retries stay off).
+  specFileRetries: 1,
 
   onPrepare() {
     try {
@@ -74,8 +65,21 @@ export const config: WebdriverIO.Config = {
       mkdirSync(webviewDataDir, { recursive: true });
       rmSync(appDataDir, { recursive: true, force: true });
       mkdirSync(appDataDir, { recursive: true });
+      rmSync(SCREENSHOT_DIR, { recursive: true, force: true });
     } catch (error) {
       throw new SevereServiceError(`could not reset the E2E profile and data folder: ${String(error)}`);
+    }
+  },
+
+  // A screenshot of every app a failing test had running, for the `windows` CI job to upload.
+  async afterTest(test, _context, { passed }) {
+    if (passed) return;
+    try {
+      const name = `${test.parent}-${test.title}`;
+      // A spec that uses the service's app has no app of its own: its screenshot is of that one.
+      if ((await saveScreenshots(name)).length === 0) await saveDefaultScreenshot(name);
+    } catch (error) {
+      console.warn(`could not save a screenshot of the failing test: ${String(error)}`);
     }
   },
 };

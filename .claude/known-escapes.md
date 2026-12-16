@@ -56,7 +56,11 @@ existing line by adding its PR number.
   instead of reporting it — PR 118
 - **State not rechecked after a lock gap** — a step that released or replaced a lock goes on
   with what it read before (a log writer, a reused peer ID an orphaned record still needs, a new
-  ID for a creation that is resumed) — PR 118
+  ID for a creation that is resumed, a slot retired while its lock was waited for)
+  — PR 118, PR 204
+- **New value accepted where it means nothing** — a variant added to a shared type for one query
+  can also be stored by commands that take the type, where it has no effect and a build without it
+  cannot read the row — PR 204
 
 ## Commands and domain
 
@@ -96,15 +100,18 @@ existing line by adding its PR number.
   agreement, one variant's tally standing in for another, a generator that never makes the
   targeted shape, a blur that sends what the unmount was to send, a mock answer built after
   the state it should predate changed, an optimistic state that already satisfies the
-  assertion) — PR 118, PR 175
+  assertion, a swallowed rejection that lets a no-op pass) — PR 118, PR 175, PR 204
+- **Fix without its test** — a corrected link, parameter or default that no test would miss if it
+  were taken out again — PR 204
 - **Child-process inputs through text** — several values joined into one environment variable,
   or paths converted to UTF-8, instead of one variable per value set from a `Path` — PR 118
 - **Cleanup and ordering in tests** — a helper thread or lock not released when the test
   unwinds, a temporary directory removed before its handles close (Windows), a lock released
   before contention was observed, setup timed with the operation — PR 118
 - **Mock looser than the core** — the test double ignores a predicate the app sends, answers
-  another inverse than the core, or accepts what the core refuses, so a test passes on behaviour
-  the product does not have — PR 175
+  another inverse than the core, accepts what the core refuses, or runs a held call on state that
+  changed after the call was judged, so a test passes on behaviour the product does not have
+  — PR 175, PR 204
 - **Partial assertion** — a test compares part of a value whose whole is the contract (the error
   kind only, one of several renamed values, inserted nodes not checked exactly once, an event
   matched to the wrong write) — PR 118
@@ -123,8 +130,9 @@ existing line by adding its PR number.
   it, or its cached empty result shows the empty state with no error and no retry; a pending or
   failed list rendered as "none" — PR 175
 - **Late answer applied over newer state** — the code after an awaited command or read clears
-  a field, restores a value, sets an error or a notice, or closes a dialog without checking that
-  the user typed, a newer request ran or another dialog opened meanwhile — PR 175
+  a field, restores a value, sets an error or a notice, closes a dialog or sends the next command
+  without checking that the user typed, a newer request ran, another dialog opened, or the
+  workspace was switched or became read-only meanwhile — PR 175, PR 204
 - **Editable or dismissable while its command runs** — a control whose draft is tied to the
   stored value, or a dialog that reports an irreversible result, stays usable during the
   command, so the edit is dropped or the report never shown; a cell that reopens with the old
@@ -134,7 +142,8 @@ existing line by adding its PR number.
   — PR 175
 - **Action offered where it cannot succeed** — an add or open control shown where its result
   cannot be what the label says (a group no new item can belong to, a link whose address is
-  being replaced), or a preset dropped on the way to a fallback dialog — PR 175
+  being replaced, a write control in a read-only workspace), or a preset dropped on the way to a
+  fallback dialog — PR 175, PR 204
 - **Label from a capped page** — a current value shown by its raw ID because its name is looked
   up only in the first page of candidates — PR 175
 - **Enter commits during composition** — an Enter handler that blurs or submits without
@@ -143,3 +152,18 @@ existing line by adding its PR number.
   and not when one is edited into a larger one — PR 175
 - **Published before the last fallible step** — a switch attaches, remembers and replaces the
   open session before a read whose failure is reported as "nothing changed" — PR 175
+- **Failed refetch shown as current** — an answer kept after a failed refetch is still drawn next
+  to the hint that it could not be read (a marker and its repair offer for an item already fixed)
+  — PR 204
+- **Place taken from a stale position** — a neighbour found by an offset from an earlier count, or
+  a pending move shown at "the end" of rows that can still load, names another row once the rows
+  change — PR 204
+- **State carried to where it is not shown** — a page saves, keeps or passes on state that only
+  another page shows or can use (a list's sort saved in a board view, a saved view's ID kept on a
+  page of another kind, one workspace's recent items in a palette that stays open) — PR 204
+- **Input changed before an exact comparison** — text is trimmed on its way to a filter that the
+  core compares as stored — PR 204
+- **Local time set before the date moves** — midnight is set on a day and the date moved after it,
+  so a day whose clock skips midnight gives the target day a later start — PR 204
+- **Scroll margin on another element** — a row has the margin that clears a sticky header, and the
+  code scrolls or focuses a child that has none — PR 204

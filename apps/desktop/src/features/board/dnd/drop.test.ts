@@ -1,7 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import { node } from "@/test/mock-core";
-import { applyMove, arrayMove, countChange, dropCommand, type Move, neighbours } from "./drop";
+import {
+  applyMove,
+  arrayMove,
+  type Between,
+  countChange,
+  dropCommand,
+  type Move,
+  neighbours,
+} from "./drop";
 
 function row(id: string): ItemRow_Serialize {
   return { node: node(id, "task", `KEEL-${id}`, id), shown_status: null, shown_parent: "p1", project: "p1" };
@@ -64,10 +72,26 @@ describe("neighbours", () => {
   const shown = ["1", "2", "3"];
 
   it("names the card above and the card below, and nothing at an end", () => {
-    expect(neighbours(shown, 0)).toEqual([null, "2"]);
-    expect(neighbours(shown, 1)).toEqual(["1", "3"]);
-    expect(neighbours(shown, 2)).toEqual(["2", null]);
-    expect(neighbours(["x"], 0)).toEqual([null, null]);
+    expect(neighbours(shown, 0, null)).toEqual([null, "2"]);
+    expect(neighbours(shown, 1, null)).toEqual(["1", "3"]);
+    expect(neighbours(shown, 2, null)).toEqual(["2", null]);
+    expect(neighbours(["x"], 0, null)).toEqual([null, null]);
+  });
+
+  it("names the first card that is not loaded below the last loaded one, and only there", async () => {
+    const read = vi.fn(() => Promise.resolve("4"));
+    expect(neighbours(shown, 1, read)).toEqual(["1", "3"]);
+    expect(read).not.toHaveBeenCalled();
+    const last = neighbours(shown, 2, read);
+    expect(typeof last).toBe("function");
+    expect(await (last as () => Promise<Between>)()).toEqual(["2", "4"]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(await (neighbours(["x"], 0, read) as () => Promise<Between>)()).toEqual([null, "4"]);
+  });
+
+  it("names nothing below the first card that is not loaded when there is none", async () => {
+    const read = vi.fn(() => Promise.resolve(null));
+    expect(await (neighbours(shown, 2, read) as () => Promise<Between>)()).toEqual(["2", null]);
   });
 
   it("follows an array move", () => {

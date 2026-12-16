@@ -5,8 +5,6 @@ import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { field, installMockCore, node, refuse } from "@/test/mock-core";
-// The popups of Base UI have no size rules without the stylesheet.
-import "@/styles/globals.css";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -14,8 +12,8 @@ type Shell = ReturnType<typeof installMockCore>;
  * A shell with the project `p1`, which has the field `f1` enabled, two more live fields (`f2`
  * required, `f3`) and a deleted one (`f4`).
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const project = node("p1", "project", "KEEL", "Keel");
   project.enabled_fields = ["f1"];
   shell.state.projects.push(project);
@@ -189,3 +187,16 @@ describe("the Fields section of the project settings", () => {
     await expect.element(toggle("Severity")).toBeInTheDocument();
   });
 });
+
+describe("the Fields section of the project settings in a read-only workspace", () => {
+  it("shows the switches in their state and disables every one", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/projects/p1/settings");
+    await expect.element(toggle("Severity")).toBeChecked();
+    for (const name of ["Severity", "Estimate", "Link"]) {
+      await expect.element(toggle(name)).toBeDisabled();
+    }
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

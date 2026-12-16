@@ -1,6 +1,7 @@
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
 import { homeRoute } from "./home";
-import { activityRoute, settingsPageRoute, settingsRoute } from "./placeholders";
+import { activityRoute } from "./activity";
+import { settingsPageRoute, settingsRoute } from "./placeholders";
 import { settingsIndexRoute } from "./settings";
 import { settingsFieldRoute, settingsFieldsRoute } from "./settings/fields";
 import { settingsPeopleRoute } from "./settings/people";

@@ -1,10 +1,9 @@
 // The dialogs, the menu and their backdrops are sized by the stylesheet; without it an inert
 // backdrop can cover the page. With it the sidebar is hidden below the `md` breakpoint, so the
 // tests run in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import type { WorkflowId } from "@/lib/bindings.gen";
@@ -219,6 +218,56 @@ describe("a refusal of the core", () => {
     expect(sentCommands(shell)[0]).toMatchObject({ name: "" });
   });
 
+  it("clears the refusal at the name, and at the key prefix, when that input is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: TITLE_EMPTY }),
+    );
+    await openDialog();
+    await nameInput().fill("   ");
+    await keyInput().fill("BLNK");
+    await create().click();
+    await expect.poll(() => errorAt("Name")).toBe(TITLE_EMPTY);
+    await expect.element(nameInput()).toHaveAttribute("aria-invalid", "true");
+
+    await nameInput().fill("Blank");
+    await expect.poll(() => errorAt("Name") ?? "").toBe("");
+    await expect.element(nameInput()).not.toHaveAttribute("aria-invalid", "true");
+
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: KEY_INVALID }),
+    );
+    await keyInput().fill("k");
+    await create().click();
+    await expect.poll(() => errorAt("Key prefix")).toBe(KEY_INVALID);
+    await expect.element(keyInput()).toHaveAttribute("aria-invalid", "true");
+
+    await keyInput().fill("KB");
+    await expect.poll(() => errorAt("Key prefix") ?? "").toBe("");
+    await expect.element(keyInput()).not.toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("keeps a refusal that is about no input while an input is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "storage", message: "storage: the workspace could not be written" }),
+    );
+    await openDialog();
+    await nameInput().fill("Keep me");
+    await create().click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("storage: the workspace could not be written");
+
+    await nameInput().fill("Keep me too");
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("storage: the workspace could not be written");
+  });
+
   it("shows a refusal that is about no input as a message of the form, with the values kept", async () => {
     const shell = seed();
     shell.state.failNext.set(
@@ -311,5 +360,85 @@ describe("loading the workflows", () => {
     await expect.element(nameInput()).toHaveValue("Website relaunch");
     await create().click();
     await expect.poll(() => sentCommands(shell).length).toBe(1);
+  });
+});
+
+describe("dismissing the dialog while the project is created", () => {
+  /** Holds the answers of the call `key` until `release` is called. */
+  function hold(shell: Shell, key: string) {
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      key,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
+
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+  const close = () => page.getByRole("button", { name: "Close", exact: true });
+  const dialog = () => page.getByRole("dialog", { name: "New project" });
+
+  /** Tries Cancel, the close button and Escape, and sees that the dialog stays open. */
+  async function tryToDismiss() {
+    await expect.element(cancel()).toBeDisabled();
+    await expect.element(close()).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect.element(dialog()).toBeInTheDocument();
+  }
+
+  it("ignores Cancel, the close button and Escape until the command is answered, then opens the project", async () => {
+    const shell = seed();
+    const { router } = await openDialog();
+    await nameInput().fill("Website redesign");
+    const release = hold(shell, "core_execute:create_project");
+    await create().click();
+
+    await tryToDismiss();
+    expect(router.state.location.pathname).toBe("/");
+
+    release();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p2/list");
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(sentCommands(shell)).toHaveLength(1);
+  });
+
+  it("stays undismissable until the project list has been read again", async () => {
+    const shell = seed();
+    const { router } = await openDialog();
+    await nameInput().fill("Website redesign");
+    const release = hold(shell, "core_query:list_projects");
+    await create().click();
+    await expect.poll(() => sentCommands(shell).length).toBe(1);
+    await expect.poll(() => shell.callsOf("core_query:list_projects").length).toBeGreaterThan(1);
+
+    await tryToDismiss();
+    expect(router.state.location.pathname).toBe("/");
+
+    release();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p2/list");
+    await expect.element(dialog()).not.toBeInTheDocument();
+  });
+
+  it("can be dismissed again once the command is refused", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_project",
+      refuse({ kind: "validation", message: KEY_TAKEN }),
+    );
+    await openDialog();
+    await nameInput().fill("Keel again");
+    await keyInput().fill("keel");
+    const release = hold(shell, "core_execute:create_project");
+    await create().click();
+
+    await tryToDismiss();
+    release();
+    await expect.poll(() => errorAt("Key prefix")).toBe(KEY_TAKEN);
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog()).not.toBeInTheDocument();
   });
 });

@@ -22,11 +22,15 @@ export const commands = {
 	/**
 	 * Runs a core command as the app's author (the workspace's human person, client `app`) and
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
-	 * The core checks the command; nothing is checked here.
+	 * The core checks the command; nothing is checked here, except that `workspace`, the workspace
+	 * the app sent the command for, is the open one. A command for another workspace is refused as
+	 * `workspace_changed`, so a switch made after the app sent it cannot move it onto the new
+	 * workspace. `workspace` is empty only before the app has been told which workspace is open,
+	 * and the command then runs on the open one.
 	 */
-	coreExecute: (command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { command }, options)),
-	/** Answers a core query. */
-	coreQuery: (query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { query }, options)),
+	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
+	/** Answers a core query for `workspace`, as [`core_execute`] runs a command for it. */
+	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
 	/**
 	 * The workspaces of the data directory, with their names and states, without opening any of
 	 * them. A workspace that cannot be read is listed with its `problem`.
@@ -34,8 +38,9 @@ export const commands = {
 	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
 	/**
 	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
-	 * the one the app acts as in the open workspace, copied by name and email. The open workspace
-	 * stays open; `workspace_open` opens the new one.
+	 * the one the app acts as in the open workspace, copied by name and email; when starting failed
+	 * and none is open, it is "Me", as a first start creates. The open workspace, if any, stays
+	 * open; `workspace_open` opens the new one.
 	 */
 	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
 	/**
@@ -258,9 +263,10 @@ export type Command = Command_Serialize | Command_Deserialize;
 
 /**
  *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
- *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
- *  `other` are the shell's: the open workspace was closed by a failure, the app could not open a
- *  workspace, or a failure none of the others describes.
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
  */
 export type CommandError = 
 /**  The command or input breaks a rule; nothing was written. */
@@ -278,6 +284,11 @@ export type CommandError =
  *  until `workspace_info` is asked to retry, which opens it again.
  */
 { kind: "workspace_closed"; message: string } | 
+/**
+ *  The call was meant for a workspace that is no longer the open one, because the app
+ *  switched workspaces after it sent the call. Nothing ran.
+ */
+{ kind: "workspace_changed"; message: string } | 
 /**  The app could not open a workspace at start. */
 { kind: "startup"; message: string } | 
 /**  A failure of another kind, or one the app does not know how to classify. */
@@ -1274,6 +1285,15 @@ export type ItemDetail_Deserialize = {
 	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
+	/**
+	 *  The fields the item holds a stored value for that the core does not read for the field's
+	 *  current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+	 *  that is not absolute `http` or `https`, an option the field never had), in field ID order.
+	 *  Such a value reads as empty and stays in the document. A field with no stored value, or
+	 *  `null`, is not listed, and neither is a stored value of a field the document has no
+	 *  definition for.
+	 */
+	unreadable_fields: FieldId[],
 };
 
 /**  An item with the parts that are not on its node row. */
@@ -1295,6 +1315,15 @@ export type ItemDetail_Serialize = {
 	project: NodeId,
 	/**  The Markdown description, empty when none was written. */
 	description: string,
+	/**
+	 *  The fields the item holds a stored value for that the core does not read for the field's
+	 *  current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+	 *  that is not absolute `http` or `https`, an option the field never had), in field ID order.
+	 *  Such a value reads as empty and stays in the document. A field with no stored value, or
+	 *  `null`, is not listed, and neither is a stored value of a field the document has no
+	 *  definition for.
+	 */
+	unreadable_fields: FieldId[],
 };
 
 /**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
@@ -1408,6 +1437,8 @@ export type ItemRow_Deserialize = {
 	shown_parent?: NodeId | null,
 	/**  The project at the root of the node's tree; a project's own ID for a project. */
 	project: NodeId,
+	/**  Where a [`Query::Search`] matched the node; absent on the rows of every other query. */
+	search?: SearchMatch_Deserialize | null,
 };
 
 /**
@@ -1438,6 +1469,8 @@ export type ItemRow_Serialize = {
 	shown_parent: NodeId | null,
 	/**  The project at the root of the node's tree; a project's own ID for a project. */
 	project: NodeId,
+	/**  Where a [`Query::Search`] matched the node; absent on the rows of every other query. */
+	search?: SearchMatch_Serialize,
 };
 
 /**
@@ -1806,7 +1839,8 @@ export type Query_Deserialize =
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
  *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree.
+ *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+ *  whose stored value the core does not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -1896,7 +1930,8 @@ export type Query_Deserialize =
  *  text is read (every term must be found, a term matches the start of a word, case and
  *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
  *  and the limits are
- *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`], each row with
+ *  [`ItemRow::search`] saying where the text matched it. A text with no term
  *  has an empty page. A text or a query beyond the limits is refused with
  *  [`ValidationError::Filter`].
  * 
@@ -1987,7 +2022,8 @@ export type Query_Serialize =
  *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
  *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
  *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree.
+ *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+ *  whose stored value the core does not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2077,7 +2113,8 @@ export type Query_Serialize =
  *  text is read (every term must be found, a term matches the start of a word, case and
  *  the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
  *  and the limits are
- *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+ *  documented on [`SearchQuery`]; the answer is [`QueryResult::Items`], each row with
+ *  [`ItemRow::search`] saying where the text matched it. A text with no term
  *  has an empty page. A text or a query beyond the limits is refused with
  *  [`ValidationError::Filter`].
  * 
@@ -2173,6 +2210,64 @@ export type SavedView_Serialize = {
 	rank: Rank,
 	audit: Audit,
 	tombstone: Tombstone_Serialize | null,
+};
+
+/**  A part of a description around the first stretch a search matched there. */
+export type SearchExcerpt = {
+	/**
+	 *  The part of the description as it is stored, line breaks included, at most about 140
+	 *  UTF-16 code units unless the first match is longer.
+	 */
+	text: string,
+	/**  The stretches of `text` the search matched, in order and apart from each other. */
+	ranges: TextRange[],
+	/**  Whether the description goes on before `text`. */
+	cut_before: boolean,
+	/**  Whether the description goes on after `text`. */
+	cut_after: boolean,
+};
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch = SearchMatch_Serialize | SearchMatch_Deserialize;
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch_Deserialize = {
+	/**
+	 *  The stretches of `node.title` the search matched, in order and apart from each other;
+	 *  empty when the match is in the description only.
+	 */
+	title: TextRange[],
+	/**  The description around its first match, `None` when the search did not match it. */
+	excerpt?: SearchExcerpt | null,
+};
+
+/**
+ *  Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+ *  title and of the description it found, by the rules of the search (case and the accents of
+ *  Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+ *  the text is the start of marked whole). Read from the index when the search runs; nothing of
+ *  it is stored.
+ */
+export type SearchMatch_Serialize = {
+	/**
+	 *  The stretches of `node.title` the search matched, in order and apart from each other;
+	 *  empty when the match is in the description only.
+	 */
+	title: TextRange[],
+	/**  The description around its first match, `None` when the search did not match it. */
+	excerpt: SearchExcerpt | null,
 };
 
 /**
@@ -2295,7 +2390,14 @@ export type SortKey = { type: "title" } |
 /**  The position of the status the item is shown with in its project's workflow. */
 { type: "status" } | 
 /**  Low, medium, high, urgent. */
-{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | { type: "rank" } | 
+{ type: "priority" } | { type: "start_date" } | { type: "due_date" } | { type: "created_at" } | { type: "updated_at" } | 
+/**
+ *  The time of the node's own tombstone. A node without one counts as having no value,
+ *  so live nodes come after deleted ones in both directions and keep the order of the keys
+ *  after this one. Only a query that lists deleted nodes has anything to order by it: a
+ *  saved view never lists them, so a view whose sort names this key is refused.
+ */
+{ type: "deleted_at" } | { type: "rank" } | 
 /**
  *  A custom field's value by the field's current type: text and URL as text, numbers,
  *  dates, a checkbox (unchecked first), a single select by the option's place in the
@@ -2366,6 +2468,17 @@ export type TextOp =
 "equals" | 
 /**  The text contains the value; the empty value is contained in every text. */
 "contains";
+
+/**
+ *  A stretch of a text, `start` inclusive and `end` exclusive, in UTF-16 code units of that text:
+ *  the unit a JavaScript string is indexed by, so `text.slice(start, end)` is the stretch. It is
+ *  neither a byte offset nor a count of characters: a character outside the Basic Multilingual
+ *  Plane (most emoji) counts as two.
+ */
+export type TextRange = {
+	start: number,
+	end: number,
+};
 
 /**  An instant as milliseconds since the Unix epoch, UTC. */
 export type Timestamp = number;

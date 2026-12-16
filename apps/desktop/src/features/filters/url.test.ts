@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { Filter_Serialize } from "@/lib/bindings.gen";
 import type { Condition } from "./ast";
 import { MAX_FILTER_NODES } from "./ast";
-import { conditionsOf, parseFilterParam, parseGroup, toFilterParam } from "./url";
+import {
+  conditionsFilter,
+  conditionsOf,
+  conditionsOfFilter,
+  parseFilterParam,
+  parseGroup,
+  toFilterParam,
+} from "./url";
 
 /** One of every condition type, negated and not, with every optional part. */
 const EVERY_CONDITION: Condition[] = [
@@ -23,6 +31,14 @@ const EVERY_CONDITION: Condition[] = [
   { field: "start", date: { op: "next7" } },
   { field: "title", contains: "login" },
   { not: true, field: "title", contains: "wip" },
+  { field: "custom", fieldId: "f1", op: { type: "is_empty" } },
+  { field: "custom", fieldId: "f1", op: { type: "text", op: "contains", value: "acme" } },
+  { not: true, field: "custom", fieldId: "f2", op: { type: "number", op: "greater_or_equal", value: 2.5 } },
+  { field: "custom", fieldId: "f3", op: { type: "date", date: { type: "between", from: "2026-05-01", to: "2026-05-31" } } },
+  { field: "custom", fieldId: "f3", op: { type: "date", date: { type: "empty" } } },
+  { field: "custom", fieldId: "f4", op: { type: "options", options: ["f4-o1", "f4-o2"] } },
+  { field: "custom", fieldId: "f5", op: { type: "people", people: ["u1"] } },
+  { not: true, field: "custom", fieldId: "f6", op: { type: "checkbox", value: false } },
 ];
 
 /** What the router hands over: the value of the `filter` parameter after the URL's JSON was read. */
@@ -84,6 +100,46 @@ describe("the filter parameter", () => {
     ]);
   });
 
+  it("keeps the whitespace of a custom text operand through the URL's JSON", () => {
+    const padded: Condition = {
+      field: "custom",
+      fieldId: "f1",
+      op: { type: "text", op: "equals", value: " acme " },
+    };
+    const param = toFilterParam([padded]);
+    expect(conditionsOf(parseFilterParam(through(param)))).toEqual([padded]);
+  });
+
+  it("drops a condition on a custom field that names nothing to compare with", () => {
+    const parsed = parseFilterParam({
+      v: 1,
+      all: [
+        { field: "custom", op: { type: "is_empty" } },
+        { field: "custom", fieldId: "", op: { type: "is_empty" } },
+        { field: "custom", fieldId: "f1" },
+        { field: "custom", fieldId: "f1", op: { type: "sql", value: "x" } },
+        { field: "custom", fieldId: "f1", op: { type: "text", op: "contains", value: "  " } },
+        { field: "custom", fieldId: "f1", op: { type: "text", op: "matches", value: "a" } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "greater", value: null } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "greater", value: "3" } },
+        { field: "custom", fieldId: "f1", op: { type: "number", op: "near", value: 3 } },
+        { field: "custom", fieldId: "f1", op: { type: "date", date: { type: "before", date: "2026-02-30" } } },
+        { field: "custom", fieldId: "f1", op: { type: "options", options: [] } },
+        { field: "custom", fieldId: "f1", op: { type: "people", people: [3] } },
+        { field: "custom", fieldId: "f1", op: { type: "checkbox", value: "yes" } },
+        { field: "custom", fieldId: "f9", op: { type: "checkbox", value: true } },
+      ],
+    });
+    expect(conditionsOf(parsed)).toEqual([
+      { field: "custom", fieldId: "f9", op: { type: "checkbox", value: true } },
+    ]);
+  });
+
+  it("keeps a condition on a field that no longer exists: the core matches nothing for it", () => {
+    const condition: Condition = { field: "custom", fieldId: "gone", op: { type: "is_empty" } };
+    expect(conditionsOf(parseFilterParam(through(toFilterParam([condition]))))).toEqual([condition]);
+  });
+
   it("keeps a status or a person that no longer exists: the core matches nothing for it", () => {
     const param = { v: 1, all: [{ field: "status", is: ["gone"] }] };
     expect(conditionsOf(parseFilterParam(param))).toEqual([{ field: "status", is: ["gone"] }]);
@@ -118,5 +174,87 @@ describe("the group parameter", () => {
     expect(parseGroup("custom")).toBeUndefined();
     expect(parseGroup(3)).toBeUndefined();
     expect(parseGroup(undefined)).toBeUndefined();
+  });
+});
+
+describe("the filter a saved view stores", () => {
+  const TODAY = "2026-05-10";
+
+  it("is read back as the conditions that were written, for every condition type", () => {
+    const written = conditionsFilter(EVERY_CONDITION, TODAY);
+    const read = conditionsOfFilter(through(written));
+    expect(read.unsupported).toBe(0);
+    expect(read.conditions).toEqual(EVERY_CONDITION);
+  });
+
+  it("keeps the whitespace of a custom text operand, as the core compares it as typed", () => {
+    const padded: Condition = {
+      field: "custom",
+      fieldId: "f1",
+      op: { type: "text", op: "equals", value: " acme " },
+    };
+    const written = conditionsFilter([padded], TODAY);
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([padded]);
+  });
+
+  it("keeps the relative presets relative: they are written as dates and read back as presets, whatever day it is", () => {
+    const overdue: Condition = { field: "due", date: { op: "overdue" } };
+    const next7: Condition = { not: true, field: "start", date: { op: "next7" } };
+    const written = conditionsFilter([overdue, next7], TODAY);
+    expect(JSON.stringify(written)).toContain(TODAY);
+    expect(JSON.stringify(written)).toContain("2026-05-16");
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([overdue, next7]);
+  });
+
+  it("keeps a literal seven-day range literal, whatever day it is saved on", () => {
+    const week: Condition = {
+      field: "due",
+      date: { op: "between", from: "2026-05-04", to: "2026-05-10" },
+    };
+    const startWeek: Condition = {
+      not: true,
+      field: "start",
+      date: { op: "between", from: TODAY, to: "2026-05-16" },
+    };
+    const written = conditionsFilter([week, startWeek], TODAY);
+    expect(conditionsOfFilter(through(written)).conditions).toEqual([week, startWeek]);
+    const later = conditionsFilter([week], "2026-06-01");
+    expect(conditionsOfFilter(through(later)).conditions).toEqual([week]);
+  });
+
+  it("keeps a literal before date next to a separate category is not done condition literal", () => {
+    const before: Condition = { field: "due", date: { op: "before", date: TODAY } };
+    const open: Condition = { not: true, field: "category", is: ["done"] };
+    const read = conditionsOfFilter(through(conditionsFilter([before, open], TODAY)));
+    expect(read.unsupported).toBe(0);
+    expect(read.conditions).toEqual([before, open]);
+  });
+
+  it("is the empty filter, which matches everything, for no conditions", () => {
+    expect(conditionsFilter([], TODAY)).toEqual({ type: "and", value: [] });
+    expect(conditionsOfFilter({ type: "and", value: [] })).toEqual({ conditions: [], unsupported: 0 });
+  });
+
+  it("reads a single condition that is not inside an and", () => {
+    const filter: Filter_Serialize = {
+      type: "predicate",
+      value: { type: "status", statuses: ["s1"] },
+    };
+    expect(conditionsOfFilter(filter).conditions).toEqual([{ field: "status", is: ["s1"] }]);
+  });
+
+  it("counts the parts the bar cannot show instead of dropping them without a word", () => {
+    const read = conditionsOfFilter({
+      type: "and",
+      value: [
+        { type: "predicate", value: { type: "status", statuses: ["s1"] } },
+        { type: "predicate", value: { type: "project", projects: ["p1"] } },
+        { type: "or", value: [{ type: "predicate", value: { type: "unassigned" } }] },
+        { type: "predicate", value: { type: "title", op: "equals", value: "x" } },
+        { type: "predicate", value: { type: "status", statuses: [] } },
+      ],
+    });
+    expect(read.conditions).toEqual([{ field: "status", is: ["s1"] }]);
+    expect(read.unsupported).toBe(4);
   });
 });

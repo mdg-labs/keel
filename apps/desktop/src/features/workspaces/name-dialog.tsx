@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormError, FormField } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,16 +18,19 @@ import { Input } from "@/components/ui/input";
 function NameForm({
   initialName,
   submitLabel,
+  pending,
+  setPending,
   onSubmit,
 }: {
   initialName: string;
   submitLabel: string;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
   onSubmit: (name: string) => Promise<void>;
 }) {
   const [name, setName] = useState(initialName);
   const [missing, setMissing] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -65,7 +69,9 @@ function NameForm({
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
         <Button disabled={pending} type="submit">
           {submitLabel}
         </Button>
@@ -77,7 +83,7 @@ function NameForm({
 /**
  * A dialog that asks for the name of a workspace. `onSubmit` gets the trimmed name; when it
  * rejects, its message is shown in the dialog, which stays open. The form starts over each time
- * the dialog opens.
+ * the dialog opens. It cannot be dismissed while `onSubmit` runs.
  */
 export function NameDialog({
   open,
@@ -96,14 +102,21 @@ export function NameDialog({
   submitLabel: string;
   onSubmit: (name: string) => Promise<void>;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <NameForm initialName={initialName} onSubmit={onSubmit} submitLabel={submitLabel} />
+        <NameForm
+          initialName={initialName}
+          onSubmit={onSubmit}
+          pending={dialog.pending}
+          setPending={dialog.setPending}
+          submitLabel={submitLabel}
+        />
       </DialogPopup>
     </Dialog>
   );

@@ -1,6 +1,6 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { FormError, FormField, GROUP_LABEL } from "@/components/form-field";
 import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,6 +58,7 @@ function CreateWorkflowForm({
     setStatuses((previous) =>
       previous.map((status) => (status.key === key ? { ...status, ...patch } : status)),
     );
+    setError(null);
   }
 
   async function submit(event: FormEvent) {
@@ -95,7 +96,7 @@ function CreateWorkflowForm({
               value={name}
             />
           </FormField>
-          <fieldset className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+          <fieldset className="flex flex-col gap-2">
             <legend className={cn("mb-1", GROUP_LABEL)}>Statuses</legend>
             {statuses.map((status, index) => (
               <div className="grid grid-cols-[1fr_9rem_8rem_auto] items-center gap-2" key={status.key}>
@@ -120,9 +121,10 @@ function CreateWorkflowForm({
                       <Button
                         aria-label={`Remove status ${index + 1}`}
                         disabled={statuses.length === 1}
-                        onClick={() =>
-                          setStatuses((previous) => previous.filter((s) => s.key !== status.key))
-                        }
+                        onClick={() => {
+                          setStatuses((previous) => previous.filter((s) => s.key !== status.key));
+                          setError(null);
+                        }}
                         size="icon"
                         type="button"
                         variant="ghost"
@@ -148,6 +150,7 @@ function CreateWorkflowForm({
                     },
                   ]);
                   setNextKey(nextKey + 1);
+                  setError(null);
                 }}
                 size="sm"
                 type="button"
@@ -181,7 +184,8 @@ function CreateWorkflowForm({
 
 /**
  * The "New workflow" dialog: a name and the statuses it starts with, at least a `todo` and a
- * `done`. It cannot be dismissed while the command runs.
+ * `done`. The core's refusal is about the statuses and is shown with them; editing a status
+ * clears it. It cannot be dismissed while the command runs.
  */
 export function CreateWorkflowDialog({
   open,

@@ -1,5 +1,5 @@
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import {
   AvatarStack,
   Count,
@@ -9,8 +9,11 @@ import {
 } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { NodeId, Filter_Deserialize, SortSpec_Deserialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import type { CellContext } from "./columns";
 import { type CreatePreset, type Group, type GroupMark } from "./groups";
@@ -79,6 +82,7 @@ export function GroupSection({
   add: GroupAdd;
 }) {
   const { label } = group;
+  const readOnly = useReadOnly();
   const items = useItemPages(filter, sort, pageSize);
   const {
     rows,
@@ -89,6 +93,11 @@ export function GroupSection({
     isFetchNextPageError,
     fetchNextPage,
   } = items;
+  const pageIds = useMemo(
+    () => (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id)),
+    [items.data],
+  );
+  const markers = useItemMarkers(pageIds);
   const addRow = useRef<HTMLInputElement>(null);
   // The header's add button on a collapsed group opens it first; the row exists once it has.
   const focusAdd = useRef(false);
@@ -158,6 +167,7 @@ export function GroupSection({
                 render={
                   <Button
                     aria-label={`Add item to ${label}`}
+                    disabled={readOnly}
                     onClick={() => {
                       if (collapsed) {
                         focusAdd.current = true;
@@ -180,18 +190,24 @@ export function GroupSection({
       </div>
       {collapsed ? null : (
         <>
-          {rows.map((row) => (
-            <ListRow
-              context={context}
-              key={row.node.id}
-              onOpenItem={onOpenItem}
-              row={row}
-              selected={row.node.id === openItem}
-            />
-          ))}
-          {items.isError || hasNextPage ? (
+          <ItemMarkersProvider markers={markers.byItem}>
+            {rows.map((row) => (
+              <ListRow
+                context={context}
+                grouped
+                key={row.node.id}
+                onOpenItem={onOpenItem}
+                row={row}
+                selected={row.node.id === openItem}
+              />
+            ))}
+          </ItemMarkersProvider>
+          {items.isError || hasNextPage || markers.error ? (
             <div className={cn(LINE_GRID, "border-b py-1")} role="row">
               <div className="col-span-full" role="cell">
+                {markers.error ? (
+                  <ItemMarkersHint error={markers.error} onRetry={markers.retry} />
+                ) : null}
                 {items.isError ? (
                   <ErrorState
                     error={items.error}

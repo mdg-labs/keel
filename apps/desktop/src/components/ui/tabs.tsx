@@ -2,7 +2,9 @@
 // Source: cosscom/ui commit 30e2d2bc4fdfa71087dd9d14cb309323023e7fd2,
 //   path apps/ui/registry/default/ui/tabs.tsx (registry item @coss/tabs).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
-// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
+//   the segmented indicator sets its own radius (`rounded-md`) because the shared surface class no
+//   longer carries one.
 
 "use client";
 
@@ -70,7 +72,7 @@ export function TabsList({
           "absolute bottom-0 left-0 h-(--active-tab-height) w-(--active-tab-width) translate-x-(--active-tab-left) -translate-y-(--active-tab-bottom) transition-[width,translate] duration-200 ease-in-out motion-reduce:transition-none",
           variant === "underline"
             ? "z-10 bg-primary data-[orientation=horizontal]:h-0.5 data-[orientation=vertical]:w-0.5 data-[orientation=vertical]:-translate-x-px data-[orientation=horizontal]:translate-y-px"
-            : cn("-z-1", segmentedControlIndicatorSurfaceClassName),
+            : cn("-z-1 rounded-md", segmentedControlIndicatorSurfaceClassName),
         )}
         data-slot="tab-indicator"
       />

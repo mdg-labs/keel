@@ -2,7 +2,9 @@
 // Source: cosscom/ui commit 30e2d2bc4fdfa71087dd9d14cb309323023e7fd2,
 //   path apps/ui/registry/default/ui/autocomplete.tsx (registry item @coss/autocomplete).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
-// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases.
+// Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
+//   an item is 32 px high in UI size (13 px) and the empty line is UI size, where the registry
+//   draws 28 px and 14 px.
 
 "use client";
 
@@ -147,7 +149,7 @@ export function AutocompleteItem({
   return (
     <AutocompletePrimitive.Item
       className={cn(
-        "flex min-h-8 cursor-default select-none items-center rounded-sm px-2 py-1 text-base outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64 sm:min-h-7 sm:text-sm",
+        "flex min-h-8 cursor-default select-none items-center rounded-sm px-2 py-1 text-ui outline-none data-disabled:pointer-events-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-64",
         className,
       )}
       data-slot="autocomplete-item"
@@ -207,7 +209,7 @@ export function AutocompleteEmpty({
   return (
     <AutocompletePrimitive.Empty
       className={cn(
-        "not-empty:p-2 text-center text-base text-muted-foreground sm:text-sm",
+        "not-empty:p-2 text-center text-muted-foreground text-ui",
         className,
       )}
       data-slot="autocomplete-empty"

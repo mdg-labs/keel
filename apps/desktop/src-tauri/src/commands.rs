@@ -3,13 +3,16 @@
 //! The UI reaches the core through two generic commands: [`core_execute`] runs a `keel-core`
 //! command and [`core_query`] answers a query, both as the app's author (the workspace's human
 //! person, client `app`), and both return the core's answer or its error as a [`CommandError`];
-//! no rule of the product lives here (ADR-0004, rule 3). [`workspace_info`] is the one command of the shell's
+//! no rule of the product lives here (ADR-0004, rule 3). Both name the workspace they are meant
+//! for, and the shell refuses a call whose workspace is no longer the open one. [`workspace_info`] is the one command of the shell's
 //! own: it answers once the workspace is open, who the app acts as, and starts opening again after
 //! a failure, which the core does not know about. The commands are `async` so that Tauri runs them
 //! off the main thread, and the work itself, which blocks on the open workspace, runs on the
 //! blocking pool.
 
-use keel_core::{ChangeEvent, Command, Executed, KeelError, Person, Query, QueryResult, Workspace};
+use keel_core::{
+    ChangeEvent, Command, Executed, KeelError, Person, Query, QueryResult, Workspace, WorkspaceId,
+};
 use serde::Serialize;
 use specta::Type;
 use tauri::State;
@@ -18,9 +21,10 @@ use tauri_specta::Event;
 use crate::state::{AppState, Session};
 
 /// Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
-/// the core knows have the form of the matching [`KeelError`]; `workspace_closed`, `startup` and
-/// `other` are the shell's: the open workspace was closed by a failure, the app could not open a
-/// workspace, or a failure none of the others describes.
+/// the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+/// `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+/// failure, a call was meant for a workspace that is no longer the open one, the app could not
+/// open a workspace, or a failure none of the others describes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandError {
@@ -45,6 +49,9 @@ pub enum CommandError {
     /// The open workspace was closed by a failure it could not recover from: every call fails
     /// until `workspace_info` is asked to retry, which opens it again.
     WorkspaceClosed { message: String },
+    /// The call was meant for a workspace that is no longer the open one, because the app
+    /// switched workspaces after it sent the call. Nothing ran.
+    WorkspaceChanged { message: String },
     /// The app could not open a workspace at start.
     Startup { message: String },
     /// A failure of another kind, or one the app does not know how to classify.
@@ -107,21 +114,39 @@ pub(crate) async fn blocking<T: Send + 'static, E: Send + 'static>(
         .map_err(|err| unfinished(format!("the command did not finish: {err}")))?
 }
 
-/// Runs `work` on the blocking pool once the workspace is open. A failure of a workspace that a
-/// failure closed is `workspace_closed`, whatever the core said.
+/// Runs `work` on the blocking pool once the workspace is open.
 async fn run<T: Send + 'static>(
     state: State<'_, AppState>,
+    workspace: Option<WorkspaceId>,
     work: impl FnOnce(&Session) -> Result<T, KeelError> + Send + 'static,
 ) -> Result<T, CommandError> {
     let state = state.inner().clone();
     blocking(
-        move || {
-            let session = state.session()?;
-            work(&session).map_err(|error| session.classify(error))
-        },
+        move || run_for(&state, workspace, work),
         |message| CommandError::Other { message },
     )
     .await
+}
+
+/// Runs `work` on the open session when that is the workspace the call is meant for, or whatever
+/// is open when the call names none. The session is taken once, so a switch that happens while
+/// `work` runs leaves it on the workspace it was checked against. A call for another workspace is
+/// `workspace_changed` and runs nothing. A failure of a workspace that a failure closed is
+/// `workspace_closed`, whatever the core said.
+fn run_for<T>(
+    state: &AppState,
+    workspace: Option<WorkspaceId>,
+    work: impl FnOnce(&Session) -> Result<T, KeelError>,
+) -> Result<T, CommandError> {
+    let session = state.session()?;
+    if let Some(meant) = workspace
+        && meant != session.workspace_id()
+    {
+        return Err(CommandError::WorkspaceChanged {
+            message: format!("the workspace {meant} is no longer the open one"),
+        });
+    }
+    work(&session).map_err(|error| session.classify(error))
 }
 
 /// The open workspace, the person the app acts as and whether the workspace is read-only.
@@ -152,36 +177,44 @@ pub async fn workspace_info(
 
 /// Runs a core command as the app's author (the workspace's human person, client `app`) and
 /// answers what the core answers: the commit it made and the entities it wrote, or its error.
-/// The core checks the command; nothing is checked here.
+/// The core checks the command; nothing is checked here, except that `workspace`, the workspace
+/// the app sent the command for, is the open one. A command for another workspace is refused as
+/// `workspace_changed`, so a switch made after the app sent it cannot move it onto the new
+/// workspace. `workspace` is empty only before the app has been told which workspace is open,
+/// and the command then runs on the open one.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn core_execute(
     state: State<'_, AppState>,
+    workspace: Option<WorkspaceId>,
     command: Command,
 ) -> Result<Executed, CommandError> {
-    run(state, move |session| session.execute(command)).await
+    run(state, workspace, move |session| session.execute(command)).await
 }
 
-/// Answers a core query.
+/// Answers a core query for `workspace`, as [`core_execute`] runs a command for it.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn core_query(
     state: State<'_, AppState>,
+    workspace: Option<WorkspaceId>,
     query: Query,
 ) -> Result<QueryResult, CommandError> {
-    run(state, move |session| session.query(&query)).await
+    run(state, workspace, move |session| session.query(&query)).await
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     use keel_core::{
-        ChangedEntity, Direction, FieldType, Filter, HistoryEntity, ItemQuery, NewStatus, NodeId,
-        NodeKind, Page, Patch, PersonKind, Place, Predicate, Priority, SearchQuery, SortKey,
-        SortSpec, StatusCategory, ValidationError,
+        AuthorContext, ChangedEntity, Client, Core, CoreConfig, Direction, EntityId, FieldType,
+        Filter, HistoryEntity, IdSource, IdSourceExt, ItemQuery, NewPerson, NewStatus, NodeId,
+        NodeKind, Page, Patch, PersonId, PersonKind, Place, Predicate, Priority, SearchQuery,
+        SeededIdSource, SortKey, SortSpec, StatusCategory, SystemIdSource, ValidationError,
     };
     use tauri::async_runtime::JoinHandle;
     use tauri::test::{MockRuntime, mock_app};
@@ -263,12 +296,22 @@ mod tests {
         tauri::async_runtime::block_on(future)
     }
 
+    /// The ID of the workspace that is open, as the app learns it from `workspace_info`; none
+    /// when no workspace is open, as before the app has learned one.
+    fn open_id(fixture: &Fixture) -> Option<WorkspaceId> {
+        fixture
+            .state()
+            .session()
+            .ok()
+            .map(|open| open.workspace_id())
+    }
+
     fn execute(fixture: &Fixture, command: Command) -> Result<Executed, CommandError> {
-        block_on(core_execute(fixture.state(), command))
+        block_on(core_execute(fixture.state(), open_id(fixture), command))
     }
 
     fn query(fixture: &Fixture, query: Query) -> Result<QueryResult, CommandError> {
-        block_on(core_query(fixture.state(), query))
+        block_on(core_query(fixture.state(), open_id(fixture), query))
     }
 
     /// Runs `command`, which must be accepted, and returns the first entity it created.
@@ -1201,6 +1244,130 @@ mod tests {
         assert_eq!(projects(&fixture)[0].title, "Lost");
     }
 
+    /// Hands out `first` as the first ID and then the IDs of a fixed seed, so that workspaces
+    /// made with it differ in their workspace ID and agree on every ID drawn after it.
+    struct SameIdsAfterTheFirst {
+        first: Mutex<Option<uuid::Uuid>>,
+        rest: SeededIdSource,
+    }
+
+    impl IdSource for SameIdsAfterTheFirst {
+        fn next_v7(&self) -> uuid::Uuid {
+            let first = self.first.lock().unwrap().take();
+            first.unwrap_or_else(|| self.rest.next_v7())
+        }
+    }
+
+    /// Makes the workspace `id` in a folder of `workspaces` with the project "Shared", whose ID
+    /// is the same in every workspace made this way, as in a workspace made by copying another
+    /// one's folder. Gives that ID.
+    fn make_twin(workspaces: &Path, id: WorkspaceId) -> NodeId {
+        let author = AuthorContext::new(SeededIdSource::new(1).next_id::<PersonId>(), Client::App);
+        let ids = SameIdsAfterTheFirst {
+            first: Mutex::new(Some(id.as_uuid())),
+            rest: SeededIdSource::new(7),
+        };
+        let first = NewPerson {
+            display_name: "Me".to_owned(),
+            email: None,
+        };
+        let mut core = Core::create(
+            &workspaces.join(id.to_string()),
+            "Twin",
+            &first,
+            CoreConfig::new(author).with_ids(ids),
+        )
+        .unwrap();
+        let executed = core
+            .execute(
+                &author,
+                Command::CreateProject {
+                    name: "Shared".to_owned(),
+                    key_prefix: "SHR".to_owned(),
+                    workflow: None,
+                },
+            )
+            .unwrap();
+        let Some(ChangedEntity::Project(project)) = executed.created.first().copied() else {
+            panic!("a project was created: {executed:?}");
+        };
+        project
+    }
+
+    fn project_titles(fixture: &Fixture, workspace: WorkspaceId) -> Vec<String> {
+        let QueryResult::Projects(projects) = block_on(core_query(
+            fixture.state(),
+            Some(workspace),
+            Query::ListProjects {
+                include_deleted: false,
+            },
+        ))
+        .unwrap() else {
+            panic!("projects");
+        };
+        projects.into_iter().map(|project| project.title).collect()
+    }
+
+    #[test]
+    fn a_call_for_a_workspace_that_was_left_is_refused_and_changes_nothing_in_the_open_one() {
+        let fixture = Fixture::unstarted();
+        let workspaces = fixture.data.path().join("workspaces");
+        let source = SystemIdSource::new();
+        let (a, b): (WorkspaceId, WorkspaceId) = (source.next_id(), source.next_id());
+        let project = make_twin(&workspaces, a);
+        assert_eq!(
+            make_twin(&workspaces, b),
+            project,
+            "both workspaces hold an entity with the same ID"
+        );
+        fixture.state().run_start();
+        fixture.state().open_workspace(a).unwrap();
+        let rename = |name: &str| Command::RenameProject {
+            id: project,
+            name: name.to_owned(),
+        };
+
+        // A command sent for the open workspace runs, as before.
+        block_on(core_execute(fixture.state(), Some(a), rename("In A"))).unwrap();
+        assert_eq!(project_titles(&fixture, a), ["In A"]);
+
+        // The app switches to B after it sent a command for A and before the shell gets to run
+        // it: the shell refuses it, with an error kind of its own, instead of running it on B.
+        fixture.state().open_workspace(b).unwrap();
+        let refused = block_on(core_execute(
+            fixture.state(),
+            Some(a),
+            rename("Meant for A"),
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(refused, CommandError::WorkspaceChanged { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap()["kind"],
+            "workspace_changed"
+        );
+        // A query is refused the same way, and not answered with the other workspace's data.
+        let refused = block_on(core_query(fixture.state(), Some(a), Query::Workspace)).unwrap_err();
+        assert!(
+            matches!(refused, CommandError::WorkspaceChanged { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(project_titles(&fixture, b), ["Shared"]);
+
+        // A call for the open workspace runs, and so does one that names none (the app has not
+        // been told which workspace is open yet).
+        block_on(core_execute(fixture.state(), Some(b), rename("In B"))).unwrap();
+        assert_eq!(project_titles(&fixture, b), ["In B"]);
+        block_on(core_execute(fixture.state(), None, rename("Unnamed"))).unwrap();
+        assert_eq!(project_titles(&fixture, b), ["Unnamed"]);
+
+        // Nothing of B reached A.
+        fixture.state().open_workspace(a).unwrap();
+        assert_eq!(project_titles(&fixture, a), ["In A"]);
+    }
+
     /// The TypeScript the shell's builder exports, as the bindings file holds it.
     fn exported() -> String {
         use specta_typescript::Typescript;
@@ -1312,8 +1479,15 @@ mod tests {
             "the words were read"
         );
         // The pair and the event are on the builder.
-        assert!(exported.contains("coreExecute: (command: Command_Deserialize"));
-        assert!(exported.contains("coreQuery: (query: Query_Deserialize"));
+        assert!(
+            exported.contains(
+                "coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize"
+            )
+        );
+        assert!(
+            exported
+                .contains("coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize")
+        );
         assert!(exported.contains("coreChanged"));
         assert!(!exported.contains("projectsList"));
     }

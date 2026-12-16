@@ -1,6 +1,5 @@
 // The editors' popups are placed by the stylesheet; without it they flip between the sides of
 // their trigger while they open, and a click can miss.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -302,6 +301,35 @@ describe("the assignees cell", () => {
     expect(commandsOf(shell, "set_assignees")).toHaveLength(1);
   });
 
+  it("is no longer pending once the row has changed only in updated_at", async () => {
+    const shell = seed();
+    await open();
+    await full().getByRole("button", { name: "Assignees: Ada Lovelace" }).click();
+    let release: () => void = () => {};
+    shell.state.gates.set(
+      "core_query:items",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    const before = shell.callsOf("core_query:items").length;
+    await page.getByRole("option", { name: "Bob Builder", exact: true }).click();
+    await expect.poll(() => commandsOf(shell, "set_assignees")).toHaveLength(1);
+    await expect.poll(() => shell.callsOf("core_query:items").length).toBeGreaterThan(before);
+    await expect.element(full().getByRole("status", { name: "Loading" })).toBeInTheDocument();
+
+    // The row the refetch brings holds the people it held when the change was sent, as another
+    // client's later edit leaves it; only its updated_at has moved.
+    const item = shell.state.items[0];
+    expect(item.audit.updated_at).toBeGreaterThan(0);
+    item.assignees = ["u1"];
+    release();
+    await expect.element(full().getByRole("status", { name: "Loading" })).not.toBeInTheDocument();
+    await expect
+      .element(full().getByRole("button", { name: "Assignees: Ada Lovelace" }))
+      .toBeInTheDocument();
+  });
+
   it("restores the old assignees and shows the core's message when the edit is refused", async () => {
     const shell = seed();
     await open();
@@ -411,23 +439,41 @@ describe("in a read-only workspace", () => {
     expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
-  it("opens no editor when the row context menu asks for one", async () => {
+  it("disables the row context menu's edit actions, which therefore open no editor", async () => {
     const shell = seed();
     await open({ readOnly: true });
+    await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
     for (const action of [
       "Change status",
       "Change priority",
       "Change assignees",
       "Change due date",
     ]) {
-      await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
-      await page.getByRole("menuitem", { name: action, exact: true }).click();
-      await settle();
-      expect(page.getByRole("option").elements()).toEqual([]);
-      expect(page.getByRole("grid").elements()).toEqual([]);
-      expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
+      const item = page.getByRole("menuitem", { name: action, exact: true });
+      await expect.element(item).toHaveAttribute("aria-disabled", "true");
+      (item.element() as HTMLElement).click();
     }
+    await settle();
+    expect(page.getByRole("option").elements()).toEqual([]);
+    expect(page.getByRole("grid").elements()).toEqual([]);
+    expect(page.getByRole("combobox", { name: "Add assignee" }).elements()).toEqual([]);
     expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("enables the row context menu's edit actions in a writable workspace", async () => {
+    seed();
+    await open();
+    await full().getByText("KEEL-1", { exact: true }).click({ button: "right" });
+    for (const action of [
+      "Change status",
+      "Change priority",
+      "Change assignees",
+      "Change due date",
+    ]) {
+      await expect
+        .element(page.getByRole("menuitem", { name: action, exact: true }))
+        .not.toHaveAttribute("aria-disabled", "true");
+    }
   });
 
   it("keeps the cells enabled, and opens the assignee cell, for a writable workspace", async () => {

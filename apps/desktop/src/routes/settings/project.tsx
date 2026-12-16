@@ -1,5 +1,5 @@
 import { createRoute } from "@tanstack/react-router";
-import { ReadingColumn } from "@/features/settings/layout/settings-layout";
+import { ReadingColumn } from "@/features/shell/reading-page";
 import { ProjectSettingsPage } from "@/features/settings/projects/project-settings-page";
 import { rootRoute } from "../root";
 

@@ -32,6 +32,24 @@ describe("which queries a change affects", () => {
     }
   });
 
+  it("refetches the markers of the workspace for the kinds that carry them and those of items for item changes", () => {
+    const workspace: Query_Deserialize = { type: "markers", nodes: null };
+    const items: Query_Deserialize = { type: "markers", nodes: ["i1"] };
+    for (const kind of ["project", "workflow", "status", "field"] as const) {
+      expect(affects(event(kind), workspace), `workspace / ${kind}`).toBe(true);
+    }
+    for (const kind of ["item", "person", "field_option", "view"] as const) {
+      expect(affects(event(kind), workspace), `workspace / ${kind}`).toBe(false);
+    }
+    for (const kind of ["item", "project", "workflow", "status", "field", "field_option"] as const) {
+      expect(affects(event(kind), items), `items / ${kind}`).toBe(true);
+    }
+    for (const kind of ["view", "workspace"] as const) {
+      expect(affects(event(kind), items), `items / ${kind}`).toBe(false);
+    }
+    expect(affects(event(), workspace)).toBe(true);
+  });
+
   it("refetches the queries that read the whole document for any change", () => {
     for (const query of ["peers", "history", "activity"] as const) {
       expect(affects(event("view"), query)).toBe(true);

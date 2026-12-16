@@ -23,6 +23,13 @@ pub enum PersonKind {
 pub enum PersonError {
     #[error("the display name is empty")]
     EmptyDisplayName,
+    /// The email breaks [`Person::validate_email`]. `email` is the text that was given, cut after
+    /// [`Person::MAX_EMAIL_CHARS`] + 1 characters so a message stays short.
+    #[error(
+        "the email {email:?} is not valid: it needs text before and after one @, no whitespace, and at most {} characters",
+        Person::MAX_EMAIL_CHARS
+    )]
+    InvalidEmail { email: String },
 }
 
 /// An entry of the document's `people` map. A tombstoned person stays in the document so old
@@ -39,7 +46,13 @@ pub struct Person {
 }
 
 impl Person {
-    /// Checks the person against the domain rules.
+    /// The most characters an email may have (the length limit of an address in the SMTP
+    /// standard).
+    pub const MAX_EMAIL_CHARS: usize = 254;
+
+    /// Checks the person against the domain rules. The email is not part of it: a stored email
+    /// stays valid whatever it holds, and the commands check the one they write with
+    /// [`validate_email`](Self::validate_email).
     ///
     /// # Errors
     ///
@@ -49,6 +62,31 @@ impl Person {
             return Err(PersonError::EmptyDisplayName);
         }
         Ok(())
+    }
+
+    /// Checks an email a command is about to write: a light rule that catches typos without
+    /// refusing addresses a strict pattern would, such as `bob@localhost`. It has a non-empty
+    /// part before exactly one `@` and a non-empty part after it, no whitespace, and at most
+    /// [`MAX_EMAIL_CHARS`](Self::MAX_EMAIL_CHARS) characters.
+    ///
+    /// # Errors
+    ///
+    /// [`PersonError::InvalidEmail`] when the email breaks the rule.
+    pub fn validate_email(email: &str) -> Result<(), PersonError> {
+        let mut parts = email.split('@');
+        let shaped = matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some(local), Some(domain), None) if !local.is_empty() && !domain.is_empty()
+        );
+        if shaped
+            && !email.chars().any(char::is_whitespace)
+            && email.chars().count() <= Self::MAX_EMAIL_CHARS
+        {
+            return Ok(());
+        }
+        Err(PersonError::InvalidEmail {
+            email: email.chars().take(Self::MAX_EMAIL_CHARS + 1).collect(),
+        })
     }
 
     /// Whether the person has not been soft-deleted.
@@ -95,6 +133,71 @@ mod tests {
                 Err(PersonError::EmptyDisplayName)
             );
         }
+    }
+
+    #[test]
+    fn an_email_needs_one_at_with_text_on_both_sides_and_no_whitespace() {
+        for email in [
+            "ada@example.com",
+            "bob@localhost",
+            "cy+tag@example.org",
+            "a@b",
+        ] {
+            assert_eq!(Person::validate_email(email), Ok(()), "{email:?}");
+        }
+        for email in [
+            "",
+            "plain",
+            "@",
+            "@b.c",
+            "a@",
+            "a@@b",
+            "a@b@c",
+            "a b@c",
+            "a@b c",
+            "a@b\t",
+            "a@b\n",
+            "\u{a0}a@b",
+        ] {
+            assert_eq!(
+                Person::validate_email(email),
+                Err(PersonError::InvalidEmail {
+                    email: email.to_owned()
+                }),
+                "{email:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_email_is_limited_in_characters_not_bytes() {
+        let of = |chars: usize, filler: &str| format!("{}@b", filler.repeat(chars - 2));
+        let longest = of(Person::MAX_EMAIL_CHARS, "\u{e9}");
+        assert!(longest.len() > Person::MAX_EMAIL_CHARS);
+        assert_eq!(Person::validate_email(&longest), Ok(()));
+        let too_long = of(Person::MAX_EMAIL_CHARS + 1, "\u{e9}");
+        assert!(matches!(
+            Person::validate_email(&too_long),
+            Err(PersonError::InvalidEmail { email }) if email.chars().count() == Person::MAX_EMAIL_CHARS + 1
+        ));
+    }
+
+    #[test]
+    fn the_refusal_names_the_email_and_keeps_a_huge_one_short() {
+        let message = Person::validate_email("alan at example")
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("\"alan at example\""), "{message}");
+        let huge = "x".repeat(100_000);
+        let message = Person::validate_email(&huge).unwrap_err().to_string();
+        assert!(message.len() < 1_000, "{}", message.len());
+    }
+
+    #[test]
+    fn a_stored_email_does_not_make_a_person_invalid() {
+        let mut stored = person(PersonKind::Human, "Ada");
+        stored.email = Some("not an address".to_owned());
+        assert_eq!(stored.validate(), Ok(()));
     }
 
     #[test]

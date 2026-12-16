@@ -8,10 +8,11 @@ import { type EditorProps, isOpenableUrl } from "./field-value";
 import { TextEditor } from "./text-number";
 
 /**
- * Opens `url` in the system browser. The value comes from the document, so it is opened only when
- * the core reads it as a URL and it starts with a lower-case `http://` or `https://`, which is
- * what the capability of the window lets through (`capabilities/default.json`, matched
- * case-sensitively); it is sent exactly as it was checked. The webview itself never navigates to it.
+ * Opens `url` in the system browser. The value comes from the document, and it is opened only
+ * when `isOpenableUrl` accepts it (a lower-case `http://` or `https://` prefix with a host, and
+ * no whitespace or control character, which the capability of the window would let through,
+ * `capabilities/default.json`); it is sent exactly as it was checked. The webview itself never
+ * navigates to it.
  */
 export async function openInBrowser(url: string): Promise<void> {
   if (!isOpenableUrl(url)) throw new Error("Only http and https addresses are opened.");
@@ -24,7 +25,7 @@ export async function openInBrowser(url: string): Promise<void> {
  * the button is disabled from the moment an edit is sent until the stored address has changed (or
  * the edit was refused), since the address on show is not the stored one then.
  */
-export function UrlEditor({ field, value, onSet, invalid }: EditorProps<string>) {
+export function UrlEditor({ field, value, onSet, invalid, disabled }: EditorProps<string>) {
   const [openError, setOpenError] = useState<string | null>(null);
   // The stored address at the time an edit was sent; it is over when the stored address differs.
   const [sentOver, setSentOver] = useState<string | null>(null);
@@ -55,7 +56,14 @@ export function UrlEditor({ field, value, onSet, invalid }: EditorProps<string>)
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1">
-        <TextEditor field={field} invalid={invalid} onSet={set} type="url" value={value} />
+        <TextEditor
+          disabled={disabled}
+          field={field}
+          invalid={invalid}
+          onSet={set}
+          type="url"
+          value={value}
+        />
         {isOpenableUrl(value) ? (
           <WithTooltip label="Open in the browser">
             <Button

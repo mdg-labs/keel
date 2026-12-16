@@ -17,19 +17,21 @@ const STEP = "px-1.5 in-data-[size=sm]:px-1.5";
  * A text field (or, with `type="url"`, the address of a URL field): what is typed is sent when
  * the input loses focus or Enter is pressed (an Enter that confirms an input method's candidate
  * is not one), and an empty input clears the value. A refused edit puts the held value back;
- * Escape does the same before anything is sent.
+ * Escape does the same before anything is sent. When `disabled` the input is read-only: the value
+ * stays selectable and nothing is sent.
  */
 export function TextEditor({
   field,
   value,
   onSet,
   invalid,
+  disabled,
   type = "text",
 }: EditorProps<string> & { type?: "text" | "url" }) {
   const draft = useDraft(value);
 
   async function commit() {
-    if (draft.value === value) return;
+    if (disabled || draft.value === value) return;
     if (!(await onSet(draft.value === "" ? null : draft.value))) draft.reset();
   }
 
@@ -48,6 +50,7 @@ export function TextEditor({
         }
       }}
       placeholder="None"
+      readOnly={disabled}
       size="sm"
       type={type}
       value={draft.value}
@@ -60,10 +63,11 @@ export function TextEditor({
  * Enter that confirms an input method's candidate), a stepped one when the step is made, and an
  * empty input clears the value.
  */
-export function NumberEditor({ field, value, onSet, invalid }: EditorProps<number | null>) {
+export function NumberEditor({ field, value, onSet, invalid, disabled }: EditorProps<number | null>) {
   const draft = useDraft(value);
 
   async function commit(next: number | null) {
+    if (disabled) return;
     if (next === value) {
       draft.reset();
       return;
@@ -73,6 +77,7 @@ export function NumberEditor({ field, value, onSet, invalid }: EditorProps<numbe
 
   return (
     <NumberField
+      disabled={disabled}
       onValueChange={(next) => draft.edit(next)}
       onValueCommitted={(next) => void commit(next)}
       size="sm"

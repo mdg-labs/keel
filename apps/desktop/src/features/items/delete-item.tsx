@@ -9,10 +9,12 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { FormError } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { ask } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 
 /** The most items whose children are read to count what a deletion takes with it. */
@@ -91,6 +93,8 @@ function consequence(below: Below): string {
  * count is read while the dialog is open, and never holds the dialog back). A deleted item moves to
  * the trash and can be restored from there, or at once from the toast. It is mounted while it is
  * open; `onClose` unmounts it, and `onDeleted` runs once the core has deleted the item, before that.
+ * It cannot be dismissed while the command runs, and its button is disabled in a read-only
+ * workspace (also when the workspace became read-only while it was open).
  */
 export function DeleteItemDialog({
   item,
@@ -104,8 +108,10 @@ export function DeleteItemDialog({
   const command = useCoreCommand();
   const below = useItemsBelow(item);
   const [error, setError] = useState<string | null>(null);
+  const readOnly = useReadOnly();
 
   async function confirm() {
+    if (readOnly) return;
     setError(null);
     try {
       const done = await command.mutateAsync({ type: "delete_item", id: item.id });
@@ -119,9 +125,9 @@ export function DeleteItemDialog({
 
   return (
     <AlertDialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
       <AlertDialogPopup>
@@ -133,8 +139,14 @@ export function DeleteItemDialog({
         </AlertDialogHeader>
         {error ? <FormError className="px-6 pb-6">{error}</FormError> : null}
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
-          <Button disabled={command.isPending} onClick={() => void confirm()} variant="destructive">
+          <AlertDialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+            Cancel
+          </AlertDialogClose>
+          <Button
+            disabled={command.isPending || readOnly}
+            onClick={() => void confirm()}
+            variant="destructive"
+          >
             Delete item
           </Button>
         </AlertDialogFooter>

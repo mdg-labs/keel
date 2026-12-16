@@ -136,7 +136,10 @@ pub use event::{
 };
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use normalize::Normalized;
-pub use query::{ItemDetail, ItemPage, ItemRow, Query, QueryResult, ViewList};
+pub use query::{
+    ItemDetail, ItemPage, ItemRow, Query, QueryResult, SearchExcerpt, SearchMatch, TextRange,
+    ViewList,
+};
 
 pub use keel_domain::{
     Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,

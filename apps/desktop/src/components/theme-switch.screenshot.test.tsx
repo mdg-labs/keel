@@ -11,7 +11,6 @@ import {
   fontsReady,
   SCREENSHOT_SKIP_REASON,
 } from "@/test/screenshot";
-import "@/styles/globals.css";
 
 const root = document.documentElement;
 

@@ -4,10 +4,18 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, refuse, workflow } from "@/test/mock-core";
+import {
+  installMockCore,
+  node,
+  PERSON,
+  person,
+  refuse,
+  workflow,
+  workspaceInfo,
+} from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { Board } from "./board";
 import { PAGE_SIZE } from "./use-board-columns";
 
@@ -207,7 +215,11 @@ describe("the board", () => {
     await renderBoard();
     await expect.element(page.getByRole("button", { name: "Focus me" })).toBeInTheDocument();
     const card = cardOf("Focus me");
-    expect(getComputedStyle(card).borderTopColor).toBe(tokenColor("card-border"));
+    // The pointer stays where an earlier test left it, and a card that is drawn under it takes the
+    // hover border a moment later. The lane of another status takes the pointer off the card, and
+    // the border settles on its resting colour.
+    await column("Done").hover();
+    await expect.poll(() => getComputedStyle(card).borderTopColor).toBe(tokenColor("card-border"));
     const resting = getComputedStyle(card).boxShadow;
     expect(resting).not.toContain("0px 0px 0px 2px");
 
@@ -416,6 +428,34 @@ describe("the states of the board", () => {
     await expect.element(page.getByRole("button", { name: "Late", exact: true })).toBeInTheDocument();
     await expect
       .element(page.getByRole("status", { name: "Loading items in To do" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("shows lanes of skeleton cards, and no spinner, only after 200 ms while the board loads", async () => {
+    const shell = seed();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_workflows",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await renderBoard();
+    expect(document.querySelectorAll("[role=status]")).toHaveLength(0);
+    expect(document.querySelectorAll("[data-slot=skeleton]")).toHaveLength(0);
+    await expect.element(page.getByRole("status", { name: "Loading board" })).toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading board" }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(loading.querySelectorAll(".animate-spin")).toHaveLength(0);
+    const lanes = [...loading.querySelectorAll("[data-testid=board-skeleton] > div")];
+    expect(lanes).toHaveLength(3);
+    expect(getComputedStyle(lanes[0] as Element).width).toBe("288px");
+    expect(document.querySelectorAll("[role=status] [role=status]")).toHaveLength(0);
+
+    release();
+    await expect.element(column("To do")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("status", { name: "Loading board" }))
       .not.toBeInTheDocument();
   });
 
@@ -752,5 +792,64 @@ describe("the board route", () => {
     await page.getByRole("button", { name: "Open me", exact: true }).click();
     expect(router.state.location.search).toMatchObject({ item: "1" });
     expect(router.state.location.pathname).toBe("/projects/p1/board");
+  });
+});
+
+describe("the hidden-item notice", () => {
+  it("spans the pane from edge to edge, with no padding around it", async () => {
+    const shell = seed();
+    task(shell, "1", "Existing", TODO);
+    await renderWithCore(
+      <div className="flex h-svh flex-col" data-testid="pane">
+        <Board
+          conditions={[{ field: "status", is: [TODO] }]}
+          onOpenItem={vi.fn()}
+          projectId="p1"
+        />
+      </div>,
+    );
+    await column("In progress").getByRole("button", { name: "Add task to In progress" }).click();
+    await page.getByRole("textbox", { name: "New task title in In progress" }).fill("Elsewhere");
+    await userEvent.keyboard("{Enter}");
+    const notice = page.getByRole("alert");
+    await expect.element(notice).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The item you added does not match the active filters, so it is not shown."))
+      .toBeInTheDocument();
+    await expect.element(notice.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+
+    const pane = page.getByTestId("pane").element().getBoundingClientRect();
+    const strip = notice.element().getBoundingClientRect();
+    expect(strip.left).toBe(pane.left);
+    expect(strip.right).toBe(pane.right);
+  });
+});
+
+describe("the quick add of a column in a read-only workspace", () => {
+  it("disables the header's add button and the Add task button of every column, and sends nothing", async () => {
+    const shell = seed();
+    task(shell, "1", "Existing", TODO);
+    const { client } = await renderBoard();
+    await expect.element(column("To do").getByRole("button", { name: "Existing", exact: true })).toBeInTheDocument();
+    await expect.element(column("To do").getByRole("button", { name: "Add task to To do" })).toBeEnabled();
+    await expect.element(column("To do").getByRole("button", { name: "Add item to To do" })).toBeEnabled();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    for (const name of ["To do", "In progress", "Done"]) {
+      await expect.element(column(name).getByRole("button", { name: `Add task to ${name}` })).toBeDisabled();
+      await expect.element(column(name).getByRole("button", { name: `Add item to ${name}` })).toBeDisabled();
+    }
+    await expect.element(column("To do").getByRole("button", { name: "Existing", exact: true })).toBeVisible();
+    expect(shell.callsOf("core_execute")).toEqual([]);
+  });
+
+  it("disables the input of a quick add that was open when the workspace became read-only", async () => {
+    const shell = seed();
+    const { client } = await renderBoard();
+    await column("To do").getByRole("button", { name: "Add task to To do" }).click();
+    const input = page.getByRole("textbox", { name: "New task title in To do" });
+    await input.fill("Typed before");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(input).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });

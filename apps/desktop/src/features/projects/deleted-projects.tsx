@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { useProjectCommand } from "./project-data";
 
@@ -21,6 +22,7 @@ function DeletedProject({
   onFailed: (message: string | null) => void;
 }) {
   const command = useProjectCommand();
+  const readOnly = useReadOnly();
   const [restoring, setRestoring] = useState(false);
 
   async function restore() {
@@ -47,7 +49,7 @@ function DeletedProject({
         <Button
           aria-label={`Restore ${project.title}`}
           className="text-ui sm:text-ui"
-          disabled={restoring}
+          disabled={restoring || readOnly}
           onClick={() => void restore()}
           size="sm"
           variant="ghost"

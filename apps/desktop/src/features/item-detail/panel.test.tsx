@@ -1,6 +1,5 @@
 // The calendar popover of the date fields is placed by the stylesheet; without it the popover
 // flips between the sides of its trigger while it opens, so a click on a day can miss.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -686,5 +685,38 @@ describe("the panel's frame", () => {
     const onClose = await open("gone");
     await page.getByRole("button", { name: "Close" }).click();
     await expect.poll(() => onClose.mock.calls.length).toBe(1);
+  });
+});
+
+describe("the title in a read-only workspace", () => {
+  it("is read-only, keeps its value selectable and sends nothing on Enter or blur", async () => {
+    const core = seed();
+    await open("i1", { readOnly: true });
+    const title = page.getByRole("textbox", { name: "Title" });
+    await expect.element(title).toHaveAttribute("readonly");
+    await expect.element(title).toHaveValue("Write the docs");
+    await title.click();
+    await userEvent.keyboard("{Enter}");
+    await page.getByRole("button", { name: "Copy key KEEL-1" }).click();
+    expect(core.commandsOf("update_item")).toEqual([]);
+  });
+
+  it("sends a title typed before the workspace became read-only on neither Enter nor blur", async () => {
+    const core = seed();
+    const { client } = await renderWithCore(<ItemDetailPanel itemId="i1" onClose={() => {}} />);
+    const title = page.getByRole("textbox", { name: "Title" });
+    await expect.element(title).toHaveValue("Write the docs");
+    await title.fill("Typed before");
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(title).toHaveAttribute("readonly");
+    await userEvent.keyboard("{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(core.commandsOf("update_item")).toEqual([]);
+  });
+
+  it("is editable in a writable workspace", async () => {
+    seed();
+    await open();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toHaveAttribute("readonly");
   });
 });

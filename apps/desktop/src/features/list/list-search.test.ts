@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { MAX_SORT_KEYS } from "@/features/filters/ast";
 import {
   addSort,
+  customColumn,
+  customFieldOf,
   type ListSort,
   nextSorts,
   parseListSearch,
@@ -81,5 +83,34 @@ describe("changing the sort", () => {
     expect(addSort([asc("title")], "title")).toBeNull();
     const full = Array.from({ length: MAX_SORT_KEYS }, () => asc("title"));
     expect(addSort(full, "priority")).toBeNull();
+  });
+
+  it("reads a custom field as a key, and keeps it in the URL form", () => {
+    const sorts = [desc(customColumn("f1")), asc("title")];
+    const params = sortParams(sorts);
+    expect(params).toEqual({ sort: "custom:f1,title", dir: "descending,ascending" });
+    expect(sortsOf(parseListSearch({ ...params }))).toEqual(sorts);
+  });
+
+  it("drops a custom key with no field and a custom key twice", () => {
+    const search = parseListSearch({ sort: "custom:,custom:f1,custom:f1,custom" });
+    expect(sortsOf(search)).toEqual([asc("custom:f1")]);
+  });
+
+  it("sends a custom field as the core's custom sort key", () => {
+    expect(toSortSpecs([desc(customColumn("f1")), asc("due_date")])).toEqual([
+      { key: { type: "custom", field: "f1" }, direction: "descending" },
+      { key: { type: "due_date" }, direction: "ascending" },
+    ]);
+  });
+
+  it("names the field of a custom key, and none for a built-in column", () => {
+    expect(customFieldOf(customColumn("f1"))).toBe("f1");
+    expect(customFieldOf("title")).toBeNull();
+  });
+
+  it("adds a custom key once", () => {
+    expect(addSort([asc("title")], customColumn("f1"))).toEqual([asc("title"), asc("custom:f1")]);
+    expect(addSort([asc("custom:f1")], customColumn("f1"))).toBeNull();
   });
 });

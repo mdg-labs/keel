@@ -513,6 +513,135 @@ mod persist {
         );
     }
 
+    /// Writes a slot for person 1 that was never taken twice, and a copy of its lock handle
+    /// that keeps the lock held after the store that took it is dropped, as a child forked
+    /// meanwhile does on Unix.
+    fn released_slot(dir: &Path) -> (PeerId, fs::File) {
+        let (mut store, report) = open(dir, 1);
+        add(&mut store, 0);
+        let held = store
+            .duplicate_peer_lock()
+            .unwrap()
+            .expect("a writing store holds its slot");
+        drop(store);
+        (report.peer, held)
+    }
+
+    #[test]
+    fn only_the_open_that_names_a_released_slot_waits_for_it() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+        let (released, held) = released_slot(&dir);
+        let held = Rc::new(RefCell::new(Some(held)));
+
+        // An ordinary open waits for no slot: the hook that would let it go never runs, and
+        // the open writes as a new slot.
+        let waited = Rc::new(Cell::new(false));
+        let (late, flag) = (held.clone(), waited.clone());
+        let hook = on_lock_busy(move || {
+            drop(late.borrow_mut().take());
+            flag.set(true);
+        });
+        let (store, ordinary) = open(&dir, 1);
+        assert!(!waited.get(), "an ordinary open does not wait");
+        assert_ne!(ordinary.peer, released);
+        drop(store);
+        drop(hook);
+
+        // The open that names the slot waits for it and takes it, though another free slot
+        // of the person is there to be found first or later.
+        let (late, flag) = (held.clone(), waited.clone());
+        let _hook = on_lock_busy(move || {
+            drop(late.borrow_mut().take());
+            flag.set(true);
+        });
+        let after = policy(1).after_release_of(released);
+        let (store, again) = Store::open(&dir, &after).unwrap();
+        assert!(waited.get(), "the open waited for the released slot");
+        assert_eq!(again.peer, released);
+        assert!(again.is_clean() && has(&store, 0), "{again:?}");
+    }
+
+    #[test]
+    fn a_released_slot_retired_while_it_is_waited_for_is_not_taken() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+        let (released, held) = released_slot(&dir);
+        let held = Rc::new(RefCell::new(Some(held)));
+
+        // The holder of the lock writes the mark and only then lets go, as a replacement of
+        // the slot does, so the lock is free when the mark is already there.
+        let waited = Rc::new(Cell::new(false));
+        let (late, flag, marked) = (held.clone(), waited.clone(), peer_dir(&dir, released));
+        let _hook = on_lock_busy(move || {
+            fs::write(marked.join("retired"), b"").unwrap();
+            drop(late.borrow_mut().take());
+            flag.set(true);
+        });
+        let (mut store, report) = Store::open(&dir, &policy(1).after_release_of(released)).unwrap();
+        assert!(waited.get(), "the open waited for the released slot");
+        assert_ne!(report.peer, released, "a retired slot is not taken");
+        assert!(report.is_clean() && has(&store, 0), "{report:?}");
+        add(&mut store, 1);
+    }
+
+    #[test]
+    fn the_wait_for_a_released_slot_that_stays_held_is_bounded_and_ends_in_a_new_slot() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+        let (released, held) = released_slot(&dir);
+
+        let started = Instant::now();
+        let (mut store, report) = Store::open(&dir, &policy(1).after_release_of(released)).unwrap();
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(200), "waited {waited:?}");
+        assert!(waited < Duration::from_secs(5), "waited {waited:?}");
+        assert_ne!(report.peer, released);
+        assert!(report.is_clean() && has(&store, 0), "{report:?}");
+        add(&mut store, 1);
+        drop(held);
+    }
+
+    #[test]
+    fn a_released_slot_is_taken_only_when_any_slot_would_be() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let _no_spawn = no_spawn_meanwhile();
+        let (released, held) = released_slot(&dir);
+        drop(held);
+
+        // Another person's slot is not taken because it was named.
+        let (store, other) = Store::open(&dir, &policy(2).after_release_of(released)).unwrap();
+        assert_ne!(other.peer, released);
+        drop(store);
+
+        // A peer ID that has no slot makes no directory.
+        let nothing = PeerId::new(4242);
+        let (store, report) = Store::open(&dir, &policy(1).after_release_of(nothing)).unwrap();
+        assert_eq!(report.peer, released);
+        assert!(!peer_dir(&dir, nothing).exists());
+        drop(store);
+
+        // A log that does not end cleanly is never written to again.
+        let mut bytes = fs::read(segment(&dir, released)).unwrap();
+        bytes.extend([1, 2, 3, 4, 5]);
+        fs::write(segment(&dir, released), &bytes).unwrap();
+        let (store, torn) = Store::open(&dir, &policy(1).after_release_of(released)).unwrap();
+        assert_ne!(torn.peer, released);
+        assert_eq!(fs::read(segment(&dir, released)).unwrap(), bytes);
+        drop(store);
+
+        // Nor is a retired slot.
+        let (_, fresh) = open(&dir, 3);
+        let retired = fresh.peer;
+        fs::write(peer_dir(&dir, retired).join("retired"), b"").unwrap();
+        let (_store, after) = Store::open(&dir, &policy(3).after_release_of(retired)).unwrap();
+        assert_ne!(after.peer, retired);
+    }
+
     #[test]
     fn compaction_keeps_state() {
         let tmp = TempDir::new();

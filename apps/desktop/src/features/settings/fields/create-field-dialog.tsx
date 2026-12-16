@@ -1,6 +1,7 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { FORM_CONTROL_RADIUS, FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { FormError, FormField, GROUP_LABEL } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -30,7 +31,15 @@ const ABOUT_OPTIONS = /^(invalid: )?(an option name is empty|an? \w+ field has n
 /** Where the core's refusal is shown: the refusals about an option belong to the options. */
 type Refusal = { at: "name" | "options"; text: string };
 
-function CreateFieldForm({ onClose }: { onClose: () => void }) {
+function CreateFieldForm({
+  pending,
+  setPending,
+  onClose,
+}: {
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onClose: () => void;
+}) {
   const command = useCoreCommand();
   const [name, setName] = useState("");
   const [type, setType] = useState<FieldType>("text");
@@ -42,16 +51,23 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const selecting = hasOptions(type);
 
+  /** Drops the refusal shown at `at`, once what it is about is edited. */
+  function clearRefusal(at: Refusal["at"]) {
+    setRefusal((current) => (current?.at === at ? null : current));
+  }
+
   function change(key: number, next: string) {
     setOptions((previous) =>
       previous.map((option) => (option.key === key ? { ...option, name: next } : option)),
     );
+    clearRefusal("options");
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (name.trim() === "") return;
     setRefusal(null);
+    setPending(true);
     try {
       await command.mutateAsync({
         type: "create_field",
@@ -63,6 +79,8 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
     } catch (failure) {
       const text = refusalOf(failure);
       setRefusal({ at: ABOUT_OPTIONS.test(text) ? "options" : "name", text });
+    } finally {
+      setPending(false);
     }
   }
 
@@ -75,7 +93,10 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
               aria-invalid={refusal?.at === "name" || undefined}
               aria-label="Field name"
               autoFocus
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clearRefusal("name");
+              }}
               value={name}
             />
           </FormField>
@@ -100,7 +121,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
             </Select>
           </FormField>
           {selecting ? (
-            <fieldset className={cn("flex flex-col gap-2", FORM_CONTROL_RADIUS)}>
+            <fieldset className="flex flex-col gap-2">
               <legend className={cn("mb-1", GROUP_LABEL)}>Options</legend>
               {options.map((option, index) => (
                 <div className="flex items-center gap-2" key={option.key}>
@@ -114,11 +135,12 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
                       render={
                         <Button
                           aria-label={`Remove option ${index + 1}`}
-                          onClick={() =>
+                          onClick={() => {
                             setOptions((previous) =>
                               previous.filter((other) => other.key !== option.key),
-                            )
-                          }
+                            );
+                            clearRefusal("options");
+                          }}
                           size="icon"
                           type="button"
                           variant="ghost"
@@ -136,6 +158,7 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
                   onClick={() => {
                     setOptions((previous) => [...previous, { key: nextKey, name: "" }]);
                     setNextKey(nextKey + 1);
+                    clearRefusal("options");
                   }}
                   size="sm"
                   type="button"
@@ -151,8 +174,10 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={command.isPending || name.trim() === ""} type="submit">
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button disabled={pending || name.trim() === ""} type="submit">
           Create field
         </Button>
       </DialogFooter>
@@ -162,7 +187,9 @@ function CreateFieldForm({ onClose }: { onClose: () => void }) {
 
 /**
  * The "New field" dialog: a name, a type and, for the select types, the options the field starts
- * with. The field is not enabled for any project yet.
+ * with. The field is not enabled for any project yet. The core's refusal is shown at the name or
+ * at the options, and editing what it is about clears it. It cannot be dismissed while the
+ * command runs.
  */
 export function CreateFieldDialog({
   open,
@@ -171,16 +198,21 @@ export function CreateFieldDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle>New field</DialogTitle>
           <DialogDescription>
             A new field is not enabled for any project; enable it in the project's settings.
           </DialogDescription>
         </DialogHeader>
-        <CreateFieldForm onClose={() => onOpenChange(false)} />
+        <CreateFieldForm
+          onClose={() => onOpenChange(false)}
+          pending={dialog.pending}
+          setPending={dialog.setPending}
+        />
       </DialogPopup>
     </Dialog>
   );

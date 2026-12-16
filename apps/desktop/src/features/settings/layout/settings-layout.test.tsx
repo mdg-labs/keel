@@ -1,6 +1,5 @@
 // The rows, the hairlines and the layout's columns come from the stylesheet, and the navigation
 // switches position at the `lg` breakpoint, so the tests set the window's width.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
@@ -105,6 +104,35 @@ describe("SettingsRow", () => {
     expect(row.querySelector("[data-slot=settings-row-control]")).toBeNull();
   });
 
+  it("makes the name a link on a row that also has a control and a menu, and keeps both usable", async () => {
+    const onRename = vi.fn();
+    const onSwitch = vi.fn();
+    await renderInRouter(
+      <SettingsSection title="Fields">
+        <SettingsRow
+          control={<Switch aria-label="Enable Severity" onCheckedChange={onSwitch} />}
+          description="Text · Required"
+          menu={<MenuItem onClick={onRename}>Rename</MenuItem>}
+          name="Severity"
+          params={{ fieldId: "f1" }}
+          to="/settings/fields/$fieldId"
+        />
+      </SettingsSection>,
+    );
+    const row = document.querySelector("[data-slot=settings-row]") as HTMLElement;
+    const link = page.getByRole("link", { name: "Severity", exact: true });
+    await expect.element(link).toHaveAttribute("href", "/settings/fields/f1");
+    await expect.element(link).toHaveAccessibleDescription("Text · Required");
+    // The link covers the row, and the control and the menu sit above it.
+    expect(getComputedStyle(link.element(), "::after").position).toBe("absolute");
+    expect(row.querySelector("[data-slot=settings-row-control]")?.contains(page.getByRole("switch").element())).toBe(true);
+    await page.getByRole("switch", { name: "Enable Severity" }).click();
+    expect(onSwitch).toHaveBeenCalledOnce();
+    await page.getByRole("button", { name: "Severity actions", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
+    expect(onRename).toHaveBeenCalledOnce();
+  });
+
   it("puts a disabled row's control out of reach and mutes its name", async () => {
     const onChange = vi.fn();
     await renderInRouter(
@@ -156,6 +184,20 @@ describe("SettingsSection and SettingsPage", () => {
     expect(style(group).borderTopColor).toBe(style(group).borderLeftColor);
     const rows = [...group.querySelectorAll("[data-slot=settings-row]")];
     expect(rows.map((row) => style(row).borderBottomWidth)).toEqual(["1px", "1px", "0px"]);
+  });
+});
+
+describe("SettingsSection with an action", () => {
+  it("draws the action at the right end of the title line", async () => {
+    await renderInRouter(
+      <SettingsSection action={<button type="button">Add status</button>} description="One sentence." title="Statuses">
+        <SettingsRow name="First" />
+      </SettingsSection>,
+    );
+    const action = page.getByRole("button", { name: "Add status", exact: true }).element();
+    const title = page.getByRole("heading", { level: 2, name: "Statuses" }).element();
+    expect(rect(action).left).toBeGreaterThan(rect(title).right);
+    expect(rect(action).top).toBeLessThan(rect(title).bottom);
   });
 });
 

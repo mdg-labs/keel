@@ -1,5 +1,4 @@
 // The list fills its pane by the stylesheet's flex layout, and the paging tests scroll it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -502,5 +501,37 @@ describe("a long list", () => {
     expect(scroller().scrollHeight).toBeGreaterThan(scroller().clientHeight);
     scroller().scrollTop = scroller().scrollHeight;
     expect(scroller().scrollTop).toBeGreaterThan(0);
+  });
+});
+
+describe("the hidden-item notice", () => {
+  it("spans the pane from edge to edge, with no padding around it", async () => {
+    seed(1);
+    await renderWithCore(
+      <Pane>
+        <ListView
+          conditions={[{ field: "status", is: [DOING] }]}
+          onOpenItem={vi.fn()}
+          projectId="p1"
+          onSortsChange={vi.fn()}
+          sorts={[DEFAULT_SORT]}
+        />
+      </Pane>,
+    );
+    await expect.element(page.getByRole("textbox", { name: "New task title" })).toBeInTheDocument();
+    await page.getByRole("textbox", { name: "New task title" }).fill("Brand new");
+    await userEvent.keyboard("{Enter}");
+    const notice = page.getByRole("alert");
+    await expect.element(notice).toBeInTheDocument();
+    await expect
+      .element(page.getByText("The item you added does not match the active filters, so it is not shown."))
+      .toBeInTheDocument();
+    await expect.element(notice.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+
+    const pane = document.querySelector<HTMLElement>("div.h-svh") as HTMLElement;
+    const strip = notice.element().getBoundingClientRect();
+    const edges = pane.getBoundingClientRect();
+    expect(strip.left).toBe(edges.left);
+    expect(strip.right).toBe(edges.right);
   });
 });

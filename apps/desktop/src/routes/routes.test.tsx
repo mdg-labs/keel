@@ -24,7 +24,9 @@ function withProjects(shell: ReturnType<typeof installMockCore>) {
   );
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Wide enough for the sidebar, which the stylesheet hides below the `md` breakpoint.
+  await page.viewport(1280, 800);
   installMatchMedia(false);
   window.localStorage.clear();
 });
@@ -146,6 +148,33 @@ describe("the project routes", () => {
     await renderApp("/projects/nope/list");
     await expect.element(page.getByText("Project not found", { exact: true })).toBeInTheDocument();
     expect(window.localStorage.getItem(LAST_OPEN_KEY)).toBeNull();
+  });
+});
+
+describe("the New item button of the project toolbar", () => {
+  it.each(["list", "board"])(
+    "is disabled on the %s of a read-only workspace and opens nothing",
+    async (view) => {
+      const shell = installMockCore({ readOnly: true });
+      withProjects(shell);
+      await renderApp(`/projects/p1/${view}`);
+      const button = page.getByRole("button", { name: "New item", exact: true });
+      await expect.element(button).toBeDisabled();
+
+      (button.element() as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(shell.callsOf("core_execute")).toEqual([]);
+    },
+  );
+
+  it.each(["list", "board"])("is enabled on the %s of a writable workspace and opens the dialog", async (view) => {
+    withProjects(installMockCore());
+    await renderApp(`/projects/p1/${view}`);
+    const button = page.getByRole("button", { name: "New item", exact: true });
+    await expect.element(button).toBeEnabled();
+    await button.click();
+    await expect.element(page.getByRole("dialog", { name: "New item" })).toBeInTheDocument();
   });
 });
 

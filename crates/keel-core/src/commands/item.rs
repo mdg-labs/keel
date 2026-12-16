@@ -100,11 +100,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
-    Audit, FieldId, IdSourceExt, ItemKey, LocalDate, Node, NodeId, NodeKey, NodeKind, NodeLookup,
-    PersonId, PlaceView, Placement, Priority, Rank, RankError, Status, StatusId, Tombstone,
-    TreeView, Workflow, WorkflowError, WorkspaceRead, Write, allowed_parent, check_required,
-    check_transition, fallback_status_among, initial_status, placement, respace_ties, validate_raw,
-    would_create_cycle,
+    Audit, FieldId, FieldRead, IdSourceExt, ItemKey, LocalDate, Node, NodeId, NodeKey, NodeKind,
+    NodeLookup, PersonId, PlaceView, Placement, Priority, Rank, RankError, Status, StatusId,
+    Tombstone, TreeView, Workflow, WorkflowError, WorkspaceRead, Write, allowed_parent,
+    check_required, check_transition, fallback_status_among, initial_status, placement, read_value,
+    respace_ties, validate_raw, would_create_cycle,
 };
 use keel_store::WorkspaceDoc;
 
@@ -1184,6 +1184,7 @@ pub(crate) fn child_page(
             shown_status: shown.status(&node),
             shown_parent: Some(parent),
             project: shown.project,
+            search: None,
             node,
         })
         .collect();
@@ -1219,13 +1220,34 @@ pub(crate) fn get_item(
         }
     };
     let shown = ShownIn::of(doc, id)?;
+    let unreadable_fields = unreadable_fields(doc, &node)?;
     Ok(Some(ItemDetail {
         shown_status: shown.status(&node),
         project: shown.project,
         node,
         parent,
         description: doc.description_text(id)?,
+        unreadable_fields,
     }))
+}
+
+/// The fields `node` holds a stored value for that `read_value` does not read for the field's
+/// current definition, in field ID order.
+fn unreadable_fields(doc: &WorkspaceDoc, node: &Node) -> Result<Vec<FieldId>, KeelError> {
+    if node.field_values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let defs = doc.fields()?;
+    Ok(node
+        .field_values
+        .iter()
+        .filter(|(id, raw)| {
+            defs.iter()
+                .find(|def| def.id == **id)
+                .is_some_and(|def| read_value(def, raw) == FieldRead::Invalid)
+        })
+        .map(|(id, _)| *id)
+        .collect())
 }
 
 /// The children of a project or item. With `include_deleted` they are the tree's children in

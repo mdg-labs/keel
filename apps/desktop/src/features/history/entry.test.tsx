@@ -1,6 +1,5 @@
 // The timeline line and the icons are laid out by the stylesheet.
-import "@/styles/globals.css";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
@@ -57,6 +56,38 @@ describe("a history entry", () => {
     await show(item);
     await text("2 h ago").hover();
     await expect.element(text(`${formatTimestamp(item.ts)} · via mcp`)).toBeVisible();
+  });
+
+  it("gives the exact time and the client to a screen reader, with no tab stop in the entry", async () => {
+    const item = entry("set_status", [change("status_id", TODO, DOING)], {
+      ts: Date.now() - 2 * 3_600_000,
+      client: "mcp",
+    });
+    await show(item);
+    const hidden = text(`${formatTimestamp(item.ts)}, written by the mcp client`);
+    await expect.element(hidden).toBeInTheDocument();
+    const box = hidden.element().getBoundingClientRect();
+    expect(box.width).toBeLessThanOrEqual(1);
+    expect(box.height).toBeLessThanOrEqual(1);
+    expect(
+      document.querySelectorAll("[data-slot=history-entry] :is(a, button, input, [tabindex]):not([tabindex='-1'])"),
+    ).toHaveLength(0);
+  });
+
+  it("refreshes the relative time while it is shown and stops when it is gone", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      const item = entry("update_item", [change("title", "A", "B")], { ts: Date.now() });
+      await show(item);
+      await expect.element(text("just now")).toBeInTheDocument();
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await expect.element(text("2 min ago")).toBeInTheDocument();
+      await cleanup();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("marks an agent's entry with one outline badge and a human's with none", async () => {

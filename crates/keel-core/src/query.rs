@@ -1,13 +1,14 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
 use keel_domain::{
-    FieldDef, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId, NodeKey,
-    NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp, UnreadableView,
-    ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page, search_terms,
+    FieldDef, FieldId, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId,
+    NodeKey, NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp,
+    UnreadableView, ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page,
+    search_terms,
 };
 use keel_index::{
-    HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
-    history_in_document, query_items_in_document, search_items_in_document,
+    Found, HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
+    MatchRange, history_in_document, query_items_in_document, search_items_in_document,
 };
 use keel_store::{StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -67,7 +68,8 @@ pub enum Query {
     /// nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
     /// `include_deleted`; a project is never an item. `parent` is the node the item is shown
     /// under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
-    /// with `include_deleted` it is the parent in the tree.
+    /// with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
+    /// whose stored value the core does not read for the field's current type.
     GetItem {
         id: NodeId,
         #[serde(default)]
@@ -164,7 +166,8 @@ pub enum Query {
     /// text is read (every term must be found, a term matches the start of a word, case and
     /// the accents of Latin letters do not matter, nothing in it is a query syntax), the filter
     /// and the limits are
-    /// documented on [`SearchQuery`]; the answer is [`QueryResult::Items`]. A text with no term
+    /// documented on [`SearchQuery`]; the answer is [`QueryResult::Items`], each row with
+    /// [`ItemRow::search`] saying where the text matched it. A text with no term
     /// has an empty page. A text or a query beyond the limits is refused with
     /// [`ValidationError::Filter`].
     ///
@@ -250,6 +253,13 @@ pub struct ItemDetail {
     pub project: NodeId,
     /// The Markdown description, empty when none was written.
     pub description: String,
+    /// The fields the item holds a stored value for that the core does not read for the field's
+    /// current type (`read_value` is `Invalid`: written as another type, not well formed, a URL
+    /// that is not absolute `http` or `https`, an option the field never had), in field ID order.
+    /// Such a value reads as empty and stays in the document. A field with no stored value, or
+    /// `null`, is not listed, and neither is a stored value of a field the document has no
+    /// definition for.
+    pub unreadable_fields: Vec<FieldId>,
 }
 
 /// A node of a listing with the facts a client shows it by, so that it applies no rule of its
@@ -274,6 +284,74 @@ pub struct ItemRow {
     pub shown_parent: Option<NodeId>,
     /// The project at the root of the node's tree; a project's own ID for a project.
     pub project: NodeId,
+    /// Where a [`Query::Search`] matched the node; absent on the rows of every other query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchMatch>,
+}
+
+/// A stretch of a text, `start` inclusive and `end` exclusive, in UTF-16 code units of that text:
+/// the unit a JavaScript string is indexed by, so `text.slice(start, end)` is the stretch. It is
+/// neither a byte offset nor a count of characters: a character outside the Basic Multilingual
+/// Plane (most emoji) counts as two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct TextRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Where a [`Query::Search`] matched a node, as the full-text index matched it: the words of the
+/// title and of the description it found, by the rules of the search (case and the accents of
+/// Latin letters folded, `foo-bar` found as the two words it is, and a word that the last word of
+/// the text is the start of marked whole). Read from the index when the search runs; nothing of
+/// it is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct SearchMatch {
+    /// The stretches of `node.title` the search matched, in order and apart from each other;
+    /// empty when the match is in the description only.
+    pub title: Vec<TextRange>,
+    /// The description around its first match, `None` when the search did not match it.
+    pub excerpt: Option<SearchExcerpt>,
+}
+
+/// A part of a description around the first stretch a search matched there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct SearchExcerpt {
+    /// The part of the description as it is stored, line breaks included, at most about 140
+    /// UTF-16 code units unless the first match is longer.
+    pub text: String,
+    /// The stretches of `text` the search matched, in order and apart from each other.
+    pub ranges: Vec<TextRange>,
+    /// Whether the description goes on before `text`.
+    pub cut_before: bool,
+    /// Whether the description goes on after `text`.
+    pub cut_after: bool,
+}
+
+impl From<MatchRange> for TextRange {
+    fn from(range: MatchRange) -> Self {
+        Self {
+            start: range.start,
+            end: range.end,
+        }
+    }
+}
+
+impl From<&Found> for SearchMatch {
+    fn from(found: &Found) -> Self {
+        let ranges = |ranges: &[MatchRange]| ranges.iter().map(|r| TextRange::from(*r)).collect();
+        Self {
+            title: ranges(&found.title),
+            excerpt: found.excerpt.as_ref().map(|excerpt| SearchExcerpt {
+                text: excerpt.text.clone(),
+                ranges: ranges(&excerpt.ranges),
+                cut_before: excerpt.cut_before,
+                cut_after: excerpt.cut_after,
+            }),
+        }
+    }
 }
 
 /// One page of a listing: the rows asked for, and how many nodes the listing holds in all.
@@ -582,6 +660,7 @@ fn page_of(doc: &WorkspaceDoc, found: &ItemRows) -> Result<Option<ItemPage>, Sto
             shown_status: facts.shown_status,
             shown_parent: facts.shown_parent,
             project: facts.project,
+            search: facts.found.as_ref().map(SearchMatch::from),
         });
     }
     Ok(Some(ItemPage {

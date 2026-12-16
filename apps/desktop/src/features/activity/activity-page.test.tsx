@@ -1,0 +1,305 @@
+// The page lays out under the app's stylesheet, as it does in the window.
+import { clearMocks } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup } from "vitest-browser-react";
+import { change, entry, fields, GONE, people, workflows } from "@/features/history/test-fixtures";
+import { HISTORY_PAGE_SIZE } from "@/features/history/use-history-pages";
+import { renderApp } from "@/features/shell/render-app";
+import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
+import { installMatchMedia } from "@/test/match-media";
+import { installMockCore, node, refuse } from "@/test/mock-core";
+import { dayLabel, groupByDay, localDay } from "./day-groups";
+import { sinceTimestamp } from "./since-filter";
+
+type Core = ReturnType<typeof installMockCore>;
+
+/** A core with the project `p1`, the item `i1` ("KEEL-1 Write the docs") and the names entries refer to. */
+function seed(): Core {
+  const core = installMockCore();
+  core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+  core.state.items.push(node("i1", "task", "KEEL-1", "Write the docs"));
+  core.state.workflows.push(...workflows());
+  core.state.people.push(...people());
+  core.state.fields.push(...fields());
+  return core;
+}
+
+/** An entry of the item `i1` that renamed it, `at` the local time given. */
+function rename(title: string, at: Date, node = "i1"): HistoryEntry_Serialize {
+  return entry("update_item", [change("title", null, title)], { ts: at.getTime() }, node);
+}
+
+const text = (value: string) => page.getByText(value, { exact: true });
+const loadOlder = () => page.getByRole("button", { name: "Load older" });
+const activityQueries = (core: Core) =>
+  core.callsOf("core_query:activity").map((call) => (call.payload as { query: Record<string, unknown> }).query);
+
+beforeEach(() => {
+  installMatchMedia(false);
+  window.localStorage.clear();
+});
+
+afterEach(async () => {
+  await cleanup();
+  clearMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("the days of the feed", () => {
+  it("puts two entries on either side of local midnight into different groups", () => {
+    const before = rename("Late", new Date(2026, 2, 10, 23, 59));
+    const after = rename("Early", new Date(2026, 2, 11, 0, 1));
+    const groups = groupByDay([after, before]);
+    expect(groups.map((group) => group.day)).toEqual(["2026-03-11", "2026-03-10"]);
+    expect(groups.map((group) => group.entries)).toEqual([[after], [before]]);
+    expect(localDay(new Date(2026, 2, 10, 0, 0).getTime())).toBe("2026-03-10");
+    expect(localDay(new Date(2026, 2, 10, 23, 59, 59).getTime())).toBe("2026-03-10");
+  });
+
+  it("names today and yesterday, and any other day by its date", () => {
+    const now = new Date(2026, 2, 11, 12, 0).getTime();
+    const label = (at: Date) => dayLabel(groupByDay([rename("x", at)])[0]!, now, "en-US");
+    expect(label(new Date(2026, 2, 11, 0, 1))).toBe("Today");
+    expect(label(new Date(2026, 2, 10, 23, 59))).toBe("Yesterday");
+    expect(label(new Date(2026, 2, 9, 12, 0))).toBe("Monday, March 9");
+    expect(label(new Date(2025, 11, 31, 12, 0))).toBe("Wednesday, December 31, 2025");
+  });
+
+  it("shows a heading and a timeline for each local day on the page", async () => {
+    const core = seed();
+    core.state.activity.push(
+      rename("Late", new Date(2026, 2, 10, 23, 59)),
+      rename("Early", new Date(2026, 2, 11, 0, 1)),
+    );
+    await renderApp("/activity");
+    await expect.element(text("Title: Late")).toBeInTheDocument();
+    const days = [...document.querySelectorAll("[data-slot=activity-day]")];
+    expect(days).toHaveLength(2);
+    expect(days.map((day) => day.querySelector("time")?.getAttribute("datetime"))).toEqual([
+      "2026-03-11",
+      "2026-03-10",
+    ]);
+    expect(days.map((day) => day.textContent)).toEqual([
+      expect.stringContaining("Title: Early"),
+      expect.stringContaining("Title: Late"),
+    ]);
+    expect(days.every((day) => day.querySelectorAll("[data-slot=history-entry]").length === 1)).toBe(true);
+  });
+});
+
+describe("the since filter", () => {
+  it("works out each period at the start of a local day, and none for all", () => {
+    const now = new Date(2026, 2, 11, 15, 30).getTime();
+    expect(sinceTimestamp("today", now)).toBe(new Date(2026, 2, 11).getTime());
+    expect(sinceTimestamp("week", now)).toBe(new Date(2026, 2, 5).getTime());
+    expect(sinceTimestamp("month", now)).toBe(new Date(2026, 1, 10).getTime());
+    expect(sinceTimestamp("all", now)).toBeNull();
+  });
+
+  it("sends the timestamp of the chosen period, and none for all, and shows the entries from then on", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 2, 11, 15, 30) });
+    const core = seed();
+    core.state.activity.push(
+      rename("Today", new Date(2026, 2, 11, 9, 0)),
+      rename("Last week", new Date(2026, 2, 5, 9, 0)),
+      rename("Last month", new Date(2026, 1, 10, 9, 0)),
+      rename("Long ago", new Date(2026, 1, 9, 23, 0)),
+    );
+    await renderApp("/activity");
+    await expect.element(text("Showing 4 of 4")).toBeInTheDocument();
+    expect(activityQueries(core)[0]).not.toHaveProperty("since");
+
+    const choose = async (name: string, total: number, since: number) => {
+      await page.getByRole("button", { name, exact: true }).click();
+      await expect.element(text(`Showing ${total} of ${total}`)).toBeInTheDocument();
+      expect(activityQueries(core).at(-1)!.since).toBe(since);
+    };
+    await choose("Today", 1, new Date(2026, 2, 11).getTime());
+    await choose("7 days", 2, new Date(2026, 2, 5).getTime());
+    await choose("30 days", 3, new Date(2026, 1, 10).getTime());
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await expect.element(text("Showing 4 of 4")).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "All", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the chosen period when it is pressed again", async () => {
+    const core = seed();
+    core.state.activity.push(rename("Now", new Date()));
+    await renderApp("/activity");
+    await page.getByRole("button", { name: "7 days", exact: true }).click();
+    await expect.element(text("Title: Now")).toBeInTheDocument();
+    const asked = activityQueries(core).length;
+    await page.getByRole("button", { name: "7 days", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "7 days", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    expect(activityQueries(core)).toHaveLength(asked);
+    expect(typeof activityQueries(core).at(-1)!.since).toBe("number");
+  });
+});
+
+describe("what an entry is about", () => {
+  it("links a live item to its detail panel through the item parameter", async () => {
+    const core = seed();
+    core.state.activity.push(rename("Write the docs now", new Date()));
+    const { router } = await renderApp("/activity");
+    const link = page.getByRole("link", { name: "KEEL-1 Write the docs", exact: true });
+    await expect.element(link).toBeInTheDocument();
+    await link.click();
+    expect(router.state.location.pathname).toBe("/activity");
+    expect(router.state.location.search).toMatchObject({ item: "i1" });
+  });
+
+  it("shows a deleted item as text with its deletion marked, and a project as text", async () => {
+    const core = seed();
+    const gone = node("i2", "task", "KEEL-2", "Old plan");
+    gone.tombstone = { deleted_at: 0, deleted_by: "u1" };
+    core.state.items.push(gone);
+    core.state.activity.push(
+      rename("Old plan", new Date(2026, 2, 11, 10, 0), "i2"),
+      entry("create_item", [change("title", null, "Keel")], { ts: new Date(2026, 2, 11, 9, 0).getTime() }, "p1"),
+    );
+    await renderApp("/activity");
+    await expect.element(text("KEEL-2 Old plan (deleted)")).toBeInTheDocument();
+    await expect.element(text("Keel")).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry] a")).toHaveLength(0);
+  });
+
+  it("shows an unplaced entry in the neutral form, without its raw changes", async () => {
+    const core = seed();
+    core.state.activity.push(
+      entry("unknown", [change("commit", null, "container too deep")], {
+        entity: { type: "unplaced" },
+        ts: new Date(2026, 2, 11, 9, 0).getTime(),
+      }),
+    );
+    await renderApp("/activity");
+    await expect.element(text("other changes")).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=history-entry] p")?.textContent).toBe(
+      "Unknown command \u00b7 other changes",
+    );
+    expect(document.querySelectorAll("[data-slot=history-entry] a")).toHaveLength(0);
+    expect(document.querySelector("[data-slot=history-entry]")?.textContent).not.toContain("container too deep");
+  });
+
+  it("names a person, a workflow and a custom field, deleted ones marked", async () => {
+    const core = seed();
+    const at = new Date(2026, 2, 11, 9, 0).getTime();
+    core.state.activity.push(
+      entry("update_person", [change("display_name", "A", "B")], { entity: { type: "person", id: GONE }, ts: at }),
+      entry("rename_workflow", [change("name", "A", "B")], { entity: { type: "workflow", id: "w1" }, ts: at }),
+      entry("rename_field", [change("name", "A", "B")], { entity: { type: "field", id: "f-size" }, ts: at }),
+    );
+    await renderApp("/activity");
+    await expect.element(text("Showing 3 of 3")).toBeInTheDocument();
+    const lines = [...document.querySelectorAll("[data-slot=history-entry] > div > p")].map(
+      (line) => line.textContent,
+    );
+    expect(lines.sort()).toEqual([
+      "rename_field \u00b7 field Size",
+      "rename_workflow \u00b7 workflow Default",
+      "update_person \u00b7 person Gone Person (deleted)",
+    ]);
+  });
+});
+
+describe("older entries", () => {
+  it("appends the next page on 'Load older' and shows the total", async () => {
+    const core = seed();
+    const total = HISTORY_PAGE_SIZE + 5;
+    for (let at = 0; at < total; at += 1) {
+      core.state.activity.push(rename(`Title ${at}`, new Date(2026, 2, 11, 8, at)));
+    }
+    await renderApp("/activity");
+    await expect.element(text(`Showing ${HISTORY_PAGE_SIZE} of ${total}`)).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(HISTORY_PAGE_SIZE);
+    await expect.element(text("Title: Title 0")).not.toBeInTheDocument();
+    await loadOlder().click();
+    await expect.element(text(`Showing ${total} of ${total}`)).toBeInTheDocument();
+    expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(total);
+    await expect.element(text("Title: Title 0")).toBeInTheDocument();
+    await expect.element(loadOlder()).not.toBeInTheDocument();
+    expect(activityQueries(core).map((asked) => asked.page)).toEqual([
+      { limit: HISTORY_PAGE_SIZE, offset: 0 },
+      { limit: HISTORY_PAGE_SIZE, offset: HISTORY_PAGE_SIZE },
+    ]);
+  });
+});
+
+describe("new entries", () => {
+  it("refetches the feed on core-changed and shows the entry that was written", async () => {
+    const core = seed();
+    core.state.activity.push(rename("First", new Date(2026, 2, 11, 9, 0)));
+    await renderApp("/activity");
+    await expect.element(text("Title: First")).toBeInTheDocument();
+    expect(activityQueries(core)).toHaveLength(1);
+
+    core.state.activity.push(rename("Second", new Date(2026, 2, 11, 10, 0)));
+    await core.emitChange([{ type: "item", id: "i1" }]);
+    await expect.element(text("Title: Second")).toBeInTheDocument();
+    await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
+    expect(activityQueries(core)).toHaveLength(2);
+  });
+});
+
+describe("the states of the feed", () => {
+  it("shows a loading state while the feed is read, then the entries", async () => {
+    const core = seed();
+    core.state.activity.push(rename("First", new Date(2026, 2, 11, 9, 0)));
+    let release = () => {};
+    core.state.gates.set("core_query:activity", new Promise<void>((resolve) => (release = resolve)));
+    await renderApp("/activity");
+    await expect.element(page.getByRole("status", { name: "Loading activity" })).toBeInTheDocument();
+    release();
+    await expect.element(text("Title: First")).toBeInTheDocument();
+    await expect.element(page.getByRole("status", { name: "Loading activity" })).not.toBeInTheDocument();
+  });
+
+  it("says there is no activity yet when the workspace has none", async () => {
+    seed();
+    await renderApp("/activity");
+    await expect.element(text("No activity yet")).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=empty-state] svg")).not.toBeNull();
+  });
+
+  it("says there is no activity in a chosen period that holds none, while older entries exist", async () => {
+    const core = seed();
+    core.state.activity.push(rename("Old", new Date(2020, 0, 1, 9, 0)));
+    await renderApp("/activity");
+    await expect.element(text("Title: Old")).toBeInTheDocument();
+    await page.getByRole("button", { name: "Today", exact: true }).click();
+    await expect.element(text("No activity in this period")).toBeInTheDocument();
+    await expect.element(text("No activity yet")).not.toBeInTheDocument();
+    await expect.element(text("Title: Old")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-slot=empty-state] svg")).not.toBeNull();
+  });
+
+  it("shows the error with a retry, never the empty state, and loads the feed on retry", async () => {
+    const core = seed();
+    core.state.activity.push(rename("First", new Date(2026, 2, 11, 9, 0)));
+    core.state.failNext.set("core_query:activity", refuse({ kind: "storage", message: "The index is busy." }));
+    await renderApp("/activity");
+    await expect.element(text("The activity could not be loaded")).toBeInTheDocument();
+    await expect.element(text("The index is busy.")).toBeInTheDocument();
+    await expect.element(text("No activity yet")).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect.element(text("Title: First")).toBeInTheDocument();
+    await expect.element(text("The activity could not be loaded")).not.toBeInTheDocument();
+  });
+
+  it("shows the error, not the empty state, when a refresh fails over an empty feed", async () => {
+    const core = seed();
+    await renderApp("/activity");
+    await expect.element(text("No activity yet")).toBeInTheDocument();
+    core.state.failNext.set("core_query:activity", refuse({ kind: "storage", message: "The index is busy." }));
+    await core.emitChange([{ type: "item", id: "i1" }]);
+    await expect.element(text("The activity could not be refreshed")).toBeInTheDocument();
+    await expect.element(text("No activity yet")).not.toBeInTheDocument();
+  });
+});

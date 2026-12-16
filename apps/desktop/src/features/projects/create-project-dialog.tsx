@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { FormError, FormField } from "@/components/form-field";
+import { usePendingDialog } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -32,11 +33,15 @@ import {
 function CreateProjectForm({
   workflows,
   refreshError,
+  pending,
+  setPending,
   onRetry,
   onCreated,
 }: {
   workflows: Workflow_Serialize[];
   refreshError: CoreError | null;
+  pending: boolean;
+  setPending: (pending: boolean) => void;
   onRetry: () => void;
   onCreated: (projectId: string | null) => void;
 }) {
@@ -49,16 +54,24 @@ function CreateProjectForm({
   const [workflow, setWorkflow] = useState<string | null>(() => defaultWorkflow(workflows)?.id ?? null);
   const [errors, setErrors] = useState<Partial<Record<ProjectField, string>>>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
   const live = workflows.filter((candidate) => !candidate.tombstone);
   const items = live.map((candidate) => ({ value: candidate.id, label: candidate.name }));
+
+  /** Drops the refusal shown at `field`, once that field is edited. */
+  function clearError(field: ProjectField) {
+    setErrors((previous) => {
+      const next = { ...previous };
+      delete next[field];
+      return next;
+    });
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setErrors({});
     setFormError(null);
-    setSubmitting(true);
+    setPending(true);
     try {
       const done = await command.run({
         type: "create_project",
@@ -77,7 +90,7 @@ function CreateProjectForm({
       if (at) setErrors({ [at]: message });
       else setFormError(message);
     } finally {
-      setSubmitting(false);
+      setPending(false);
     }
   }
 
@@ -92,7 +105,11 @@ function CreateProjectForm({
               autoFocus
               onChange={(event) => {
                 setName(event.target.value);
-                if (!keyEdited) setKey(suggestKeyPrefix(event.target.value));
+                clearError("name");
+                if (!keyEdited) {
+                  setKey(suggestKeyPrefix(event.target.value));
+                  clearError("key");
+                }
               }}
               value={name}
             />
@@ -108,6 +125,7 @@ function CreateProjectForm({
               onChange={(event) => {
                 setKey(event.target.value);
                 setKeyEdited(true);
+                clearError("key");
               }}
               value={key}
             />
@@ -117,7 +135,9 @@ function CreateProjectForm({
               disabled={items.length === 0}
               items={items}
               onValueChange={(next) => {
-                if (next !== null) setWorkflow(next);
+                if (next === null) return;
+                setWorkflow(next);
+                clearError("workflow");
               }}
               value={workflow}
             >
@@ -144,8 +164,10 @@ function CreateProjectForm({
         </div>
       </DialogPanel>
       <DialogFooter>
-        <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-        <Button disabled={submitting} type="submit">
+        <DialogClose disabled={pending} render={<Button variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button disabled={pending} type="submit">
           Create project
         </Button>
       </DialogFooter>
@@ -157,7 +179,15 @@ function CreateProjectForm({
  * The form, once the workflows are loaded. A refresh of them that failed keeps the form and what
  * was typed in it, with the error beside it; only a first load that failed replaces the form.
  */
-function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => void }) {
+function DialogBody({
+  pending,
+  setPending,
+  onCreated,
+}: {
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+  onCreated: (projectId: string | null) => void;
+}) {
   const workflows = useCoreQuery({ type: "list_workflows" }, "workflows");
   if (workflows.data === undefined) {
     if (workflows.isError) {
@@ -185,7 +215,9 @@ function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => vo
     <CreateProjectForm
       onCreated={onCreated}
       onRetry={() => void workflows.refetch()}
+      pending={pending}
       refreshError={workflows.error}
+      setPending={setPending}
       workflows={workflows.data}
     />
   );
@@ -194,8 +226,10 @@ function DialogBody({ onCreated }: { onCreated: (projectId: string | null) => vo
 /**
  * The "New project" dialog: a name, a key prefix that follows the name until it is edited, and
  * the workflow, which starts as the one the core gives a project without one (the oldest live
- * workflow). The core's refusals are shown at the input they are about; `onCreated` gets the ID
- * of the new project once the project list includes it.
+ * workflow). The core's refusals are shown at the input they are about, and editing an input
+ * clears the one shown at it; `onCreated` gets the ID
+ * of the new project once the project list includes it. It cannot be dismissed while the project
+ * is created and the list read again.
  */
 export function CreateProjectDialog({
   open,
@@ -206,9 +240,10 @@ export function CreateProjectDialog({
   onOpenChange: (open: boolean) => void;
   onCreated: (projectId: string | null) => void;
 }) {
+  const dialog = usePendingDialog(onOpenChange);
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogPopup>
+    <Dialog onOpenChange={dialog.onOpenChange} open={open}>
+      <DialogPopup closeProps={{ disabled: dialog.pending }}>
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
           <DialogDescription>
@@ -220,6 +255,8 @@ export function CreateProjectDialog({
             onOpenChange(false);
             onCreated(projectId);
           }}
+          pending={dialog.pending}
+          setPending={dialog.setPending}
         />
       </DialogPopup>
     </Dialog>

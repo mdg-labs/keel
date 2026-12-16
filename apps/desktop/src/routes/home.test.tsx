@@ -1,4 +1,3 @@
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -36,6 +35,19 @@ describe("home", () => {
 
     action?.click();
     await expect.element(page.getByRole("dialog", { name: "New project" })).toBeInTheDocument();
+  });
+
+  it("disables the empty workspace's new project button in a read-only workspace", async () => {
+    const shell = installMockCore({ readOnly: true });
+    await renderApp("/");
+    await expect.element(page.getByText("This workspace is empty", { exact: true })).toBeInTheDocument();
+    const action = emptyState()?.querySelector("button") as HTMLButtonElement;
+    expect(action.textContent).toBe("New project");
+    expect(action.disabled).toBe(true);
+
+    action.click();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 
   it("opens the project that its dialog created", async () => {

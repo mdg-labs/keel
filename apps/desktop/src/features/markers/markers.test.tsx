@@ -1,12 +1,12 @@
 // The dialogs and the sidebar are sized by the stylesheet; with it the sidebar is hidden below the
 // `md` breakpoint, so the tests that need it run in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { answersDrawn } from "@/test/answers-drawn";
 import { field, installMockCore, node, refuse, workflow } from "@/test/mock-core";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -18,8 +18,8 @@ const STORAGE_ERROR = { kind: "storage", message: "the index could not be read" 
  * with two statuses named Done (the one with the later rank is marked) and two fields named
  * Severity (the later one is marked).
  */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const later = node("p2", "project", "KEEL", "Website");
   later.audit = { ...later.audit, created_at: 1 };
   shell.state.projects.push(node("p1", "project", "KEEL", "Keel"), later);
@@ -165,13 +165,15 @@ describe("a duplicate prefix", () => {
 
   it("shows no badge and no alert in a workspace without duplicates", async () => {
     const shell = seedWithoutDuplicates();
-    await renderApp("/projects/p2/list");
+    const { client } = await renderApp("/projects/p2/list");
     await expect.element(website()).toBeInTheDocument();
     await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(1);
     await expect.element(page.getByRole("heading", { level: 1, name: "Website" })).toBeInTheDocument();
-    await expect.element(prefixBadges()).not.toBeInTheDocument();
-    await expect.element(page.getByText("Duplicate key prefix", { exact: true })).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    // The request is out; what its answer would draw is ruled out once the answer is drawn.
+    await answersDrawn(client);
+    expect(prefixBadges().elements()).toHaveLength(0);
+    expect(page.getByText("Duplicate key prefix", { exact: true }).elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
   });
 
   it("keeps the pages working when the markers fail, says so, and marks the project once a retry succeeds", async () => {
@@ -230,12 +232,14 @@ describe("a duplicate status name", () => {
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
 
-    seedWithoutDuplicates();
-    await renderApp("/settings/workflows/w1");
+    const plain = seedWithoutDuplicates();
+    const second = await renderApp("/settings/workflows/w1");
     await expect.element(toDo()).toBeInTheDocument();
     await expect.element(page.getByText("Archived", { exact: true })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    await expect.poll(() => plain.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(second.client);
+    expect(nameBadges().elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
     await cleanup();
 
     const failing = seed();
@@ -278,14 +282,16 @@ describe("a duplicate field name", () => {
   });
 
   it("is marked on the page of the later field, and not on the other one", async () => {
-    seed();
+    const shell = seed();
     await renderApp("/settings/fields/f2");
     await expect.element(page.getByRole("heading", { level: 1, name: "severity" })).toBeInTheDocument();
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
-    await renderApp("/settings/fields/f1");
+    const { client } = await renderApp("/settings/fields/f1");
     await expect.element(page.getByRole("heading", { level: 1, name: "Severity" })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
+    await expect.poll(() => shell.callsOf("core_query:markers").length).toBe(2);
+    await answersDrawn(client);
+    expect(nameBadges().elements()).toHaveLength(0);
   });
 
   it("shows no badge while the markers load, none without duplicates, and a hint when they fail", async () => {
@@ -298,11 +304,13 @@ describe("a duplicate field name", () => {
     await expect.element(nameBadges()).toBeInTheDocument();
     await cleanup();
 
-    seedWithoutDuplicates();
-    await renderApp("/settings/fields");
+    const plain = seedWithoutDuplicates();
+    const second = await renderApp("/settings/fields");
     await expect.element(page.getByRole("link", { name: "Estimate", exact: true })).toBeInTheDocument();
-    await expect.element(nameBadges()).not.toBeInTheDocument();
-    await expect.element(hint()).not.toBeInTheDocument();
+    await expect.poll(() => plain.callsOf("core_query:markers").length).toBe(1);
+    await answersDrawn(second.client);
+    expect(nameBadges().elements()).toHaveLength(0);
+    expect(hint().elements()).toHaveLength(0);
     await cleanup();
 
     const failing = seed();
@@ -316,3 +324,31 @@ describe("a duplicate field name", () => {
     await expect.element(hint()).not.toBeInTheDocument();
   });
 });
+
+describe("the fixes of a duplicate in a read-only workspace", () => {
+  it("disables the key prefix button of the alert and the Rename… button of a status and of a field", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/projects/p2/list");
+    await expect.element(page.getByText("Duplicate key prefix", { exact: true })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Change key prefix…", exact: true }))
+      .toBeDisabled();
+    await cleanup();
+
+    await page.viewport(640, 480);
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(() => nameBadges().elements().length).toBe(1);
+    await expect
+      .element(page.getByRole("listitem").filter({ hasText: "Duplicate name" }).getByRole("button", { name: "Rename…", exact: true }))
+      .toBeDisabled();
+    await cleanup();
+
+    await renderApp("/settings/fields");
+    await expect.poll(() => nameBadges().elements().length).toBe(1);
+    await expect
+      .element(page.getByRole("listitem").filter({ hasText: "Duplicate name" }).getByRole("button", { name: "Rename…", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+});
+

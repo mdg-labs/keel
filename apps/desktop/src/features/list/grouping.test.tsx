@@ -4,10 +4,10 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { GroupBy } from "@/features/filters/url";
 import type { FieldDef_Serialize } from "@/lib/bindings.gen";
+import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, PERSON, person, workflow } from "@/test/mock-core";
+import { installMockCore, node, PERSON, person, workflow, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
-import "@/styles/globals.css";
 import { ListView } from "./list-view";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -383,5 +383,76 @@ describe("the add row of a group in a project with required fields", () => {
         fields: { f1: "Because" },
       },
     ]);
+  });
+
+  it("opens it on the priority of a priority group", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList("priority", 10);
+    await page.getByRole("textbox", { name: "New task title in High" }).fill("Needs notes");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Needs notes");
+    await expect.element(page.getByRole("combobox", { name: "Priority: High" })).toBeInTheDocument();
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "p1",
+        title: "Needs notes",
+        status: TODO,
+        priority: "high",
+        fields: { f1: "Because" },
+      },
+    ]);
+  });
+
+  it("opens it with the person of a person's group as the assignee", async () => {
+    const shell = seed(1);
+    shell.state.fields.push(REQUIRED_FIELD);
+    await renderList("assignee", 10);
+    await page.getByRole("textbox", { name: "New task title in Ada Lovelace" }).fill("Needs notes");
+    await userEvent.keyboard("{Enter}");
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Title", exact: true }))
+      .toHaveValue("Needs notes");
+    await expect
+      .element(page.getByRole("combobox", { name: "Assignees: Ada Lovelace" }))
+      .toBeInTheDocument();
+    await page.getByRole("textbox", { name: "Notes", exact: true }).fill("Because");
+    await page.getByRole("button", { name: "Create item" }).click();
+    await expect.poll(() => created(shell)).toEqual([
+      {
+        type: "create_item",
+        kind: "task",
+        parent: "p1",
+        title: "Needs notes",
+        status: TODO,
+        assignees: ["u1"],
+        fields: { f1: "Because" },
+      },
+    ]);
+  });
+});
+
+describe("a grouped list in a read-only workspace", () => {
+  it("disables the add button of each group and sends nothing", async () => {
+    const shell = seed(2);
+    const { client } = await renderWithCore(
+      <ListView group="status" onOpenItem={vi.fn()} onSortsChange={vi.fn()} projectId="p1" sorts={[]} />,
+    );
+    await expect.element(rowsOf("Todo 1")).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Add item to To do", exact: true })).toBeEnabled();
+    client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
+    await expect.element(page.getByRole("button", { name: "Add item to To do", exact: true })).toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Add item to In progress", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toEqual([]);
   });
 });

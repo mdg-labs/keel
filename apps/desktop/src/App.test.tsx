@@ -1,10 +1,15 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore } from "@/test/mock-core";
+
+beforeEach(async () => {
+  // Wide enough for the sidebar, which the stylesheet hides below the `md` breakpoint.
+  await page.viewport(1280, 800);
+});
 
 afterEach(async () => {
   await cleanup();

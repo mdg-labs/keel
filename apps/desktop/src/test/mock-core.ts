@@ -2,6 +2,7 @@ import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   ChangedEntity,
+  ColumnKey,
   CommandError,
   Command_Serialize,
   CustomOp,
@@ -11,6 +12,8 @@ import type {
   FieldDef_Serialize,
   FieldType,
   Filter_Serialize,
+  GroupKey,
+  HistoryEntry_Serialize,
   Marker,
   NodeKind,
   Node_Serialize,
@@ -20,10 +23,13 @@ import type {
   Predicate_Serialize,
   QueryResult_Serialize,
   Query_Serialize,
+  SavedView_Serialize,
+  SearchMatch_Serialize,
   SortKey,
   StatusCategory,
   Status_Serialize,
   SyncedFolder,
+  ViewScope,
   WorkspaceInfo_Serialize,
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
@@ -85,6 +91,28 @@ export function workflow(id: string, statuses: Pick<Status_Serialize, "id" | "na
   };
 }
 
+/** A live saved view as the core answers it: a list of the workspace, with no filter, sort or grouping, unless `parts` says otherwise. */
+export function savedView(
+  id: string,
+  name: string,
+  parts: Partial<Omit<SavedView_Serialize, "id" | "name">> = {},
+): SavedView_Serialize {
+  return {
+    id,
+    name,
+    kind: "list",
+    scope: { type: "workspace" },
+    filter: { type: "and", value: [] },
+    sort: [],
+    group_by: null,
+    columns: [],
+    rank: "80",
+    audit,
+    tombstone: null,
+    ...parts,
+  };
+}
+
 /** A live custom field with the given options (names, in order), as the core answers it. */
 export function field(
   id: string,
@@ -127,7 +155,13 @@ export function workspaceInfo(
   };
 }
 
-export type Call = { command: string; payload: unknown };
+/**
+ * A call the mock got. `payload` is what the call asks (`{ command }`, `{ query }`, `{ id }`, …);
+ * `workspace` is the workspace a `core_execute` or `core_query` names, kept apart so that a test
+ * of what was asked does not have to repeat which workspace it was asked in. It is `undefined`
+ * for a call that names none (every other command) and `null` when the app named no workspace.
+ */
+export type Call = { command: string; payload: unknown; workspace?: string | null };
 
 /** A command or query as the shell reads it: a tag, and the fields its variant has. */
 type Tagged = { type: string } & Record<string, unknown>;
@@ -166,6 +200,7 @@ const SORT_KEY: Shape<SortKey> = {
     due_date: { type: true },
     created_at: { type: true },
     updated_at: { type: true },
+    deleted_at: { type: true },
     rank: { type: true },
     custom: { type: true, field: true },
   },
@@ -215,6 +250,41 @@ const FILTER: Shape<Filter_Serialize> = {
     predicate: { type: true, value: PREDICATE },
   },
 };
+const VIEW_SCOPE: Shape<ViewScope> = {
+  tagged: { workspace: { type: true }, project: { type: true, project: true } },
+};
+const GROUP_KEY: Shape<GroupKey> = {
+  tagged: {
+    status: { type: true },
+    assignee: { type: true },
+    priority: { type: true },
+    kind: { type: true },
+    parent: { type: true },
+    custom: { type: true, field: true },
+  },
+};
+const COLUMN_KEY: Shape<ColumnKey> = {
+  tagged: {
+    title: { type: true },
+    key: { type: true },
+    kind: { type: true },
+    status: { type: true },
+    assignees: { type: true },
+    priority: { type: true },
+    start_date: { type: true },
+    due_date: { type: true },
+    created_at: { type: true },
+    updated_at: { type: true },
+    custom: { type: true, field: true },
+  },
+};
+const SORT_SPECS: Shape<{ key: SortKey; direction: "ascending" | "descending" }[]> = {
+  each: { fields: { key: SORT_KEY, direction: true } },
+};
+const patchOf = <T>(value: Shape<T>): Shape<Patch<T>> =>
+  ({
+    tagged: { keep: { type: true }, set: { type: true, value }, clear: { type: true } },
+  }) as unknown as Shape<Patch<T>>;
 const PLACE: Shape<Place> = {
   tagged: { first: { type: true }, last: { type: true }, after: { type: true, value: true } },
 };
@@ -264,7 +334,13 @@ const COMMAND_FIELDS: {
     | "create_person"
     | "update_person"
     | "delete_person"
-    | "restore_person"]: Variant<Command_Serialize, T>;
+    | "restore_person"
+    | "create_view"
+    | "rename_view"
+    | "update_view"
+    | "reorder_view"
+    | "delete_view"
+    | "restore_view"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -330,6 +406,28 @@ const COMMAND_FIELDS: {
   update_person: { type: true, id: true, display_name: true, email: true },
   delete_person: { type: true, id: true },
   restore_person: { type: true, id: true },
+  create_view: {
+    type: true,
+    name: true,
+    kind: true,
+    scope: VIEW_SCOPE,
+    filter: FILTER,
+    sort: SORT_SPECS,
+    group_by: GROUP_KEY,
+    columns: { each: COLUMN_KEY },
+  },
+  rename_view: { type: true, id: true, name: true },
+  update_view: {
+    type: true,
+    id: true,
+    filter: patchOf(FILTER),
+    sort: patchOf(SORT_SPECS),
+    group_by: patchOf(GROUP_KEY),
+    columns: patchOf({ each: COLUMN_KEY } as Shape<ColumnKey[]>),
+  },
+  reorder_view: { type: true, id: true, between: { each: true } },
+  delete_view: { type: true, id: true },
+  restore_view: { type: true, id: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -338,13 +436,17 @@ const QUERY_FIELDS: {
     | "list_projects"
     | "get_project"
     | "get_item"
+    | "item_by_key"
     | "list_people"
     | "list_workflows"
     | "list_fields"
     | "items"
     | "search"
     | "markers"
-    | "list_children"]: Variant<
+    | "list_children"
+    | "activity"
+    | "list_views"
+    | "get_view"]: Variant<
     Query_Serialize,
     T
   >;
@@ -352,6 +454,7 @@ const QUERY_FIELDS: {
   list_projects: { type: true, include_deleted: true },
   get_project: { type: true, id: true },
   get_item: { type: true, id: true, include_deleted: true },
+  item_by_key: { type: true, key: true, include_deleted: true },
   list_fields: { type: true, project: true, include_deleted: true },
   list_people: { type: true, include_deleted: true },
   list_workflows: { type: true, include_deleted: true },
@@ -371,6 +474,9 @@ const QUERY_FIELDS: {
   },
   markers: { type: true, nodes: { each: true } },
   list_children: { type: true, parent: true, include_deleted: true },
+  activity: { type: true, since: true, page: { fields: { limit: true, offset: true } } },
+  list_views: { type: true, scope: true, include_deleted: true },
+  get_view: { type: true, id: true },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
@@ -416,11 +522,18 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     update_person: ["id", "display_name"],
     delete_person: ["id"],
     restore_person: ["id"],
+    create_view: ["name", "kind", "scope"],
+    rename_view: ["id", "name"],
+    update_view: ["id"],
+    reorder_view: ["id", "between"],
+    delete_view: ["id"],
+    restore_view: ["id"],
   },
   query: {
     list_projects: [],
     get_project: ["id"],
     get_item: ["id"],
+    item_by_key: ["key"],
     list_people: [],
     list_workflows: [],
     list_fields: [],
@@ -428,6 +541,9 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     search: ["text"],
     markers: [],
     list_children: ["parent"],
+    activity: [],
+    list_views: [],
+    get_view: ["id"],
   },
 };
 
@@ -537,6 +653,10 @@ function deletedOf(filter: Filter_Serialize | undefined): boolean | null {
   return null;
 }
 
+/** The page size the core uses when a query has none, and the one it refuses above (`crates/keel-domain/src/filter.rs`). */
+const DEFAULT_PAGE_LIMIT = 100;
+const MAX_PAGE_LIMIT = 1_000;
+
 /** The limits of a search text, as the core words their refusals (`crates/keel-domain/src/filter.rs`). */
 const MAX_SEARCH_TEXT_CHARS = 256;
 const MAX_SEARCH_TERMS = 16;
@@ -544,6 +664,23 @@ const MAX_SEARCH_TERMS = 16;
 /** The terms of a search text: the pieces between whitespace that hold a letter or a digit. */
 function searchTerms(text: string): string[] {
   return text.split(/[\s\p{Cc}]+/u).filter((piece) => /[\p{L}\p{N}]/u.test(piece));
+}
+
+/**
+ * Where the terms of a search match `text`, as the core reports it: the words (runs of letters,
+ * digits and combining marks) that a term is the start of, in UTF-16 code units of `text`. The
+ * core's index folds the accents of Latin letters and finds `foo-bar` as two words, which the mock
+ * does not.
+ */
+function matchedWords(text: string, terms: string[]) {
+  const ranges: { start: number; end: number }[] = [];
+  for (const word of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+    const lower = word[0].toLowerCase();
+    if (terms.some((term) => lower.startsWith(term))) {
+      ranges.push({ start: word.index, end: word.index + word[0].length });
+    }
+  }
+  return ranges;
 }
 
 /** The statuses a filter leaves out through a `not` of a `status` predicate (a group of "no status"). */
@@ -555,6 +692,116 @@ function excludedStatusesOf(filter: Filter_Serialize | undefined): string[] {
       : [];
   }
   return filter.value.flatMap((inner) => excludedStatusesOf(inner));
+}
+
+/** The fixtures an item's markers are read from. */
+export type MarkerWorld = {
+  items: readonly Node_Serialize[];
+  projects: readonly Node_Serialize[];
+  fields: readonly FieldDef_Serialize[];
+  /** The node an item is under in the tree. */
+  parentOf: (id: string) => string;
+  /** The project an item is in. */
+  projectOf: (id: string) => string;
+};
+
+/** Which kind may be under which, as `allowed_parent` (`crates/keel-domain/src/hierarchy.rs`) has it. */
+function allowedParent(child: NodeKind, parent: NodeKind) {
+  return (
+    (parent === "project" && (child === "epic" || child === "task")) ||
+    (parent === "epic" && child === "task") ||
+    (parent === "task" && child === "subtask")
+  );
+}
+
+/** Whether a stored value counts for a required field: the mock's reading of `FieldValue::is_empty`. */
+function hasFieldValue(raw: unknown) {
+  return raw !== undefined && raw !== null && raw !== "" && !(Array.isArray(raw) && raw.length === 0);
+}
+
+const MOCK_DATE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const MOCK_URL = /^https?:\/\/[^\s/?#:@]+(:[0-9]+)?([/?#]\S*)?$/i;
+
+/**
+ * The fields of `item` whose stored value the mock does not read, as `ItemDetail.unreadable_fields`
+ * answers it (`crates/keel-core/src/commands/item.rs`, by `read_value` of `keel-domain`): the
+ * stored form must be `{type, value}` with the type of the field's definition and a payload of
+ * that type, a select's options must be ones the definition has had (and a multi select's
+ * distinct), a date `YYYY-MM-DD` and a URL absolute `http` or `https`. It is a coarser copy of the
+ * core's rule and can drift from it: it does not check that a date exists, that an option or
+ * person ID has the core's form, or that a URL has a host and port of the core's form (a bracketed
+ * IPv6 host is refused here and read by the core, `http://example.com:` is refused in both). A
+ * test that depends on one of those sets the answer by hand.
+ */
+export function unreadableFields(item: Node_Serialize, fields: readonly FieldDef_Serialize[]): string[] {
+  const unreadable: string[] = [];
+  for (const [id, raw] of Object.entries(item.field_values)) {
+    const def = fields.find((candidate) => candidate.id === id);
+    if (!def || raw === null || raw === undefined) continue;
+    if (!mockReads(def, raw)) unreadable.push(id);
+  }
+  return unreadable.sort();
+}
+
+function mockReads(def: FieldDef_Serialize, raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+  const stored = raw as Record<string, unknown>;
+  if (Object.keys(stored).length !== 2 || stored.type !== def.field_type) return false;
+  const payload = stored.value;
+  const known = (option: unknown) => def.options.some((candidate) => candidate.id === option);
+  switch (def.field_type) {
+    case "text":
+    case "person":
+      return typeof payload === "string";
+    case "number":
+      return typeof payload === "number";
+    case "checkbox":
+      return typeof payload === "boolean";
+    case "date":
+      return typeof payload === "string" && MOCK_DATE.test(payload);
+    case "url":
+      return typeof payload === "string" && MOCK_URL.test(payload);
+    case "single_select":
+      return known(payload);
+    case "multi_select":
+      return (
+        Array.isArray(payload) &&
+        payload.every((option, at) => known(option) && !payload.slice(0, at).includes(option))
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * The markers on the items `nodes` names, as the core reads them for a list of nodes
+ * (`crates/keel-core/src/normalize/check.rs`), in the order of `nodes`: `misplaced` when the kind
+ * of the item does not fit the node it is shown under (its parent, or the nearest live ancestor
+ * when the parent is deleted), `incomplete` with the live required fields enabled for its project
+ * that it has no value for, in field ID order. A node the world does not hold, and a deleted one,
+ * has none.
+ */
+export function itemMarkers(world: MarkerWorld, nodes: readonly string[]): Marker[] {
+  const found: Marker[] = [];
+  const byId = (id: string) =>
+    world.items.find((candidate) => candidate.id === id) ??
+    world.projects.find((candidate) => candidate.id === id);
+  for (const id of nodes) {
+    const item = world.items.find((candidate) => candidate.id === id);
+    if (!item || item.tombstone) continue;
+    let shown = byId(world.parentOf(id));
+    while (shown && shown.tombstone && shown.kind !== "project") shown = byId(world.parentOf(shown.id));
+    if (shown && !allowedParent(item.kind, shown.kind)) found.push({ type: "misplaced", node: id });
+    const project = world.projects.find((candidate) => candidate.id === world.projectOf(id));
+    const missing = (project?.enabled_fields ?? [])
+      .filter((fieldId) => {
+        const def = world.fields.find((candidate) => candidate.id === fieldId);
+        return def !== undefined && !def.tombstone && def.required && !hasFieldValue(item.field_values[fieldId]);
+      })
+      .sort();
+    if (missing.length > 0) found.push({ type: "incomplete", item: id, fields: missing });
+  }
+  return found;
 }
 
 /** Makes a call fail the way the shell does: it rejects with the serialized error, an object. */
@@ -569,13 +816,48 @@ function refusal(message: string): CommandError {
   return { kind: "validation", message };
 }
 
+/** What `SavedView::validate` says of a sort by `deleted_at`: a view never lists deleted items. */
+const SORT_BY_DELETION =
+  "invalid: a saved view cannot sort by the time of deletion, because it never lists deleted items";
+
+/** Whether a view's sort names the time of deletion, which a saved view cannot sort by. */
+const sortsByDeletion = (sort: SavedView_Serialize["sort"] | undefined) =>
+  (sort ?? []).some((spec) => spec.key.type === "deleted_at");
+
+const MAX_EMAIL_CHARS = 254;
+
+/** The core's light email rule (`Person::validate_email`): one `@` with text on both sides, no whitespace. */
+function emailRefusal(email: string | null | undefined): CommandError | null {
+  if (email === null || email === undefined) return null;
+  const [local, domain, ...rest] = email.split("@");
+  if (local && domain && rest.length === 0 && !/\s/u.test(email) && [...email].length <= MAX_EMAIL_CHARS) {
+    return null;
+  }
+  return refusal(
+    `invalid: the email ${JSON.stringify(email.slice(0, MAX_EMAIL_CHARS + 1))} is not valid: it needs text before and after one @, no whitespace, and at most ${MAX_EMAIL_CHARS} characters`,
+  );
+}
+
 function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
+/** The largest number of an item key (`u32`). */
+const MAX_ITEM_NUMBER = 4_294_967_295;
+/** The most ancestors the core climbs to place a node; more than any tree holds. */
+const MAX_PLACEMENT_STEPS = 4_096;
+
 /** The core's order of two entities created at the same time or not: by creation time, then by ID. */
 function byCreation(a: { id: string; audit: { created_at: number } }, b: { id: string; audit: { created_at: number } }) {
   return a.audit.created_at - b.audit.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+const sameScope = (a: ViewScope, b: ViewScope) =>
+  a.type === b.type && (a.type === "workspace" || (b.type === "project" && a.project === b.project));
+
+/** The core's order of views: by rank, then by ID. */
+function byRank(a: SavedView_Serialize, b: SavedView_Serialize) {
+  return Number(a.rank) - Number(b.rank) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /** What the core answers after a command that wrote `changed`, with the command that undoes it, if any. */
@@ -610,12 +892,16 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     projects: [] as Node_Serialize[],
     /** The fixtures `items` answers from (the page asked for) and `create_item` and `update_item` change. */
     items: [] as Node_Serialize[],
+    /** The entries `activity` answers from, in any order: the answer orders and pages them as the core does. */
+    activity: [] as HistoryEntry_Serialize[],
     /** The fixtures `list_people` answers from. */
     people: [] as Person_Serialize[],
     /** The fixtures `list_workflows` answers from. */
     workflows: [] as Workflow_Serialize[],
     /** The fixtures `list_fields` answers from, whatever project it asks about. */
     fields: [] as FieldDef_Serialize[],
+    /** The saved views `list_views` and `get_view` answer from and the view commands change. */
+    views: [] as SavedView_Serialize[],
     /** The values the next `change_field_type` that changes the type reports as cleared. */
     droppedValues: [] as DroppedValue[],
     /** The project `get_item` answers an item with, by item ID; the first project when not set. */
@@ -634,13 +920,27 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     itemsTotal: null as number | null,
     /** The match count the `search` answers report instead of the number of rows. */
     searchTotal: null as number | null,
+    /** The descriptions a `search` looks in beside the titles, by item ID; an item without one has none. */
+    descriptions: new Map<string, string>(),
     /**
      * What the next call answers instead, once, by command name; `core_query` and `core_execute`
      * are told apart by the type of the query or command (`core_query:items`).
      */
     failNext: new Map<string, () => never>(),
-    /** A call waits for its gate before it answers; keyed like `failNext`. */
+    /**
+     * A call waits here after the workspace it names was judged and before it does its work,
+     * keyed like `failNext`. It acts on the workspace that was open when it was judged, even if
+     * another is open when the gate lets it go on. Its failure, the closed-workspace refusal and
+     * the read-only refusal come after the wait.
+     */
     gates: new Map<string, Promise<void>>(),
+    /**
+     * A call waits here before the shell has run it, keyed like `failNext`: it is sent and has not
+     * reached the shell's task yet, so the workspace it names is judged after the wait, against
+     * the workspace that is open then. A call that a gate holds has been judged already and has
+     * done nothing yet.
+     */
+    queued: new Map<string, Promise<void>>(),
     /** The answer of the next `list_projects` of another kind, once. */
     wrongAnswer: null as QueryResult_Serialize | null,
     /**
@@ -721,6 +1021,26 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     state.projects.some((project) => project.id === id) ? id : projectOf(id);
   /** The node an item is under: the one set in `parents`, else its project. */
   const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
+  /**
+   * Stamps an edit of an item: the core raises `audit.updated_at` of an item whose stored value a
+   * command changes. Moves, reorders, deletions and restores are changes of position or lifetime,
+   * not edits, and leave it alone.
+   */
+  const stamp = (item: Node_Serialize) => {
+    item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+  };
+
+  /** The live view the core edits for a command that names `id`: not found, or deleted, is refused. */
+  function editableView(id: string): SavedView_Serialize {
+    const found = state.views.find((candidate) => candidate.id === id);
+    if (!found) throw notFound("view", id);
+    if (found.tombstone) throw refusal(`invalid: view ${id} is deleted`);
+    return found;
+  }
+  /** The core raises `audit.updated_at` of a view that a command changes. */
+  const stampView = (target: SavedView_Serialize) => {
+    target.audit = { ...target.audit, updated_at: target.audit.updated_at + 1 };
+  };
 
   mockIPC(
     async (command, payload) => {
@@ -731,7 +1051,12 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   );
 
   async function respond(command: string, payload: unknown): Promise<unknown> {
-    calls.push({ command, payload });
+    if (command === "core_execute" || command === "core_query") {
+      const { workspace, ...asked } = payload as { workspace?: string | null };
+      calls.push({ command, payload: asked, workspace: workspace ?? null });
+    } else {
+      calls.push({ command, payload });
+    }
     const tagged =
       command === "core_execute"
         ? read(payload, "command")
@@ -739,6 +1064,24 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           ? read(payload, "query")
           : null;
     const key = tagged ? `${command}:${tagged.type}` : command;
+    await state.queued.get(key);
+    // As in the shell, the workspace a call names is judged when the shell runs the call, against
+    // the workspace that is open then: a call for one that is no longer open is refused and runs
+    // nothing. A call that names none (the app has not been told which one is open) runs on the
+    // open one.
+    if (tagged) {
+      const { workspace } = payload as { workspace?: string | null };
+      if (workspace != null && workspace !== state.openWorkspaceId) {
+        throw {
+          kind: "workspace_changed",
+          message: `the workspace ${workspace} is no longer the open one`,
+        } satisfies CommandError;
+      }
+    }
+    // The workspace the call was judged against: what it does is done to this one, whichever is
+    // open when a gate lets it go on.
+    const judgedId = state.openWorkspaceId;
+    const judged = state.workspaces.find((workspace) => workspace.id === judgedId) as WorkspaceSummary_Serialize;
     await state.gates.get(key);
     const failure = state.failNext.get(key);
     if (failure) {
@@ -751,7 +1094,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         message: "the workspace was closed after a failed write and could not be opened again",
       } satisfies CommandError;
     }
-    if (command === "core_execute" && isReadOnly(openWorkspace())) {
+    if (command === "core_execute" && isReadOnly(judged)) {
       throw {
         kind: "read_only",
         doc_version: 9,
@@ -783,6 +1126,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "workspaces_list":
         return state.workspaces;
       case "workspace_current":
+        // As in the shell, no workspace is open while starting has failed.
+        if (state.startupError) throw state.startupError;
         return openWorkspace();
       case "data_dir_hazard":
         return state.dataDirHazard;
@@ -798,14 +1143,16 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const target = state.workspaces.find((workspace) => workspace.id === id);
         if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
         state.openWorkspaceId = id;
+        // As in the shell, opening a workspace after a failed start makes it the open one.
+        state.startupError = null;
         return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };
-        const was = openWorkspace().name;
-        openWorkspace().name = name;
+        const was = judged.name;
+        judged.name = name;
         return await sendChange(
-          [{ type: "workspace", id: state.openWorkspaceId }],
+          [{ type: "workspace", id: judgedId }],
           // The core's inverse of a rename gives the name it replaced back; the first naming has none.
           was ? { type: "rename_workspace", name: was } : null,
         );
@@ -837,9 +1184,56 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           type: "item",
           value:
             found && (include_deleted || !found.tombstone)
-              ? { node: found, parent: parentOf(id), shown_status: found.status, project, description: "" }
+              ? {
+                  node: found,
+                  parent: parentOf(id),
+                  shown_status: found.status,
+                  project,
+                  description: "",
+                  unreadable_fields: unreadableFields(found, state.fields),
+                }
               : null,
         } satisfies QueryResult_Serialize;
+      }
+      // As in the core: the text is upper-cased in ASCII and read as an item key (else no item); an
+      // item whose current key it is comes before one that has it as an alias, then the earlier
+      // creation, then the ID; the first of those that `get_item` answers is the answer. The mock
+      // knows no index, so it ranks from `state.items` alone.
+      case "core_query:item_by_key": {
+        const { key: text, include_deleted } = tagged as unknown as { key: string; include_deleted?: boolean };
+        const wanted = text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+        const parsed = /^[A-Z]{2,10}-([1-9][0-9]*)$/.exec(wanted);
+        if (!parsed || Number(parsed[1]) > MAX_ITEM_NUMBER) {
+          return { type: "item", value: null } satisfies QueryResult_Serialize;
+        }
+        // An item is shown nowhere when every node above some deleted one is deleted too: below a
+        // deleted project, which marks nothing. A live node below a deleted one stays shown.
+        const live = (id: string) => {
+          const found = state.items.find((item) => item.id === id) ?? state.projects.find((project) => project.id === id);
+          return found !== undefined && !found.tombstone;
+        };
+        const above = (id: string): string | undefined => (state.projects.some((project) => project.id === id) ? undefined : parentOf(id));
+        const shownSomewhere = (id: string) => {
+          let at = id;
+          for (let steps = 0; steps < MAX_PLACEMENT_STEPS; steps++) {
+            const parent = above(at);
+            if (parent === undefined) return true;
+            let ancestor: string = parent;
+            for (let hops = 0; !live(ancestor); hops++) {
+              const up: string | undefined = hops < MAX_PLACEMENT_STEPS ? above(ancestor) : undefined;
+              if (up === undefined) return false;
+              ancestor = up;
+            }
+            at = ancestor;
+          }
+          return false;
+        };
+        const found = state.items
+          .filter((item) => item.key === wanted || item.key_aliases.includes(wanted))
+          .filter((item) => include_deleted || (!item.tombstone && shownSomewhere(item.id)))
+          .sort((a, b) => Number(a.key !== wanted) - Number(b.key !== wanted) || byCreation(a, b))[0];
+        if (!found) return { type: "item", value: null } satisfies QueryResult_Serialize;
+        return respond("core_query", { query: { type: "get_item", id: found.id, include_deleted: include_deleted === true } });
       }
       case "core_query:list_fields": {
         const { include_deleted } = tagged as unknown as { include_deleted?: boolean };
@@ -880,10 +1274,22 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
-        // Only an order by the last change is read; any other keeps the order of the fixtures.
+        // Only an order by the last change, the time of deletion or rank is read; any other keeps the
+        // order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
+        // the fixtures (the core orders them by ID).
+        const sign = sort?.[0]?.direction === "descending" ? -1 : 1;
         if (sort?.[0]?.key.type === "updated_at") {
-          const sign = sort[0].direction === "descending" ? -1 : 1;
           matching.sort((a, b) => sign * (a.audit.updated_at - b.audit.updated_at));
+        } else if (sort?.[0]?.key.type === "deleted_at") {
+          // As in the core, an item with no tombstone has no time and comes after the deleted ones either way.
+          const time = (item: Node_Serialize) => item.tombstone?.deleted_at ?? null;
+          matching.sort((a, b) => {
+            const [first, second] = [time(a), time(b)];
+            if (first === null || second === null) return Number(first === null) - Number(second === null);
+            return sign * (first - second);
+          });
+        } else if (sort?.[0]?.key.type === "rank") {
+          matching.sort((a, b) => sign * (Number(a.rank) - Number(b.rank)));
         }
         const limit = page?.limit ?? matching.length;
         return {
@@ -894,11 +1300,38 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
-              shown_parent: "p1",
+              shown_parent: parentOf(item.id),
               project: projectOf(item.id),
             })),
             total: state.itemsTotal ?? matching.length,
           },
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_query:activity": {
+        const { since, page } = tagged as unknown as {
+          since?: number | null;
+          page?: { limit?: number; offset?: number };
+        };
+        const limit = page?.limit ?? DEFAULT_PAGE_LIMIT;
+        if (limit < 1 || limit > MAX_PAGE_LIMIT) {
+          throw refusal(`invalid: the page size must be from 1 to ${MAX_PAGE_LIMIT}`);
+        }
+        const offset = page?.offset ?? 0;
+        // As the core orders it: newest `ts` first, then latest Lamport time, then the peer (as text)
+        // and the counter, highest first; `since` keeps the entries at or after it.
+        const text = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+        const matching = state.activity
+          .filter((entry) => since === undefined || since === null || entry.ts >= since)
+          .sort(
+            (a, b) =>
+              b.ts - a.ts ||
+              b.change.lamport - a.change.lamport ||
+              text(b.change.peer, a.change.peer) ||
+              b.change.counter - a.change.counter,
+          );
+        return {
+          type: "history",
+          value: { entries: matching.slice(offset, offset + limit), total: matching.length },
         } satisfies QueryResult_Serialize;
       }
       case "core_query:search": {
@@ -915,32 +1348,46 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (terms.length > MAX_SEARCH_TERMS) {
           throw refusal(`invalid: the search text has more than ${MAX_SEARCH_TERMS} terms`);
         }
-        // Every term has to begin a word of the title; the order is the order of `items`. As in the core, a
-        // deleted item is a candidate only with `include_deleted`, and a `deleted` predicate only picks among
-        // the candidates.
+        // Every term has to begin a word of the title or of the description; the order is the order of
+        // `items`. As in the core, a deleted item is a candidate only with `include_deleted`, and a
+        // `deleted` predicate only picks among the candidates.
         const projects = projectsOf(filter);
         const deleted = deletedOf(filter);
-        const matching = state.items.filter((item) => {
-          const words = item.title.toLowerCase().split(/[^\p{L}\p{N}]+/u);
-          return (
+        const matching = state.items.flatMap((item) => {
+          const description = state.descriptions.get(item.id) ?? "";
+          const inTitle = matchedWords(item.title, terms);
+          const inDescription = matchedWords(description, terms);
+          const found = (term: string) =>
+            matchedWords(item.title, [term]).length > 0 || matchedWords(description, [term]).length > 0;
+          const wanted =
             terms.length > 0 &&
             (include_deleted || !item.tombstone) &&
             (deleted === null || (item.tombstone !== null) === deleted) &&
-            terms.every((term) => words.some((word) => word.startsWith(term))) &&
-            (projects === null || projects.includes(projectOf(item.id)))
-          );
+            terms.every(found) &&
+            (projects === null || projects.includes(projectOf(item.id)));
+          if (!wanted) return [];
+          // The core cuts a long description around the first match; the mock keeps all of it.
+          const search: SearchMatch_Serialize = {
+            title: inTitle,
+            excerpt:
+              inDescription.length === 0
+                ? null
+                : { text: description, ranges: inDescription, cut_before: false, cut_after: false },
+          };
+          return [{ item, search }];
         });
         const offset = page?.offset ?? 0;
         const limit = page?.limit ?? matching.length;
         return {
           type: "items",
           value: {
-            rows: matching.slice(offset, offset + limit).map((item) => ({
+            rows: matching.slice(offset, offset + limit).map(({ item, search }) => ({
               node: item,
+              search,
               shown_status: state.shownStatus.has(item.id)
                 ? (state.shownStatus.get(item.id) ?? null)
                 : item.status,
-              shown_parent: projectOf(item.id),
+              shown_parent: parentOf(item.id),
               project: projectOf(item.id),
             })),
             total: state.searchTotal ?? matching.length,
@@ -949,11 +1396,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       }
       case "core_query:markers": {
         // As in the core, the markers of statuses and fields and of projects are in the answer
-        // without `nodes`; with `nodes` they are those of the items named, and the mock has none.
+        // without `nodes`; with `nodes` they are those of the items named (`itemMarkers`).
         const { nodes } = tagged as unknown as { nodes?: string[] | null };
         return {
           type: "markers",
-          value: nodes ? [] : duplicateMarkers(),
+          value: nodes
+            ? itemMarkers({ items: state.items, projects: state.projects, fields: state.fields, parentOf, projectOf }, nodes)
+            : duplicateMarkers(),
         } satisfies QueryResult_Serialize;
       }
       // The tree is `state.parents`: an item that is not in it is under nothing.
@@ -973,6 +1422,168 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             project: projectOf(item.id),
           }));
         return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
+      }
+      case "core_query:list_views": {
+        const { scope, include_deleted } = tagged as unknown as {
+          scope?: string | null;
+          include_deleted?: boolean;
+        };
+        const views = state.views
+          .filter(
+            (candidate) =>
+              (include_deleted || !candidate.tombstone) &&
+              (scope === undefined || scope === null
+                ? candidate.scope.type === "workspace"
+                : candidate.scope.type === "project" && candidate.scope.project === scope),
+          )
+          .sort(byRank);
+        return { type: "views", value: { views, unreadable: [] } } satisfies QueryResult_Serialize;
+      }
+      case "core_query:get_view": {
+        const { id } = tagged as unknown as { id: string };
+        return {
+          type: "view",
+          value: state.views.find((candidate) => candidate.id === id) ?? null,
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_execute:create_view": {
+        // The core's checks that the mock models, in its order (`crates/keel-core/src/commands/view.rs`).
+        const created = tagged as unknown as Pick<
+          SavedView_Serialize,
+          "name" | "kind" | "scope" | "filter" | "sort" | "group_by" | "columns"
+        >;
+        if (created.name.trim() === "") throw refusal("invalid: the name is empty");
+        if (sortsByDeletion(created.sort)) throw refusal(SORT_BY_DELETION);
+        if (created.scope.type === "project") {
+          const { project } = created.scope;
+          const owner = state.projects.find((candidate) => candidate.id === project);
+          if (!owner) throw notFound("project", project);
+          if (owner.tombstone) throw refusal(`invalid: project ${project} is deleted`);
+        }
+        // After every view of the scope, deleted ones included.
+        const ranks = state.views
+          .filter((candidate) => sameScope(candidate.scope, created.scope))
+          .map((candidate) => Number(candidate.rank));
+        const id = `v${state.views.length + 1}`;
+        state.views.push({
+          ...savedView(id, created.name),
+          kind: created.kind,
+          scope: created.scope,
+          filter: created.filter ?? { type: "and", value: [] },
+          sort: created.sort ?? [],
+          group_by: created.group_by ?? null,
+          columns: created.columns ?? [],
+          rank: String(Math.max(79, ...ranks) + 1),
+        });
+        return await sendChange([{ type: "view", id }], { type: "delete_view", id });
+      }
+      case "core_execute:rename_view": {
+        const { id, name } = tagged as unknown as { id: string; name: string };
+        const target = editableView(id);
+        if (name.trim() === "") throw refusal("invalid: the name is empty");
+        if (target.name === name) return executed(version, []);
+        const was = target.name;
+        target.name = name;
+        stampView(target);
+        return await sendChange([{ type: "view", id }], { type: "rename_view", id, name: was });
+      }
+      case "core_execute:update_view": {
+        const edit = tagged as unknown as {
+          id: string;
+          filter?: Patch<Filter_Serialize>;
+          sort?: Patch<SavedView_Serialize["sort"]>;
+          group_by?: Patch<NonNullable<SavedView_Serialize["group_by"]>>;
+          columns?: Patch<SavedView_Serialize["columns"]>;
+        };
+        const target = editableView(edit.id);
+        // A part that is `keep` stays; `clear` is the empty value of the part.
+        const apply = <T,>(held: T, patch: Patch<T> | undefined, empty: T): T =>
+          patch?.type === "set" ? patch.value : patch?.type === "clear" ? empty : held;
+        const next = {
+          filter: apply(target.filter, edit.filter, { type: "and", value: [] } as Filter_Serialize),
+          sort: apply(target.sort, edit.sort, []),
+          group_by: apply<SavedView_Serialize["group_by"]>(
+            target.group_by,
+            edit.group_by,
+            null,
+          ),
+          columns: apply(target.columns, edit.columns, []),
+        };
+        const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+        const changes = (["filter", "sort", "group_by", "columns"] as const).filter(
+          (part) => !same(target[part], next[part]),
+        );
+        if (changes.length === 0) return executed(version, []);
+        // The core checks the view the update leaves, whichever part it changes.
+        if (sortsByDeletion(next.sort)) throw refusal(SORT_BY_DELETION);
+        // The inverse sets each part that changed back, and leaves the others alone.
+        const inverse: Command_Serialize = {
+          type: "update_view",
+          id: edit.id,
+          filter: changes.includes("filter") ? { type: "set", value: target.filter } : { type: "keep" },
+          sort: changes.includes("sort") ? { type: "set", value: target.sort } : { type: "keep" },
+          group_by: !changes.includes("group_by")
+            ? { type: "keep" }
+            : target.group_by
+              ? { type: "set", value: target.group_by }
+              : { type: "clear" },
+          columns: changes.includes("columns")
+            ? { type: "set", value: target.columns }
+            : { type: "keep" },
+        };
+        Object.assign(target, next);
+        stampView(target);
+        return await sendChange([{ type: "view", id: edit.id }], inverse);
+      }
+      case "core_execute:reorder_view": {
+        const { id, between } = tagged as unknown as { id: string; between: (string | null)[] };
+        const target = editableView(id);
+        const [lowerId, upperId] = between;
+        const rankOf = (other: string | null) => {
+          if (other === null) return null;
+          const found = editableView(other);
+          if (other === id || !sameScope(found.scope, target.scope)) {
+            throw refusal(`invalid: ${other} is not another view of the same scope`);
+          }
+          return Number(found.rank);
+        };
+        const [lower, upper] = [rankOf(lowerId), rankOf(upperId)];
+        const held = Number(target.rank);
+        // As in the core, a view that is between its neighbours by rank already is not written.
+        if ((lower === null || lower < held) && (upper === null || held < upper)) {
+          return executed(version, []);
+        }
+        const live = state.views
+          .filter((other) => other !== target && !other.tombstone && sameScope(other.scope, target.scope))
+          .sort(byRank);
+        const below = [...live].reverse().find((other) => Number(other.rank) < held);
+        const above = live.find((other) => Number(other.rank) > held);
+        if (lower !== null && upper !== null) target.rank = String((lower + upper) / 2);
+        else if (lower !== null) target.rank = String(lower + 1);
+        else if (upper !== null) target.rank = String(upper - 1);
+        stampView(target);
+        return await sendChange([{ type: "view", id }], {
+          type: "reorder_view",
+          id,
+          between: [below?.id ?? null, above?.id ?? null],
+        });
+      }
+      case "core_execute:delete_view":
+      case "core_execute:restore_view": {
+        const { type, id } = tagged as unknown as { type: string; id: string };
+        const target = state.views.find((candidate) => candidate.id === id);
+        if (!target) throw notFound("view", id);
+        if (type === "delete_view") {
+          if (target.tombstone) throw refusal(`invalid: view ${id} is already deleted`);
+          target.tombstone = { deleted_at: 0, deleted_by: PERSON };
+        } else {
+          if (!target.tombstone) throw refusal(`invalid: view ${id} is not deleted`);
+          target.tombstone = null;
+        }
+        return await sendChange([{ type: "view", id }], {
+          type: type === "delete_view" ? "restore_view" : "delete_view",
+          id,
+        });
       }
       case "core_execute:create_project": {
         const { name, key_prefix } = tagged as unknown as { name: string; key_prefix: string };
@@ -1047,6 +1658,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         item.start_date = created.start_date ?? null;
         item.due_date = created.due_date ?? null;
         item.field_values = created.fields ?? {};
+        // A new item is last, as the core ranks it after the last one.
+        item.rank = String(Math.max(0, ...state.items.map((entry) => Number(entry.rank))) + 1);
         state.items.push(item);
         state.parents.set(id, created.parent);
         state.itemProjects.set(id, projectOfNode(created.parent));
@@ -1063,14 +1676,19 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const item = state.items.find((candidate) => candidate.id === id);
         // As the core does, the inverse of a title edit is an `update_item` with the old title.
         const oldTitle = item && title && title !== item.title ? item.title : null;
+        let edited = oldTitle !== null;
         if (item && title) item.title = title;
         for (const field of ["start_date", "due_date", "priority"] as const) {
           const patch = patches[field];
-          if (item && patch?.type === "set") Object.assign(item, { [field]: patch.value });
-          if (item && patch?.type === "clear") Object.assign(item, { [field]: null });
+          const value = patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : undefined;
+          if (item && value !== undefined && item[field] !== value) {
+            Object.assign(item, { [field]: value });
+            edited = true;
+          }
         }
-        // The core stamps an edit, and a view that waits for the stamp to move shows the stored title.
-        if (item && oldTitle !== null) item.audit = { ...item.audit, updated_at: item.audit.updated_at + 1 };
+        // The core stamps an edit that changes what the item holds, and a view that waits for the
+        // stamp to move shows the stored values.
+        if (item && edited) stamp(item);
         return await sendChange(
           [{ type: "item", id }],
           oldTitle === null
@@ -1157,6 +1775,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const before = {
           items: [...state.items],
           statuses: state.items.map((item) => [item, item.status] as const),
+          audits: state.items.map((item) => [item, item.audit] as const),
+          ranks: state.items.map((item) => [item, item.rank] as const),
           tombstones: state.items.map((item) => [item, item.tombstone] as const),
           shown: new Map(state.shownStatus),
         };
@@ -1166,6 +1786,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         } catch (failure) {
           state.items.splice(0, state.items.length, ...before.items);
           for (const [item, status] of before.statuses) item.status = status;
+          for (const [item, audit] of before.audits) item.audit = audit;
+          for (const [item, rank] of before.ranks) item.rank = rank;
           for (const [item, tombstone] of before.tombstones) item.tombstone = tombstone;
           state.shownStatus.clear();
           for (const [id, status] of before.shown) state.shownStatus.set(id, status);
@@ -1176,7 +1798,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       case "core_execute:set_assignees": {
         const { id, persons } = tagged as unknown as { id: string; persons: string[] };
         const item = state.items.find((candidate) => candidate.id === id);
-        if (item) item.assignees = persons;
+        if (item) {
+          const changes =
+            item.assignees.length !== persons.length ||
+            persons.some((person) => !item.assignees.includes(person));
+          item.assignees = persons;
+          if (changes) stamp(item);
+        }
         return await sendChange([{ type: "item", id }]);
       }
       case "core_execute:create_workflow": {
@@ -1257,7 +1885,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (edit.type === "delete_status") {
             target.tombstone = { deleted_at: 0, deleted_by: PERSON };
             for (const item of state.items) {
-              if (item.status === edit.status) item.status = edit.move_items_to ?? null;
+              if (item.status === edit.status) {
+                item.status = edit.move_items_to ?? null;
+                stamp(item);
+              }
             }
           }
         }
@@ -1303,7 +1934,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           }
         }
         for (const item of state.items) {
-          item.status = mapping[shown(item)] ?? item.status;
+          const moved = mapping[shown(item)] ?? item.status;
+          if (moved !== item.status) stamp(item);
+          item.status = moved;
           state.shownStatus.delete(item.id);
         }
         project.workflow = id;
@@ -1370,6 +2003,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           display_name: string;
           email?: string | null;
         };
+        const bad = emailRefusal(created.email);
+        if (bad) throw bad;
         const id = `u${state.people.length + 1}`;
         const added = person(id, created.display_name);
         added.kind = created.kind;
@@ -1389,6 +2024,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const target = state.people.find((candidate) => candidate.id === edit.id);
         if (target) {
           if (edit.type === "update_person") {
+            const bad = (edit.email ?? null) === target.email ? null : emailRefusal(edit.email);
+            if (bad) throw bad;
             target.display_name = edit.display_name ?? target.display_name;
             target.email = edit.email ?? null;
           }
@@ -1513,8 +2150,10 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    * Applies a `set_status`, `reorder_item`, `delete_item` or `restore_item`, as the core does inside
    * a batch too, and tells what it changed. A status change is checked against the allow-list of the
    * project's workflow from the status the item is shown with; a reorder puts the item right before
-   * the neighbour above it, or right after the one below, and refuses a neighbour that is not
-   * another item of the same project.
+   * the neighbour above it, or right after the one below, gives it a rank as the core does (so an
+   * item that is between its neighbours by rank already stays, and one put after a neighbour alone
+   * is ranked one past it, whatever follows), and refuses a neighbour that is not another item of
+   * the same project.
    */
   function applyItemCommand(command: Tagged): ChangedEntity[] {
     if (command.type === "delete_item" || command.type === "restore_item") {
@@ -1524,9 +2163,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       const { id, status } = command as unknown as { id: string; status: string };
       const item = state.items.find((candidate) => candidate.id === id);
       const from = state.shownStatus.has(id) ? state.shownStatus.get(id) : item?.status;
-      const project = state.projects.find(
-        (candidate) => candidate.id === (state.itemProjects.get(id) ?? state.projects[0]?.id),
-      );
+      const project = state.projects.find((candidate) => candidate.id === projectOf(id));
       const transitions = state.workflows.find((candidate) => candidate.id === project?.workflow)?.transitions;
       if (
         transitions &&
@@ -1536,7 +2173,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       ) {
         throw refusal(`invalid: the workflow does not allow moving from ${from} to ${status}`);
       }
-      if (item) item.status = status;
+      // Setting the status the item holds writes nothing and leaves its audit fields alone.
+      if (item && item.status !== status) {
+        item.status = status;
+        stamp(item);
+      }
       state.shownStatus.delete(id);
       return [{ type: "item", id }];
     }
@@ -1555,11 +2196,31 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         }
       }
       const [lower, upper] = between;
+      const rankOf = (other: string | null) =>
+        other === null ? null : Number(state.items.find((candidate) => candidate.id === other)?.rank);
+      const [lowerRank, upperRank] = [rankOf(lower), rankOf(upper)];
+      const held = Number(state.items[at].rank);
+      // As in the core, an item that is between its neighbours by rank already is not written.
+      if ((lowerRank === null || lowerRank < held) && (upperRank === null || held < upperRank)) {
+        return [{ type: "item", id }];
+      }
       const [item] = state.items.splice(at, 1);
       let to = at;
       if (upper) to = state.items.findIndex((candidate) => candidate.id === upper);
       else if (lower) to = state.items.findIndex((candidate) => candidate.id === lower) + 1;
       state.items.splice(to, 0, item);
+      // The rank the core gives: halfway between two neighbours, one past the lower one, or one
+      // before the upper one. Past a lower neighbour it takes no account of the items after it,
+      // so the rank can be that of the next one. Neighbours of one rank leave no room: the ranks
+      // of the fixtures are given again in their order.
+      if (lowerRank !== null && upperRank !== null) {
+        if (lowerRank < upperRank) item.rank = String((lowerRank + upperRank) / 2);
+        else state.items.forEach((entry, index) => (entry.rank = String(80 + index)));
+      } else if (lowerRank !== null) {
+        item.rank = String(lowerRank + 1);
+      } else if (upperRank !== null) {
+        item.rank = String(upperRank - 1);
+      }
       return [{ type: "item", id }];
     }
     throw new Error(`unexpected command ${command.type} in a batch`);

@@ -6,6 +6,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { readRequiredFields } from "@/features/items/required-fields";
 import type { NodeId } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import type { CreatePreset } from "./groups";
 
@@ -16,7 +17,8 @@ import type { CreatePreset } from "./groups";
  * the field is cleared (unless something else was typed meanwhile) and keeps focus for the next one. A project with required fields cannot be
  * filled by a title alone, so the title and `preset` are handed to `onNeedsFields` (which opens the
  * "New item" dialog with them) instead of creating anything. A failed create keeps the title and shows why. The
- * caller learns of the created item through `onCreated`.
+ * caller learns of the created item through `onCreated`. In a read-only workspace the field and the
+ * button are disabled.
  */
 export function QuickAddRow({
   projectId,
@@ -40,6 +42,7 @@ export function QuickAddRow({
   onCreated?: (id: string, title: string) => void;
 }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const own = useRef<HTMLInputElement>(null);
   const input = inputRef ?? own;
   const [title, setTitle] = useState("");
@@ -54,7 +57,7 @@ export function QuickAddRow({
   async function submit() {
     const draft = title;
     const typed = draft.trim();
-    if (typed === "" || busy) return;
+    if (typed === "" || busy || readOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -100,7 +103,7 @@ export function QuickAddRow({
               <Button
                 aria-label={submitLabel}
                 className="-ms-1.5 shrink-0 text-muted-foreground"
-                disabled={busy}
+                disabled={busy || readOnly}
                 size="icon-xs"
                 type="submit"
                 variant="ghost"
@@ -116,6 +119,7 @@ export function QuickAddRow({
           aria-label={label}
           autoComplete="off"
           className="min-w-0 flex-1 **:data-[slot=input]:px-0 **:data-[slot=input]:text-ui"
+          disabled={readOnly}
           onChange={(event) => setTitle(event.target.value)}
           placeholder="Add item"
           ref={input}

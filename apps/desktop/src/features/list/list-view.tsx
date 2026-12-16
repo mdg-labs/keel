@@ -1,5 +1,6 @@
 import { ArrowDownIcon, ArrowUpIcon, FunnelXIcon, InboxIcon } from "lucide-react";
-import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Condition, itemsFilter, localToday } from "@/features/filters/ast";
@@ -8,7 +9,10 @@ import type { GroupBy } from "@/features/filters/url";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
 import { useItemLookups } from "@/features/items/lookups";
+import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
 import { type Column, COLUMNS } from "./columns";
 import { GroupSection } from "./group-section";
@@ -22,10 +26,13 @@ import {
   statusGroups,
   useParentCandidates,
 } from "./groups";
+import { useRowKeyboard } from "./keyboard";
 import { ListRow } from "./list-row";
-import { DEFAULT_SORT, type ListSort, nextSorts, toSortSpecs } from "./list-search";
+import { DEFAULT_SORT, isManualOrder, type ListSort, nextSorts, toSortSpecs } from "./list-search";
 import { readCollapsed, readScroll, storeCollapsed, storeScroll } from "./list-state";
 import { QuickAddRow } from "./quick-add-row";
+import { SortableRows } from "./reorder/sortable-rows";
+import { useReorder } from "./reorder/use-reorder";
 import { LINE_GRID } from "./row-layout";
 import { SkeletonRows } from "./skeleton-rows";
 import { PAGE_SIZE, useItemPages } from "./use-item-pages";
@@ -207,6 +214,7 @@ export function ListView({
   pageSize?: number;
 }) {
   const day = today ?? localToday();
+  const readOnly = useReadOnly();
   const grouped = group !== null;
   const lookups = useItemLookups();
   const workflow = useDetailLookups(projectId);
@@ -214,6 +222,14 @@ export function ListView({
   const sort = toSortSpecs(sorts);
   const filter = itemsFilter(projectId, conditions, day);
   const items = useItemPages(filter, sort, grouped ? 1 : pageSize);
+  // A grouped list's rows are the groups' own, which read their markers themselves.
+  const pageIds = useMemo(
+    () => (grouped ? [] : (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id))),
+    [grouped, items.data],
+  );
+  const markers = useItemMarkers(pageIds);
+  const reorder = useReorder();
+  const manual = !grouped && isManualOrder(sorts);
   const {
     rows,
     total,
@@ -233,6 +249,7 @@ export function ListView({
   const scroller = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
   const addRow = useRef<HTMLInputElement>(null);
+  const { tableRef, onKeyDown } = useRowKeyboard(scroller, openItem);
 
   // The next page is asked for when the end of the loaded rows comes into view, once nothing is
   // being fetched: the loaded pages are refreshed first, and asking in the middle of that would
@@ -298,8 +315,7 @@ export function ListView({
   }
 
   // The "New item" dialog, open with the title and the group's preset a quick add handed over.
-  // The dialog starts on the preset's status, kind and parent; its priority and assignees are not
-  // carried over.
+  // The dialog starts on the preset's status, kind, parent, priority and assignees.
   const [dialog, setDialog] = useState<{ title: string; preset?: CreatePreset } | null>(null);
   const hidden = useHiddenNotice(projectId, conditions, day, onClearFilters);
 
@@ -357,6 +373,8 @@ export function ListView({
     );
   }
   const empty = total === 0 && rows.length === 0;
+  const loadedRows = items.data?.pages.reduce((count, loaded) => count + loaded.rows.length, 0) ?? 0;
+  const lastLoaded = items.data?.pages.at(-1)?.rows.at(-1)?.node.id ?? null;
   const context = {
     statuses: lookups.statuses,
     people: lookups.people,
@@ -381,6 +399,25 @@ export function ListView({
   // the one into the other, and the row (its focus and its next title) has to survive that.
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {reorder.error === null ? null : (
+        <Alert variant="error">
+          <AlertDescription>
+            <p>The row could not be moved.</p>
+            <p>{reorder.error}</p>
+          </AlertDescription>
+          <AlertAction>
+            <Button onClick={reorder.dismissError} size="xs" variant="outline">
+              Dismiss
+            </Button>
+          </AlertAction>
+        </Alert>
+      )}
+      {manual || empty ? null : (
+        <p className="px-3 py-1.5 text-muted-foreground text-xs">
+          Rows can be dragged into place only in manual order: sort by Key, ascending, and turn
+          grouping off.
+        </p>
+      )}
       {group === "assignee" ? (
         <p className="px-3 py-1.5 text-muted-foreground text-xs">
           An item with several assignees is listed under each of them.
@@ -420,7 +457,12 @@ export function ListView({
           ) : (
             <EmptyState
               action={
-                <Button onClick={() => addRow.current?.focus()} size="sm" variant="outline">
+                <Button
+                  disabled={readOnly}
+                  onClick={() => addRow.current?.focus()}
+                  size="sm"
+                  variant="outline"
+                >
                   Add item
                 </Button>
               }
@@ -430,45 +472,69 @@ export function ListView({
             />
           )
         ) : null}
-        <div aria-label="Items" className="shrink-0" role="table">
-          {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
-          {grouped
-            ? groups.map((entry) => (
-                <GroupSection
-                  add={add}
-                  collapsed={collapsed.has(entry.id)}
-                  context={context}
-                  filter={itemsFilter(projectId, conditions, day, [entry.filter])}
-                  group={entry}
-                  key={entry.id}
-                  onOpenItem={onOpenItem}
-                  onToggleCollapsed={() => toggleCollapsed(entry.id)}
-                  openItem={openItem}
-                  pageSize={pageSize}
-                  sort={sort}
-                />
-              ))
-            : rows.map((row) => (
-                <ListRow
-                  context={context}
-                  key={row.node.id}
-                  onOpenItem={onOpenItem}
-                  row={row}
-                  selected={row.node.id === openItem}
-                />
-              ))}
-          <QuickAddRow
-            inputRef={addRow}
-            onCreated={add.onCreated}
-            onNeedsFields={add.onNeedsFields}
-            projectId={projectId}
-          />
-        </div>
+        <ItemMarkersProvider markers={markers.byItem}>
+          <div
+            aria-label="Items"
+            className="shrink-0"
+            onKeyDown={onKeyDown}
+            ref={tableRef}
+            role="table"
+          >
+            {empty ? null : <HeaderLine onSortsChange={onSortsChange} sorts={sorts} />}
+            {grouped
+              ? groups.map((entry) => (
+                  <GroupSection
+                    add={add}
+                    collapsed={collapsed.has(entry.id)}
+                    context={context}
+                    filter={itemsFilter(projectId, conditions, day, [entry.filter])}
+                    group={entry}
+                    key={entry.id}
+                    onOpenItem={onOpenItem}
+                    onToggleCollapsed={() => toggleCollapsed(entry.id)}
+                    openItem={openItem}
+                    pageSize={pageSize}
+                    sort={sort}
+                  />
+                ))
+              : manual
+                ? (
+                  <SortableRows
+                    context={context}
+                    filter={filter}
+                    hasMore={hasNextPage}
+                    lastLoaded={lastLoaded}
+                    loaded={loadedRows}
+                    onOpenItem={onOpenItem}
+                    openItem={openItem}
+                    reorder={reorder}
+                    rows={rows}
+                    sort={sort}
+                  />
+                )
+                : rows.map((row) => (
+                  <ListRow
+                    context={context}
+                    key={row.node.id}
+                    onOpenItem={onOpenItem}
+                    row={row}
+                    selected={row.node.id === openItem}
+                  />
+                ))}
+            <QuickAddRow
+              inputRef={addRow}
+              onCreated={add.onCreated}
+              onNeedsFields={add.onNeedsFields}
+              projectId={projectId}
+            />
+          </div>
+        </ItemMarkersProvider>
         <div aria-hidden className="h-px shrink-0" ref={sentinel} />
       </div>
-      {hidden.notice ? <div className="px-3 py-2">{hidden.notice}</div> : null}
+      {hidden.notice}
       <div className="flex items-center gap-3 px-3 text-muted-foreground text-xs empty:hidden">
         {isFetchingNextPage && !empty ? <span>Loading more&hellip;</span> : null}
+        {markers.error ? <ItemMarkersHint error={markers.error} onRetry={markers.retry} /> : null}
         {items.isError ? (
           <ErrorState
             error={items.error}
@@ -486,8 +552,10 @@ export function ListView({
         ) : null}
       </div>
       <CreateItemDialog
+        initialAssignees={dialog?.preset?.assignees}
         initialKind={dialog?.preset?.kind === "project" ? undefined : dialog?.preset?.kind}
         initialParent={dialog?.preset?.parent}
+        initialPriority={dialog?.preset?.priority}
         initialStatus={dialog?.preset?.status}
         initialTitle={dialog?.title}
         onOpenChange={(open) => {

@@ -16,9 +16,11 @@
 //! # Limits
 //!
 //! [`SavedView::validate`] refuses a blank name, a filter beyond the limits of
-//! [`ItemQuery`](crate::ItemQuery) and a sort of more than [`MAX_SORT_KEYS`] keys. It is a rule
-//! for writing: a view read from the document is returned as stored even when it breaks one (it
-//! was written under other limits, or a merge produced it).
+//! [`ItemQuery`](crate::ItemQuery), a sort of more than [`MAX_SORT_KEYS`] keys and a sort by
+//! [`SortKey::DeletedAt`]: a view never lists deleted items, so the time of deletion orders
+//! nothing in it, and a row that names the key could not be read by a build without it. It is a
+//! rule for writing: a view read from the document is returned as stored even when it breaks one
+//! (it was written under other limits, or a merge produced it).
 //!
 //! # Merging
 //!
@@ -30,7 +32,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{Audit, Tombstone};
-use crate::filter::{Filter, FilterError, ItemQuery, SortSpec};
+use crate::filter::{Filter, FilterError, ItemQuery, SortKey, SortSpec};
 use crate::ids::{FieldId, NodeId, ViewId};
 use crate::rank::Rank;
 
@@ -92,6 +94,10 @@ pub enum ViewError {
     EmptyName,
     #[error("the view's filter or sort is beyond the limits: {0}")]
     Filter(#[from] FilterError),
+    #[error(
+        "a saved view cannot sort by the time of deletion, because it never lists deleted items"
+    )]
+    SortByDeletion,
 }
 
 /// An entry of the document's `views` map. A tombstoned view stays in the document.
@@ -122,7 +128,8 @@ impl SavedView {
     ///
     /// [`ViewError::EmptyName`] for a blank name, [`ViewError::Filter`] when the filter nests
     /// deeper or holds more parts or values than an item query allows, or the sort has more than
-    /// [`MAX_SORT_KEYS`](crate::MAX_SORT_KEYS) keys.
+    /// [`MAX_SORT_KEYS`](crate::MAX_SORT_KEYS) keys, and [`ViewError::SortByDeletion`] when a
+    /// key of the sort is [`SortKey::DeletedAt`].
     pub fn validate(&self) -> Result<(), ViewError> {
         if self.name.trim().is_empty() {
             return Err(ViewError::EmptyName);
@@ -133,6 +140,9 @@ impl SavedView {
             ..ItemQuery::default()
         }
         .validate()?;
+        if self.sort.iter().any(|spec| spec.key == SortKey::DeletedAt) {
+            return Err(ViewError::SortByDeletion);
+        }
         Ok(())
     }
 
@@ -154,7 +164,7 @@ pub struct UnreadableView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filter::{Direction, MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_SORT_KEYS, SortKey};
+    use crate::filter::{Direction, MAX_FILTER_DEPTH, MAX_FILTER_NODES, MAX_SORT_KEYS};
     use crate::ids::{IdSourceExt, SeededIdSource};
     use crate::time::Timestamp;
 
@@ -236,6 +246,45 @@ mod tests {
         assert_eq!(at_the_limit.validate(), Ok(()));
         let over = SavedView {
             sort: vec![key; MAX_SORT_KEYS + 1],
+            ..view()
+        };
+        assert_eq!(
+            over.validate(),
+            Err(ViewError::Filter(FilterError::TooManySortKeys))
+        );
+    }
+
+    #[test]
+    fn a_sort_by_the_time_of_deletion_is_refused() {
+        let by_deletion = |key| SavedView {
+            sort: vec![
+                SortSpec {
+                    key: SortKey::Title,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key,
+                    direction: Direction::Descending,
+                },
+            ],
+            ..view()
+        };
+        assert_eq!(by_deletion(SortKey::UpdatedAt).validate(), Ok(()));
+        let refused = by_deletion(SortKey::DeletedAt).validate();
+        assert_eq!(refused, Err(ViewError::SortByDeletion));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "a saved view cannot sort by the time of deletion, because it never lists deleted items"
+        );
+        // The limits of the query come first, as they do for any sort.
+        let over = SavedView {
+            sort: vec![
+                SortSpec {
+                    key: SortKey::DeletedAt,
+                    direction: Direction::Ascending,
+                };
+                MAX_SORT_KEYS + 1
+            ],
             ..view()
         };
         assert_eq!(

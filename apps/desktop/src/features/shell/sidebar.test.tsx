@@ -1,6 +1,5 @@
 // The sidebar's rows, marker and sizes come from the stylesheet, and it is hidden below the `md`
 // breakpoint, so the tests run with it in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -23,8 +22,8 @@ afterEach(async () => {
   window.localStorage.clear();
 });
 
-function withProjects() {
-  const shell = installMockCore();
+function withProjects(options: { readOnly?: boolean } = {}) {
+  const shell = installMockCore(options);
   shell.state.projects.push(
     node("p1", "project", "KEEL", "Keel"),
     node("p2", "project", "WEB", "Website"),
@@ -53,6 +52,7 @@ describe("the order of the sidebar", () => {
       "Projects",
       "KEEL Keel",
       "WEB Website",
+      "Views",
       "Trash",
       "Settings",
     ]);
@@ -115,6 +115,18 @@ describe("the order of the sidebar", () => {
   });
 });
 
+describe("the command palette button", () => {
+  it("is a 28 px outline button with a 16 px icon, like the icons of the sidebar's rows", async () => {
+    withProjects();
+    await renderApp("/");
+    const button = page.getByRole("button", { name: /^Command palette/ });
+    await expect.element(button).toBeInTheDocument();
+    const element = button.element();
+    expect(element.getBoundingClientRect().height).toBe(28);
+    expect(element.querySelector("svg")?.getBoundingClientRect().width).toBe(16);
+  });
+});
+
 describe("the rows of the sidebar", () => {
   it("is 240 px wide on the canvas surface, with 32 px rows of a 16 px icon and a name", async () => {
     withProjects();
@@ -149,5 +161,22 @@ describe("the rows of the sidebar", () => {
     expect(marker(other.element()).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(current.element()).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(other.element()).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  });
+});
+
+describe("the new project button", () => {
+  it("is enabled in a writable workspace and disabled in a read-only one, which has no project created from it", async () => {
+    withProjects();
+    await renderApp("/");
+    await expect.element(page.getByRole("button", { name: "New project", exact: true })).toBeEnabled();
+    await cleanup();
+
+    const shell = withProjects({ readOnly: true });
+    await renderApp("/");
+    await expect
+      .element(page.getByRole("link", { name: "KEEL Keel", exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "New project", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
   });
 });

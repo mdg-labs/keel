@@ -1,23 +1,35 @@
 import {
   CalendarCheckIcon,
+  CalendarIcon,
   CalendarPlusIcon,
+  ChevronsUpDownIcon,
   CircleDotIcon,
   FunnelIcon,
+  HashIcon,
+  LinkIcon,
   ListChecksIcon,
   ShapesIcon,
   SignalIcon,
+  SquareCheckIcon,
   TypeIcon,
   UserIcon,
   XIcon,
 } from "lucide-react";
-import { type ComponentType, useRef, useState } from "react";
+import { type ComponentType, type ReactNode, useRef, useState } from "react";
 import { Chip } from "@/components/marks";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuGroup, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { useDetailLookups } from "@/features/item-detail/use-detail-lookups";
-import type { NodeId } from "@/lib/bindings.gen";
+import type { FieldDef_Serialize, FieldType, NodeId } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import {
   canAdd,
@@ -27,8 +39,11 @@ import {
   fitsLimits,
 } from "./ast";
 import { ConditionEditor } from "./condition-editors";
+import { CustomConditionEditor } from "./custom/custom-condition";
+import { availability } from "./custom/ops";
 import { describeCondition, FIELD_LABELS, type FilterLookups } from "./describe";
 import { ToolbarButton, ToolbarControlContent, ToolbarTip } from "./toolbar-control";
+import { useFilterLookups } from "./use-filter-lookups";
 
 const FIELD_ICONS: Record<ConditionField, ComponentType<{ className?: string }>> = {
   status: CircleDotIcon,
@@ -39,6 +54,17 @@ const FIELD_ICONS: Record<ConditionField, ComponentType<{ className?: string }>>
   start: CalendarPlusIcon,
   due: CalendarCheckIcon,
   title: TypeIcon,
+};
+
+export const FIELD_TYPE_ICONS: Record<FieldType, ComponentType<{ className?: string }>> = {
+  text: TypeIcon,
+  number: HashIcon,
+  date: CalendarIcon,
+  single_select: ChevronsUpDownIcon,
+  multi_select: ListChecksIcon,
+  person: UserIcon,
+  checkbox: SquareCheckIcon,
+  url: LinkIcon,
 };
 
 /** The two halves of a condition's chip: the text that opens the editor and the button that removes it. */
@@ -63,39 +89,63 @@ function ConditionChip({
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState(false);
   const summary = describeCondition(condition, lookups);
+  const apply = (next: Condition) => {
+    if (onChange(next)) setOpen(false);
+    else setRefused(true);
+  };
+  // A condition on a custom field the project does not offer (any more) cannot be edited, only removed.
+  const found = condition.field === "custom" ? availability(condition, lookups.fields) : null;
+  let editor: ReactNode = null;
+  if (condition.field !== "custom") {
+    editor = (
+      <ConditionEditor
+        field={condition.field}
+        initial={condition}
+        lookups={lookups}
+        onApply={apply}
+      />
+    );
+  } else if (found?.status === "ready") {
+    editor = (
+      <CustomConditionEditor
+        def={found.def}
+        initial={condition}
+        onApply={apply}
+        people={lookups.people}
+      />
+    );
+  }
   return (
     <li className="inline-flex max-w-full">
       <Chip className="max-w-full gap-0 px-0">
-        <Popover
-          onOpenChange={(next) => {
-            setOpen(next);
-            setRefused(false);
-          }}
-          open={open}
-        >
-          <PopoverTrigger
-            className={cn(CHIP_PART, "min-w-0 rounded-s-[5px] ps-1.5 pe-1")}
-            title={summary}
+        {editor === null ? (
+          <span className="min-w-0 truncate ps-1.5 pe-1 text-muted-foreground" title={summary}>
+            {summary}
+          </span>
+        ) : (
+          <Popover
+            onOpenChange={(next) => {
+              setOpen(next);
+              setRefused(false);
+            }}
+            open={open}
           >
-            <span className="truncate">{summary}</span>
-          </PopoverTrigger>
-          <PopoverPopup align="start">
-            <ConditionEditor
-              field={condition.field}
-              initial={condition}
-              lookups={lookups}
-              onApply={(next) => {
-                if (onChange(next)) setOpen(false);
-                else setRefused(true);
-              }}
-            />
-            {refused ? (
-              <p className="mt-2 text-muted-foreground text-xs" role="alert">
-                This change does not fit: the query would be larger than the core accepts.
-              </p>
-            ) : null}
-          </PopoverPopup>
-        </Popover>
+            <PopoverTrigger
+              className={cn(CHIP_PART, "min-w-0 rounded-s-[5px] ps-1.5 pe-1")}
+              title={summary}
+            >
+              <span className="truncate">{summary}</span>
+            </PopoverTrigger>
+            <PopoverPopup align="start">
+              {editor}
+              {refused ? (
+                <p className="mt-2 text-muted-foreground text-xs" role="alert">
+                  This change does not fit: the query would be larger than the core accepts.
+                </p>
+              ) : null}
+            </PopoverPopup>
+          </Popover>
+        )}
         <Tooltip>
           <TooltipTrigger
             render={
@@ -116,11 +166,16 @@ function ConditionChip({
   );
 }
 
+/** What the editor next to the Filter control is open on: a built-in property or one of the project's custom fields. */
+type Target = { kind: "builtin"; field: ConditionField } | { kind: "custom"; def: FieldDef_Serialize };
+
 /**
  * The toolbar's Filter control (docs/design.md section 6.8): a menu of the fields a condition can
- * look at, then that field's editor, with the number of active conditions as its count. It is
- * disabled while the project's workflow and people load, when they could not be loaded, and when
- * no further condition fits in the query the core accepts.
+ * look at, the built-in properties and then the project's custom fields, then that field's
+ * editor, with the number of active conditions as its count. It is disabled while the project's
+ * workflow and people load, when they could not be loaded, and when no further condition fits in
+ * the query the core accepts. The custom fields load on their own: until they have, and when
+ * they could not be loaded, the menu says so and offers the built-in properties.
  */
 export function FilterControl({
   projectId,
@@ -131,8 +186,9 @@ export function FilterControl({
   conditions: readonly Condition[];
   onChange: (conditions: Condition[]) => void;
 }) {
-  const lookups = useDetailLookups(projectId);
-  const [field, setField] = useState<ConditionField | null>(null);
+  const lookups = useFilterLookups(projectId);
+  const { customFields } = lookups;
+  const [target, setTarget] = useState<Target | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const disabled = lookups.isPending || lookups.error !== null || !canAdd(conditions);
   const active = conditions.length > 0;
@@ -159,29 +215,66 @@ export function FilterControl({
             {CONDITION_FIELDS.map((candidate) => {
               const Icon = FIELD_ICONS[candidate];
               return (
-                <MenuItem key={candidate} onClick={() => setField(candidate)}>
+                <MenuItem
+                  key={candidate}
+                  onClick={() => setTarget({ kind: "builtin", field: candidate })}
+                >
                   <Icon />
                   {FIELD_LABELS[candidate]}
                 </MenuItem>
               );
             })}
           </MenuGroup>
+          {lookups.fields.status === "ready" && customFields.length === 0 ? null : (
+            <>
+              <MenuSeparator />
+              {lookups.fields.status === "ready" ? (
+                <MenuGroup>
+                  <MenuGroupLabel>Custom fields</MenuGroupLabel>
+                  {customFields.map((def) => {
+                    const Icon = FIELD_TYPE_ICONS[def.field_type];
+                    return (
+                      <MenuItem key={def.id} onClick={() => setTarget({ kind: "custom", def })}>
+                        <Icon />
+                        {def.name}
+                      </MenuItem>
+                    );
+                  })}
+                </MenuGroup>
+              ) : (
+                <p className="px-2 py-1.5 text-muted-foreground text-xs" role="status">
+                  {lookups.fields.status === "loading"
+                    ? "Loading custom fields…"
+                    : "The custom fields could not be loaded. The built-in conditions still work."}
+                </p>
+              )}
+            </>
+          )}
         </MenuPopup>
       </Menu>
       <Popover
         onOpenChange={(open) => {
-          if (!open) setField(null);
+          if (!open) setTarget(null);
         }}
-        open={field !== null}
+        open={target !== null}
       >
         <PopoverPopup align="end" anchor={button} finalFocus={button}>
-          {field === null ? null : (
+          {target === null ? null : target.kind === "custom" ? (
+            <CustomConditionEditor
+              def={target.def}
+              onApply={(condition) => {
+                onChange([...conditions, condition]);
+                setTarget(null);
+              }}
+              people={lookups.people}
+            />
+          ) : (
             <ConditionEditor
-              field={field}
+              field={target.field}
               lookups={lookups}
               onApply={(condition) => {
                 onChange([...conditions, condition]);
-                setField(null);
+                setTarget(null);
               }}
             />
           )}
@@ -207,7 +300,7 @@ export function ActiveFilters({
   conditions: readonly Condition[];
   onChange: (conditions: Condition[]) => void;
 }) {
-  const lookups = useDetailLookups(projectId);
+  const lookups = useFilterLookups(projectId);
   if (conditions.length === 0) return null;
   return (
     <div

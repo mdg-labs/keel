@@ -68,6 +68,7 @@ export function ParentPicker({
   onChange,
   disabled = false,
   invalid = false,
+  autoFocus = false,
 }: {
   item: Node_Serialize;
   projectId: NodeId;
@@ -75,6 +76,8 @@ export function ParentPicker({
   onChange: (parent: NodeId) => void;
   disabled?: boolean;
   invalid?: boolean;
+  /** Focuses the input once the picker has loaded. */
+  autoFocus?: boolean;
 }) {
   const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
   const candidates = useParentRows(projectId, item);
@@ -129,7 +132,12 @@ export function ParentPicker({
         }}
         value={value}
       >
-        <ComboboxInput aria-invalid={invalid} aria-label="Parent" placeholder="Choose a parent" />
+        <ComboboxInput
+          aria-invalid={invalid}
+          aria-label="Parent"
+          autoFocus={autoFocus}
+          placeholder="Choose a parent"
+        />
         <ComboboxPopup>
           <ComboboxEmpty>No parents found.</ComboboxEmpty>
           <ComboboxList>

@@ -5,7 +5,7 @@ import {
   Trash2Icon,
   UserIcon,
 } from "lucide-react";
-import { type ComponentType, type ReactElement, useRef, useState } from "react";
+import { type ComponentType, type ReactElement, useRef } from "react";
 import {
   ContextMenu,
   ContextMenuItem,
@@ -13,8 +13,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { DeleteItemDialog } from "@/features/items/delete-item";
-import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import type { EditableField } from "./columns";
 
 const ACTIONS: { field: EditableField; label: string; Icon: ComponentType }[] = [
@@ -25,55 +24,53 @@ const ACTIONS: { field: EditableField; label: string; Icon: ComponentType }[] = 
 ];
 
 /**
- * The context menu of a list row (`row` is the row element it opens on, `item` its item): one action
- * for each cell that is edited in place, and "Delete", which asks for confirmation. An edit action
- * asks for that cell's editor once the menu has closed, so that the editor does not open while the
- * menu still holds the focus.
+ * The context menu of a list row (`row` is the row element it opens on): one action for each cell
+ * that is edited in place, and "Delete", which the row answers with its confirmation. An edit
+ * action asks for that cell's editor once the menu has closed, so that the editor does not open
+ * while the menu still holds the focus. The edit actions and "Delete" are disabled in a read-only workspace.
  */
 export function RowMenu({
   row,
-  item,
   onEdit,
+  onDelete,
 }: {
   row: ReactElement;
-  item: Node_Serialize;
   onEdit: (field: EditableField) => void;
+  onDelete: () => void;
 }) {
   const chosen = useRef<EditableField | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const readOnly = useReadOnly();
   return (
-    <>
-      <ContextMenu
-        onOpenChange={(open) => {
-          if (open) chosen.current = null;
-        }}
-        onOpenChangeComplete={(open) => {
-          const field = chosen.current;
-          chosen.current = null;
-          if (!open && field) onEdit(field);
-        }}
-      >
-        <ContextMenuTrigger render={row} />
-        <ContextMenuPopup align="start">
-          {ACTIONS.map(({ field, label, Icon }) => (
-            <ContextMenuItem
-              key={field}
-              onClick={() => {
-                chosen.current = field;
-              }}
-            >
-              <Icon />
-              {label}
-            </ContextMenuItem>
-          ))}
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => setDeleting(true)} variant="destructive">
-            <Trash2Icon />
-            Delete…
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) chosen.current = null;
+      }}
+      onOpenChangeComplete={(open) => {
+        const field = chosen.current;
+        chosen.current = null;
+        if (!open && field) onEdit(field);
+      }}
+    >
+      <ContextMenuTrigger render={row} />
+      <ContextMenuPopup align="start">
+        {ACTIONS.map(({ field, label, Icon }) => (
+          <ContextMenuItem
+            disabled={readOnly}
+            key={field}
+            onClick={() => {
+              chosen.current = field;
+            }}
+          >
+            <Icon />
+            {label}
           </ContextMenuItem>
-        </ContextMenuPopup>
-      </ContextMenu>
-      {deleting ? <DeleteItemDialog item={item} onClose={() => setDeleting(false)} /> : null}
-    </>
+        ))}
+        <ContextMenuSeparator />
+        <ContextMenuItem disabled={readOnly} onClick={onDelete} variant="destructive">
+          <Trash2Icon />
+          Delete…
+        </ContextMenuItem>
+      </ContextMenuPopup>
+    </ContextMenu>
   );
 }

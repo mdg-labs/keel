@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import { ToastProvider, toastManager } from "@/components/ui/toast";
-import "@/styles/globals.css";
 
 afterEach(async () => {
   toastManager.close();

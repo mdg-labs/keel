@@ -16,6 +16,11 @@
 //! | `DeletePerson` | `RestorePerson` |
 //! | `RestorePerson` | `DeletePerson` |
 //!
+//! A person's email is checked by `Person::validate_email` when a command writes it: `CreatePerson`
+//! with an email, and `UpdatePerson` when it changes the email. A stored email that breaks the rule
+//! stays readable and an update that keeps it unchanged is accepted. An update that replaces or
+//! clears such an email has no inverse, since the undo would write back a value an update refuses.
+//!
 //! An update that changes nothing has none. The core has no rule that keeps a person live (only
 //! `SYSTEM_PERSON`, which has no row, is refused), so no inverse is refused for deleting the last
 //! one. The deletion that undoes a restore is a new one, so its tombstone names the time and
@@ -43,6 +48,9 @@ pub(super) fn create(
         tombstone: None,
     };
     valid(&person)?;
+    if let Some(email) = &person.email {
+        Person::validate_email(email).map_err(ValidationError::from)?;
+    }
     let id = person.id;
     put(draft, person, steps);
     Ok(Inverse::Command(Command::DeletePerson { id }))
@@ -64,20 +72,31 @@ pub(super) fn update(
         }
         .into());
     }
-    let changes = current.display_name != display_name || current.email != email;
+    let email_changes = current.email != email;
+    let changes = current.display_name != display_name || email_changes;
     let audit = if changes {
         current.audit.touched(env.at, env.by)
     } else {
         current.audit
     };
-    let inverse = if changes {
+    // A stored email that breaks the rule is kept as it is, and only a new value is checked. The
+    // undo of a change that replaces such an email would write the old one back, which an update
+    // refuses, so that change has no undo.
+    let restorable = !email_changes
+        || current
+            .email
+            .as_deref()
+            .is_none_or(|old| Person::validate_email(old).is_ok());
+    let inverse = if !changes {
+        Inverse::Nothing
+    } else if restorable {
         Inverse::Command(Command::UpdatePerson {
             id,
             display_name: current.display_name.clone(),
             email: current.email.clone(),
         })
     } else {
-        Inverse::Nothing
+        Inverse::Unavailable
     };
     let updated = Person {
         display_name,
@@ -86,6 +105,9 @@ pub(super) fn update(
         ..current
     };
     valid(&updated)?;
+    if email_changes && let Some(email) = &updated.email {
+        Person::validate_email(email).map_err(ValidationError::from)?;
+    }
     put(draft, updated, steps);
     Ok(inverse)
 }

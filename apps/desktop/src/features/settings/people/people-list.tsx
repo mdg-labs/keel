@@ -13,6 +13,7 @@ import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import { HeaderActions } from "@/features/shell/header-bar";
 import { Delayed, EmptyState, ErrorState } from "@/features/shell/states";
 import type { Person_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { PersonDialog } from "./person-dialog";
 import { kindLabel, SYSTEM_PERSON, usePeople } from "./use-people";
@@ -26,6 +27,7 @@ function detailOf(person: Person_Serialize): string {
 /** A deleted person with the button that restores it; the core's refusal is shown under the name. */
 function DeletedRow({ person }: { person: Person_Serialize }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [error, setError] = useState<string | null>(null);
 
   async function restore() {
@@ -42,7 +44,7 @@ function DeletedRow({ person }: { person: Person_Serialize }) {
       control={
         <Button
           aria-label={`Restore ${person.display_name}`}
-          disabled={command.isPending}
+          disabled={command.isPending || readOnly}
           onClick={() => void restore()}
           size="sm"
           variant="outline"
@@ -70,6 +72,7 @@ function DeletedRow({ person }: { person: Person_Serialize }) {
 /** The people of the workspace, and in their own section the deleted ones. */
 export function PeopleList() {
   const data = usePeople();
+  const readOnly = useReadOnly();
   const [dialog, setDialog] = useState<
     { type: "add" } | { type: "edit" | "delete"; person: Person_Serialize } | null
   >(null);
@@ -110,12 +113,13 @@ export function PeopleList() {
                   menu={
                     system ? undefined : (
                       <>
-                        <MenuItem onClick={() => setDialog({ type: "edit", person })}>
+                        <MenuItem disabled={readOnly} onClick={() => setDialog({ type: "edit", person })}>
                           <PencilIcon />
                           Edit…
                         </MenuItem>
                         <MenuSeparator />
                         <MenuItem
+                          disabled={readOnly}
                           onClick={() => setDialog({ type: "delete", person })}
                           variant="destructive"
                         >
@@ -125,6 +129,7 @@ export function PeopleList() {
                       </>
                     )
                   }
+                  menuDisabled={readOnly}
                   name={person.display_name}
                 />
               );
@@ -134,7 +139,7 @@ export function PeopleList() {
         {alone ? (
           <EmptyState
             action={
-              <Button onClick={() => setDialog({ type: "add" })} size="sm">
+              <Button disabled={readOnly} onClick={() => setDialog({ type: "add" })} size="sm">
                 <PlusIcon />
                 Add person
               </Button>
@@ -160,7 +165,7 @@ export function PeopleList() {
     <>
       {data.isPending || data.error || alone ? null : (
         <HeaderActions>
-          <Button onClick={() => setDialog({ type: "add" })} size="sm">
+          <Button disabled={readOnly} onClick={() => setDialog({ type: "add" })} size="sm">
             <PlusIcon />
             Add person
           </Button>

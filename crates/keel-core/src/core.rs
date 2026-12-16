@@ -378,14 +378,50 @@ impl Core {
         max_passes: u32,
         fail_at: Option<(usize, usize)>,
     ) -> Result<Self, KeelError> {
+        Self::open_inner(dir, config, max_passes, fail_at, None)
+    }
+
+    /// [`open_hooked`](Self::open_hooked) that also hands `hold` a second handle on the lock of
+    /// the peer slot the first open of the store took (`None` when it took none), right after
+    /// that open and before anything is repaired. The handle keeps the lock held after the
+    /// store is dropped, for as long as it is open. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`open`](Self::open), and [`KeelError::Storage`] when the handle cannot be
+    /// duplicated.
+    #[doc(hidden)]
+    pub fn open_hooked_holding_peer_lock(
+        dir: &Path,
+        config: CoreConfig,
+        max_passes: u32,
+        fail_at: Option<(usize, usize)>,
+        hold: &mut dyn FnMut(Option<std::fs::File>),
+    ) -> Result<Self, KeelError> {
+        Self::open_inner(dir, config, max_passes, fail_at, Some(hold))
+    }
+
+    fn open_inner(
+        dir: &Path,
+        config: CoreConfig,
+        max_passes: u32,
+        fail_at: Option<(usize, usize)>,
+        hold: Option<&mut dyn FnMut(Option<std::fs::File>)>,
+    ) -> Result<Self, KeelError> {
         let (mut store, _report) = Store::open(dir, &config.store_policy())?;
+        if let Some(hold) = hold {
+            hold(store.duplicate_peer_lock()?);
+        }
         // Before the index catches up, so that a repair costs no second rebuild.
         let outcome = normalize::run(&mut store, &config, fail_at, max_passes);
         if outcome.failed.is_some() {
             // The failed commit may have left writes pending in the document: it is read again
-            // from what is on disk.
+            // from what is on disk. Only a store that writes attempts a repair commit, so it
+            // holds a peer slot, which is named so that the open waits a short, bounded time
+            // for its lock if its release is late, instead of writing as a new peer.
+            let peer = store.peer_id();
             drop(store);
-            store = Store::open(dir, &config.store_policy())?.0;
+            store = Store::open(dir, &config.store_policy().after_release_of(peer))?.0;
         }
         let mut index = IndexPipeline::off();
         if !store.is_read_only() {
@@ -703,9 +739,15 @@ impl Core {
     }
 
     fn reopen(&mut self) {
-        // The old store holds the peer slot and the workspace lock; they are let go first.
-        drop(self.store.take());
-        self.store = Store::open(&self.dir, &self.config.store_policy())
+        // The old store holds the peer slot and the workspace lock; they are let go first. The
+        // open that follows names the slot, so that it waits a short, bounded time for the
+        // lock if its release is late, instead of writing as a new peer.
+        let released = self.store.take().map(|store| store.peer_id());
+        let policy = match released {
+            Some(peer) => self.config.store_policy().after_release_of(peer),
+            None => self.config.store_policy(),
+        };
+        self.store = Store::open(&self.dir, &policy)
             .ok()
             .map(|(store, _report)| store);
         // What is on disk may hold a record the failed command did append: the index is
@@ -831,6 +873,21 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: a second handle on the lock of the peer slot this core writes as, which
+    /// keeps the lock held after the core drops its store, for as long as the handle is open.
+    /// `None` when the core is closed or read-only. Not part of the API.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the handle cannot be duplicated.
+    #[doc(hidden)]
+    pub fn duplicate_peer_lock(&self) -> Result<Option<std::fs::File>, KeelError> {
+        match &self.store {
+            Some(store) => Ok(store.duplicate_peer_lock()?),
+            None => Ok(None),
+        }
     }
 
     /// A test hook: the next import that takes in changes fails the repair commit with this

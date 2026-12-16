@@ -4,6 +4,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   PlusIcon,
+  CommandIcon,
   SearchIcon,
   SettingsIcon,
   Trash2Icon,
@@ -12,8 +13,10 @@ import {
 import { useState } from "react";
 import { AppVersion } from "@/components/app-version";
 import { BrandPicker } from "@/components/brand-picker";
-import { ItemKey } from "@/components/marks";
+import { KeelMark } from "@/components/keel-mark";
+import { ItemKey, ShortcutHint } from "@/components/marks";
 import { ThemeSwitch } from "@/components/theme-switch";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Sidebar,
@@ -33,7 +36,9 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { DuplicateBadge, MarkersError, useDuplicateMarkers } from "@/features/markers/workspace-markers";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { ProjectMenu } from "@/features/projects/project-menu";
+import { ViewsGroup } from "@/features/views/sidebar-views";
 import { WorkspaceSwitcher } from "@/features/workspaces/switcher";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { forgetLastOpen } from "./device-state";
 import { ErrorState } from "./states";
@@ -147,6 +152,7 @@ function Destinations({ items }: { items: Destination[] }) {
 
 /** The projects as a collapsible group whose label carries the button that creates one. */
 function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
+  const readOnly = useReadOnly();
   return (
     <Collapsible defaultOpen render={<SidebarGroup />}>
       <SidebarGroupLabel
@@ -158,7 +164,9 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
       </SidebarGroupLabel>
       <Tooltip>
         <TooltipTrigger
-          render={<SidebarGroupAction aria-label="New project" onClick={onAdd} />}
+          render={
+            <SidebarGroupAction aria-label="New project" disabled={readOnly} onClick={onAdd} />
+          }
         >
           <PlusIcon />
         </TooltipTrigger>
@@ -174,16 +182,42 @@ function ProjectsGroup({ onAdd }: { onAdd: () => void }) {
 }
 
 /**
- * The workspace switcher, then Search and Activity, the projects (a context menu and a "…" menu on
- * each) and the trash; at the foot Settings, the theme, the brand colour and the version.
+ * The Keel mark and the workspace switcher, the button that opens the command palette, then Search
+ * and Activity, the projects (a context menu
+ * and a "…" menu on each), the saved views and the trash; at the foot Settings, the theme, the brand colour and the
+ * version.
  */
-export function AppSidebar({ workspaceName }: { workspaceName: string }) {
+export function AppSidebar({
+  workspaceName,
+  onOpenPalette,
+}: {
+  workspaceName: string;
+  onOpenPalette: () => void;
+}) {
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
   return (
     <Sidebar>
       <SidebarHeader>
-        <WorkspaceSwitcher workspaceName={workspaceName} />
+        <div className="flex items-center gap-1">
+          <KeelMark className="ms-2" decorative size={20} />
+          <div className="min-w-0 flex-1">
+            <WorkspaceSwitcher workspaceName={workspaceName} />
+          </div>
+        </div>
+        <Button
+          className="w-full justify-start gap-2 text-ui text-muted-foreground sm:text-ui"
+          onClick={onOpenPalette}
+          size="sm"
+          variant="outline"
+        >
+          <CommandIcon aria-hidden className="size-4" />
+          Command palette
+          <span className="ms-auto flex items-center gap-1">
+            <ShortcutHint>Ctrl</ShortcutHint>
+            <ShortcutHint>K</ShortcutHint>
+          </span>
+        </Button>
       </SidebarHeader>
       <SidebarContent className="gap-0">
         <SidebarGroup>
@@ -192,6 +226,7 @@ export function AppSidebar({ workspaceName }: { workspaceName: string }) {
           </SidebarGroupContent>
         </SidebarGroup>
         <ProjectsGroup onAdd={() => setCreating(true)} />
+        <ViewsGroup />
         <SidebarGroup>
           <SidebarGroupContent>
             <Destinations items={[TRASH]} />

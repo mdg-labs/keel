@@ -12,10 +12,12 @@ export function PersonFieldEditor({
   people,
   onSet,
   invalid,
+  disabled,
 }: EditorProps<PersonId | null> & { people: ReadonlyMap<PersonId, Person_Serialize> }) {
   return (
     <PersonEditor
       className={GHOST_FIELD}
+      disabled={disabled}
       invalid={invalid}
       label={field.name}
       onChange={(person) => void onSet(person)}
@@ -29,17 +31,18 @@ export function PersonFieldEditor({
  * A checkbox field. Unchecking stores `false`, which is a value; "Clear" removes the value, so
  * that an item with no value is told from one that holds `false`.
  */
-export function CheckboxEditor({ field, value, onSet, invalid }: EditorProps<boolean | null>) {
+export function CheckboxEditor({ field, value, onSet, invalid, disabled }: EditorProps<boolean | null>) {
   return (
     <div className="flex min-h-7 items-center gap-2">
       <Checkbox
         aria-invalid={invalid}
         aria-label={field.name}
         checked={value === true}
+        disabled={disabled}
         onCheckedChange={(checked) => void onSet(checked)}
       />
       {value !== null ? (
-        <Button onClick={() => void onSet(null)} size="xs" variant="ghost">
+        <Button disabled={disabled} onClick={() => void onSet(null)} size="xs" variant="ghost">
           Clear {field.name}
         </Button>
       ) : (

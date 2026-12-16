@@ -1,10 +1,9 @@
 // The menu, the dialogs and their backdrops are sized by the stylesheet; without it an inert
 // backdrop can cover the page and a popup can sit outside the test viewport. With it the sidebar
 // is hidden below the `md` breakpoint, so the tests run in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { readLastOpen, storeLastOpen } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
@@ -30,8 +29,8 @@ function summary(
 }
 
 /** A shell with the open workspace `w1` and, when asked, the others the switcher lists. */
-function seed(others: WorkspaceSummary_Serialize[] = []): Shell {
-  const shell = installMockCore();
+function seed(others: WorkspaceSummary_Serialize[] = [], options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   shell.state.workspaces.push(...others);
   shell.state.projects.push(node("p1", "project", "KEEL", "Keel"));
   return shell;
@@ -118,6 +117,9 @@ describe("the workspaces the menu lists", () => {
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .toBeInTheDocument();
+    const loading = page.getByRole("status", { name: "Loading workspaces", exact: true }).element();
+    expect(loading.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
+    expect(page.getByRole("menu").element().querySelectorAll(".animate-spin")).toHaveLength(0);
     await expect
       .element(page.getByRole("menuitem", { name: "Second", exact: true }))
       .not.toBeInTheDocument();
@@ -129,6 +131,19 @@ describe("the workspaces the menu lists", () => {
     await expect
       .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
       .not.toBeInTheDocument();
+  });
+
+  it("draws the skeleton rows of the list only after 200 ms", async () => {
+    const shell = seed([summary("w2", "Second")]);
+    hold(shell, "workspaces_list");
+    await renderApp();
+    await trigger().click();
+    await expect.element(page.getByRole("menu")).toBeInTheDocument();
+    expect(page.getByRole("menu").element().querySelectorAll("[data-slot=skeleton]")).toHaveLength(0);
+    expect(page.getByRole("menu").element().querySelectorAll("[role=status]")).toHaveLength(0);
+    await expect
+      .element(page.getByRole("status", { name: "Loading workspaces", exact: true }))
+      .toBeInTheDocument();
   });
 
   it("offers only New workspace and Rename workspace when the data folder holds just the open one", async () => {
@@ -206,6 +221,23 @@ describe("switching", () => {
     await expect
       .element(page.getByRole("menuitem", { name: "My workspace", exact: true }))
       .toBeInTheDocument();
+  });
+
+  it("shows the spinner of a switch in the row that was chosen, and only there", async () => {
+    const shell = seed([summary("w2", "Second"), summary("w3", "Third")]);
+    const release = hold(shell, "workspace_open");
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "Second", exact: true }).click();
+
+    const status = page.getByRole("status", { name: "Opening the workspace", exact: true });
+    await expect.element(status).toBeInTheDocument();
+    const menu = page.getByRole("menu").element();
+    expect(menu.querySelectorAll("[role=status]")).toHaveLength(1);
+    expect(status.element().closest("[role=menuitem]")?.textContent).toContain("Second");
+    expect(status.element().closest("[role=menuitem]")?.getAttribute("aria-disabled")).toBe("true");
+    release();
+    await expect.element(trigger("Second")).toBeInTheDocument();
   });
 
   it("shows a failed switch as an error in the menu while the open workspace stays shown", async () => {
@@ -453,5 +485,130 @@ describe("renaming the open workspace", () => {
       .toBeInTheDocument();
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(trigger()).toBeInTheDocument();
+  });
+});
+
+/** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
+}
+
+/** Tries Cancel, the close button and Escape on `dialog`, and sees that it stays open. */
+async function tryToDismiss(dialog: ReturnType<typeof page.getByRole>) {
+  await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  await settled();
+  await expect.element(dialog).toBeInTheDocument();
+}
+
+describe("dismissing a workspace dialog while its command runs", () => {
+  it("keeps the new workspace dialog open until the workspace is created and opened", async () => {
+    const shell = seed();
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "New workspace…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New workspace", exact: true });
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Third");
+    const release = hold(shell, "workspace_create");
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(trigger("Third")).toBeInTheDocument();
+    expect(shell.callsOf("workspace_create")).toHaveLength(1);
+  });
+
+  it("can dismiss the new workspace dialog again once the command is refused", async () => {
+    const shell = seed();
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "New workspace…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New workspace", exact: true });
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Third");
+    shell.state.failNext.set(
+      "workspace_create",
+      refuse({ kind: "validation", message: "the name is too long" }),
+    );
+    const release = hold(shell, "workspace_create");
+    await dialog.getByRole("button", { name: "Create workspace", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect
+      .element(dialog.getByRole("alert").getByText("the name is too long", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the rename workspace dialog open until the command is answered", async () => {
+    const shell = seed();
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "Rename workspace…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Rename workspace", exact: true });
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Renamed");
+    const release = hold(shell, "core_execute:rename_workspace");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(trigger("Renamed")).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:rename_workspace")).toHaveLength(1);
+  });
+
+  it("can dismiss the rename workspace dialog again once the command is refused", async () => {
+    const shell = seed();
+    await renderApp();
+    await openMenu();
+    await page.getByRole("menuitem", { name: "Rename workspace…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Rename workspace", exact: true });
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Renamed");
+    shell.state.failNext.set(
+      "core_execute:rename_workspace",
+      refuse({ kind: "validation", message: "invalid: the name is too long" }),
+    );
+    const release = hold(shell, "core_execute:rename_workspace");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect
+      .element(dialog.getByRole("alert").getByText("invalid: the name is too long", { exact: true }))
+      .toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("the menu in a read-only workspace", () => {
+  it("disables Rename workspace and keeps New workspace and the other workspaces usable", async () => {
+    const shell = seed([summary("w2", "Second")], { readOnly: true });
+    await renderApp();
+    await openMenu();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Rename workspace…", exact: true }))
+      .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "New workspace…", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(page.getByRole("menuitem", { name: "Second", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("offers Rename workspace in a writable one", async () => {
+    seed();
+    await renderApp();
+    await openMenu();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Rename workspace…", exact: true }))
+      .not.toHaveAttribute("aria-disabled", "true");
   });
 });

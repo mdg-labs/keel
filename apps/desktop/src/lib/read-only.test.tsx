@@ -1,5 +1,4 @@
 // The toast is placed by the stylesheet; without it the viewport has no size.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, describe, expect, it } from "vitest";
 import { page } from "vitest/browser";

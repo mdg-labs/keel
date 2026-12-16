@@ -431,7 +431,7 @@ mod query {
         fn sort(&mut self) -> Vec<SortSpec> {
             (0..self.byte() % 4)
                 .map(|_| {
-                    let key = match self.byte() % 10 {
+                    let key = match self.byte() % 11 {
                         0 => SortKey::Title,
                         1 => SortKey::Status,
                         2 => SortKey::Priority,
@@ -440,6 +440,7 @@ mod query {
                         5 => SortKey::CreatedAt,
                         6 => SortKey::UpdatedAt,
                         7 => SortKey::Rank,
+                        8 => SortKey::DeletedAt,
                         _ => match self.field() {
                             Some((field, ..)) => SortKey::Custom { field },
                             None => SortKey::Custom { field: unknown() },
@@ -1214,6 +1215,75 @@ mod query {
                 only(predicate(Predicate::Parent { parent: Some(epic) }))
             ),
             [below]
+        );
+    }
+
+    #[test]
+    fn the_time_of_deletion_orders_the_trash_whatever_the_last_edit_was() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let oldest = make(&mut core, NodeKind::Task, keel, "Edited longest ago");
+        let middle = make(&mut core, NodeKind::Task, keel, "Edited in between");
+        let newest = make(&mut core, NodeKind::Task, keel, "Edited last");
+        let live = make(&mut core, NodeKind::Task, keel, "Still here");
+        run(&mut core, retitle(middle, "Edited in between, again"));
+        run(&mut core, retitle(newest, "Edited last, again"));
+        // The one edited longest ago is deleted last; deleting leaves `updated_at` as it was.
+        for id in [newest, middle, oldest] {
+            run(&mut core, Command::DeleteItem { id });
+        }
+        let trash = |key, direction| ItemQuery {
+            filter: predicate(Predicate::Deleted { deleted: true }),
+            include_deleted: true,
+            ..sorted(key, direction)
+        };
+
+        assert_eq!(
+            ids(&core, trash(SortKey::UpdatedAt, Direction::Descending)),
+            [newest, middle, oldest],
+            "the last edit orders them the other way round"
+        );
+        assert_eq!(
+            ids(&core, trash(SortKey::DeletedAt, Direction::Descending)),
+            [oldest, middle, newest]
+        );
+        assert_eq!(
+            ids(&core, trash(SortKey::DeletedAt, Direction::Ascending)),
+            [newest, middle, oldest]
+        );
+
+        // A node without a tombstone has no deletion time: it comes after the deleted ones in
+        // both directions, in rank order.
+        let everything = |direction| ItemQuery {
+            include_deleted: true,
+            ..sorted(SortKey::DeletedAt, direction)
+        };
+        assert_eq!(
+            ids(&core, everything(Direction::Descending)),
+            [oldest, middle, newest, keel, live]
+        );
+        assert_eq!(
+            ids(&core, everything(Direction::Ascending)),
+            [newest, middle, oldest, keel, live]
+        );
+
+        // Pages are windows of that order.
+        let window = |offset| ItemQuery {
+            page: Page { limit: 2, offset },
+            ..trash(SortKey::DeletedAt, Direction::Descending)
+        };
+        assert_eq!(ids(&core, window(0)), [oldest, middle]);
+        assert_eq!(ids(&core, window(2)), [newest]);
+
+        // A restored item has no deletion time again, and a later deletion is the newest.
+        run(&mut core, Command::RestoreItem { id: oldest });
+        assert_eq!(
+            ids(&core, trash(SortKey::DeletedAt, Direction::Descending)),
+            [middle, newest]
+        );
+        run(&mut core, Command::DeleteItem { id: oldest });
+        assert_eq!(
+            ids(&core, trash(SortKey::DeletedAt, Direction::Descending)),
+            [oldest, middle, newest]
         );
     }
 

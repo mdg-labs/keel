@@ -20,8 +20,8 @@ mod workspace {
     use std::time::{Duration, Instant};
 
     use keel_core::{
-        AuthorContext, Client, Core, KeelError, NewPerson, PersonKind, Query, QueryResult,
-        SYSTEM_PERSON, StatusCategory, ValidationError, default_data_dir_with,
+        AuthorContext, Client, Core, KeelError, NewPerson, Person, PersonError, PersonKind, Query,
+        QueryResult, SYSTEM_PERSON, StatusCategory, ValidationError, default_data_dir_with,
     };
     use keel_store::CreateStage;
 
@@ -342,6 +342,60 @@ mod workspace {
         assert_eq!(error, KeelError::Validation(ValidationError::SystemPerson));
         for dir in [blank_workspace, blank_person, as_system] {
             assert!(!dir.exists(), "{} was created", dir.display());
+        }
+    }
+
+    #[test]
+    fn the_first_persons_email_is_checked_like_a_created_persons_before_anything_is_written() {
+        let tmp = TempDir::new();
+        let with_email = |email: Option<&str>| NewPerson {
+            display_name: "Ada".to_owned(),
+            email: email.map(str::to_owned),
+        };
+        let too_long = format!("{}@example.com", "a".repeat(Person::MAX_EMAIL_CHARS));
+        let mut refused = Vec::new();
+        for (index, email) in [
+            "plain",
+            "a@@b.c",
+            "a@",
+            "a b@c.d",
+            "a@b.c\n",
+            " a@b.c",
+            too_long.as_str(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = tmp.path(&format!("refused-{index}"));
+            let error =
+                Core::create(&dir, "Home", &with_email(Some(email)), config(1, 1)).unwrap_err();
+            let rule = Person::validate_email(email).unwrap_err();
+            assert_eq!(
+                error,
+                KeelError::Validation(ValidationError::Person(rule)),
+                "{email:?}"
+            );
+            assert!(
+                matches!(
+                    error,
+                    KeelError::Validation(ValidationError::Person(
+                        PersonError::InvalidEmail { .. }
+                    ))
+                ),
+                "{email:?}"
+            );
+            refused.push(dir);
+        }
+        for dir in refused {
+            assert!(!dir.exists(), "{} was created", dir.display());
+        }
+
+        for (index, email) in [None, Some("ada@example.com")].into_iter().enumerate() {
+            let dir = tmp.path(&format!("accepted-{index}"));
+            let core = Core::create(&dir, "Home", &with_email(email), config(1, 1)).unwrap();
+            let found = people(&core, true);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].email.as_deref(), email);
         }
     }
 

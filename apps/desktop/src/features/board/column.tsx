@@ -6,28 +6,37 @@ import { Count, StatusMark } from "@/components/marks";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { type Condition, itemsFilter } from "@/features/filters/ast";
+import type { Condition } from "@/features/filters/ast";
 import { useItemPages } from "@/features/list/use-item-pages";
+import { ItemMarkersHint, ItemMarkersProvider } from "@/features/markers/marker-badge";
+import { useItemMarkers } from "@/features/markers/use-item-markers";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type {
   LocalDate,
   NodeId,
   PersonId,
   Person_Serialize,
-  SortSpec_Deserialize,
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
-import { type ColumnData, columnDropId, NO_SHIFT, SortableCard, useBoardDnd } from "./dnd/board-dnd";
-import { applyMove, countChange } from "./dnd/drop";
+import {
+  type ColumnData,
+  columnDropId,
+  NO_SHIFT,
+  SortableCard,
+  useBoardDnd,
+} from "./dnd/board-dnd";
+import { applyMove, countChange, type Following, readFollowing } from "./dnd/drop";
+import { type BoardKeys, useCardKeys } from "./keyboard";
 import { QuickAdd } from "./quick-add";
+import { columnFilter, RANK_ORDER } from "./use-board-columns";
 
 const SKELETON_CARDS = 3;
-const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
 
 /** A card's shape while its lane loads: the same border, padding and lines as `ItemCard`. */
-function SkeletonCard() {
+export function SkeletonCard() {
   return (
     <div
       aria-hidden
@@ -62,6 +71,7 @@ export function Column({
   onOpenItem,
   onNeedsFields,
   onCreated,
+  keys,
 }: {
   projectId: NodeId;
   status: Status_Serialize;
@@ -72,14 +82,16 @@ export function Column({
   onOpenItem: (id: string) => void;
   onNeedsFields: (title: string, status: StatusId) => void;
   onCreated: (id: string, title: string) => void;
+  /** What the keys of a card need of the board around the column. */
+  keys: BoardKeys;
 }) {
-  const items = useItemPages(
-    itemsFilter(projectId, conditions, today, [
-      { type: "predicate", value: { type: "status", statuses: [status.id] } },
-    ]),
-    RANK_ORDER,
-    pageSize,
+  const filter = columnFilter(projectId, conditions, today, status.id);
+  const items = useItemPages(filter, RANK_ORDER, pageSize);
+  const pageIds = useMemo(
+    () => (items.data?.pages ?? []).map((loaded) => loaded.rows.map((row) => row.node.id)),
+    [items.data],
   );
+  const markers = useItemMarkers(pageIds);
   const {
     rows,
     total,
@@ -90,16 +102,28 @@ export function Column({
     fetchNextPage,
   } = items;
 
+  // The first card that is not loaded, read when a card is dropped at the end of the loaded ones:
+  // the card is put before it, since naming only the last loaded one could leave the dropped card
+  // behind the cards that are not loaded. The last loaded card is the one of the loaded pages, not
+  // of the cards as shown with a move applied.
+  const loadedPages = items.data?.pages ?? [];
+  const loaded = loadedPages.reduce((count, loadedPage) => count + loadedPage.rows.length, 0);
+  const last = loadedPages.at(-1)?.rows.at(-1)?.node.id;
+  const following: Following =
+    hasNextPage && last !== undefined ? readFollowing(filter, RANK_ORDER, loaded, last) : null;
+
   const dnd = useBoardDnd();
   const shownRows = useMemo(() => applyMove(rows, status.id, dnd.move), [rows, status.id, dnd.move]);
   const ids = useMemo(() => shownRows.map((row) => row.node.id), [shownRows]);
+  const onKeyDown = useCardKeys({ status, ids, rows: shownRows, following, keys });
   const shownTotal = total + countChange(rows, status.id, dnd.move);
   const { setNodeRef } = useDroppable({
     id: columnDropId(status.id),
-    data: { type: "column", status: status.id, ids } satisfies ColumnData,
+    data: { type: "column", status: status.id, ids, following } satisfies ColumnData,
   });
   const droppable = !dnd.dragging || dnd.canDrop(status.id);
   const refusal = useId();
+  const readOnly = useReadOnly();
   const [adding, setAdding] = useState(false);
   const addInput = useRef<HTMLInputElement>(null);
 
@@ -128,7 +152,7 @@ export function Column({
     );
   } else {
     body = (
-      <>
+      <ItemMarkersProvider markers={markers.byItem}>
         <SortableContext id={status.id} items={ids}
           strategy={dnd.move ? NO_SHIFT : verticalListSortingStrategy}
         >
@@ -136,6 +160,7 @@ export function Column({
             <SortableCard
               category={status.category}
               key={row.node.id}
+              following={following}
               onOpen={onOpenItem}
               people={people}
               row={row}
@@ -144,6 +169,9 @@ export function Column({
             />
           ))}
         </SortableContext>
+        {markers.error ? (
+          <ItemMarkersHint className="px-1" error={markers.error} onRetry={markers.retry} />
+        ) : null}
         {items.isError ? (
           <ErrorState
             error={items.error}
@@ -172,7 +200,7 @@ export function Column({
             {isFetchingNextPage ? "Loading more…" : "Load more"}
           </Button>
         ) : null}
-      </>
+      </ItemMarkersProvider>
     );
   }
 
@@ -182,6 +210,7 @@ export function Column({
       aria-label={status.name}
       className={cn("flex w-72 shrink-0 flex-col rounded-lane bg-lane", !droppable && "opacity-50")}
       data-droppable={dnd.dragging ? String(droppable) : undefined}
+      data-status={status.id}
     >
       <header className="flex h-8 shrink-0 items-center gap-2 px-3">
         <span aria-hidden className="inline-flex shrink-0">
@@ -197,6 +226,7 @@ export function Column({
               <Button
                 aria-label={`Add item to ${status.name}`}
                 className="-me-1 ms-auto"
+                disabled={readOnly}
                 onClick={() => {
                   if (adding) addInput.current?.focus();
                   else setAdding(true);
@@ -219,6 +249,7 @@ export function Column({
       <div
         className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-2 pb-2"
         data-testid="column-cards"
+        onKeyDown={onKeyDown}
         ref={setNodeRef}
       >
         {body}

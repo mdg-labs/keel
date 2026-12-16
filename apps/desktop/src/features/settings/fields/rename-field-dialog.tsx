@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { FormField } from "@/components/form-field";
+import { closeUnlessPending } from "@/components/pending-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,8 +20,9 @@ import { useCoreCommand } from "@/lib/use-core";
 
 /**
  * The "Rename field" dialog; it is mounted while it is open, and `onClose` unmounts it. The
- * core's refusal (a name another live field has) is shown at the name. The name cannot be edited
- * while the command runs.
+ * core's refusal (a name another live field has) is shown at the name, and editing the name
+ * clears it. The name cannot be edited while the command runs, and the dialog cannot be
+ * dismissed.
  */
 export function RenameFieldDialog({
   field,
@@ -50,12 +52,12 @@ export function RenameFieldDialog({
 
   return (
     <Dialog
-      onOpenChange={(open) => {
+      onOpenChange={closeUnlessPending(command.isPending, (open) => {
         if (!open) onClose();
-      }}
+      })}
       open
     >
-      <DialogPopup>
+      <DialogPopup closeProps={{ disabled: command.isPending }}>
         <DialogHeader>
           <DialogTitle>Rename field</DialogTitle>
           <DialogDescription>Items keep their values; only the name changes.</DialogDescription>
@@ -67,14 +69,19 @@ export function RenameFieldDialog({
                 aria-invalid={error !== null || undefined}
                 aria-label="Field name"
                 autoFocus
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setError(null);
+                }}
                 readOnly={command.isPending}
                 value={name}
               />
             </FormField>
           </DialogPanel>
           <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+            <DialogClose disabled={command.isPending} render={<Button variant="outline" />}>
+              Cancel
+            </DialogClose>
             <Button disabled={command.isPending} type="submit">
               Rename
             </Button>

@@ -1,6 +1,5 @@
 // The bar and the strips are sized by the stylesheet, and the sidebar is hidden below the `md`
 // breakpoint, so the tests run with it in a viewport above it.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import {
   createMemoryHistory,
@@ -127,6 +126,19 @@ describe("the header bar", () => {
     expect(crumbs.map((item) => item.textContent)).toEqual(["My workspace", "Settings", "Probe"]);
     expect(crumbs[1].querySelector("a")?.getAttribute("href")).toBe("/settings");
     expect(crumbs[2].querySelector("a")).toBeNull();
+  });
+
+  it("draws a parent that names a route with parameters from its own params, not the location's", async () => {
+    installMockCore();
+    await renderProbe(() => (
+      <PageHeader
+        name="Probe"
+        parent={{ name: "Keel", to: "/projects/$projectId/list", params: { projectId: "p9" } }}
+      />
+    ));
+    await expect.element(page.getByRole("heading", { level: 1, name: "Probe", exact: true })).toBeInTheDocument();
+    const crumbs = [...(bar()?.querySelectorAll("[data-slot=breadcrumb-item]") ?? [])];
+    expect(crumbs[1].querySelector("a")?.getAttribute("href")).toBe("/projects/p9/list");
   });
 
   it("shows only the workspace on a route that names no page", async () => {

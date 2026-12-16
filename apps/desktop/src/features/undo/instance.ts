@@ -1,6 +1,6 @@
 import { toastManager } from "@/components/ui/toast";
 import type { Executed_Serialize } from "@/lib/bindings.gen";
-import { replay, workspaceSwitchUnderWay } from "@/lib/core";
+import { CoreError, replay, workspaceSwitchUnderWay } from "@/lib/core";
 import { type UndoDirection, UndoSession } from "./session";
 import { UndoStack } from "./stack";
 
@@ -17,7 +17,13 @@ export function onUndoReplayed(listener: (executed: Executed_Serialize) => void)
   };
 }
 
+/**
+ * An inverse that the shell refused because the app switched to another workspace after sending
+ * it ran nothing, and says nothing about the workspace that is open now: its entry is dropped and
+ * no failure is shown over that workspace.
+ */
 function showFailure(direction: UndoDirection, error: unknown) {
+  if (error instanceof CoreError && error.workspaceLeft) return;
   toastManager.add({
     type: "error",
     title: direction === "undo" ? "Could not undo" : "Could not redo",

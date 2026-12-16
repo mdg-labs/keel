@@ -21,8 +21,8 @@ const DELETED_ITEMS: Filter_Deserialize = {
   ],
 };
 
-/** No sort key is the time of a deletion; the last change is the nearest there is. */
-const NEWEST_FIRST: SortSpec_Deserialize[] = [{ key: { type: "updated_at" }, direction: "descending" }];
+/** The most recently deleted first: a delete does not touch an item's last change, so that is no stand-in for it. */
+const NEWEST_FIRST: SortSpec_Deserialize[] = [{ key: { type: "deleted_at" }, direction: "descending" }];
 
 /**
  * The deleted items of the workspace, newest first, a page at a time: `fetchNextPage` appends the

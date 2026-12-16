@@ -14,7 +14,9 @@ const DROPBOX: SyncedFolder = { provider: "dropbox", root: "D:\\Dropbox" };
 
 const TITLE = "Your data folder is in a synced folder";
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Wide enough for the sidebar, which the stylesheet hides below the `md` breakpoint.
+  await page.viewport(1280, 800);
   installMatchMedia(false);
   window.localStorage.clear();
 });

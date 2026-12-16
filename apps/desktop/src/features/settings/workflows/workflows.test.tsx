@@ -5,8 +5,6 @@ import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workflow } from "@/test/mock-core";
-// The popups of Base UI have no size rules without the stylesheet.
-import "@/styles/globals.css";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -15,8 +13,8 @@ const DOING = "s-doing";
 const DONE = "s-done";
 
 /** A shell with the workflow `w1` (three statuses) that the project `p1` follows, and `w2`, followed by none. */
-function seed(): Shell {
-  const shell = installMockCore();
+function seed(options: { readOnly?: boolean } = {}): Shell {
+  const shell = installMockCore(options);
   const project = node("p1", "project", "KEEL", "Keel");
   project.workflow = "w1";
   shell.state.projects.push(project);
@@ -266,6 +264,22 @@ describe("the workflow list", () => {
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("clears the refusal of the create dialog when a status is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:create_workflow",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    await renderApp("/settings/workflows");
+    await page.getByRole("button", { name: "New workflow", exact: true }).click();
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Support");
+    await page.getByRole("button", { name: "Create workflow", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(DUPLICATE_DONE)).toBeInTheDocument();
+
+    await page.getByRole("textbox", { name: "Status 2 name", exact: true }).fill("Finished");
+    expect(page.getByText(DUPLICATE_DONE).elements()).toHaveLength(0);
+  });
+
   it("keeps the create dialog open through Cancel, the close button and Escape until the answer, then closes", async () => {
     const shell = seed();
     const release = hold(shell, "create_workflow");
@@ -308,6 +322,31 @@ describe("the workflow list", () => {
     await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeEnabled();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("clears the refusal at the name of the rename dialog when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:rename_workflow",
+      refuse({ kind: "validation", message: DELETED_WORKFLOW }),
+    );
+    await renderApp("/settings/workflows");
+    await pickFromMenu("Bugs", "Rename");
+    const name = page.getByRole("textbox", { name: "Workflow name", exact: true });
+    await name.fill("Defects");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByRole("dialog").getByText(DELETED_WORKFLOW)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Faults");
+    expect(page.getByText(DELETED_WORKFLOW).elements()).toHaveLength(0);
+    await expect.element(name).not.toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(page.getByText("Enter a name.", { exact: true })).toBeInTheDocument();
+    await name.fill("F");
+    expect(page.getByText("Enter a name.", { exact: true }).elements()).toHaveLength(0);
   });
 
   it("renames a workflow and shows the new name after the refetch", async () => {
@@ -657,6 +696,25 @@ describe("the workflow page", () => {
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("clears the refusal at the name of the status dialog when the name is edited", async () => {
+    const shell = seed();
+    shell.state.failNext.set(
+      "core_execute:add_status",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "Status name", exact: true });
+    await name.fill("Done");
+    await page.getByRole("dialog").getByRole("button", { name: "Add status", exact: true }).click();
+    await expect.element(page.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(name).toHaveAttribute("aria-invalid", "true");
+
+    await name.fill("Review");
+    expect(page.getByText(DUPLICATE_DONE).elements()).toHaveLength(0);
+    await expect.element(name).not.toHaveAttribute("aria-invalid", "true");
+  });
+
   it("sends the status rename again for the same name and shows the refusal again", async () => {
     const shell = seed();
     const refusal = refuse({ kind: "validation", message: DUPLICATE_DONE });
@@ -885,5 +943,181 @@ describe("the workflow page", () => {
       shown.element().closest("[data-slot=field]")?.querySelector("[aria-label='Move items to']"),
     ).not.toBeNull();
     expect(statusNames()).toEqual(["To do", "In progress", "Done"]);
+  });
+});
+
+describe("dismissing a rename or status dialog while its command runs", () => {
+  const cancel = () => page.getByRole("button", { name: "Cancel", exact: true });
+
+  async function tryToDismiss(dialog: ReturnType<typeof page.getByRole>) {
+    await expect.element(cancel()).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await settled();
+    await expect.element(dialog).toBeInTheDocument();
+  }
+
+  async function openRenameWorkflow() {
+    await renderApp("/settings/workflows");
+    await pickFromMenu("Bugs", "Rename");
+    await page.getByRole("textbox", { name: "Workflow name", exact: true }).fill("Defects");
+    return page.getByRole("dialog", { name: "Rename workflow" });
+  }
+
+  async function openAddStatus() {
+    await renderApp("/settings/workflows/w1");
+    await page.getByRole("button", { name: "Add status", exact: true }).click();
+    await page.getByRole("textbox", { name: "Status name", exact: true }).fill("Review");
+    return page.getByRole("dialog", { name: "Add status" });
+  }
+
+  async function openRenameStatus() {
+    await renderApp("/settings/workflows/w1");
+    await pickFromMenu("In progress", "Rename");
+    await page.getByRole("textbox", { name: "Status name", exact: true }).fill("Doing");
+    return page.getByRole("dialog", { name: "Rename status" });
+  }
+
+  it("keeps the rename workflow dialog open until the workflow is renamed", async () => {
+    const shell = seed();
+    const dialog = await openRenameWorkflow();
+    const release = hold(shell, "rename_workflow");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("link", { name: "Defects", exact: true })).toBeInTheDocument();
+    expect(shell.callsOf("core_execute:rename_workflow")).toHaveLength(1);
+  });
+
+  it("can dismiss the rename workflow dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openRenameWorkflow();
+    shell.state.failNext.set(
+      "core_execute:rename_workflow",
+      refuse({ kind: "validation", message: DELETED_WORKFLOW }),
+    );
+    const release = hold(shell, "rename_workflow");
+    await page.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog.getByText(DELETED_WORKFLOW)).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the add status dialog open until the status is added", async () => {
+    const shell = seed();
+    const dialog = await openAddStatus();
+    const release = hold(shell, "add_status");
+    await dialog.getByRole("button", { name: "Add status", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done", "Review"]);
+    expect(shell.callsOf("core_execute:add_status")).toHaveLength(1);
+  });
+
+  it("can dismiss the add status dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openAddStatus();
+    shell.state.failNext.set(
+      "core_execute:add_status",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    const release = hold(shell, "add_status");
+    await dialog.getByRole("button", { name: "Add status", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  it("keeps the rename status dialog open until the status is renamed", async () => {
+    const shell = seed();
+    const dialog = await openRenameStatus();
+    const release = hold(shell, "rename_status");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.poll(statusNames).toEqual(["To do", "Doing", "Done"]);
+    expect(shell.callsOf("core_execute:rename_status")).toHaveLength(1);
+  });
+
+  it("can dismiss the rename status dialog again once the command is refused", async () => {
+    const shell = seed();
+    const dialog = await openRenameStatus();
+    shell.state.failNext.set(
+      "core_execute:rename_status",
+      refuse({ kind: "validation", message: DUPLICATE_DONE }),
+    );
+    const release = hold(shell, "rename_status");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+
+    await tryToDismiss(dialog);
+    release();
+    await expect.element(dialog.getByText(DUPLICATE_DONE)).toBeInTheDocument();
+    await expect.element(cancel()).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+});
+
+describe("in a read-only workspace", () => {
+  it("lists the workflows with their projects and disables New workflow and the menu of each row", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/workflows");
+    await expect
+      .element(page.getByRole("link", { name: "Default", exact: true }))
+      .toHaveAccessibleDescription("Used by KEEL Keel");
+    await expect.element(page.getByRole("link", { name: "Bugs", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "New workflow", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Bugs actions", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Default actions", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("shows the statuses on the workflow page with every control that changes them disabled", async () => {
+    const shell = seed({ readOnly: true });
+    await renderApp("/settings/workflows/w1");
+    await expect.poll(statusNames).toEqual(["To do", "In progress", "Done"]);
+    await expect.element(page.getByRole("button", { name: "Rename workflow", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Add status", exact: true })).toBeDisabled();
+    for (const name of ["To do", "In progress", "Done"]) {
+      await expect.element(page.getByRole("combobox", { name: `Category of ${name}`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `Move ${name} up`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `Move ${name} down`, exact: true })).toBeDisabled();
+      await expect.element(page.getByRole("button", { name: `${name} actions`, exact: true })).toBeDisabled();
+    }
+    await expect.element(page.getByRole("radio", { name: "Any move allowed", exact: true })).toBeDisabled();
+    await expect
+      .element(page.getByRole("radio", { name: "Only the moves checked below", exact: true }))
+      .toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Save transitions", exact: true })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Discard changes", exact: true })).toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("disables the allow-list's cells, which still show the moves", async () => {
+    const shell = seed({ readOnly: true });
+    const [flow] = shell.state.workflows;
+    if (flow) flow.transitions = [[TODO, DOING]];
+    await renderApp("/settings/workflows/w1");
+    const cell = page.getByRole("checkbox", { name: "Allow moving from To do to In progress", exact: true });
+    await expect.element(cell).toBeChecked();
+    await expect.element(cell).toBeDisabled();
+    await expect
+      .element(page.getByRole("checkbox", { name: "Allow moving from Done to To do", exact: true }))
+      .toBeDisabled();
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
   });
 });

@@ -1,12 +1,12 @@
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { LinkRow, RowsSkeleton } from "@/features/settings/settings-parts";
+import { RowsSkeleton } from "@/features/settings/settings-parts";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
 import { useWorkflowData } from "@/features/settings/workflows/workflow-data";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { Node_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { ChangeWorkflowDialog } from "./change-workflow-dialog";
 
 /**
@@ -15,10 +15,11 @@ import { ChangeWorkflowDialog } from "./change-workflow-dialog";
  */
 export function ProjectWorkflow({ project }: { project: Node_Serialize }) {
   const data = useWorkflowData();
+  const readOnly = useReadOnly();
   const [open, setOpen] = useState(false);
 
   const change = (
-    <Button onClick={() => setOpen(true)} size="sm" variant="outline">
+    <Button disabled={readOnly} onClick={() => setOpen(true)} size="sm" variant="outline">
       Change workflow…
     </Button>
   );
@@ -46,14 +47,11 @@ export function ProjectWorkflow({ project }: { project: Node_Serialize }) {
         title="Workflow"
       >
         {workflow ? (
-          <LinkRow
+          <SettingsRow
             control={change}
-            link={(props) => (
-              <Link {...props} params={{ workflowId: workflow.id }} to="/settings/workflows/$workflowId">
-                {workflow.name}
-              </Link>
-            )}
             name={workflow.name}
+            params={{ workflowId: workflow.id }}
+            to="/settings/workflows/$workflowId"
           />
         ) : (
           <SettingsRow control={change} name="No workflow" />

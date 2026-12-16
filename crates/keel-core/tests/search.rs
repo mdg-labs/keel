@@ -14,7 +14,8 @@ mod query {
     use keel_core::{
         ChangedEntity, Command, Core, Filter, FilterError, ItemQuery, KeelError, MAX_PAGE_LIMIT,
         MAX_SEARCH_TERMS, MAX_SEARCH_TEXT_CHARS, Node, NodeId, NodeKind, Page, Predicate, Priority,
-        Query, QueryResult, SearchQuery, StatusCategory, StatusId, ValidationError,
+        Query, QueryResult, SearchMatch, SearchQuery, StatusCategory, StatusId, TextRange,
+        ValidationError,
     };
 
     use crate::common::{
@@ -623,6 +624,211 @@ mod query {
     }
 
     // ---- when the index cannot answer ----------------------------------------------------
+
+    // ---- where a search matched ----------------------------------------------------------
+
+    /// The rows `text` finds, by title, with where each matched.
+    fn matches(core: &Core, text: &str) -> Vec<(String, Option<SearchMatch>)> {
+        match core.query(&Query::Search(search(text))).unwrap() {
+            QueryResult::Items(page) => page
+                .rows
+                .into_iter()
+                .map(|row| (row.node.title, row.search))
+                .collect(),
+            other => panic!("not items: {other:?}"),
+        }
+    }
+
+    /// The only row `text` finds, and where it matched.
+    fn matched(core: &Core, text: &str) -> (String, SearchMatch) {
+        let mut rows = matches(core, text);
+        assert_eq!(rows.len(), 1, "{text:?} finds {rows:?}");
+        let (title, search) = rows.remove(0);
+        (title, search.expect("a search row says where it matched"))
+    }
+
+    /// The part of `text` a range covers, cut by UTF-16 code units, as `text.slice` does.
+    fn cut(text: &str, range: TextRange) -> String {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        String::from_utf16(&units[range.start as usize..range.end as usize]).unwrap()
+    }
+
+    fn cuts(text: &str, ranges: &[TextRange]) -> Vec<String> {
+        ranges.iter().map(|range| cut(text, *range)).collect()
+    }
+
+    #[test]
+    fn a_search_row_says_where_the_text_matched_the_title_and_the_description() {
+        let (_tmp, mut core, keel) = workspace();
+        let both = make(&mut core, NodeKind::Task, keel, "Retry policy");
+        describe(&mut core, both, "How the retry works");
+        let description_only = make(&mut core, NodeKind::Task, keel, "Plain");
+        describe(
+            &mut core,
+            description_only,
+            "A **budget** line, see foo-bar.",
+        );
+        make(&mut core, NodeKind::Task, keel, "Foo-bar title");
+
+        // A title match: ranges in the title, no excerpt.
+        let (title, found) = matched(&core, "policy");
+        assert_eq!(title, "Retry policy");
+        assert_eq!(cuts(&title, &found.title), ["policy"]);
+        assert_eq!(found.excerpt, None);
+
+        // A description match: no title ranges, an excerpt with its own.
+        let (title, found) = matched(&core, "budget");
+        assert_eq!(title, "Plain");
+        assert_eq!(found.title, []);
+        let excerpt = found.excerpt.expect("the description matched");
+        assert_eq!(excerpt.text, "A **budget** line, see foo-bar.");
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["budget"]);
+        assert!(!excerpt.cut_before && !excerpt.cut_after);
+
+        // Both, and a prefix, which marks the whole word it begins.
+        let (_, found) = matched(&core, "retr");
+        assert_eq!(cuts("Retry policy", &found.title), ["Retry"]);
+        let excerpt = found.excerpt.unwrap();
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["retry"]);
+
+        // Punctuation: `foo-ba` is the word `foo-bar`, wherever it is; what the user types around
+        // a word is not part of it.
+        let rows = matches(&core, "foo-ba");
+        assert_eq!(rows.len(), 2);
+        for (title, found) in rows {
+            let found = found.unwrap();
+            match title.as_str() {
+                "Foo-bar title" => assert_eq!(cuts(&title, &found.title), ["Foo-bar"]),
+                "Plain" => {
+                    let excerpt = found.excerpt.unwrap();
+                    assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["foo-bar"]);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let (title, found) = matched(&core, "(budget) \"line\",");
+        assert_eq!(title, "Plain");
+        let excerpt = found.excerpt.unwrap();
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["budget", "line"]);
+    }
+
+    #[test]
+    fn an_item_without_a_description_has_no_excerpt() {
+        let (_tmp, mut core, keel) = workspace();
+        make(&mut core, NodeKind::Task, keel, "Storage engine");
+        let (_, found) = matched(&core, "stor");
+        assert_eq!(found.title, [TextRange { start: 0, end: 7 }]);
+        assert_eq!(found.excerpt, None);
+    }
+
+    #[test]
+    fn the_ranges_of_a_search_row_are_utf16_code_units_after_non_ascii_text() {
+        let (_tmp, mut core, keel) = workspace();
+        // The emoji is two units (four bytes), "é" and "ß" one (two bytes) and none is a word.
+        let title = "é😀ßß Über marker";
+        let task = make(&mut core, NodeKind::Task, keel, title);
+        let description = "Größe é😀 wide; the 😀😀 needle sits here";
+        describe(&mut core, task, description);
+
+        let (_, found) = matched(&core, "uber needle");
+        assert_eq!(cuts(title, &found.title), ["Über"]);
+        assert_eq!(found.title, [TextRange { start: 6, end: 10 }]);
+        let excerpt = found.excerpt.unwrap();
+        assert_eq!(excerpt.text, description);
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["needle"]);
+        assert_eq!(excerpt.ranges, [TextRange { start: 25, end: 31 }]);
+    }
+
+    #[test]
+    fn a_nul_in_one_item_never_fails_the_search_of_the_others() {
+        let (_tmp, mut core, keel) = workspace();
+        let in_description = make(&mut core, NodeKind::Task, keel, "Plain");
+        describe(&mut core, in_description, "a\0b needle");
+        make(&mut core, NodeKind::Task, keel, "x\0- needle");
+        let in_other_column = make(&mut core, NodeKind::Task, keel, "Title needle");
+        describe(&mut core, in_other_column, "zz\0yy");
+        let clean = make(&mut core, NodeKind::Task, keel, "Clean");
+        describe(&mut core, clean, "a needle here");
+
+        let rows = matches(&core, "needle");
+        assert_eq!(rows.len(), 4, "every item is answered: {rows:?}");
+        let (_, found) = rows
+            .iter()
+            .find(|(title, _)| title == "Clean")
+            .expect("the clean item is found");
+        let excerpt = found.clone().unwrap().excerpt.unwrap();
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["needle"]);
+        assert!(rows.iter().all(|(_, found)| found.is_some()));
+    }
+
+    #[test]
+    fn a_long_description_is_cut_around_the_match() {
+        let (_tmp, mut core, keel) = workspace();
+        let task = make(&mut core, NodeKind::Task, keel, "Long");
+        let description = format!(
+            "{}the needle is here{}",
+            "lorem ipsum ".repeat(40),
+            " dolor sit amet".repeat(40)
+        );
+        describe(&mut core, task, &description);
+        let (_, found) = matched(&core, "needle");
+        let excerpt = found.excerpt.unwrap();
+        assert!(excerpt.cut_before && excerpt.cut_after);
+        assert!(description.contains(&excerpt.text));
+        assert!(excerpt.text.encode_utf16().count() < 200);
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["needle"]);
+    }
+
+    #[test]
+    fn the_rows_of_an_item_query_say_nothing_of_a_match() {
+        let (_tmp, mut core, keel) = workspace();
+        let task = make(&mut core, NodeKind::Task, keel, "Storage");
+        describe(&mut core, task, "needle");
+        let QueryResult::Items(page) = core.query(&Query::Items(ItemQuery::default())).unwrap()
+        else {
+            panic!("not items");
+        };
+        assert!(page.rows.iter().any(|row| row.node.id == task));
+        assert!(page.rows.iter().all(|row| row.search.is_none()));
+    }
+
+    #[test]
+    fn where_a_search_matched_follows_edits_and_is_the_same_from_the_document() {
+        let (_tmp, mut core, keel) = workspace();
+        let task = make(&mut core, NodeKind::Task, keel, "Draft");
+        describe(&mut core, task, "first needle text");
+        let before = matches(&core, "needle");
+        assert_eq!(
+            cuts(
+                "first needle text",
+                &before[0]
+                    .1
+                    .as_ref()
+                    .unwrap()
+                    .excerpt
+                    .as_ref()
+                    .unwrap()
+                    .ranges
+            ),
+            ["needle"]
+        );
+
+        // Edits that the index takes in as they are made.
+        run(&mut core, retitle(task, "Needle draft"));
+        describe(&mut core, task, "second text, then another needle here");
+        let edited = matches(&core, "needle");
+        let found = edited[0].1.as_ref().unwrap();
+        assert_eq!(cuts("Needle draft", &found.title), ["Needle"]);
+        let excerpt = found.excerpt.as_ref().unwrap();
+        assert_eq!(excerpt.text, "second text, then another needle here");
+        assert_eq!(cuts(&excerpt.text, &excerpt.ranges), ["needle"]);
+
+        // The same answer from a temporary index built from the document alone.
+        core.fail_next_index_update();
+        make(&mut core, NodeKind::Task, keel, "Unrelated");
+        assert!(!core.index_is_current());
+        assert_eq!(matches(&core, "needle"), edited);
+    }
 
     #[test]
     fn search_is_answered_from_the_document_when_the_index_cannot() {

@@ -1,5 +1,4 @@
 // The drawer, the create dialog and the parent list are placed by the stylesheet.
-import "@/styles/globals.css";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -72,9 +71,9 @@ describe("the sub-items section", () => {
     seed();
     await openPanel("e1");
     await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
-    const header = section().querySelector("[data-slot=panel-section-header]") as HTMLElement;
-    expect(rect(header).height).toBe(28);
     const heading = page.getByRole("heading", { name: "Sub-items" });
+    const header = heading.element().closest("[data-slot=panel-section-header]") as HTMLElement;
+    expect(rect(header).height).toBe(28);
     await expect.element(heading).toBeVisible();
     expect(getComputedStyle(heading.element()).fontWeight).toBe("600");
     expect(getComputedStyle(heading.element()).fontSize).toBe("13px");
@@ -238,5 +237,29 @@ describe("adding a child", () => {
     await dialog().getByRole("button", { name: "Create item" }).click();
     await expect.element(dialog().getByText("Component is required.")).toBeInTheDocument();
     expect(core.commandsOf("create_item")).toEqual([]);
+  });
+});
+
+describe("the sub-items section in a read-only workspace", () => {
+  it("disables the add and move buttons, keeps the rows readable and sends nothing", async () => {
+    const core = seed();
+    await openPanel("e1", () => {}, { readOnly: true });
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    await expect.element(page.getByRole("button", { name: "Add child" })).toBeDisabled();
+    for (const name of ["Move KEEL-4 up", "Move KEEL-4 down", "Move KEEL-5 up", "Move KEEL-3 down"]) {
+      await expect.element(page.getByRole("button", { name })).toBeDisabled();
+    }
+    await expect.element(page.getByRole("button", { name: "Task KEEL-4 Second task" })).toBeEnabled();
+    expect(core.commandsOf("move_item")).toEqual([]);
+    expect(core.commandsOf("create_item")).toEqual([]);
+  });
+
+  it("keeps them enabled in a writable workspace", async () => {
+    seed();
+    await openPanel("e1");
+    await expect.poll(children).toEqual(["KEEL-3", "KEEL-4", "KEEL-5"]);
+    await expect.element(page.getByRole("button", { name: "Add child" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Move KEEL-4 up" })).toBeEnabled();
+    await expect.element(page.getByRole("button", { name: "Move KEEL-4 down" })).toBeEnabled();
   });
 });

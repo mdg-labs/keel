@@ -19,6 +19,7 @@ import { DeleteItemDialog } from "@/features/items/delete-item";
 import { Delayed } from "@/features/shell/states";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
 import { ask, type CoreError } from "@/lib/core";
+import { useReadOnly } from "@/lib/read-only";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { WithTooltip } from "./property-row";
 
@@ -184,19 +185,25 @@ export function PanelBar({ children, actions }: { children?: ReactNode; actions?
 /**
  * The header bar of an open item: the path to it (its project and what it is under, each opening
  * through `pathActions`), its key, which copies on click, and its kind; on the right a menu of
- * what can be done with the item (so far, delete it; `onDeleted` runs once it is) and close.
+ * what can be done with the item (so far, delete it, which is disabled in a read-only workspace;
+ * `onDeleted` runs once it is) and close.
+ * `badges` mark what the core found wrong with the item.
  */
 export function ItemHeaderBar({
   detail,
   onDeleted,
   pathActions,
+  badges,
 }: {
   detail: ItemDetail_Serialize;
   onDeleted?: () => void;
   pathActions?: PathActions;
+  /** The badges of the markers on the item, after its kind. */
+  badges?: ReactNode;
 }) {
   const { node } = detail;
   const [deleting, setDeleting] = useState(false);
+  const readOnly = useReadOnly();
   return (
     <>
       <PanelBar
@@ -208,7 +215,7 @@ export function ItemHeaderBar({
               </MenuTrigger>
             </WithTooltip>
             <MenuPopup align="end">
-              <MenuItem onClick={() => setDeleting(true)} variant="destructive">
+              <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
                 <Trash2Icon />
                 Delete…
               </MenuItem>
@@ -220,6 +227,7 @@ export function ItemHeaderBar({
         <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
         <CopyKey itemKey={node.key} />
         {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+        {badges}
       </PanelBar>
       {deleting ? (
         <DeleteItemDialog item={node} onClose={() => setDeleting(false)} onDeleted={onDeleted} />
@@ -232,6 +240,7 @@ export function ItemHeaderBar({
  * The title of an item, a borderless field in Item title size that shows its border on focus. It
  * is edited in place: what is being typed stays when the item is refetched, and is sent when the
  * field loses focus or Enter is pressed (not an Enter that confirms an input method's candidate).
+ * In a read-only workspace it is read-only: the title stays selectable and nothing is sent.
  */
 export function ItemTitle({
   node,
@@ -243,6 +252,7 @@ export function ItemTitle({
   onRename: (title: string) => Promise<boolean>;
   error?: string;
 }) {
+  const readOnly = useReadOnly();
   const [draft, setDraft] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<{ title: string; updatedAt: number } | null>(null);
   // Counts the edits of the field, so that a refusal can tell whether the user typed since a title was sent.
@@ -255,7 +265,7 @@ export function ItemTitle({
       : null;
 
   async function commit() {
-    if (draft === null) return;
+    if (draft === null || readOnly) return;
     const title = draft.trim();
     setDraft(null);
     if (title === node.title) return;
@@ -288,6 +298,7 @@ export function ItemTitle({
             setDraft(null);
           }
         }}
+        readOnly={readOnly}
         value={draft ?? pending ?? node.title}
       />
       {error ? (

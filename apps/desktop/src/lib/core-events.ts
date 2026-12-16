@@ -26,6 +26,14 @@ const ITEM_READS: readonly EntityKind[] = [
 ];
 
 /**
+ * What the markers of the whole workspace (`nodes: null`) are read for: a project's duplicate
+ * prefix, a status's or a field's duplicate name. The answer also lists the markers of every item,
+ * but the readers of the workspace markers pick the duplicates only, so an item edit does not
+ * refetch it; the markers of named items are `READS.markers`.
+ */
+const WORKSPACE_MARKER_READS: readonly EntityKind[] = ["project", "workflow", "status", "field"];
+
+/**
  * The kinds of changed entity that can alter the answer of each query. A query is refetched when
  * an event names one of its kinds; an event of any other kind leaves it alone. An event without
  * entities (a change that came from elsewhere, where "every view has to refresh") refetches every
@@ -54,9 +62,18 @@ const READS: Record<Query_Deserialize["type"], readonly EntityKind[] | typeof EV
   get_view: ["view"],
 };
 
-/** Whether the change can alter the answer of a query of this type. */
-export function affects(event: ChangeEvent_Serialize, query: Query_Deserialize["type"]): boolean {
-  const reads = READS[query];
+/**
+ * Whether the change can alter the answer of a query. A query given by its type only is taken at
+ * its widest: `markers` is then the markers of items.
+ */
+export function affects(
+  event: ChangeEvent_Serialize,
+  query: Query_Deserialize | Query_Deserialize["type"],
+): boolean {
+  const reads =
+    typeof query !== "string" && query.type === "markers" && !query.nodes
+      ? WORKSPACE_MARKER_READS
+      : READS[typeof query === "string" ? query : query.type];
   if (reads === EVERYTHING || event.entities.length === 0) return true;
   return event.entities.some((entity) => reads.includes(entity.type));
 }
@@ -68,7 +85,7 @@ export function invalidateAffected(client: QueryClient, event: ChangeEvent_Seria
     predicate: (cached) => {
       const query = cached.queryKey[1] as Query_Deserialize | undefined;
       // A key without a query is not one this module made: refetch it rather than keep it stale.
-      return query === undefined || affects(event, query.type);
+      return query === undefined || affects(event, query);
     },
   });
 }

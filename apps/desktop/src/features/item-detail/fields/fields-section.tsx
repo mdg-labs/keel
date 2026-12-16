@@ -10,10 +10,11 @@ import type {
   PersonId,
   Person_Serialize,
 } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { NoValue, PropertyList, PropertyRow, PropertyRowSkeleton, ValueButton } from "../property-row";
 import { useItemEdits } from "../use-item-edits";
-import { type Held, readHeld } from "./field-value";
+import { type Held, heldOf } from "./field-value";
 import { CheckboxEditor, PersonFieldEditor } from "./person-checkbox";
 import { MultiSelectEditor, SingleSelectEditor } from "./select";
 import { NumberEditor, TextEditor } from "./text-number";
@@ -54,14 +55,16 @@ function FieldEditor({
   people,
   onSet,
   invalid,
+  disabled,
 }: {
   field: FieldDef_Serialize;
   held: Held;
   people: ReadonlyMap<PersonId, Person_Serialize>;
   onSet: (value: JsonValue | null) => Promise<boolean>;
   invalid: boolean;
+  disabled: boolean;
 }) {
-  const props = { field, onSet, invalid };
+  const props = { field, onSet, invalid, disabled };
   switch (field.field_type) {
     case "text":
       return <TextEditor {...props} value={valueOf(held, asString, "")} />;
@@ -76,7 +79,7 @@ function FieldEditor({
           label={field.name}
           onChange={(next) => void onSet(next)}
           trigger={
-            <ValueButton aria-label={field.name}>
+            <ValueButton aria-label={field.name} disabled={disabled}>
               {date === null ? <NoValue /> : <time dateTime={date}>{formatLocalDate(date)}</time>}
             </ValueButton>
           }
@@ -104,7 +107,8 @@ function FieldEditor({
 /**
  * The custom fields enabled for the item's project, each with the editor of its type. An edit
  * sends `SetFieldValue`; a refusal of the core is shown at the editor and the value the item holds
- * stays.
+ * stays. A stored value the core does not read for the field's type (`unreadable_fields` of the
+ * item) is shown as empty with a hint.
  */
 export function ItemFields({
   detail,
@@ -114,6 +118,7 @@ export function ItemFields({
   const fields = useCoreQuery({ type: "list_fields", project, include_deleted: false }, "fields");
   const people = useCoreQuery({ type: "list_people", include_deleted: true }, "people");
   const { run, errors } = useItemEdits();
+  const readOnly = useReadOnly();
 
   const failure = fields.error ?? people.error;
   if (failure) {
@@ -144,10 +149,11 @@ export function ItemFields({
   }
 
   const personById = new Map(people.data.map((person) => [person.id, person]));
+  const unreadable = new Set(detail.unreadable_fields);
   return (
     <PropertyList>
       {fields.data.map((field) => {
-        const held = readHeld(field, node.field_values[field.id]);
+        const held = heldOf(node.field_values[field.id], unreadable.has(field.id));
         const key = `field:${field.id}` as const;
         return (
           <PropertyRow
@@ -159,6 +165,7 @@ export function ItemFields({
             note={field.required ? "Required" : undefined}
           >
             <FieldEditor
+              disabled={readOnly}
               field={field}
               held={held}
               invalid={errors[key] !== undefined}

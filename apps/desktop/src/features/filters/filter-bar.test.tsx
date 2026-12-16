@@ -4,8 +4,9 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
-import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
-import "@/styles/globals.css";
+import { answersDrawn } from "@/test/answers-drawn";
+import { expectNeverShown } from "@/test/toast-absence";
+import { field, installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import type { Condition } from "./ast";
 import { toFilterParam } from "./url";
 
@@ -432,6 +433,8 @@ describe("the toolbar's filter, sort and group controls", () => {
     await userEvent.keyboard("{Enter}");
     const items = page.getByRole("menuitem");
     await expect.element(items.first()).toBeInTheDocument();
+    // The menu takes the focus a frame after it appears, and a key sent before that goes to the control.
+    await expect.poll(() => document.activeElement?.closest("[role=menu]")).not.toBeNull();
     expect(items.elements()).toHaveLength(8);
     for (const item of items.elements()) {
       expect(box(item).height).toBe(32);
@@ -769,9 +772,7 @@ describe("a quick add under a filter", () => {
 
     await page.getByRole("alert").getByRole("button", { name: "Clear filters" }).click();
     await expect.element(page.getByRole("button", { name: "Brand new" })).toBeInTheDocument();
-    await expect
-      .element(page.getByText("The item you added does not match the active filters"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByText("The item you added does not match the active filters, so it is not shown.")).not.toBeInTheDocument();
     expect(router.state.location.search.filter).toBeUndefined();
   });
 
@@ -790,14 +791,19 @@ describe("a quick add under a filter", () => {
   });
 
   it("says nothing when the new item is shown", async () => {
-    seed();
+    const shell = seed();
     await renderApp(filterUrl("/projects/p1/list", [{ field: "priority", is: ["urgent"] }]));
     await expect.element(page.getByRole("button", { name: "Fix login" })).toBeInTheDocument();
     await quickAdd("Visible one");
     await expect.element(page.getByRole("button", { name: "Visible one" })).toBeInTheDocument();
+    // The notice is drawn from the answer of a request the list does not wait for (it is not a
+    // query of the client, so there is no state to wait on): wait for the request, then watch.
+    // The text has to be given whole: a part of it does not match the notice, whose "added" is a
+    // text of its own.
     await expect
-      .element(page.getByText("The item you added does not match the active filters"))
-      .not.toBeInTheDocument();
+      .poll(() => parts(last(shell)))
+      .toContainEqual(predicate({ type: "title", op: "equals", value: "Visible one" }));
+    await expectNeverShown(page.getByText("The item you added does not match the active filters, so it is not shown."));
   });
 
   it("says so on the board when the new item does not match", async () => {
@@ -810,5 +816,287 @@ describe("a quick add under a filter", () => {
     await expect
       .element(page.getByText("The item you added does not match the active filters, so it is not shown."))
       .toBeInTheDocument();
+  });
+});
+
+/** The project's custom fields: one of each kind the filter bar and the sort menu treat differently. */
+const CUSTOM_FIELDS = [
+  field("f-budget", "Budget", "number"),
+  field("f-client", "Client", "text"),
+  field("f-tier", "Tier", "single_select", ["Gold", "Silver"]),
+  field("f-tags", "Tags", "multi_select", ["a", "b"]),
+  field("f-owner", "Owner", "person"),
+];
+
+function seedFields(fields = CUSTOM_FIELDS): Shell {
+  const shell = seed();
+  shell.state.fields.push(...fields);
+  return shell;
+}
+
+const custom = (fieldId: string, op: object, not?: true) =>
+  ({ ...(not ? { not } : {}), field: "custom", fieldId, op }) as Condition;
+
+describe("custom fields in the filter bar", () => {
+  it("offers the project's fields in the add-condition menu on the list and the board, after the built-in ones", async () => {
+    for (const view of ["list", "board"]) {
+      seedFields();
+      await renderApp(`/projects/p1/${view}`);
+      await expect.element(filterControl()).toBeEnabled();
+      await filterControl().click();
+      const names = () => page.getByRole("menuitem").elements().map((item) => item.textContent);
+      await expect.poll(names).toEqual([
+        "Status",
+        "Status category",
+        "Assignee",
+        "Priority",
+        "Kind",
+        "Start date",
+        "Due date",
+        "Title",
+        "Budget",
+        "Client",
+        "Tier",
+        "Tags",
+        "Owner",
+      ]);
+      await cleanup();
+      clearMocks();
+    }
+  });
+
+  it("sends a number comparison on a field as the core's custom predicate and shows it as a chip", async () => {
+    const shell = seedFields();
+    const { router } = await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await addFilter("Budget");
+    await popup().getByRole("radio", { name: "Greater than" }).click();
+    await popup().getByLabelText("Number").fill("5");
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Budget is greater than 5", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .poll(() => parts(last(shell)))
+      .toEqual([
+        ...BASE,
+        predicate({ type: "custom", field: "f-budget", op: { type: "number", op: "greater", value: 5 } }),
+      ]);
+    expect(router.state.location.search.filter).toEqual({
+      v: 1,
+      all: [custom("f-budget", { type: "number", op: "greater", value: 5 })],
+    });
+  });
+
+  it("sends the chosen options of a select field, negated, and edits the chip in place", async () => {
+    const shell = seedFields();
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await addFilter("Tier");
+    await popup().getByRole("checkbox", { name: "Silver" }).click();
+    await popup().getByRole("checkbox", { name: "Negate this condition" }).click();
+    await popup().getByRole("button", { name: "Apply" }).click();
+    const chip = page.getByRole("button", { name: "Tier is not Silver", exact: true });
+    await expect.element(chip).toBeInTheDocument();
+    await expect
+      .poll(() => parts(last(shell)).at(-1))
+      .toEqual({
+        type: "not",
+        value: predicate({ type: "custom", field: "f-tier", op: { type: "options", options: ["f-tier-o2"] } }),
+      });
+
+    await chip.click();
+    await popup().getByRole("checkbox", { name: "Gold" }).click();
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Tier is not Silver, Gold", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("shows a condition on a field that is deleted, or has another type now, as no longer available, and it can be removed", async () => {
+    const shell = seedFields();
+    // `Budget` is a number field now: a text operator on it matches no node, while "is empty" still fits.
+    const stale = [
+      custom("f-gone", { type: "text", op: "contains", value: "x" }),
+      custom("f-budget", { type: "text", op: "contains", value: "x" }),
+      custom("f-budget", { type: "is_empty" }),
+    ];
+    const { router } = await renderApp(filterUrl("/projects/p1/list", stale));
+    await expect
+      .element(page.getByRole("button", { name: "Remove filter: Budget is empty" }))
+      .toBeInTheDocument();
+    const removers = page.getByRole("button", { name: "Remove filter: Field no longer available" });
+    expect(removers.elements()).toHaveLength(2);
+    // The query still carries them, as the core reads them: the filter shows what is asked.
+    expect(parts(last(shell))).toHaveLength(BASE.length + 3);
+    // They offer no editor, only their removal.
+    expect(page.getByRole("button", { name: "Field no longer available" }).elements()).toHaveLength(0);
+
+    await removers.first().click();
+    await removers.first().click();
+    await expect.poll(() => router.state.location.search.filter).toEqual({
+      v: 1,
+      all: [custom("f-budget", { type: "is_empty" })],
+    });
+    await expect.element(page.getByText("Field no longer available")).not.toBeInTheDocument();
+    expect(parts(last(shell))).toEqual([
+      ...BASE,
+      predicate({ type: "custom", field: "f-budget", op: { type: "is_empty" } }),
+    ]);
+  });
+
+  it("offers the built-in conditions only when no custom field is enabled", async () => {
+    seedFields([]);
+    const { client } = await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await filterControl().click();
+    await expect.element(page.getByRole("menuitem", { name: "Title", exact: true })).toBeInTheDocument();
+    // The menus show the custom fields once the read of them is answered, and say so until then.
+    await answersDrawn(client);
+    expect(page.getByRole("menuitem").elements()).toHaveLength(8);
+    expect(page.getByText("Custom fields").elements()).toHaveLength(0);
+    await userEvent.keyboard("{Escape}");
+    await page.getByRole("button", { name: "Sort", exact: true }).click();
+    await expect.element(popup().getByText("Add a sort key")).toBeInTheDocument();
+    expect(page.getByText("Custom fields").elements()).toHaveLength(0);
+  });
+
+  it("says that the fields are loading and offers the built-in conditions meanwhile", async () => {
+    const shell = seedFields();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => (release = resolve)),
+    );
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await expect.element(filterControl()).toBeEnabled();
+    await filterControl().click();
+    await expect.element(page.getByText("Loading custom fields…")).toBeInTheDocument();
+    expect(page.getByRole("menuitem").elements()).toHaveLength(8);
+    release();
+    await expect.element(page.getByRole("menuitem", { name: "Budget", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByText("Loading custom fields…")).not.toBeInTheDocument();
+  });
+
+  it("shows a hint when the fields cannot be read, keeps the built-in conditions usable and does not call a condition unavailable", async () => {
+    const shell = seedFields();
+    shell.state.failNext.set(
+      "core_query:list_fields",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await renderApp(
+      filterUrl("/projects/p1/list", [custom("f-budget", { type: "is_empty" })]),
+    );
+    await expect
+      .element(page.getByRole("button", { name: "Remove filter: Custom field condition" }))
+      .toBeInTheDocument();
+    expect(page.getByText("Field no longer available").elements()).toHaveLength(0);
+    await expect.element(filterControl()).toBeEnabled();
+    await filterControl().click();
+    await expect
+      .element(page.getByText("The custom fields could not be loaded. The built-in conditions still work."))
+      .toBeInTheDocument();
+    expect(page.getByRole("menuitem").elements()).toHaveLength(8);
+    await page.getByRole("menuitem", { name: "Title", exact: true }).click();
+    await popup().getByLabelText("Title contains").fill("login");
+    await popup().getByRole("button", { name: "Apply" }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Title contains “login”", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .poll(() => parts(last(shell)).at(-1))
+      .toEqual(predicate({ type: "title", op: "contains", value: "login" }));
+  });
+});
+
+describe("custom fields in the sort menu", () => {
+  it("sends a custom field as the core's custom sort key and keeps it in the URL", async () => {
+    const shell = seedFields();
+    const { router } = await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Sort", exact: true }).click();
+    // A multi select and a person field have no order, so the menu does not offer them.
+    await expect.element(popup().getByRole("button", { name: "Budget", exact: true })).toBeInTheDocument();
+    for (const name of ["Tags", "Owner"]) {
+      expect(popup().getByRole("button", { name, exact: true }).elements()).toHaveLength(0);
+    }
+    await popup().getByRole("button", { name: "Budget", exact: true }).click();
+    await popup().getByRole("button", { name: "Title", exact: true }).click();
+    await popup().getByRole("button", { name: "Budget: ascending, change direction" }).click();
+    await expect
+      .poll(() => last(shell).sort)
+      .toEqual([
+        { key: { type: "custom", field: "f-budget" }, direction: "descending" },
+        { key: { type: "title" }, direction: "ascending" },
+      ]);
+    expect(router.state.location.search).toMatchObject({
+      sort: "custom:f-budget,title",
+      dir: "descending,ascending",
+    });
+    await expect.element(popup().getByText("1. Budget")).toBeInTheDocument();
+    await expect
+      .element(popup().getByRole("button", { name: "Budget", exact: true }))
+      .not.toBeInTheDocument();
+
+    await popup().getByRole("button", { name: "Remove Budget" }).click();
+    await expect
+      .poll(() => last(shell).sort)
+      .toEqual([{ key: { type: "title" }, direction: "ascending" }]);
+  });
+
+  it("shows a key on a field that is gone as no longer available, and it can be removed", async () => {
+    const shell = seedFields();
+    await renderApp("/projects/p1/list?sort=custom:f-gone,f-owner,title");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    expect(last(shell).sort).toEqual([
+      { key: { type: "custom", field: "f-gone" }, direction: "ascending" },
+      { key: { type: "title" }, direction: "ascending" },
+    ]);
+    await page.getByRole("button", { name: "Sort 2" }).click();
+    await expect.element(popup().getByText("1. Field no longer available")).toBeInTheDocument();
+    await popup().getByRole("button", { name: "Remove Field no longer available" }).click();
+    await expect
+      .poll(() => last(shell).sort)
+      .toEqual([{ key: { type: "title" }, direction: "ascending" }]);
+  });
+
+  it("says that the fields are loading, and when they cannot be read, and keeps the built-in keys", async () => {
+    const shell = seedFields();
+    shell.state.failNext.set(
+      "core_query:list_fields",
+      refuse({ kind: "storage", message: "the index is unreadable" }),
+    );
+    await renderApp("/projects/p1/list?sort=custom:f-budget");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Sort 1" }).click();
+    await expect.element(popup().getByText("1. Custom field")).toBeInTheDocument();
+    await expect
+      .element(popup().getByText("The custom fields could not be loaded. The built-in keys still work."))
+      .toBeInTheDocument();
+    await popup().getByRole("button", { name: "Title", exact: true }).click();
+    await expect
+      .poll(() => last(shell).sort)
+      .toEqual([
+        { key: { type: "custom", field: "f-budget" }, direction: "ascending" },
+        { key: { type: "title" }, direction: "ascending" },
+      ]);
+  });
+
+  it("says that the fields are loading", async () => {
+    const shell = seedFields();
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_fields",
+      new Promise<void>((resolve) => (release = resolve)),
+    );
+    await renderApp("/projects/p1/list");
+    await expect.element(page.getByRole("button", { name: "Write docs" })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Sort", exact: true }).click();
+    await expect.element(popup().getByText("Loading custom fields…")).toBeInTheDocument();
+    await expect.element(popup().getByRole("button", { name: "Title", exact: true })).toBeInTheDocument();
+    release();
+    await expect.element(popup().getByRole("button", { name: "Budget", exact: true })).toBeInTheDocument();
   });
 });

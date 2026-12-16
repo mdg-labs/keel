@@ -43,6 +43,9 @@ pub(crate) fn plan_create(
         tombstone: None,
     };
     person.validate().map_err(ValidationError::from)?;
+    if let Some(email) = &person.email {
+        Person::validate_email(email).map_err(ValidationError::from)?;
+    }
     let workflow =
         default_workflow_template(env.ids.next_id(), env.ids, Audit::created(env.at, env.by));
     Ok(Plan {

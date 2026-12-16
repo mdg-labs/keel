@@ -13,6 +13,7 @@ import type {
   FieldDef_Serialize,
   FieldOption_Serialize,
 } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import { DeleteDialog } from "./delete-dialog";
 import { liveOptions } from "./field-data";
@@ -60,7 +61,8 @@ function MoveButton({
 /**
  * One live option of a select field: its name, buttons to move it up and down and a "…" menu to
  * rename or delete it. `options` are all the live options in display order and `index` is this
- * one's place in them. A refusal of the core is shown under the name.
+ * one's place in them. A refusal of the core is shown under the name; editing the name in the
+ * rename form clears it.
  */
 function OptionRow({
   field,
@@ -75,6 +77,7 @@ function OptionRow({
 }) {
   const option = options[index];
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!option) return null;
@@ -113,7 +116,10 @@ function OptionRow({
           <Input
             aria-label="Option name"
             autoFocus
-            onChange={(event) => setEditing(event.target.value)}
+            onChange={(event) => {
+              setEditing(event.target.value);
+              setError(null);
+            }}
             readOnly={command.isPending}
             value={editing}
           />
@@ -142,14 +148,14 @@ function OptionRow({
       control={
         <>
           <MoveButton
-            disabled={index === 0}
+            disabled={readOnly || index === 0}
             label={`Move ${option.name} up`}
             onClick={() => reorder([options[index - 2], options[index - 1]])}
           >
             <ArrowUpIcon />
           </MoveButton>
           <MoveButton
-            disabled={index === options.length - 1}
+            disabled={readOnly || index === options.length - 1}
             label={`Move ${option.name} down`}
             onClick={() => reorder([options[index + 1], options[index + 2]])}
           >
@@ -167,6 +173,7 @@ function OptionRow({
       menu={
         <>
           <MenuItem
+            disabled={readOnly}
             onClick={() => {
               setError(null);
               setEditing(option.name);
@@ -176,24 +183,27 @@ function OptionRow({
             Rename…
           </MenuItem>
           <MenuSeparator />
-          <MenuItem onClick={() => onDelete(option)} variant="destructive">
+          <MenuItem disabled={readOnly} onClick={() => onDelete(option)} variant="destructive">
             <Trash2Icon />
             Delete option
           </MenuItem>
         </>
       }
+      menuDisabled={readOnly}
       name={option.name}
     />
   );
 }
 
 /**
- * The row that adds an option last; a refusal of the core shows under the input. The input is
+ * The row that adds an option last; a refusal of the core shows under the input, and editing the
+ * input clears it. The input is
  * cleared after an add only while it still holds the name that was sent, so that the next name
  * typed while the add runs stays.
  */
 function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -214,12 +224,16 @@ function AddOptionRow({ field }: { field: FieldDef_Serialize }) {
       <form className="flex flex-col gap-1" noValidate onSubmit={(event) => void submit(event)}>
         <div className="flex items-center gap-2">
           <Input
-            aria-invalid={error !== null}
+            aria-invalid={error !== null || undefined}
             aria-label="New option name"
-            onChange={(event) => setName(event.target.value)}
+            disabled={readOnly}
+            onChange={(event) => {
+              setName(event.target.value);
+              setError(null);
+            }}
             value={name}
           />
-          <Button disabled={command.isPending} size="sm" type="submit" variant="outline">
+          <Button disabled={command.isPending || readOnly} size="sm" type="submit" variant="outline">
             <PlusIcon />
             Add option
           </Button>

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/table";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
 import type { Status_Serialize, Workflow_Serialize } from "@/lib/bindings.gen";
+import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import {
   cellKey,
@@ -55,6 +56,7 @@ export function TransitionsSection({
   statuses: readonly Status_Serialize[];
 }) {
   const command = useCoreCommand();
+  const readOnly = useReadOnly();
   // The draft is about the allow-list it was started from: once the stored one changes (after a
   // save, or a change made elsewhere) the draft no longer applies and the stored one shows.
   const [draft, setDraft] = useState<{ base: string; mode: Mode; matrix: Matrix } | null>(null);
@@ -97,7 +99,7 @@ export function TransitionsSection({
       <li className="flex flex-col gap-4 p-4">
         <RadioGroup
           aria-label="Allowed moves"
-          disabled={command.isPending}
+          disabled={command.isPending || readOnly}
           onValueChange={(next) => setDraft({ base, mode: next as Mode, matrix })}
           value={mode}
         >
@@ -140,7 +142,7 @@ export function TransitionsSection({
                           <Checkbox
                             aria-label={`Allow moving from ${from.name} to ${to.name}`}
                             checked={matrix.has(cellKey(from.id, to.id))}
-                            disabled={command.isPending}
+                            disabled={command.isPending || readOnly}
                             onCheckedChange={(checked) =>
                               setDraft({
                                 base,
@@ -165,14 +167,14 @@ export function TransitionsSection({
         ) : null}
         <div className="flex items-center gap-2">
           <Button
-            disabled={!dirty || command.isPending}
+            disabled={!dirty || command.isPending || readOnly}
             onClick={() => void save()}
             size="sm"
           >
             Save transitions
           </Button>
           <Button
-            disabled={active === null || command.isPending}
+            disabled={active === null || command.isPending || readOnly}
             onClick={discard}
             size="sm"
             variant="outline"

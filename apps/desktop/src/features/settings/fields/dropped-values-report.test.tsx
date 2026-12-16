@@ -6,8 +6,6 @@ import { renderApp } from "@/features/shell/render-app";
 import type { DroppedValue } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
 import { field, installMockCore, node, refuse } from "@/test/mock-core";
-// The popups of Base UI have no size rules without the stylesheet.
-import "@/styles/globals.css";
 
 type Shell = ReturnType<typeof installMockCore>;
 
