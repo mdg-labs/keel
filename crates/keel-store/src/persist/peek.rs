@@ -421,4 +421,38 @@ mod tests {
         );
         assert_eq!(Layout::new(&dir).snapshots().unwrap().last(), Some(&2));
     }
+    #[test]
+    fn a_version_only_the_set_holds_makes_the_workspace_read_only() {
+        let scratch = ScratchDir::new("peek-set");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(6);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::Cli);
+        let policy = PeerPolicy::new(author);
+        let (mut store, _) = Store::open(&dir, &policy).unwrap();
+        assert!(!peek_workspace(&dir).unwrap().read_only);
+
+        // The register stays where it is, as after a merge that a later register write won.
+        let meta = CommitMeta::new(
+            ids.next_id(),
+            author,
+            "record_a_newer_version",
+            Timestamp::from_millis(1_760_000_000_001),
+        );
+        store
+            .command(&meta, |doc| {
+                doc.record_schema_version(crate::CURRENT_SCHEMA_VERSION + 1)
+            })
+            .unwrap();
+        assert_eq!(
+            store.doc().schema_register().unwrap(),
+            crate::CURRENT_SCHEMA_VERSION
+        );
+        drop(store);
+
+        assert!(peek_workspace(&dir).unwrap().read_only);
+        let (store, report) = Store::open(&dir, &policy).unwrap();
+        assert!(report.read_only && store.is_read_only());
+    }
 }

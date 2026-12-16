@@ -24,6 +24,12 @@ pub(super) const SHIPPED: &[Migration] = &[
         name: "add-views",
         apply: super::add_views::apply,
     },
+    Migration {
+        from: 3,
+        to: 4,
+        name: "record-schema-versions",
+        apply: super::record_versions::apply,
+    },
 ];
 
 /// The first schema version any document has had; the oldest a migration can start from.

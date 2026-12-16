@@ -22,7 +22,7 @@ use keel_domain::{
     AuthorContext, Clock, CommitMeta, IdSource, IdSourceExt, NodeId, PeerId, Workspace, WorkspaceId,
 };
 use loro::{
-    CommitOptions, ExportMode, ID, LoroDoc, LoroTree, LoroValue, TreeID, TreeParentId,
+    CommitOptions, ExportMode, ID, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId,
     ValueOrContainer, VersionVector,
 };
 
@@ -32,9 +32,14 @@ use crate::error::StoreError;
 /// The schema version a new document is written with and the newest this client opens for
 /// writing. Raising it needs a migration from the previous version in the registry and a
 /// fixture of that version (see the `migrate` module).
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 pub(crate) const META: &str = "meta";
+/// The register in `meta` that older clients read as the schema version.
+const SCHEMA_REGISTER: &str = "schema_version";
+/// The set in `meta` of the schema versions the document was written at: member `"<n>"` is
+/// `true` for each version `n` a creation or a migration step recorded.
+const SCHEMA_VERSIONS: &str = "schema_versions";
 pub(crate) const PEOPLE: &str = "people";
 pub(crate) const PEERS: &str = "peers";
 pub(crate) const WORKFLOWS: &str = "workflows";
@@ -152,8 +157,9 @@ impl WorkspaceDoc {
         let mut doc = Self::wrap(LoroDoc::new());
         let meta = doc.doc.get_map(META);
         let row = Writer::new(&meta);
-        row.set("schema_version", i64::from(CURRENT_SCHEMA_VERSION))?;
+        row.set(SCHEMA_REGISTER, i64::from(CURRENT_SCHEMA_VERSION))?;
         row.set("workspace_id", workspace_id.to_string())?;
+        record_schema_version(&meta, CURRENT_SCHEMA_VERSION)?;
         let commit = CommitMeta::new(
             ids.next_id(),
             AuthorContext::system(),
@@ -223,22 +229,54 @@ impl WorkspaceDoc {
         Reader::new(self.doc.get_map(META), "workspace", "meta").parse("workspace_id")
     }
 
-    /// The schema version the document was written with.
+    /// The schema version of the document: the highest of the version recorded in the
+    /// `schema_version` register and the members of the `schema_versions` set.
+    ///
+    /// The register is one value the library resolves by last writer, so when two replicas
+    /// migrate concurrently it can read the lower of their versions. The set is merged as a
+    /// union, so its highest member never goes down, and a version read as the maximum of both
+    /// never goes down when updates are imported. A document written before the set existed
+    /// (schema version 3 and below) has no member, and its version is the register. A set that
+    /// lacks the register's version (a merge of such a document with one that has a set) does
+    /// not lower the version below the register either.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Malformed`] when the row is missing or not a version number.
+    /// [`StoreError::Malformed`] when the register is missing or not a version number, or the
+    /// set holds an entry that is not `true` or whose key is not a version number.
     pub fn schema_version(&self) -> Result<u32> {
-        let row = Reader::new(self.doc.get_map(META), "workspace", "meta");
-        u32::try_from(row.i64("schema_version")?)
-            .map_err(|_| row.bad("schema_version", "not a version number"))
+        read_schema_version(&self.doc.get_map(META))
     }
 
-    /// Records that the document is at schema version `version`. Only the migration runner calls
-    /// it, in the commit of the step that reached it.
+    /// The value of the `schema_version` register alone, which is what a client that does not
+    /// know the set reads. It is never below [`schema_version`](Self::schema_version) once a
+    /// writing open, import or compaction has rewritten it; Keel itself decides by
+    /// [`schema_version`](Self::schema_version).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the register is missing or not a version number.
+    pub fn schema_register(&self) -> Result<u32> {
+        read_schema_register(&Reader::new(self.doc.get_map(META), "workspace", "meta"))
+    }
+
+    /// Records that the document is at schema version `version`, in the register and in the set.
+    /// Only the migration runner calls it, in the commit of the step that reached it.
     pub(crate) fn set_schema_version(&mut self, version: u32) -> Result<()> {
         let meta = self.doc.get_map(META);
-        Writer::new(&meta).set("schema_version", i64::from(version))
+        Writer::new(&meta).set(SCHEMA_REGISTER, i64::from(version))?;
+        record_schema_version(&meta, version)
+    }
+
+    /// Records `version` in the set only, leaving the register as it is.
+    pub(crate) fn record_schema_version(&mut self, version: u32) -> Result<()> {
+        record_schema_version(&self.doc.get_map(META), version)
+    }
+
+    /// Writes the register alone: the repair that brings it up to the version of the document.
+    pub(crate) fn set_schema_register(&mut self, version: u32) -> Result<()> {
+        let meta = self.doc.get_map(META);
+        Writer::new(&meta).set(SCHEMA_REGISTER, i64::from(version))
     }
 
     /// Writes the workspace row: its name and creation and update fields. The ID must be the
@@ -416,6 +454,41 @@ impl WorkspaceDoc {
     pub(crate) fn parent_param(parent: Option<TreeID>) -> TreeParentId {
         parent.map_or(TreeParentId::Root, TreeParentId::Node)
     }
+}
+
+fn read_schema_register(row: &Reader) -> Result<u32> {
+    u32::try_from(row.i64(SCHEMA_REGISTER)?)
+        .map_err(|_| row.bad(SCHEMA_REGISTER, "not a version number"))
+}
+
+/// The schema version of the `meta` map `meta`: the highest of the register and the members of
+/// the set (see [`WorkspaceDoc::schema_version`]).
+pub(crate) fn read_schema_version(meta: &LoroMap) -> Result<u32> {
+    let row = Reader::new(meta.clone(), "workspace", "meta");
+    let mut highest = read_schema_register(&row)?;
+    for member in row.members(SCHEMA_VERSIONS)? {
+        // Only the canonical spelling of a version is a member, so one version has one key.
+        let version = member
+            .parse::<u32>()
+            .ok()
+            .filter(|version| *version > 0 && version.to_string() == member)
+            .ok_or_else(|| {
+                row.bad(
+                    SCHEMA_VERSIONS,
+                    format!("entry {member} is not a version number"),
+                )
+            })?;
+        highest = highest.max(version);
+    }
+    Ok(highest)
+}
+
+/// Adds `version` to the set of `meta`. Replicas that create the set concurrently get the same
+/// container (see [`Writer::child_map`]), and a member is only ever added with `true`, so the
+/// sets merge as a union.
+fn record_schema_version(meta: &LoroMap, version: u32) -> Result<()> {
+    let set = Writer::new(meta).child_map(SCHEMA_VERSIONS)?;
+    Writer::new(&set).set(&version.to_string(), true)
 }
 
 /// Refuses a blob that cannot be one Loro 1.20.0 wrote. Loro checks the magic and a checksum

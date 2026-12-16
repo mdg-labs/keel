@@ -90,7 +90,9 @@
 //! `meta.workspace_id` would resolve to either workspace's value; the check imports the blob into
 //! a document of its own, where the creation cannot lose), applied to a copy of this document it
 //! must leave `meta.workspace_id` as it is, it must not raise the schema version above what
-//! this client understands, and it must apply whole: a blob whose changes wait for changes this
+//! this client understands (judged by the version the blob's result would have, the highest of the
+//! schema version register and the `schema_versions` set, so a register that the blob lowers
+//! does not hide a version), and it must apply whole: a blob whose changes wait for changes this
 //! document lacks is refused, because what it would do once they arrive cannot be checked now,
 //! and nothing is logged for it. (The sender exports the updates since the version of this
 //! document, which always apply.) The copy cannot hold the changes that wait in the logs for the
@@ -98,6 +100,16 @@
 //! result is checked on the real document: if it breaks a rule above the store is unusable,
 //! which drops the document in memory, and nothing was logged, so what is on disk is what it
 //! was before the call.
+//!
+//! An import can leave the schema version register below the version of the document: two
+//! replicas that migrated concurrently to different versions each wrote it, and the later write
+//! wins whichever version it holds. The version itself does not go down (it is the highest of the
+//! register and the set), and an import that finds the register low rewrites it once the blob is
+//! durable, in a commit of the system identity (the `migrate` module docs have the details). A
+//! rewrite that fails does not fail the import, which is on disk already; one that fails after
+//! it wrote leaves the store unusable ([`Store::is_usable`]), as any failed command does, with
+//! a commit in the document that no log holds, so the caller opens the workspace again before it
+//! reads anything, and the next writing open rewrites the register.
 //!
 //! # A record whose dependencies are in no log
 //!
@@ -126,10 +138,12 @@
 //!
 //! # Migrations and read-only documents
 //!
-//! Once the snapshot and the logs are loaded the document's schema version decides what the
-//! rest of [`Store::open`] does (the `migrate` module has the details). A document that is
-//! current is opened as above. An older one gets its pending migrations as commands under this
-//! process's peer ID, each flushed before the next, before `open` returns. A **newer** one is
+//! Once the snapshot and the logs are loaded the document's schema version (the highest of the
+//! `schema_version` register and the `schema_versions` set) decides what the rest of
+//! [`Store::open`] does (the `migrate` module has the details). A document that is current is
+//! opened as above, and its register is rewritten if a merge left it below the version. An older
+//! one gets its pending migrations as commands under this process's peer ID, each flushed
+//! before the next, before `open` returns. A **newer** one is
 //! opened read-only, and then the open writes nothing at all: it takes no peer slot, creates no
 //! log segment, removes no temporary file and never compacts, so every file in the folder is
 //! what it was and [`Store::command`] and [`Store::compact`] return [`StoreError::ReadOnly`].
@@ -159,7 +173,10 @@
 //! segments that the next compaction removes. Dropping history is not done here. If what the
 //! compaction imports is a newer schema than this process understands, it stops before it
 //! writes anything: the store becomes read-only (its peer slot is let go) and the call returns
-//! [`StoreError::ReadOnly`].
+//! [`StoreError::ReadOnly`]. A compaction that took in changes and left the schema version
+//! register below the version of the document rewrites it after the compaction is done, as an
+//! import does; a rewrite that fails does not fail the compaction, and one that fails after it
+//! wrote leaves the store unusable as it does after an import.
 //!
 //! # Looking at a workspace without opening it
 //!
@@ -206,7 +223,7 @@ use keel_domain::{AuthorContext, Clock, CommitMeta, IdSource, PeerId, SystemCloc
 use loro::{EncodedBlobMode, Frontiers, LoroDoc, VersionVector};
 
 use crate::codec::Reader;
-use crate::doc::{ChangeId, ImportReport, META, Version, WorkspaceDoc};
+use crate::doc::{ChangeId, ImportReport, META, Version, WorkspaceDoc, read_schema_version};
 use crate::error::StoreError;
 use crate::migrate::{self, AppliedMigration, Registry};
 use layout::{Layout, io_err, sync_dir};
@@ -383,6 +400,8 @@ pub struct Store {
     /// How long [`compact`](Self::compact) waits for the other shares of the lock to go.
     waits: LockWaits,
     usable: bool,
+    /// A test hook: the next rewrite of the schema version register finds the log unwritable.
+    fail_next_rewrite: bool,
     /// What the logs hold that the snapshot does not: what this process read and appended.
     log: LogStats,
     /// Whether the folder is an unfinished creation (see [`Store::begin_create`]): `shared` then
@@ -745,6 +764,7 @@ impl Store {
             shared: Some(shared),
             waits: LockWaits::default(),
             usable: true,
+            fail_next_rewrite: false,
             log: LogStats {
                 records: loaded.records,
                 bytes: loaded.bytes,
@@ -828,6 +848,7 @@ impl Store {
             shared: Some(shared),
             waits: LockWaits::default(),
             usable: true,
+            fail_next_rewrite: false,
             log: LogStats {
                 records: loaded.records,
                 bytes: loaded.bytes,
@@ -1001,7 +1022,7 @@ impl Store {
         self.doc.require_committed("importing")?;
         self.check_foreign_updates(bytes)?;
         self.flush_foreign()?;
-        let report = self.doc.import(bytes)?;
+        let mut report = self.doc.import(bytes)?;
         self.check_imported(report)?;
         if report.changed {
             let logged = self
@@ -1020,7 +1041,49 @@ impl Store {
                 }
             }
         }
+        // The import is durable; the rewrite of the register that follows is not part of it.
+        report.changed |= self.repair_register_after_taking_in();
         Ok(report)
+    }
+
+    /// Rewrites the schema version register if what was taken in (an import, a compaction)
+    /// left it below the version of the document, and returns whether it wrote. What was taken
+    /// in is durable already, so a rewrite that fails is not an error of the call that took it
+    /// in: the version is right without the register, and the next writing open rewrites it. A
+    /// failure after the first write leaves the store unusable, as any failed command does, and
+    /// the document in memory then holds a commit no log holds: the caller reads
+    /// [`is_usable`](Self::is_usable) after the call and opens the workspace again before it
+    /// reads, indexes or announces anything.
+    fn repair_register_after_taking_in(&mut self) -> bool {
+        if !self.usable || self.is_read_only() {
+            return false;
+        }
+        if std::mem::take(&mut self.fail_next_rewrite)
+            && let Ok(writing) = self.writing()
+        {
+            let segment = writing.writer.path().to_path_buf();
+            if let Ok(file) = File::open(&segment) {
+                writing.writer = LogWriter::from_file(file, &segment);
+            }
+        }
+        matches!(migrate::repair_register(self, &SystemClock), Ok(Some(_)))
+    }
+
+    /// Whether the store accepts calls. It is not after a write failed once the document had
+    /// changed, which includes the rewrite of the schema version register that follows an
+    /// import or a compaction whose call still succeeded: the document in memory then holds a
+    /// commit no log holds, and only opening the workspace again reads what is on disk.
+    #[must_use]
+    pub const fn is_usable(&self) -> bool {
+        self.usable
+    }
+
+    /// A test hook: the log cannot be appended to when the next import or compaction rewrites
+    /// the schema version register, so that the rewrite fails after its commit. Not part of the
+    /// API.
+    #[doc(hidden)]
+    pub const fn fail_next_register_rewrite(&mut self) {
+        self.fail_next_rewrite = true;
     }
 
     /// What the import did to the real document. The copy the blob was tried on cannot hold
@@ -1093,8 +1156,7 @@ impl Store {
                 )));
             }
         }
-        let doc_version = u32::try_from(row.i64("schema_version")?)
-            .map_err(|_| StoreError::InvalidBlob("schema_version is not a version".to_owned()))?;
+        let doc_version = read_schema_version(&probe.get_map(META))?;
         if doc_version > self.supported {
             return Err(StoreError::ReadOnly {
                 doc_version,
@@ -1169,6 +1231,9 @@ impl Store {
         if let Err(err) = restored {
             self.usable = false;
             return Err(err);
+        }
+        if outcome.is_ok() {
+            self.repair_register_after_taking_in();
         }
         outcome
     }
@@ -1858,6 +1923,89 @@ mod tests {
                 .command(&meta(), |doc| doc.put_person(&fine))
                 .unwrap()
                 .is_some()
+        );
+        drop(store);
+    }
+    #[test]
+    fn a_failed_register_rewrite_does_not_fail_the_import_and_the_next_open_repairs_it() {
+        use crate::doc::CURRENT_SCHEMA_VERSION;
+
+        let scratch = ScratchDir::new("failed-rewrite");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(12);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::Cli);
+        let meta = || {
+            CommitMeta::new(
+                ids.next_id(),
+                author,
+                "lower_the_register",
+                Timestamp::from_millis(1_760_000_000_000),
+            )
+        };
+        let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+
+        // A replica that has done more than this store writes the register at a lower version
+        // last, which the library resolves to that value.
+        let mut remote =
+            WorkspaceDoc::from_snapshot(&store.doc.export_snapshot().unwrap()).unwrap();
+        remote.set_peer_id(PeerId::new(0x5eed)).unwrap();
+        for n in 0..3 {
+            remote
+                .put_person(&person(&SeededIdSource::new(40 + n)))
+                .unwrap();
+            remote.commit(&meta()).unwrap().unwrap();
+        }
+        remote
+            .set_schema_register(CURRENT_SCHEMA_VERSION - 1)
+            .unwrap();
+        remote.commit(&meta()).unwrap().unwrap();
+        let blob = remote
+            .export_updates_since(&store.doc.version().unwrap())
+            .unwrap();
+
+        // The log cannot be appended to once the import is on disk.
+        store.fail_next_register_rewrite();
+        let imported = store.import_updates(&blob).unwrap();
+        assert!(imported.changed);
+        assert_eq!(
+            store.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        // The failed rewrite left the document ahead of the log: the store says so and refuses
+        // everything from here on, as after any failed command.
+        assert!(!store.is_usable());
+        assert_eq!(
+            store.command(&meta(), |_| Ok(())),
+            Err(StoreError::Unusable)
+        );
+        drop(store);
+
+        // What is on disk is the import without the rewrite: the register reads low, the
+        // version does not, and a writing open rewrites the register.
+        let (peeked, _) = {
+            let layout = Layout::new(&dir);
+            let workspace = layout::read_workspace_file(&layout).unwrap().workspace_id;
+            let mut skipped = Vec::new();
+            let (_, mut doc) = snapshot::load_newest(&layout, workspace, &mut skipped).unwrap();
+            let baseline = doc.doc.oplog_vv();
+            let loaded =
+                load_logs(&layout, workspace, &mut doc, None, &baseline, &mut skipped).unwrap();
+            (doc, loaded)
+        };
+        assert_eq!(
+            peeked.schema_register().unwrap(),
+            CURRENT_SCHEMA_VERSION - 1
+        );
+        assert_eq!(peeked.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+        let (store, again) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert_eq!(again.peer, report.peer);
+        assert_eq!(again.migrated.len(), 0);
+        assert_eq!(
+            store.doc().schema_register().unwrap(),
+            CURRENT_SCHEMA_VERSION
         );
         drop(store);
     }

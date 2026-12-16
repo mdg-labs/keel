@@ -240,8 +240,8 @@ sequenceDiagram
   their writers recorded, and the repairs that follow are system-authored commits
   ([ADR-0004](docs/adr/0004-single-write-path.md), implementation notes).
 - Before the document changes, the blob is checked: it must be an update, must not hold another
-  workspace's creation, must not raise the schema version beyond what this client understands, and
-  must apply whole. A blob that waits for changes the document lacks is refused.
+  workspace's creation, must not raise the schema version beyond what this client understands
+  (judged by the version the document would have, see section 4), and must apply whole. A blob that waits for changes the document lacks is refused.
 - The changes of other local processes reach a process today through the store, not through
   `import_updates`: when it opens the workspace (the store imports every peer's log) and when a
   compaction takes in what other processes wrote. They keep their original authors, and both run
@@ -288,7 +288,7 @@ erDiagram
 
 | Key | Content |
 |---|---|
-| `meta` | `schema_version`, `workspace_id`, `name`, `created_at/by`, `updated_at/by` |
+| `meta` | `schema_version`, `schema_versions` (set, from version 4), `workspace_id`, `name`, `created_at/by`, `updated_at/by` |
 | `people` | map `PersonId → { kind: human \| agent, display_name, email?, created_at/by, updated_at/by, deleted_at/by? }` |
 | `peers` | map `PeerId` (decimal) `→ { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
 | `workflows` | map `WorkflowId → { name, statuses, transitions?, created_at/by, updated_at/by, deleted_at/by? }`; `statuses` is a map `StatusId → { name, category: todo \| in_progress \| done, color, rank, deleted_at/by? }`, read in `rank` order with ties broken by status ID; `transitions` is the optional allow-list, a list of `[from, to]` status ID pairs, absent when every move is allowed |
@@ -327,10 +327,22 @@ of the deleted item, in the same commit. A node is deleted when it has a tombsto
 mark. Restoring the item clears its tombstone and every mark in its project that names it, so
 exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
 Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
-shows that subtree again. The document schema version is 3; the migration from version 1
+shows that subtree again. The document schema version is 4; the migration from version 1
 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
 document, and leaves a node whose only deleted ancestor is a project unmarked; the migration from
-version 2 (`add-views`) adds the `views` root map.
+version 2 (`add-views`) adds the `views` root map; the migration from version 3
+(`record-schema-versions`) adds the `meta.schema_versions` set.
+The schema version of a document is the highest of the `meta.schema_version` register and the
+members of the `meta.schema_versions` set, never the register alone. The register is one value
+that the library resolves by last writer, so when two replicas migrate concurrently to different
+versions it can read the lower of the two after they exchange commits; the set (a map from the
+version to `true`, which each creation and each migration step writes in the commit that reaches
+the version) merges as a union and its highest member never goes down. A document of version 3 or
+below has no set, and its version is the register; a set that lacks the register's version does
+not lower the version below the register. A client that opens a document whose version is above
+what it understands opens it read-only. A writing open, an import and a compaction that find the
+register below the version rewrite it in a commit of the system identity
+(`repair:schema-register`), so that a client that reads only the register sees the version.
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -466,7 +478,7 @@ without a list of nodes.
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
 | Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
-| Schema version in the document | `meta.schema_version` (currently 3); `keel-store::migrate` |
+| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 4); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |

@@ -22,7 +22,7 @@ mod migrate {
     use keel_store::test_support::{Migration, MigrationContext, Registry};
     use keel_store::{
         AppliedMigration, CURRENT_SCHEMA_VERSION, OpenReport, PeerPolicy, Position, Store,
-        StoreError, WorkspaceDoc,
+        StoreError, Version, WorkspaceDoc,
     };
 
     use crate::common::{TempDir, audit, commit, id, meta, new_doc, node_id, project, task};
@@ -279,6 +279,50 @@ mod migrate {
         doc
     }
 
+    /// The document `schema-v3.bin` is a snapshot of: the content of `v2_document` and one saved
+    /// view, written by the code of schema version 3 with fixed IDs, peer and timestamps. The
+    /// committed file holds no `meta.schema_versions` (that set arrived with version 4) and is
+    /// never rewritten; this builds the same content at the current version, and
+    /// `the_v3_fixture_holds_what_the_generator_writes` compares the two but for the version
+    /// and the set.
+    fn v3_document() -> WorkspaceDoc {
+        use keel_domain::{ColumnKey, Filter, Rank, SavedView, ViewKind, ViewScope};
+
+        let mut doc = v2_document();
+        doc.put_view(&SavedView {
+            id: id(0x6001),
+            name: "Open".to_owned(),
+            kind: ViewKind::Board,
+            scope: ViewScope::Workspace,
+            filter: Filter::default(),
+            sort: Vec::new(),
+            group_by: None,
+            columns: vec![ColumnKey::Title],
+            rank: Rank::first(),
+            audit: audit(),
+            tombstone: None,
+        })
+        .unwrap();
+        commit(&mut doc, 4);
+        doc
+    }
+
+    /// An export without the `meta.schema_versions` set, which the documents of versions 1 to 3
+    /// do not have and the generators, which build a document at the current version, do.
+    fn remove_set(export: &mut serde_json::Value) {
+        export["meta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("schema_versions")
+            .expect("a document of the current version holds the set");
+    }
+
+    /// The registry of a build that knows the shipped steps up to `version` and no more.
+    fn shipped_until(version: u32) -> Registry {
+        let steps = &Registry::shipped().migrations()[..usize::try_from(version - 1).unwrap()];
+        Registry::new(steps, version)
+    }
+
     fn v2_folder(tmp: &TempDir, name: &str) -> PathBuf {
         let dir = tmp.path(name);
         folder_from(&dir, &fixture(2));
@@ -416,6 +460,7 @@ mod migrate {
         // The generator builds a document at the current version; everything else is version 1.
         let mut generated = v1_document().canonical_export();
         generated["meta"]["schema_version"] = serde_json::json!(1);
+        remove_set(&mut generated);
         assert_eq!(
             committed.canonical_export(),
             generated,
@@ -431,6 +476,7 @@ mod migrate {
         assert_eq!(committed.schema_version().unwrap(), 2);
         let mut generated = v2_document().canonical_export();
         generated["meta"]["schema_version"] = serde_json::json!(2);
+        remove_set(&mut generated);
         assert_eq!(
             committed.canonical_export(),
             generated,
@@ -471,7 +517,8 @@ mod migrate {
         assert_eq!(v2_export["meta"]["schema_version"], serde_json::json!(2));
         assert_eq!(v2_export["views"], serde_json::json!({}));
 
-        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        // A build whose registry ends at version 3: the step under test is its last.
+        let (store, report) = open_with(&dir, &shipped_until(3), 1);
         assert!(!report.read_only);
         assert_eq!(report.migrated.len(), 1, "only the step from version 2 ran");
         let applied: AppliedMigration = report.migrated[0];
@@ -493,6 +540,7 @@ mod migrate {
         assert_eq!(store.doc().schema_version().unwrap(), 3);
         let mut expected = v2_export;
         expected["meta"]["schema_version"] = serde_json::json!(3);
+        expected["meta"]["schema_versions"] = serde_json::json!({ "3": true });
         assert_eq!(store.doc().canonical_export(), expected);
         let stored = store.doc().views().unwrap();
         assert!(stored.views.is_empty() && stored.unreadable.is_empty());
@@ -501,11 +549,123 @@ mod migrate {
 
         // It is on disk: a later open finds version 3 and writes nothing.
         let before = folder_state(&dir);
-        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        let (store, again) = open_with(&dir, &shipped_until(3), 1);
         assert_eq!(again.migrated.len(), 0);
         assert_eq!(store.doc().schema_version().unwrap(), 3);
         drop(store);
         assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn the_v3_fixture_holds_what_the_generator_writes() {
+        let committed = WorkspaceDoc::from_snapshot(&fixture(3)).unwrap();
+        assert_eq!(committed.schema_version().unwrap(), 3);
+        assert_eq!(committed.schema_register().unwrap(), 3);
+        let committed_export = committed.canonical_export();
+        assert!(
+            committed_export["meta"].get("schema_versions").is_none(),
+            "a document of version 3 has no set"
+        );
+        let mut generated = v3_document().canonical_export();
+        generated["meta"]["schema_version"] = serde_json::json!(3);
+        remove_set(&mut generated);
+        assert_eq!(
+            committed_export, generated,
+            "schema-v3.bin differs from what `v3_document` builds"
+        );
+        assert_eq!(committed.views().unwrap().views.len(), 1);
+        assert_eq!(committed.nodes().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn v3_to_v4_records_the_versions_the_document_reached() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(3));
+        let v3_export = WorkspaceDoc::from_snapshot(&fixture(3))
+            .unwrap()
+            .canonical_export();
+
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only);
+        assert_eq!(report.migrated.len(), 1, "only the step from version 3 ran");
+        let applied: AppliedMigration = report.migrated[0];
+        assert_eq!(
+            (applied.name, applied.from, applied.to),
+            ("record-schema-versions", 3, 4)
+        );
+        let commit_meta = store
+            .doc()
+            .read_commit_meta(applied.change)
+            .unwrap()
+            .expect("the commit is in the document");
+        assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        assert_eq!(commit_meta.client, Client::System);
+        assert_eq!(commit_meta.command, "migrate:record-schema-versions");
+
+        // The document is the version 3 document at version 4 with the set of the versions it
+        // reached (3, which the step records, and 4, which the runner records) and nothing else:
+        // the register and the set are written in one commit.
+        assert_eq!(store.doc().schema_version().unwrap(), 4);
+        assert_eq!(store.doc().schema_register().unwrap(), 4);
+        let mut expected = v3_export;
+        expected["meta"]["schema_version"] = serde_json::json!(4);
+        expected["meta"]["schema_versions"] = serde_json::json!({ "3": true, "4": true });
+        assert_eq!(store.doc().canonical_export(), expected);
+        assert_eq!(store.doc().views().unwrap().views.len(), 1);
+        assert_eq!(store.doc().nodes().unwrap().len(), 6);
+        let history: Vec<_> = store
+            .doc()
+            .history_walk()
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|record| record.command == "migrate:record-schema-versions")
+            .collect();
+        assert_eq!(history.len(), 1, "one record, for the workspace row");
+        assert_eq!(repairs(&store), 0, "the register needed no rewrite");
+        drop(store);
+
+        // It is on disk: a later open finds version 4 and writes nothing.
+        let before = folder_state(&dir);
+        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(again.migrated.len(), 0);
+        assert_eq!(store.doc().schema_version().unwrap(), 4);
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn a_document_without_the_set_has_the_version_of_its_register() {
+        for version in 1..=3 {
+            let bytes = fixture(version);
+            let doc = WorkspaceDoc::from_snapshot(&bytes).unwrap();
+            assert_eq!(doc.schema_version().unwrap(), version);
+            assert_eq!(doc.schema_register().unwrap(), version);
+
+            // A client that knows exactly that version opens it writable, runs no step and has
+            // nothing to rewrite.
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            folder_from(&dir, &bytes);
+            let (store, report) = open_with(&dir, &shipped_until(version), 1);
+            assert!(
+                !report.read_only && report.migrated.is_empty(),
+                "v{version}"
+            );
+            assert_eq!(store.doc().schema_version().unwrap(), version);
+            assert_eq!(repairs(&store), 0, "v{version}");
+            drop(store);
+
+            // A client that knows less opens it read-only, and writes nothing.
+            if version > 1 {
+                let before = folder_state(&dir);
+                let (store, report) = open_with(&dir, &shipped_until(version - 1), 2);
+                assert!(report.read_only && store.is_read_only(), "v{version}");
+                assert_eq!(store.doc().schema_version().unwrap(), version);
+                drop(store);
+                assert_eq!(folder_state(&dir), before, "v{version}");
+            }
+        }
     }
 
     #[test]
@@ -531,8 +691,8 @@ mod migrate {
         let tmp = TempDir::new();
         let (a, b) = (v2_folder(&tmp, "a"), v2_folder(&tmp, "b"));
         // Each replica migrates on its own, then writes a view of its own.
-        let (mut store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
-        let (mut store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
+        let (mut store_a, report_a) = open_with(&a, &shipped_until(3), 1);
+        let (mut store_b, report_b) = open_with(&b, &shipped_until(3), 2);
         assert_eq!(report_a.migrated.len(), 1);
         assert_eq!(report_b.migrated.len(), 1);
         store_a
@@ -547,8 +707,8 @@ mod migrate {
 
         copy_dir(&peer_dir(&a, report_a.peer), &peer_dir(&b, report_a.peer));
         copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
-        let (store_a, merged_a) = Store::open(&a, &policy(1)).unwrap();
-        let (store_b, merged_b) = Store::open(&b, &policy(2)).unwrap();
+        let (store_a, merged_a) = open_with(&a, &shipped_until(3), 1);
+        let (store_b, merged_b) = open_with(&b, &shipped_until(3), 2);
         assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
         assert_eq!(store_a.doc().schema_version().unwrap(), 3);
 
@@ -570,15 +730,14 @@ mod migrate {
     fn v3_document_is_read_only_for_v2() {
         use keel_domain::{Filter, Rank, SavedView, ViewKind, ViewScope};
 
-        // A client that knows schema version 2: this build's registry without its last step.
-        let steps = &Registry::shipped().migrations()[..1];
-        let v2_client = Registry::new(steps, 2);
+        // A client that knows schema version 2: this build's registry without its last steps.
+        let v2_client = shipped_until(2);
         v2_client.check().unwrap();
 
-        // A version 3 workspace that already holds a view, written by this build.
+        // A version 3 workspace that already holds a view, written by a build that ends at 3.
         let tmp = TempDir::new();
         let dir = v2_folder(&tmp, "ws");
-        let (mut store, report) = Store::open(&dir, &policy(1)).unwrap();
+        let (mut store, report) = open_with(&dir, &shipped_until(3), 1);
         assert_eq!(report.migrated.len(), 1);
         store
             .command(&meta(1), |doc| {
@@ -695,9 +854,10 @@ mod migrate {
         let dir = tmp.path("ws");
         folder_from(&dir, &bytes);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
-        assert_eq!(report.migrated.len(), 2);
+        assert_eq!(report.migrated.len(), 3);
         assert_eq!(report.migrated[0].name, "mark-descendants-of-deleted-nodes");
         assert_eq!(report.migrated[1].name, "add-views");
+        assert_eq!(report.migrated[2].name, "record-schema-versions");
         let doc = store.doc();
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         // The nearest deleted ancestor marks every live node below it, however deep.
@@ -866,6 +1026,7 @@ mod migrate {
         assert_eq!(row["kind"], serde_json::json!("agent"));
         let mut expected = v1_export;
         expected["meta"]["schema_version"] = serde_json::json!(2);
+        expected["meta"]["schema_versions"] = serde_json::json!({ "2": true });
         assert_eq!(actual, expected);
         assert_eq!(
             store.doc().get_person(new_person).unwrap().unwrap(),
@@ -936,7 +1097,7 @@ mod migrate {
         let (migrated, first) = Store::open(&dir, &policy(1)).unwrap();
         assert_eq!(
             first.migrated.len(),
-            2,
+            3,
             "the version 1 fixture is migrated by each step once"
         );
         drop(migrated);
@@ -1203,5 +1364,259 @@ mod migrate {
         assert_eq!(store_a.doc().people().unwrap().len(), 2);
         assert_eq!(store_a.doc().nodes().unwrap().len(), 2);
         assert_eq!(store_a.doc().schema_version().unwrap(), 2);
+    }
+    // The version never goes down when migrations merge.
+
+    /// The registry of a build that ends at schema version 3 with the test steps.
+    fn v3() -> Registry {
+        Registry::new(TO_V3, 3)
+    }
+
+    /// Every peer folder of each of two workspace folders is copied into the other: the
+    /// replicas have seen each other's commits.
+    fn exchange(a: &Path, b: &Path) {
+        let peers = |dir: &Path| -> Vec<PathBuf> {
+            fs::read_dir(dir.join("doc").join("updates"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect()
+        };
+        let (from_a, from_b) = (peers(a), peers(b));
+        for (found, to) in [(from_a, b), (from_b, a)] {
+            for path in found {
+                let target = to
+                    .join("doc")
+                    .join("updates")
+                    .join(path.file_name().unwrap());
+                copy_dir(&path, &target);
+            }
+        }
+    }
+
+    /// Two copies of one version 1 document. `a` migrates to version 3 and `b` to version 2, and
+    /// the replica named by `busy` has made five commands at version 1 first, so that its
+    /// migration has the later Lamport time. The replicas have not seen each other's commits.
+    /// Returns the folders.
+    fn diverge(tmp: &TempDir, busy: &str) -> (PathBuf, PathBuf) {
+        let (a, b) = (v1_folder(tmp, "a"), v1_folder(tmp, "b"));
+        let at_version_1 = Registry::new(&[], 1);
+        let work = |dir: &Path, person: u32| {
+            let (mut store, report) = open_with(dir, &at_version_1, person);
+            assert_eq!(report.migrated.len(), 0);
+            for n in 1..=5 {
+                store
+                    .command(&meta(n), |doc| {
+                        doc.put_person(&person_for(id(0x100 + n), "busy"))
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+        };
+        match busy {
+            "a" => work(&a, 1),
+            "b" => work(&b, 2),
+            other => panic!("no replica {other}"),
+        }
+        let (store_a, report_a) = open_with(&a, &v3(), 1);
+        let (store_b, report_b) = open_with(&b, &v2(), 2);
+        assert_eq!(report_a.migrated.len(), 2);
+        assert_eq!(report_b.migrated.len(), 1);
+        drop((store_a, store_b));
+        (a, b)
+    }
+
+    /// [`diverge`], then the replicas exchange their commits.
+    fn diverged(tmp: &TempDir, busy: &str) -> (PathBuf, PathBuf) {
+        let (a, b) = diverge(tmp, busy);
+        exchange(&a, &b);
+        (a, b)
+    }
+
+    fn repairs(store: &Store) -> usize {
+        store
+            .doc()
+            .history_walk()
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|record| record.command == "repair:schema-register")
+            .count()
+    }
+
+    #[test]
+    fn the_version_after_concurrent_migrations_is_the_higher_whichever_wrote_last() {
+        for busy in ["a", "b"] {
+            let tmp = TempDir::new();
+            let (a, b) = diverged(&tmp, busy);
+
+            // The store whose registry ends at 3 finds version 3 and runs no step again.
+            let (store_a, report_a) = open_with(&a, &v3(), 1);
+            assert!(!report_a.read_only, "busy: {busy}");
+            assert!(
+                report_a.migrated.is_empty(),
+                "busy: {busy}: the steps ran again"
+            );
+            assert_eq!(store_a.doc().schema_version().unwrap(), 3, "busy: {busy}");
+            // A client that reads only the register sees 3 too: the open rewrote it if the
+            // merge had left it at 2.
+            assert_eq!(store_a.doc().schema_register().unwrap(), 3, "busy: {busy}");
+            assert_eq!(
+                repairs(&store_a),
+                usize::from(busy == "b"),
+                "the register is rewritten when the merge lowered it, and only then"
+            );
+            drop(store_a);
+            let settled = folder_state(&a);
+            let (store_a, again) = open_with(&a, &v3(), 1);
+            assert_eq!(again.migrated.len(), 0);
+            drop(store_a);
+            assert_eq!(folder_state(&a), settled, "a second open writes nothing");
+
+            // The store whose registry ends at 2 finds that the document is newer: it is
+            // read-only and writes nothing.
+            let before = folder_state(&b);
+            let (mut store_b, report_b) = open_with(&b, &v2(), 2);
+            assert!(report_b.read_only, "busy: {busy}");
+            assert!(store_b.is_read_only());
+            assert_eq!(store_b.doc().schema_version().unwrap(), 3, "busy: {busy}");
+            let expected = StoreError::ReadOnly {
+                doc_version: 3,
+                supported: 2,
+            };
+            assert_eq!(store_b.command(&meta(9), |_| Ok(())), Err(expected));
+            drop(store_b);
+            assert_eq!(folder_state(&b), before, "busy: {busy}");
+        }
+    }
+    #[test]
+    fn an_import_that_lowers_the_register_does_not_move_the_version() {
+        let tmp = TempDir::new();
+        let (a, b) = diverge(&tmp, "b");
+        let (mut store_a, _) = open_with(&a, &v3(), 1);
+        let (mut store_b, _) = open_with(&b, &v2(), 2);
+        assert_eq!(store_a.doc().schema_version().unwrap(), 3);
+        assert_eq!(store_b.doc().schema_version().unwrap(), 2);
+        let from_b = store_b.export_updates_since(&Version::empty()).unwrap();
+        let from_a = store_a.export_updates_since(&Version::empty()).unwrap();
+
+        // On a bare document the merge leaves the register at b's later write, and the version
+        // is the higher one all the same.
+        let mut bare = WorkspaceDoc::from_snapshot(&fixture(1)).unwrap();
+        bare.import(&from_a).unwrap();
+        assert_eq!(bare.schema_version().unwrap(), 3);
+        bare.import(&from_b).unwrap();
+        assert_eq!(bare.schema_register().unwrap(), 2, "the register went down");
+        assert_eq!(bare.schema_version().unwrap(), 3, "the version did not");
+
+        // The same import through the store: it is accepted, the version stays and the register
+        // is brought up in a commit of its own, which the report counts as a change.
+        let report = store_a.import_updates(&from_b).unwrap();
+        assert!(report.changed && !report.pending);
+        assert_eq!(store_a.doc().schema_version().unwrap(), 3);
+        assert_eq!(store_a.doc().schema_register().unwrap(), 3);
+        assert_eq!(repairs(&store_a), 1);
+        // Taking in the same blob again changes nothing and writes nothing.
+        let version = store_a.doc().version().unwrap();
+        let again = store_a.import_updates(&from_b).unwrap();
+        assert!(!again.changed);
+        assert_eq!(store_a.doc().version().unwrap(), version);
+        assert_eq!(repairs(&store_a), 1);
+
+        // What is on disk says the same after the store is opened again, and a store that was
+        // told nothing of the repair (it only has the log) reads the right register.
+        drop(store_a);
+        let (store_a, reopened) = open_with(&a, &v3(), 1);
+        assert_eq!(reopened.migrated.len(), 0);
+        assert_eq!(store_a.doc().schema_version().unwrap(), 3);
+        assert_eq!(store_a.doc().schema_register().unwrap(), 3);
+        assert_eq!(repairs(&store_a), 1);
+    }
+
+    #[test]
+    fn a_store_refuses_updates_whose_set_raises_the_version_when_the_register_wins() {
+        let tmp = TempDir::new();
+        let (a, b) = diverge(&tmp, "b");
+        let (mut store_a, _) = open_with(&a, &v3(), 1);
+        let (mut store_b, _) = open_with(&b, &v2(), 2);
+        let from_a = store_a.export_updates_since(&Version::empty()).unwrap();
+        let before = store_b.doc().version().unwrap();
+        let log_before = store_b.log_stats();
+
+        // On store b's document the register would read 2 after the import (b wrote it last),
+        // which a check of the register alone lets through; the version it would have is 3.
+        let refused = store_b.import_updates(&from_a).unwrap_err();
+        assert_eq!(
+            refused,
+            StoreError::ReadOnly {
+                doc_version: 3,
+                supported: 2,
+            }
+        );
+        assert_eq!(store_b.doc().version().unwrap(), before);
+        assert_eq!(store_b.doc().schema_version().unwrap(), 2);
+        assert_eq!(store_b.log_stats(), log_before, "nothing was logged");
+        // The store is still usable.
+        store_b.command(&meta(3), |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn two_replicas_that_both_rewrite_the_register_converge_and_stop_writing() {
+        let tmp = TempDir::new();
+        let (a, _b) = diverged(&tmp, "b");
+        // Two processes that load the merged folder before either has rewritten the register
+        // write independently, each as a peer of its own; the same for two replicas.
+        let (first, second) = (tmp.path("first"), tmp.path("second"));
+        copy_dir(&a, &first);
+        copy_dir(&a, &second);
+
+        let (store_first, report_first) = open_with(&first, &v3(), 3);
+        let (store_second, report_second) = open_with(&second, &v3(), 4);
+        assert_ne!(report_first.peer, report_second.peer);
+        assert!(report_first.migrated.is_empty() && report_second.migrated.is_empty());
+        assert_eq!(repairs(&store_first), 1);
+        assert_eq!(repairs(&store_second), 1);
+        drop((store_first, store_second));
+
+        exchange(&first, &second);
+        let (store_first, _) = open_with(&first, &v3(), 3);
+        let (store_second, _) = open_with(&second, &v3(), 4);
+        for store in [&store_first, &store_second] {
+            assert_eq!(store.doc().schema_version().unwrap(), 3);
+            assert_eq!(store.doc().schema_register().unwrap(), 3);
+            assert_eq!(repairs(store), 2, "both rewrites are in the history");
+        }
+        assert_eq!(
+            store_first.doc().canonical_export(),
+            store_second.doc().canonical_export()
+        );
+        drop((store_first, store_second));
+
+        // Neither writes again.
+        let settled = (folder_state(&first), folder_state(&second));
+        drop(open_with(&first, &v3(), 3));
+        drop(open_with(&second, &v3(), 4));
+        assert_eq!((folder_state(&first), folder_state(&second)), settled);
+    }
+
+    #[test]
+    fn a_compaction_that_takes_in_a_lowered_register_rewrites_it() {
+        let tmp = TempDir::new();
+        let (a, b) = diverge(&tmp, "b");
+        let (mut store_a, _) = open_with(&a, &v3(), 1);
+        assert_eq!(store_a.doc().schema_register().unwrap(), 3);
+        // Another process wrote to the folder after store a loaded it; only a compaction (or a
+        // later open) takes its log in.
+        let (_, report_b) = open_with(&b, &v2(), 2);
+        copy_dir(&peer_dir(&b, report_b.peer), &peer_dir(&a, report_b.peer));
+
+        store_a.compact().unwrap();
+        assert_eq!(store_a.doc().schema_version().unwrap(), 3);
+        assert_eq!(store_a.doc().schema_register().unwrap(), 3);
+        assert_eq!(repairs(&store_a), 1);
+        drop(store_a);
+
+        let (store_a, reopened) = open_with(&a, &v3(), 1);
+        assert_eq!(reopened.migrated.len(), 0);
+        assert_eq!(store_a.doc().schema_register().unwrap(), 3);
+        assert_eq!(repairs(&store_a), 1);
     }
 }

@@ -674,7 +674,10 @@ impl Core {
     /// after the events of the repairs when a failed repair made the core read the workspace again
     /// and it holds a version the subscribers were not told of. An import
     /// that took in nothing normalizes the document again when the last normalization did not
-    /// settle.
+    /// settle. When the rewrite of the schema version register that follows the import fails after
+    /// its commit, the workspace is read again before the document is normalized, indexed or
+    /// announced, and the import still succeeds; if that reading fails too, the core is closed and
+    /// the call returns the error of a closed core.
     ///
     /// # Errors
     ///
@@ -693,16 +696,22 @@ impl Core {
                 return Err(error);
             }
         };
+        // A rewrite of the schema version register that failed after its commit left the document
+        // in memory ahead of the log: the workspace is read again before anything is read from
+        // the document, indexed or announced.
+        let mut reopened = self.reopen_if_unusable();
         let imported = self.version()?;
         let mut normalized = Normalized::default();
         let mut repairs = Vec::new();
-        let mut reopened = false;
-        // An import that took in nothing still carries on a normalization that stopped short.
-        let recheck = report.changed || !self.normalized.settled;
+        // An import that took in nothing still carries on a normalization that stopped short,
+        // and a workspace read again may hold what the last normalization did not see.
+        let recheck = report.changed || !self.normalized.settled || reopened;
         if recheck {
             // The import is durable. Whatever normalization does from here, the import
             // succeeded: a failure is in `normalized`, and the next open or import repairs.
-            (normalized, repairs, reopened) = self.normalize_after_taking_in();
+            let failed;
+            (normalized, repairs, failed) = self.normalize_after_taking_in();
+            reopened |= failed;
         }
         // One index update for the import and its repairs.
         self.sync_index();
@@ -750,6 +759,20 @@ impl Core {
             self.reopen();
         }
         err.into()
+    }
+
+    /// Opens the workspace again when the store reports itself unusable after a call that
+    /// succeeded (the rewrite of the schema version register that follows an import or a
+    /// compaction can fail after its commit, which leaves a commit in memory that no log
+    /// holds). Returns whether it did. Nothing is read, indexed or announced from the old
+    /// document.
+    fn reopen_if_unusable(&mut self) -> bool {
+        if self.store.as_ref().is_none_or(Store::is_usable) {
+            return false;
+        }
+        self.rank_cache = None;
+        self.reopen();
+        true
     }
 
     fn reopen(&mut self) {
@@ -822,17 +845,21 @@ impl Core {
         }
         let before = store.doc().version().ok();
         let outcome = store.compact();
-        let mut reopen = false;
-        match outcome {
-            Ok(_) => self.retry_compaction_at = 0,
+        let reopen = match outcome {
+            Ok(_) => {
+                self.retry_compaction_at = 0;
+                // The rewrite of the schema version register that follows a compaction can fail
+                // after its commit, which the call that took the compaction in does not report.
+                !store.is_usable()
+            }
             Err(err) => {
                 self.retry_compaction_at = stats.records + (limits.max_records / 4).max(1);
-                reopen = !matches!(
+                !matches!(
                     err,
                     StoreError::CompactionBusy | StoreError::ReadOnly { .. }
-                );
+                )
             }
-        }
+        };
         if reopen {
             self.reopen();
         }
@@ -917,6 +944,16 @@ impl Core {
     pub fn fail_next_repair(&mut self, commit: usize, steps: usize, max_passes: u32) {
         self.fail_repair = Some((commit, steps));
         self.max_passes = max_passes;
+    }
+
+    /// A test hook: the log cannot be appended to when the next import or compaction rewrites
+    /// the schema version register, so that the rewrite fails after its commit. Not part of
+    /// the API.
+    #[doc(hidden)]
+    pub fn fail_next_register_rewrite(&mut self) {
+        if let Some(store) = self.store.as_mut() {
+            store.fail_next_register_rewrite();
+        }
     }
 
     /// A test hook: `hook` runs after every command's commit is durable and before the index
