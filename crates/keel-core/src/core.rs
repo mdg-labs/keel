@@ -670,7 +670,9 @@ impl Core {
     /// Takes in changes another replica exported, and makes them durable before returning.
     /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
     /// document lacks is refused, and `export_updates_since` of this document's version always
-    /// applies. A change event without a command ID is sent when the document changed. An import
+    /// applies. A change event without a command ID is sent when the document changed, and another
+    /// after the events of the repairs when a failed repair made the core read the workspace again
+    /// and it holds a version the subscribers were not told of. An import
     /// that took in nothing normalizes the document again when the last normalization did not
     /// settle.
     ///
@@ -694,12 +696,13 @@ impl Core {
         let imported = self.version()?;
         let mut normalized = Normalized::default();
         let mut repairs = Vec::new();
+        let mut reopened = false;
         // An import that took in nothing still carries on a normalization that stopped short.
         let recheck = report.changed || !self.normalized.settled;
         if recheck {
             // The import is durable. Whatever normalization does from here, the import
             // succeeded: a failure is in `normalized`, and the next open or import repairs.
-            (normalized, repairs) = self.normalize_after_taking_in();
+            (normalized, repairs, reopened) = self.normalize_after_taking_in();
         }
         // One index update for the import and its repairs.
         self.sync_index();
@@ -717,6 +720,11 @@ impl Core {
                 entities: repair.entities,
                 version: repair.version,
             });
+        }
+        if reopened {
+            // The workspace was read again after the failed repair: what it holds now may be
+            // newer than the last event, after it.
+            self.announce_recovered();
         }
         if recheck {
             self.normalized = normalized.clone();
@@ -839,7 +847,7 @@ impl Core {
             // What the compaction took in is normalized as an import is, and the index is
             // brought current once for both. A repair that fails does not fail the command that
             // triggered the compaction: the reason is in `normalization`.
-            let (normalized, repairs) = self.normalize_after_taking_in();
+            let (normalized, repairs, reopened) = self.normalize_after_taking_in();
             self.normalized = normalized;
             self.sync_index();
             self.emit(&ChangeEvent {
@@ -854,6 +862,9 @@ impl Core {
                     version: repair.version,
                 });
             }
+            if reopened {
+                self.announce_recovered();
+            }
         }
     }
 
@@ -862,16 +873,19 @@ impl Core {
     /// report and never an error: what was taken in is durable, the half-written commit is
     /// dropped by opening the store again, and the next open, import or compaction that takes in
     /// changes recomputes the repair. The index is not touched: the caller brings it current once.
-    fn normalize_after_taking_in(&mut self) -> (Normalized, Vec<normalize::Committed>) {
+    /// The last value is whether a failed repair made the core open the workspace again: the
+    /// caller then announces what it reads, after the events of what committed before.
+    fn normalize_after_taking_in(&mut self) -> (Normalized, Vec<normalize::Committed>, bool) {
         let fail_at = self.fail_repair.take();
         let Some(store) = self.store.as_mut() else {
-            return (Normalized::default(), Vec::new());
+            return (Normalized::default(), Vec::new(), false);
         };
         let outcome = normalize::run(store, &self.config, fail_at, self.max_passes);
+        let failed = outcome.failed.is_some();
         if let Some(err) = outcome.failed {
             drop(self.failed(err));
         }
-        (outcome.report, outcome.committed)
+        (outcome.report, outcome.committed, failed)
     }
 
     /// A test hook: the next command fails once `steps` of its steps are written, as the

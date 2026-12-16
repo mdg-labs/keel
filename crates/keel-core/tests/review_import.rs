@@ -7,7 +7,14 @@ mod common;
 
 mod review_import {
     use keel_core::normalize::MAX_PASSES;
-    use keel_core::{Core, NodeId, NodeKind};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use keel_core::{
+        ChangeEvent, Clock, CompactionPolicy, Core, CoreConfig, NodeId, NodeKind, SteppingClock,
+        Timestamp,
+    };
 
     use crate::common::{
         TempDir, author, config, copy_dir, create, create_item, create_project, item, project_id,
@@ -16,7 +23,7 @@ mod review_import {
     /// Two replicas of a workspace with the project `KEEL`, each of which created one task
     /// there, so that both tasks hold the key `KEEL-1`.
     struct Replicas {
-        _tmp: TempDir,
+        tmp: TempDir,
         a: Core,
         b: Core,
         from_a: NodeId,
@@ -24,6 +31,11 @@ mod review_import {
     }
 
     fn replicas() -> Replicas {
+        replicas_with(|_| config(1, 11))
+    }
+
+    /// The replicas, with the configuration of A made from the folder of A.
+    fn replicas_with(a_config: impl FnOnce(&Path) -> CoreConfig) -> Replicas {
         let tmp = TempDir::new();
         let a_dir = tmp.path("a");
         let mut base = create(&a_dir);
@@ -33,7 +45,7 @@ mod review_import {
         drop(base);
         let b_dir = tmp.path("b");
         copy_dir(&a_dir, &b_dir);
-        let mut a = Core::open(&a_dir, config(1, 11)).unwrap();
+        let mut a = Core::open(&a_dir, a_config(&a_dir)).unwrap();
         let mut b = Core::open(&b_dir, config(2, 22)).unwrap();
         let make = |core: &mut Core, person: u32, title: &str| {
             let done = core
@@ -47,7 +59,7 @@ mod review_import {
         let from_a = make(&mut a, 1, "From A");
         let from_b = make(&mut b, 2, "From B");
         Replicas {
-            _tmp: tmp,
+            tmp,
             a,
             b,
             from_a,
@@ -166,5 +178,161 @@ mod review_import {
             .unwrap_err();
         assert_eq!(core.version().unwrap(), version);
         assert!(events.try_recv().is_none());
+    }
+
+    // ---- the workspace opened again after a failed repair ---------------------------------------
+
+    /// Another process of the workspace folder writes a project and ends.
+    fn another_process_writes(dir: &Path, name: &str, key: &str) {
+        let mut other = Core::open(dir, config(3, 33)).unwrap();
+        other
+            .execute(&author(3), create_project(name, key))
+            .unwrap();
+    }
+
+    fn drain(events: &keel_core::Subscription) -> Vec<ChangeEvent> {
+        let mut all = Vec::new();
+        while let Some(event) = events.try_recv() {
+            all.push(event);
+        }
+        all
+    }
+
+    /// The last event names what the core reads now, carries no command and no entities, and no
+    /// other event names that version.
+    fn assert_last_event_names_the_version(core: &Core, events: &[ChangeEvent]) {
+        let version = core.version().unwrap();
+        let last = events.last().expect("an event");
+        assert_eq!(last.version, version, "{events:?}");
+        assert_eq!(last.command_id, None);
+        assert_eq!(last.entities, []);
+        let naming = events.iter().filter(|e| e.version == version).count();
+        assert_eq!(naming, 1, "{events:?}");
+    }
+
+    #[test]
+    fn an_import_whose_repair_fails_announces_the_version_it_reads_back() {
+        let mut r = replicas();
+        another_process_writes(&r.tmp.path("a"), "Other", "OTHER");
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        let before = r.a.version().unwrap();
+        let events = r.a.subscribe();
+
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        let imported = r.a.import_updates(&blob).unwrap();
+        assert!(imported.changed);
+        assert!(!imported.normalized.settled);
+        assert!(!r.a.normalization().settled);
+
+        let events = drain(&events);
+        assert_ne!(r.a.version().unwrap(), before);
+        assert_last_event_names_the_version(&r.a, &events);
+        // The imported version comes first, from before the reopen.
+        assert!(events.len() >= 2, "{events:?}");
+        assert_eq!(events[0].command_id, None);
+        assert_ne!(events[0].version, events[events.len() - 1].version);
+    }
+
+    #[test]
+    fn an_import_that_took_in_nothing_and_whose_repair_fails_announces_the_version_it_reads_back() {
+        let mut r = replicas();
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        assert!(!r.a.import_updates(&blob).unwrap().normalized.settled);
+        another_process_writes(&r.tmp.path("a"), "Other", "OTHER");
+        let events = r.a.subscribe();
+
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        let replay = r.a.import_updates(&blob).unwrap();
+        assert!(!replay.changed);
+        assert!(!replay.normalized.settled);
+
+        let events = drain(&events);
+        assert_last_event_names_the_version(&r.a, &events);
+        assert_eq!(events.len(), 1, "{events:?}");
+    }
+
+    /// The clock of a core. Once armed, the next time it is read, another process writes to the
+    /// folder: a core reads the clock for each commit it makes, so that is a write between the
+    /// compaction taking in what it found and the repair it then makes failing.
+    struct WritesWhenArmed {
+        inner: SteppingClock,
+        armed: Arc<AtomicBool>,
+        dir: PathBuf,
+    }
+
+    impl Clock for WritesWhenArmed {
+        fn now(&self) -> Timestamp {
+            if self.armed.swap(false, Ordering::SeqCst) {
+                another_process_writes(&self.dir, "Later", "LATER");
+            }
+            self.inner.now()
+        }
+    }
+
+    #[test]
+    fn a_compaction_whose_repair_fails_announces_the_version_it_reads_back() {
+        let armed = Arc::new(AtomicBool::new(false));
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let mut r = replicas_with(|dir| {
+            config(1, 11)
+                .with_compaction(policy)
+                .with_clock(WritesWhenArmed {
+                    inner: SteppingClock::new(Timestamp::from_millis(1_760_000_000_000), 1_000),
+                    armed: Arc::clone(&armed),
+                    dir: dir.to_path_buf(),
+                })
+        });
+        let dir = r.tmp.path("a");
+        let keel = project_id(&r.a, "KEEL");
+        // Another process opens the workspace before the clash is on disk, and writes after.
+        let mut other = Core::open(&dir, config(3, 33)).unwrap();
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        assert!(!r.a.import_updates(&blob).unwrap().normalized.settled);
+        other
+            .execute(&author(3), create_project("Other", "OTHER"))
+            .unwrap();
+        drop(other);
+        let events = r.a.subscribe();
+
+        // The command's own event comes first: the clock is armed for the repair that the
+        // compaction after it makes.
+        let flag = Arc::clone(&armed);
+        r.a.set_event_probe(move |_, event| {
+            if event.command_id.is_some() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        r.a.execute(&author(1), create_item(NodeKind::Task, keel, "Third"))
+            .unwrap();
+        assert!(!armed.load(Ordering::SeqCst), "the other process wrote");
+        assert!(!r.a.normalization().settled);
+
+        let events = drain(&events);
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(events[0].command_id.is_some());
+        assert_last_event_names_the_version(&r.a, &events);
+    }
+
+    #[test]
+    fn a_repair_that_fails_and_reads_back_a_known_version_sends_no_extra_event() {
+        let mut r = replicas();
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        let events = r.a.subscribe();
+
+        r.a.fail_next_repair(0, 1, MAX_PASSES);
+        let imported = r.a.import_updates(&blob).unwrap();
+        assert!(!imported.normalized.settled);
+
+        // Nobody else wrote: the version read back is the one the import announced, and no
+        // second event names it.
+        let events = drain(&events);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_last_event_names_the_version(&r.a, &events);
     }
 }
