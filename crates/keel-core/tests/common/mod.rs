@@ -3,9 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use keel_core::{
     AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Executed, ItemDetail,
@@ -16,35 +14,10 @@ use keel_domain::{CommitMeta, WorkspaceRead};
 use keel_store::test_support::{Migration, Registry};
 use keel_store::{ChangeId, PeerPolicy, Store};
 
-pub struct TempDir(PathBuf);
+pub mod temp_dir;
 
-impl TempDir {
-    pub fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "keel-core-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        // The directory was made by `new` and is this test's own.
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+#[allow(unused_imports)]
+pub use temp_dir::TempDir;
 
 pub fn person(n: u32) -> PersonId {
     format!("01900000-0000-7000-8000-{:012x}", 0x10 + n)

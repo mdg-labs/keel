@@ -3,11 +3,8 @@
 #![allow(dead_code, clippy::too_many_lines)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use keel_domain::{
     Audit, AuthorContext, Client, CommitMeta, FieldDef, FieldId, FieldOption, FieldType,
@@ -68,35 +65,11 @@ pub fn token(doc: &WorkspaceDoc) -> Vec<u8> {
     doc.version().unwrap().to_bytes()
 }
 
-pub struct TempDir(PathBuf);
+#[path = "../../../keel-core/tests/common/temp_dir.rs"]
+pub mod temp_dir;
 
-impl TempDir {
-    pub fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "keel-index-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        // The directory was made by `new` and is this test's own.
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+#[allow(unused_imports)]
+pub use temp_dir::TempDir;
 
 /// A small deterministic random source (xorshift64*).
 pub struct Rng(u64);
