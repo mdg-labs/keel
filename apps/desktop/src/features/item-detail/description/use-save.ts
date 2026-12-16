@@ -4,7 +4,7 @@ import { events, type NodeId } from "@/lib/bindings.gen";
 import { ask, execute, workspaceSwitches } from "@/lib/core";
 import { affects } from "@/lib/core-events";
 import { useReadOnly } from "@/lib/read-only";
-import { applyEdits, remoteEdits } from "./merge";
+import { applyEdits, changedLines, remoteEdits } from "./merge";
 import { isCrlfOnly, normalizeBreaks } from "./text";
 
 /** How long typing has to pause before the text is sent. */
@@ -72,16 +72,21 @@ export type EditorHost = {
  *   it is answered after the section went away. When the reads a save is waiting for fail or find
  *   no item, the text is kept, the failure is shown with a retry (a toast when the section is
  *   gone), and nothing is sent: the item has to be read again first, which the retry and the next
- *   text typed do. A read that fails while no save waits for it changes nothing: the detail panel
- *   asks the core for the same item and shows its failure.
+ *   text typed do. A read that fails while no save waits for it shows nothing (the detail panel
+ *   asks the core for the same item and shows its failure), but it leaves the text of the core
+ *   unknown too: the next save reads the item again and merges what it shows before it sends.
  * - A taken read that equals the baseline changes nothing. One that equals the text of the save
  *   that is running is the save's own write: it moves the baseline there and is not merged into the
  *   editor, which has moved on. Any other taken read is a change by someone else and is merged
- *   into the editor against the baseline (see `remoteEdits`), also while a save runs; when the
- *   editor is gone the same merge is made on the text that was typed. When a save is acknowledged
- *   the baseline is its text, since the core holds exactly that then; anything of someone else's
- *   that the editor took over meanwhile is saved with the next save. A remote change built on top
- *   of a save that is still running is merged against the text from before that save.
+ *   into the editor (see `remoteEdits`), also while a save runs; when the editor is gone the same
+ *   merge is made on the text that was typed. While a save runs, the core may or may not have
+ *   applied it when a read is answered, so such a read is merged against the text it is closer to
+ *   by lines (`changedLines`), the baseline or the text being sent (the baseline when it is as
+ *   close to both): a read that is the text being sent with someone else's change on top of it is
+ *   then not merged against the text from before the save, which would bring the saved lines in
+ *   twice. When the save is acknowledged the baseline is the last such read, or else its text, since
+ *   the core holds exactly that then; anything of someone else's that the editor took over
+ *   meanwhile is saved with the next save.
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
@@ -110,6 +115,8 @@ export class DescriptionSaver {
   private readonly switches = workspaceSwitches();
   /** The text of the save that is running. */
   private sending: string | null = null;
+  /** The text a read showed that was taken for the text of the save that is running with changes on top. */
+  private after: string | null = null;
   /** Moves when a save starts and when it ends. */
   private epoch = 0;
   /** The number of reads issued, and the number of the newest one that was taken. */
@@ -121,6 +128,8 @@ export class DescriptionSaver {
    * has been taken, and no read that a save waited for has failed since. Nothing is sent otherwise.
    */
   private ready = false;
+  /** The number of the newest read that failed or found no item: reads up to it do not make the text known. */
+  private unknownFrom = 0;
   /** A save was asked for while a read was out, or before the text of the core was known. */
   private flushWanted = false;
   /** The reads that have been issued and not answered. */
@@ -198,18 +207,19 @@ export class DescriptionSaver {
   }
 
   /**
-   * A read gave no text. It matters when a save waits for the text of the core and no other read
-   * is out: the text is kept and the failure shown, and the item has to be read again before
-   * anything is sent.
+   * A read gave no text, so what the core holds is not known any more: the item has to be read
+   * again before anything is sent. It matters at once when a save waits for it and no other read
+   * is out: the text is kept and the failure shown.
    */
   private unreadable(number: number, reason: string) {
     if (number < this.taken) {
       this.release();
       return;
     }
+    this.unknownFrom = Math.max(this.unknownFrom, number);
+    this.ready = false;
     if (!this.flushWanted || this.reading > 0) return;
     this.flushWanted = false;
-    this.ready = false;
     const message = `The description could not be read before it was saved: ${reason}`;
     this.failed = { text: this.current ?? "", message };
     this.state({ status: "failed", message });
@@ -227,12 +237,15 @@ export class DescriptionSaver {
       return;
     }
     this.taken = number;
-    this.ready = true;
+    if (number > this.unknownFrom) this.ready = true;
     if (value === this.sending) {
       this.baseline = value;
+      this.after = null;
     } else if (value !== this.baseline) {
-      const previous = this.baseline;
+      const onSave = this.sending !== null && changedLines(this.sending, value) < changedLines(this.baseline, value);
+      const previous = onSave ? (this.sending as string) : this.baseline;
       this.baseline = value;
+      this.after = onSave ? value : null;
       if (this.port) this.port.merge(previous, value);
       else if (this.current !== null) this.current = this.mergeText(previous, value, this.current);
     }
@@ -356,6 +369,7 @@ export class DescriptionSaver {
           await execute({ type: "set_description", id: this.itemId, text });
         } catch (error) {
           this.sending = null;
+          this.after = null;
           this.epoch += 1;
           const message = error instanceof Error ? error.message : String(error);
           this.failed = { text, message };
@@ -367,7 +381,8 @@ export class DescriptionSaver {
         }
         this.sending = null;
         this.epoch += 1;
-        this.baseline = text;
+        this.baseline = this.after ?? text;
+        this.after = null;
         this.failed = null;
         this.state({ status: "idle" });
         if (!this.again) {

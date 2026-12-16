@@ -718,6 +718,59 @@ describe("reads of the core while a save runs", () => {
     expect(core.state.descriptions.get("t1")).toBe("ALPHA\n\nBeta!");
     expect(shownText()).toBe("ALPHA\n\nBeta!");
   });
+
+  describe("a change built on a save that is still running", () => {
+    /** Starts a save of "a" plus the line X that the core has applied and not answered, with no read of its own change out. */
+    async function saveRunning() {
+      const core = await openEditing("a");
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      core.state.suppressEvents = true;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("a\nX");
+      core.state.suppressEvents = false;
+      const before = core.queriesOf("get_item").length;
+      await core.changeDescription("t1", "a\nX\nY");
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+      await settled();
+      await frames();
+      return {
+        core,
+        answer() {
+          core.state.ackGates.delete("set_description");
+          ack.release();
+        },
+      };
+    }
+
+    it("shows the saved line once, and the core holds the text with the other change", async () => {
+      const { core, answer } = await saveRunning();
+      expect(shownText()).toBe("a\nX\nY");
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY");
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+
+    it("keeps the text typed after the save was sent, and saves it with the other change", async () => {
+      const { core, answer } = await saveRunning();
+      await userEvent.click(editor());
+      await userEvent.keyboard("{Control>}{End}{/Control}!");
+      expect(shownText()).toBe("a\nX\nY!");
+      blur();
+      answer();
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY!" });
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY!");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY!");
+    });
+  });
 });
 
 describe("a save while a read of the core is out", () => {
@@ -953,6 +1006,25 @@ describe("a save while a read of the core is out", () => {
     blur();
     await expect.poll(() => described(core)).toHaveLength(1);
     expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB!" }]);
+  });
+
+  it("reads again before it sends text typed after a read failed that no save waited for", async () => {
+    const core = await openEditing("a\nb");
+    const failing = failingReads();
+    failing.start();
+    await core.changeDescription("t1", "A\nb");
+    await frames();
+    failing.release();
+    await settled();
+    await frames();
+    failing.stop();
+    expect(shownText()).toBe("a\nb");
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nb!" }]);
+    await expect.poll(shownText).toBe("A\nb!");
+    expect(core.state.descriptions.get("t1")).toBe("A\nb!");
   });
 
   it("offers the text in a toast and sends nothing when the read finds no item", async () => {
