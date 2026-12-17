@@ -43,9 +43,12 @@
 //!   current since);
 //! * the file records a version the document holds and has gone past: the history records of the
 //!   commits the file lacks (`keel_store::WorkspaceDoc::history_since`) name the entities they
-//!   changed, and the index writes those entities again and the records themselves in one
-//!   transaction that records the document's version last, so the work grows with the commits
-//!   taken in and not with the workspace;
+//!   changed, and so do the entities whose state differs between the recorded version and the
+//!   document's as the merged document reads it (a commit that sets and clears a key has no
+//!   effect of its own on the entity, but its writes can win against a concurrent deletion, so
+//!   the entity reads differently now and no record names it); the index writes those entities
+//!   again and the records themselves in one transaction that records the document's version
+//!   last, so the work grows with the commits taken in and not with the workspace;
 //! * the file records a version the document is *behind* (a process that is ahead of this one
 //!   wrote it): the file is left alone, never set back to this process's older version, and
 //!   queries are answered from the document until it has taken in what the file holds;
@@ -55,8 +58,13 @@
 //!   place a change (a commit under `HistoryEntity::Unplaced`, which says too little to name the
 //!   rows), a commit that began before the recorded version and goes on after it, a commit that
 //!   wrote the `peers` map while the index holds history rows of commits without metadata (their
-//!   author is read from that map, so rows already written can read differently now), and a
-//!   catch-up that fails in any step.
+//!   author is read from that map, so rows already written can read differently now), a
+//!   container the recorded version held that the commits took out of the document (a row that
+//!   another client wrote, replaced by a later write to the same key), a tree node the recorded
+//!   version held whose `id` the commits set again or that they bring back into the tree (a
+//!   record is placed by the `id` its node holds now): in both the records of the commits that
+//!   wrote to them are placed by what the document holds now, so rows already written belong
+//!   elsewhere, and a catch-up that fails in any step.
 //!
 //! No decision is taken on trust. Every write, a catch-up and a rebuild alike, starts by checking
 //! in its own write transaction that the file still records what the decision was made on (the
@@ -237,6 +245,7 @@ enum Plan {
     /// whether those commits wrote the `peers` map.
     CatchUp {
         records: Vec<keel_domain::HistoryRecord>,
+        changed: Vec<keel_domain::HistoryEntity>,
         peers_written: bool,
     },
     Rebuild,
@@ -503,6 +512,7 @@ impl IndexPipeline {
             Plan::Rebuild => self.rebuild(index, doc, now, Some(&recorded)),
             Plan::CatchUp {
                 records,
+                changed,
                 peers_written,
             } => {
                 // Which person and client a commit without metadata is attributed to is read
@@ -511,7 +521,7 @@ impl IndexPipeline {
                 if peers_written && index.has_unattributed_history().unwrap_or(true) {
                     self.rebuild(index, doc, now, Some(&recorded))
                 } else {
-                    self.catch_up(index, doc, &records, &recorded, now)
+                    self.catch_up(index, doc, &records, &changed, &recorded, now)
                 }
             }
         }
@@ -547,6 +557,7 @@ impl IndexPipeline {
             Some(Ordering::Greater) => match doc.history_since(&then) {
                 Ok(Some(since)) => Plan::CatchUp {
                     records: since.records,
+                    changed: since.changed,
                     peers_written: since.peers_written,
                 },
                 _ => Plan::Rebuild,
@@ -563,10 +574,11 @@ impl IndexPipeline {
         index: &mut Index,
         doc: &WorkspaceDoc,
         records: &[keel_domain::HistoryRecord],
+        merged: &[keel_domain::HistoryEntity],
         recorded: &[u8],
         now: &[u8],
     ) -> Settled {
-        let Some(changes) = IndexChange::from_history(records) else {
+        let Some(changes) = IndexChange::from_history_since(records, merged) else {
             return self.rebuild(index, doc, now, Some(recorded));
         };
         self.before_write();

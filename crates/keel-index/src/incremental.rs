@@ -3,8 +3,11 @@
 //!
 //! # What is written again
 //!
-//! The caller names the entities a command changed ([`IndexChange`]); this module does not trust
-//! that list to be the whole story, because a row can depend on another entity. It re-derives
+//! The caller names the entities a command or a catch-up changed ([`IndexChange`]: from the
+//! history records of the commits, and, for a catch-up, the entities whose state differs between
+//! the two document versions, which a record does not name when a write wins against a concurrent
+//! one without changing the entity on its own); this module does not trust that list to be the
+//! whole story, because a row can depend on another entity. It re-derives
 //! each named entity completely, from the same row writers a rebuild uses, and then follows the
 //! dependencies a row has on other entities:
 //!
@@ -76,19 +79,28 @@ pub enum IndexChange {
 }
 
 impl IndexChange {
-    /// The entities the history records of some commits say they changed, each once, or `None`
-    /// when the records say too little to tell which rows are affected: a record under
-    /// [`HistoryEntity::Unplaced`] (something the history could not place under an entity) or an
-    /// entity this version does not know. The caller rebuilds the index then.
+    /// The entities the history records of some commits say they changed, and `merged`: the
+    /// entities whose state differs between the two versions the records lie between although
+    /// the records do not name them (see `keel_store::HistorySince::changed`), each once, or
+    /// `None` when they say too little to tell which rows are affected: a record or an entity
+    /// under [`HistoryEntity::Unplaced`] (something the history could not place under an entity)
+    /// or an entity this version does not know. The caller rebuilds the index then.
     ///
     /// The workspace row and the saved views have no rows in the index, so they name nothing; a
     /// status or an option is listed under its workflow or field.
     #[must_use]
-    pub fn from_history(records: &[HistoryRecord]) -> Option<Vec<Self>> {
+    pub fn from_history_since(
+        records: &[HistoryRecord],
+        merged: &[HistoryEntity],
+    ) -> Option<Vec<Self>> {
         let mut seen = HashSet::new();
         let mut changes = Vec::new();
-        for record in records {
-            let change = match record.entity {
+        for entity in records
+            .iter()
+            .map(|record| record.entity)
+            .chain(merged.iter().copied())
+        {
+            let change = match entity {
                 HistoryEntity::Workspace(_) | HistoryEntity::View(_) => continue,
                 HistoryEntity::Person(id) => Self::Person(id),
                 HistoryEntity::Workflow(id) => Self::Workflow(id),

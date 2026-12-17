@@ -267,16 +267,23 @@ sequenceDiagram
   Records of a newer schema make the workspace read-only.
 - An import that took in changes, a compaction that took in changes, and an open that finds the
   index recording another version than the document's bring it current once, after the repairs,
-  from the version the file records: the history records of the commits the file lacks name the
-  entities to write again and are written themselves, in one transaction, so the cost grows with
-  the commits taken in and not with the workspace (`Index::apply_changes`; the commits are found by
-  `WorkspaceDoc::history_since`). A file that records the document's version is used as it is, also
+  from the version the file records: the history records of the commits the file lacks, and the
+  entities whose state differs between the two versions as the merged document reads it (a write
+  that wins against a concurrent one changes an entity that no record of its commit names), name
+  the entities to write again, and the records are written themselves, in one transaction, so the
+  cost grows with the commits taken in and not with the workspace (`Index::apply_changes`; the
+  commits and entities are found by `WorkspaceDoc::history_since`). A file that records the document's version is used as it is, also
   when this process holds a handle on it from before, and one that records a version the document
   is behind is not written to. The index is rebuilt in full instead when the catch-up cannot be
   done safely: no completed rebuild, another index schema, a recorded version the document does
   not hold and is not behind, a change history cannot place, a commit that began before the recorded version, a
   commit that wrote the `peers` map while the index holds history rows of commits without
-  metadata (it can change their author), or a failing step.
+  metadata (it can change their author), a container the recorded version held that the commits
+  took out of the document (a row another client wrote that a later write to the same key
+  replaced), a tree node the recorded version held whose `id` the commits set again or that they
+  bring back into the tree (a history record is placed by the container's path and the `id` of its
+  node as the document holds them now, so the records of the commits that wrote to them belong
+  elsewhere), or a failing step.
 
 ## 4. Data model sketch
 
@@ -405,7 +412,7 @@ index materializes it in its `history` table for the entity and activity views
   that grow faster than the commit; Keel never writes such a structure. Keeping the core working
   after an import of a malformed update, which covers this cost, is #56.
 
-**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 5):
+**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 6):
 
 - `index_meta`: one row with the index schema version and the document version the index reflects
   (bytes; absent until a rebuild has completed).

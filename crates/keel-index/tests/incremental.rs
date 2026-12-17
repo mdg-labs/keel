@@ -727,7 +727,8 @@ mod incremental {
             .history_since(&since)
             .unwrap()
             .expect("a version it holds");
-        let changes = IndexChange::from_history(&found.records).expect("everything placed");
+        let changes = IndexChange::from_history_since(&found.records, &found.changed)
+            .expect("everything placed");
         assert_eq!(changes.len(), 2);
         assert!(changes.contains(&IndexChange::Node(edited.id)));
         assert!(changes.contains(&IndexChange::Node(added.id)));
@@ -750,11 +751,11 @@ mod incremental {
         doc.put_node_fields(&edited).unwrap();
         commit(doc, 2);
         let mut records = doc.history_since(&since).unwrap().unwrap().records;
-        assert!(IndexChange::from_history(&records).is_some());
+        assert!(IndexChange::from_history_since(&records, &[]).is_some());
         let mut unplaced = records[0].clone();
         unplaced.entity = keel_domain::HistoryEntity::Unplaced;
         records.push(unplaced);
-        assert_eq!(IndexChange::from_history(&records), None);
+        assert_eq!(IndexChange::from_history_since(&records, &[]), None);
         // The workspace and a saved view have no rows; naming them asks for nothing.
         records.pop();
         let mut workspace = records[0].clone();
@@ -763,7 +764,7 @@ mod incremental {
         view.entity = keel_domain::HistoryEntity::View(id(2));
         records.extend([workspace, view]);
         assert_eq!(
-            IndexChange::from_history(&records),
+            IndexChange::from_history_since(&records, &[]),
             Some(vec![IndexChange::Node(edited.id)])
         );
     }
@@ -836,7 +837,7 @@ mod incremental {
             "the marked subtask reads the tombstone that won"
         );
         let found = doc.history_since(&since).unwrap().unwrap();
-        let changes = IndexChange::from_history(&found.records).unwrap();
+        let changes = IndexChange::from_history_since(&found.records, &[]).unwrap();
         assert!(
             !changes.contains(&IndexChange::Node(first.id)),
             "the commits do not name it"
@@ -848,5 +849,82 @@ mod incremental {
             Applied::Incremental
         );
         assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn a_node_whose_state_changed_without_a_record_naming_it_is_written_again() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let task = item(5);
+        let deleted = |at: i64| Tombstone::new(Timestamp::from_millis(at), id::<PersonId>(0x100));
+        // The task is deleted and restored in one commit, once before the replicas part.
+        doc.set_tombstone(task, &deleted(1_000)).unwrap();
+        doc.clear_tombstone(task).unwrap();
+        commit(doc, 2);
+        let mut other = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+        other.set_peer_id(keel_domain::PeerId::new(2)).unwrap();
+
+        // This replica deletes the task. The other deletes and restores it in a commit whose
+        // writes are the later ones: the task is live in the merged document, and the other's
+        // commit, taken on its own, changes nothing about it.
+        doc.set_tombstone(task, &deleted(5_000)).unwrap();
+        commit(doc, 3);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        for round in 0..3 {
+            let mut edited = other.get_node(item(1)).unwrap().unwrap();
+            edited.title = format!("Edit {round}");
+            other.put_node_fields(&edited).unwrap();
+            commit(&mut other, 4 + round);
+        }
+        other.set_tombstone(task, &deleted(9_000)).unwrap();
+        other.clear_tombstone(task).unwrap();
+        commit(&mut other, 8);
+
+        let before = token(doc);
+        let since = doc.version().unwrap();
+        let blob = other.export_updates_since(&since).unwrap();
+        doc.import(&blob).unwrap();
+        assert_eq!(doc.get_node(task).unwrap().unwrap().tombstone, None);
+        let found = doc.history_since(&since).unwrap().unwrap();
+        assert!(
+            !IndexChange::from_history_since(&found.records, &[])
+                .unwrap()
+                .contains(&IndexChange::Node(task)),
+            "the records do not name the task"
+        );
+        let changes = IndexChange::from_history_since(&found.records, &found.changed).unwrap();
+        assert!(changes.contains(&IndexChange::Node(task)));
+        assert_eq!(
+            index
+                .apply_changes(&src(doc), &changes, &found.records, &before, &token(doc))
+                .unwrap(),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn entities_that_changed_are_listed_once_with_the_ones_the_records_name() {
+        let mut generated = generate(10);
+        let doc = &mut generated.doc;
+        let since = doc.version().unwrap();
+        let mut edited = doc.get_node(item(1)).unwrap().unwrap();
+        edited.title = "Retitled".to_owned();
+        doc.put_node_fields(&edited).unwrap();
+        commit(doc, 2);
+        let found = doc.history_since(&since).unwrap().unwrap();
+        let named = keel_domain::HistoryEntity::Node(item(1));
+        assert!(found.changed.contains(&named));
+        assert_eq!(
+            IndexChange::from_history_since(&found.records, &found.changed),
+            Some(vec![IndexChange::Node(edited.id)])
+        );
+        let mut unplaced = found.changed.clone();
+        unplaced.push(keel_domain::HistoryEntity::Unplaced);
+        assert_eq!(
+            IndexChange::from_history_since(&found.records, &unplaced),
+            None
+        );
     }
 }

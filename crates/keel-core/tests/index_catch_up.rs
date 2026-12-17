@@ -21,8 +21,8 @@ mod index_catch_up {
     use std::time::{Duration, Instant};
 
     use keel_core::{
-        ChangedEntity, Command, CompactionPolicy, Core, KeelError, NodeId, NodeKind, Patch,
-        Version, ViewId,
+        ChangedEntity, Command, CompactionPolicy, Core, ItemQuery, KeelError, NodeId, NodeKind,
+        Patch, Query, QueryResult, Version, ViewId,
     };
     use keel_index::Index;
     use keel_store::test_support::{ForeignEdit, foreign_update};
@@ -673,6 +673,231 @@ mod index_catch_up {
         assert!(core.import_updates(&blob).unwrap().changed);
         assert_eq!(core.index_rebuilds(), rebuilds + 1, "caught up");
         assert_equals_rebuild(&core, "after a key no entity defines");
+    }
+
+    // ---- state a record does not name ----------------------------------------------------------
+
+    /// The titles of the items `Query::Items` lists, in the order it lists them.
+    fn listed(core: &Core) -> Vec<String> {
+        match core.query(&Query::Items(ItemQuery::default())).unwrap() {
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node.title).collect(),
+            other => panic!("not items: {other:?}"),
+        }
+    }
+
+    /// An epic with a task below it, in the project `keel`.
+    fn epic_with_task(core: &mut Core, keel: NodeId) -> (NodeId, NodeId) {
+        let done = core
+            .execute(&author(1), create_item(NodeKind::Epic, keel, "The epic"))
+            .unwrap();
+        let epic = created_item(&done);
+        (epic, make_as(core, 1, epic, "Below the epic"))
+    }
+
+    /// Deletes and restores `epic` in one commit: a commit that, taken on its own, changes
+    /// nothing about the epic (and, once the document has seen such a commit before, names
+    /// nothing of it in its history), but whose writes win against the writes of every commit
+    /// concurrent with it that is not later.
+    fn delete_and_restore_in_one_batch(core: &mut Core, epic: NodeId) {
+        run(
+            core,
+            Command::Batch {
+                commands: vec![
+                    Command::DeleteItem { id: epic },
+                    Command::RestoreItem { id: epic },
+                ],
+            },
+        );
+    }
+
+    #[test]
+    fn an_import_that_overrides_a_deletion_without_naming_the_node_rewrites_its_rows() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let replica_dir = tmp.path("replica");
+        copy_dir(&dir, &replica_dir);
+        let mut origin = Core::open(&dir, config(1, 1_100)).unwrap();
+        let mut replica = Core::open(&replica_dir, config(2, 1_101)).unwrap();
+        let (epic, task) = epic_with_task(&mut origin, keel);
+        delete_and_restore_in_one_batch(&mut origin, epic);
+        ship(&mut origin, &mut replica);
+
+        // Concurrently: the replica deletes the epic (and so marks the task), the origin deletes
+        // and restores it in one commit again, whose writes are the later ones.
+        for round in 0..3 {
+            run(&mut origin, retitle(task, &format!("Edit {round}")));
+        }
+        delete_and_restore_in_one_batch(&mut origin, epic);
+        replica
+            .execute(&author(2), Command::DeleteItem { id: epic })
+            .unwrap();
+        assert_equals_rebuild(&replica, "after the deletion");
+        let rebuilds = replica.index_rebuilds();
+
+        ship(&mut origin, &mut replica);
+        assert_equals_rebuild(&replica, "after the import");
+        assert_eq!(replica.index_rebuilds(), rebuilds, "caught up, not rebuilt");
+        assert!(
+            listed(&replica).contains(&"The epic".to_owned()),
+            "the epic is live in the document: {:?}",
+            listed(&replica)
+        );
+        assert_eq!(titles(&replica, epic), ["Edit 2"]);
+    }
+
+    /// Two processes of one workspace: the first makes an epic with a task and deletes and
+    /// restores the epic in one commit, the second takes that in, and then, concurrently, the
+    /// first does it again with later writes while the second deletes the epic. The second ends
+    /// holding a deletion that the first's writes win against, and has not taken them in.
+    fn processes_with_a_deletion_that_loses(dir: &Path, keel: NodeId) -> (Core, Core, NodeId) {
+        let mut first = Core::open(dir, config(1, 1_300)).unwrap();
+        let mut second = Core::open(dir, config(2, 1_301)).unwrap();
+        let (epic, task) = epic_with_task(&mut first, keel);
+        delete_and_restore_in_one_batch(&mut first, epic);
+        second.take_in_local_changes().unwrap();
+        for round in 0..3 {
+            run(&mut first, retitle(task, &format!("Edit {round}")));
+        }
+        delete_and_restore_in_one_batch(&mut first, epic);
+        second
+            .execute(&author(2), Command::DeleteItem { id: epic })
+            .unwrap();
+        (first, second, epic)
+    }
+
+    #[test]
+    fn taking_in_another_processes_commits_rewrites_a_node_they_override_without_naming() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let (first, mut second, epic) = processes_with_a_deletion_that_loses(&dir, keel);
+        drop(first);
+        assert!(!listed(&second).contains(&"The epic".to_owned()));
+        let rebuilds = second.index_rebuilds();
+
+        assert!(second.take_in_local_changes().unwrap().changed);
+        assert_equals_rebuild(&second, "after taking in the other process");
+        assert_eq!(second.index_rebuilds(), rebuilds, "caught up, not rebuilt");
+        assert!(listed(&second).contains(&"The epic".to_owned()));
+        assert_eq!(titles(&second, epic), ["Edit 2"]);
+    }
+
+    #[test]
+    fn an_open_that_catches_up_rewrites_a_node_the_commits_it_takes_in_override_without_naming() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let (first, second, epic) = processes_with_a_deletion_that_loses(&dir, keel);
+        drop((first, second));
+
+        // The file records the version the second process left it at, with the epic deleted.
+        let reopened = Core::open(&dir, config(3, 1_302)).unwrap();
+        assert_eq!(reopened.index_rebuilds(), 0, "caught up, not rebuilt");
+        assert_equals_rebuild(&reopened, "after the open");
+        assert!(listed(&reopened).contains(&"The epic".to_owned()));
+        assert_eq!(titles(&reopened, epic), ["Edit 2"]);
+    }
+
+    #[test]
+    fn a_compaction_that_takes_in_commits_overriding_a_node_without_naming_it_rewrites_its_rows() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let mut first = Core::open(&dir, config(1, 1_310)).unwrap();
+        let mut second = Core::open(&dir, config(2, 1_311).with_compaction(policy)).unwrap();
+        let (epic, task) = epic_with_task(&mut first, keel);
+        delete_and_restore_in_one_batch(&mut first, epic);
+        second.take_in_local_changes().unwrap();
+        for round in 0..3 {
+            run(&mut first, retitle(task, &format!("Edit {round}")));
+        }
+        delete_and_restore_in_one_batch(&mut first, epic);
+        // The first process ends, so that a compaction of the second can take in what it wrote.
+        drop(first);
+
+        let attempts = second.compaction_attempts();
+        second
+            .execute(&author(2), Command::DeleteItem { id: epic })
+            .unwrap();
+        assert!(
+            second.compaction_attempts() > attempts,
+            "the command ended in a compaction"
+        );
+        assert_equals_rebuild(&second, "after the compaction");
+        assert!(listed(&second).contains(&"The epic".to_owned()));
+        assert_eq!(titles(&second, epic), ["Edit 2"]);
+    }
+
+    /// Imports what a peer that is not part of the workspace wrote as `edit`, after reading all
+    /// that `core` holds.
+    fn import_foreign(core: &mut Core, peer: u64, edit: ForeignEdit) {
+        let full = core.export_updates_since(&Version::empty()).unwrap();
+        let blob = foreign_update(&full, peer, edit, None).unwrap();
+        assert!(core.import_updates(&blob).unwrap().changed);
+    }
+
+    #[test]
+    fn a_container_a_later_commit_replaces_takes_its_older_history_with_it() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let _keel = workspace(&dir);
+        let mut core = Core::open(&dir, config(1, 1_200)).unwrap();
+        let view: ViewId = id(223);
+
+        // Two peers each write a row of the same saved view, one container each. The second
+        // replaces the first, which the document no longer holds anywhere, so a rebuild places
+        // the commit that wrote it under no entity.
+        import_foreign(&mut core, 0xF00D_0001, ForeignEdit::HalfView(view));
+        assert_equals_rebuild(&core, "after the first row of the view");
+        import_foreign(&mut core, 0xF00D_0002, ForeignEdit::HalfView(view));
+        assert_equals_rebuild(&core, "after the second row of the view");
+    }
+
+    #[test]
+    fn a_node_that_a_later_commit_gives_another_id_takes_its_older_history_with_it() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let mut core = Core::open(&dir, config(1, 1_210)).unwrap();
+        let task = make_as(&mut core, 1, keel, "Task");
+        run(&mut core, retitle(task, "Task, renamed"));
+        let rebuilds = core.index_rebuilds();
+
+        // A peer that is not part of the workspace sets nothing but the `id` of the task. A
+        // record is placed by the ID its node holds now, so the task's older commits belong to
+        // the new ID, and the old ID has no node.
+        let other: NodeId = id(224);
+        import_foreign(
+            &mut core,
+            0xF00D_0003,
+            ForeignEdit::SetNodeId {
+                node: task,
+                to: other,
+            },
+        );
+        assert_eq!(core.index_rebuilds(), rebuilds + 1, "the index was rebuilt");
+        assert_equals_rebuild(&core, "after a node took another ID");
+    }
+
+    #[test]
+    fn a_node_another_process_creates_does_not_rebuild_the_index() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let keel = workspace(&dir);
+        let replica_dir = tmp.path("replica");
+        copy_dir(&dir, &replica_dir);
+        let mut origin = Core::open(&dir, config(1, 1_220)).unwrap();
+        let mut replica = Core::open(&replica_dir, config(2, 1_221)).unwrap();
+        make_as(&mut origin, 1, keel, "Made elsewhere");
+        let rebuilds = replica.index_rebuilds();
+        ship(&mut origin, &mut replica);
+        assert_eq!(replica.index_rebuilds(), rebuilds, "caught up");
+        assert_equals_rebuild(&replica, "after a node another process created");
     }
 
     // ---- the property ------------------------------------------------------------------------

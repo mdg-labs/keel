@@ -15,8 +15,9 @@
 //!   depends on them, in one transaction that records the new document version (see the
 //!   `incremental` module docs for which rows depend on which). It reads the document through
 //!   [`IndexSource`], the per-entity reads next to [`keel_domain::WorkspaceRead`].
-//!   [`IndexChange::from_history`] names the entities to write again from the history records of
-//!   the commits since the version the index records, which is how a caller catches an index up
+//!   [`IndexChange::from_history_since`] names the entities to write again from the history
+//!   records of the commits since the version the index records and the entities whose state
+//!   differs between that version and the document's, which is how a caller catches an index up
 //!   after an import, a compaction or an open.
 //! * [`Index::visible_children`] answers the children a default (non-deleted) listing shows, which
 //!   needs the visibility of the whole ancestor chain, and [`Index::root_projects`] the projects.

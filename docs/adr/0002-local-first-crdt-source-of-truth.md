@@ -26,7 +26,13 @@ full-text search, and views over thousands of tasks.
    index schema version, or recorded at a version the document does not hold and is not behind is
    rebuilt before it answers queries; one recorded at an earlier version of the document is caught
    up from the changes since that version, and one recorded at a version the document is behind
-   is left alone until the document has taken that in (note of 2026-12-16).
+   is left alone until the document has taken that in (note of 2026-12-16). The rows a catch-up
+   writes again are those of the entities the history records of the commits since then name and of
+   those whose state differs between the two versions as the merged document reads it, because a
+   write that wins against a concurrent one changes an entity that no record of its own commit
+   names; a catch-up that cannot tell (a container the recorded version held is gone from the
+   document, a tree node it held has another `id` now or is back in the tree, or a commit cannot
+   be placed) rebuilds (note of 2026-12-17).
 4. Nothing reads business data from SQLite to decide a write. Commands validate against the
    document state (see [ADR-0004](0004-single-write-path.md)).
 

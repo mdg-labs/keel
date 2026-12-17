@@ -6,7 +6,7 @@
 
 /// The version of the schema below. Changing any table, column or index here bumps it; an index
 /// written with another version is discarded and rebuilt, never migrated.
-pub const INDEX_SCHEMA_VERSION: u32 = 5;
+pub const INDEX_SCHEMA_VERSION: u32 = 6;
 
 /// Every table the index owns, in the order a rebuild empties them.
 pub(crate) const TABLES: [&str; 12] = [

@@ -5,11 +5,13 @@ mod common;
 
 mod history_since {
     use keel_domain::{
-        Client, HistoryEntity, HistoryRecord, PeerId, PeerInfo, Timestamp, WorkspaceRead,
+        Client, HistoryEntity, HistoryRecord, PeerId, PeerInfo, Person, PersonKind, Timestamp,
+        Tombstone, WorkspaceRead,
     };
+    use keel_store::test_support::{ForeignEdit, foreign_update};
     use keel_store::{Position, Version, WorkspaceDoc};
 
-    use crate::common::{commit, fork, id, new_doc, node_id, project, sync, task};
+    use crate::common::{audit, commit, fork, id, new_doc, node_id, project, sync, task};
 
     fn walked(doc: &WorkspaceDoc) -> Vec<HistoryRecord> {
         doc.history_walk()
@@ -246,5 +248,217 @@ mod history_since {
                 .any(|record| record.entity == HistoryEntity::Node(node_id(3)))
         );
         assert_eq!(a.peers().unwrap().len(), 1);
+    }
+
+    /// Deletes and restores the node in one commit.
+    fn set_and_clear_tombstone(doc: &mut WorkspaceDoc, node: u32, n: u32) {
+        let tombstone = Tombstone::new(Timestamp::from_millis(i64::from(n)), id(0x11));
+        doc.set_tombstone(node_id(node), &tombstone).unwrap();
+        doc.clear_tombstone(node_id(node)).unwrap();
+        commit(doc, n);
+    }
+
+    #[test]
+    fn a_write_that_wins_against_a_concurrent_one_is_in_changed_though_no_record_names_it() {
+        let mut a = seeded();
+        set_and_clear_tombstone(&mut a, 2, 3);
+        let mut b = fork(&mut a, 2);
+        // Concurrently: B deletes the task, A deletes and restores it again with later writes.
+        b.set_tombstone(
+            node_id(2),
+            &Tombstone::new(Timestamp::from_millis(9), id(0x11)),
+        )
+        .unwrap();
+        commit(&mut b, 4);
+        let since = b.version().unwrap();
+        a.set_description(node_id(1), "later").unwrap();
+        commit(&mut a, 5);
+        set_and_clear_tombstone(&mut a, 2, 6);
+        let blob = a.export_updates_since(&since).unwrap();
+        b.import(&blob).unwrap();
+        assert_eq!(b.get_node(node_id(2)).unwrap().unwrap().tombstone, None);
+
+        let found = b.history_since(&since).unwrap().unwrap();
+        assert!(
+            found
+                .records
+                .iter()
+                .all(|record| record.entity != HistoryEntity::Node(node_id(2))),
+            "A's commit changes nothing about the task, taken on its own"
+        );
+        assert!(found.changed.contains(&HistoryEntity::Node(node_id(2))));
+        assert!(found.changed.contains(&HistoryEntity::Node(node_id(1))));
+    }
+
+    #[test]
+    fn changed_names_what_the_commits_changed_and_nothing_else() {
+        let mut a = seeded();
+        let since = a.version().unwrap();
+        a.create_node(&task(3, 2), Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut a, 3);
+        let found = a.history_since(&since).unwrap().unwrap();
+        assert!(
+            found
+                .records
+                .iter()
+                .any(|record| record.entity == HistoryEntity::Node(node_id(3)))
+        );
+        assert_eq!(
+            found.changed,
+            [HistoryEntity::Node(node_id(3))],
+            "only the task the commit made"
+        );
+        let none = a.history_since(&a.version().unwrap()).unwrap().unwrap();
+        assert_eq!(none.changed, Vec::<HistoryEntity>::new());
+    }
+
+    #[test]
+    fn commits_that_take_a_container_out_of_the_document_have_no_history_since() {
+        let mut a = new_doc(1);
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        let view = id(5);
+        let first = foreign_update(&full, 0xF00D_0001, ForeignEdit::HalfView(view), None).unwrap();
+        a.import(&first).unwrap();
+        let since = a.version().unwrap();
+        // A first row exists; a second peer writes a row of its own under the same key.
+        assert!(a.history_since(&Version::empty()).unwrap().is_some());
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        let second = foreign_update(&full, 0xF00D_0002, ForeignEdit::HalfView(view), None).unwrap();
+        a.import(&second).unwrap();
+        assert!(
+            a.history_since(&since).unwrap().is_none(),
+            "the commit of the first row is placed by where its container is now"
+        );
+        // From before both, every commit is described anew.
+        assert!(a.history_since(&Version::empty()).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_node_the_commits_give_another_id_has_no_history_since() {
+        let mut a = seeded();
+        let since = a.version().unwrap();
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        let edit = ForeignEdit::SetNodeId {
+            node: node_id(2),
+            to: node_id(9),
+        };
+        a.import(&foreign_update(&full, 0xF00D_0001, edit, None).unwrap())
+            .unwrap();
+        assert!(
+            a.history_since(&since).unwrap().is_none(),
+            "the commits that wrote the node are placed by the ID it holds now"
+        );
+        // From before the node existed, every commit is placed by the ID it holds now.
+        assert!(a.history_since(&Version::empty()).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_node_the_commits_create_may_set_its_id_after_since() {
+        let mut a = seeded();
+        let since = a.version().unwrap();
+        a.create_node(&task(3, 2), Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut a, 3);
+        // A peer that is not part of the workspace sets nothing but the ID of a node made after
+        // `since`, which no row of the index holds yet.
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        let edit = ForeignEdit::SetNodeId {
+            node: node_id(3),
+            to: node_id(9),
+        };
+        a.import(&foreign_update(&full, 0xF00D_0001, edit, None).unwrap())
+            .unwrap();
+        let found = a.history_since(&since).unwrap().expect("a node of its own");
+        assert_eq!(found.changed, [HistoryEntity::Node(node_id(9))]);
+    }
+
+    #[test]
+    fn a_node_the_commits_bring_back_into_the_tree_has_no_history_since() {
+        let mut a = seeded();
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        // Two peers that are not part of the workspace act on the same document: one removes the
+        // task from the tree, the other moves it, and the move is the later operation.
+        let removed = foreign_update(
+            &full,
+            0xF00D_0001,
+            ForeignEdit::RemoveNode(node_id(2)),
+            None,
+        )
+        .unwrap();
+        let moved = foreign_update(
+            &full,
+            0xF00D_0002,
+            ForeignEdit::MoveNodeToTop(node_id(2)),
+            None,
+        )
+        .unwrap();
+        a.import(&removed).unwrap();
+        let since = a.version().unwrap();
+        a.import(&moved).unwrap();
+        assert!(
+            a.history_since(&since).unwrap().is_none(),
+            "the records written while the node was out of the tree belong to it again"
+        );
+    }
+
+    #[test]
+    fn a_node_the_commits_remove_from_the_tree_is_reported_as_unplaced() {
+        let mut a = seeded();
+        let since = a.version().unwrap();
+        let full = a.export_updates_since(&Version::empty()).unwrap();
+        let removed = foreign_update(
+            &full,
+            0xF00D_0001,
+            ForeignEdit::RemoveNode(node_id(2)),
+            None,
+        )
+        .unwrap();
+        a.import(&removed).unwrap();
+        let found = a
+            .history_since(&since)
+            .unwrap()
+            .expect("placed as unplaced");
+        assert!(
+            found
+                .records
+                .iter()
+                .any(|record| record.entity == HistoryEntity::Unplaced),
+            "a catch-up cannot write what says nothing of its rows, so it rebuilds"
+        );
+    }
+
+    #[test]
+    fn a_row_two_replicas_create_under_one_key_stays_one_container() {
+        let mut a = seeded();
+        let since = a.version().unwrap();
+        let mut b = fork(&mut a, 2);
+        // Two processes that make the same person (an agent identity both create on first use).
+        let agent = Person {
+            id: id(0x30),
+            kind: PersonKind::Agent,
+            display_name: "Agent".to_owned(),
+            email: None,
+            audit: audit(),
+            tombstone: None,
+        };
+        a.put_person(&agent).unwrap();
+        commit(&mut a, 3);
+        b.put_person(&agent).unwrap();
+        commit(&mut b, 4);
+        sync(&mut a, &mut b);
+        for doc in [&a, &b] {
+            let found = doc
+                .history_since(&since)
+                .unwrap()
+                .expect("no container left");
+            assert!(
+                found
+                    .records
+                    .iter()
+                    .all(|record| record.entity != HistoryEntity::Unplaced)
+            );
+            assert!(found.changed.contains(&HistoryEntity::Person(agent.id)));
+        }
     }
 }
