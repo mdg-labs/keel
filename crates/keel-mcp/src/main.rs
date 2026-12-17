@@ -1,11 +1,13 @@
-//! `keel-mcp`: a Model Context Protocol server on standard input and output that reads a Keel
-//! workspace through `keel-core`. Claude Code starts it; it answers until its standard input is
-//! closed. Standard output carries protocol messages and nothing else; whatever the server has to
-//! tell a person goes to standard error.
+//! `keel-mcp`: a Model Context Protocol server on standard input and output that reads and
+//! changes a Keel workspace through `keel-core`. Claude Code starts it; it answers until its
+//! standard input is closed. Standard output carries protocol messages and nothing else; whatever
+//! the server has to tell a person goes to standard error.
 //!
 //! This module is the process: it reads the options and the environment, chooses and opens the
-//! workspace, and runs the server on it. `server` is the server and what it does about the other
-//! processes of the workspace, `read` the tools.
+//! workspace as the agent, and runs the server on it. `server` is the server, the order it runs
+//! calls in and what it does about the other processes of the workspace, `read` the tools that
+//! read and `write` the tools that change projects and tasks, each as one core command under the
+//! agent's own identity.
 
 mod read;
 mod server;
@@ -13,6 +15,7 @@ mod server;
 #[path = "../../keel-core/tests/common/temp_dir.rs"]
 mod temp_dir;
 mod when;
+mod write;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -21,8 +24,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use keel_core::{
-    AgentIdentity, Client, CompactionPolicy, Core, KeelError, WorkspaceSummary, choose_workspace,
-    default_data_dir,
+    AgentIdentity, Client, Core, KeelError, WorkspaceSummary, choose_workspace, default_data_dir,
 };
 use rmcp::ServiceExt;
 use rmcp::service::{QuitReason, ServerInitializeError};
@@ -32,8 +34,9 @@ use crate::server::Server;
 /// The name the agent reads as when `--agent` and `KEEL_AGENT` name none.
 const DEFAULT_AGENT: &str = "Claude";
 
-/// How long the process waits for a call that is still running when the connection ends, before
-/// it ends without it.
+/// How long the process waits for a call that is running on the core when the connection ends and
+/// `rmcp` has finished its own drain of 5 s (it goes on running the calls sent before, in order),
+/// before it ends without that call. A call that has not begun by then does not run.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 const AFTER_HELP: &str = "\
@@ -43,24 +46,30 @@ Environment:
   KEEL_WORKSPACE  --workspace; an empty value counts as not set
   KEEL_AGENT      --agent; an empty value counts as not set
 
-The server reads: projects, tasks, search, workflows, fields, people, views and history. It
-edits nothing and writes no person. Like the app, opening a workspace migrates a document of an
-older version, rewrites a schema version that a merge left low and repairs the states a merge left
-(commits of the system author; only the repairs are reported, in a note), and takes in the same
-repairs after other processes' changes. It keeps the workspace open until its standard input is
-closed and looks for the changes other processes (the app, `keel`) make before every call.
+The server reads projects, tasks, search, workflows, fields, people, views and history, and
+creates, renames, deletes and restores projects, and creates, changes, moves, deletes and
+restores tasks (deletes are soft). Every change is one command, written as the agent's person,
+\"<name> via MCP\"; the first command that changes something is preceded by a commit of its own
+that creates the person, which stays if the command's commit fails. Reading, a refused call and
+a call that changes nothing write no commit of the agent's. It runs calls one at a time, in the
+order they were sent. Like the app, opening a workspace migrates a
+document of an older version, rewrites a schema version that a merge left low and repairs the
+states a merge left (commits of the system author; only the repairs are reported, in a note), and
+takes in the same repairs after other processes' changes. It keeps the workspace open until its
+standard input is closed and takes in the changes other processes (the app, `keel`) make before
+every call. A workspace of a newer Keel can be read and not changed.
 A workspace that cannot be chosen or opened ends the server with a message on standard error that
 says which workspaces there are.";
 
-/// `keel-mcp`: reads a Keel workspace over the Model Context Protocol, on stdio.
+/// `keel-mcp`: reads and changes a Keel workspace over the Model Context Protocol, on stdio.
 #[derive(Debug, Parser)]
 #[command(name = "keel-mcp", version, about, after_help = AFTER_HELP)]
 struct Cli {
-    /// The workspace to read, by name or ID. Without it the only workspace of the data folder is
+    /// The workspace to use, by name or ID. Without it the only workspace of the data folder is
     /// used; with several, the server does not start and lists them
     #[arg(long, value_name = "NAME_OR_ID")]
     workspace: Option<String>,
-    /// The name of the agent that reads; its person is "<name> via MCP" [default: Claude]
+    /// The name of the agent that writes; its person is "<name> via MCP" [default: Claude]
     #[arg(long, value_name = "NAME")]
     agent: Option<String>,
 }
@@ -173,16 +182,14 @@ fn main() -> ExitCode {
     }
 }
 
-/// The workspace `settings` names, opened as the agent, and the name the agent writes as. The
-/// server edits nothing and never compacts; opening can migrate and repair, as the `server`
-/// module docs say.
+/// The workspace `settings` names, opened as the agent, and the name the agent writes as. Opening
+/// writes no person (the first command that changes something does) and can migrate and repair,
+/// and the core compacts under its default policy, as the `server` module docs say.
 fn open(settings: &Settings) -> Result<(Core, String), KeelError> {
     let data_dir = default_data_dir()?;
     let summary: WorkspaceSummary = choose_workspace(&data_dir, settings.workspace.as_deref())?;
     let identity = AgentIdentity::new(&settings.agent, Client::Mcp)?;
-    let core = Core::open_as_agent_with(&summary, &identity, |config| {
-        config.with_compaction(CompactionPolicy::never())
-    })?;
+    let core = Core::open_as_agent(&summary, &identity)?;
     Ok((core, identity.display_name()))
 }
 
@@ -221,7 +228,8 @@ fn serve(core: Core, identity: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot start the runtime: {error}"))?;
     let server = Server::new(core, identity);
     let ended = runtime.block_on(async move {
-        let service = match server.serve(rmcp::transport::stdio()).await {
+        let transport = server.ordered(rmcp::transport::stdio());
+        let service = match server.serve(transport).await {
             Ok(service) => service,
             // The client went away before it said anything: nothing was asked.
             Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
@@ -233,8 +241,8 @@ fn serve(core: Core, identity: &str) -> Result<(), String> {
             Err(error) => Err(format!("the server failed: {error}")),
         }
     });
-    // A call that is still running holds the workspace until it is done; one that does not end
-    // in time is left to the end of the process.
+    // Waiting handlers are dropped here; a call that is running holds the workspace until it is
+    // done, and one that does not end in time is left to the end of the process.
     runtime.shutdown_timeout(SHUTDOWN_WAIT);
     ended
 }

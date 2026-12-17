@@ -1,7 +1,7 @@
-//! The read tools: what each one takes, which core query it asks and what it answers. Nothing
-//! here changes a workspace, and nothing holds a rule of the product: names are resolved by the
-//! core's `resolve_*` functions, a limit or a filter is checked by the core, and an answer is the
-//! core's view type.
+//! The read tools: what each one takes, which core query it asks and what it answers. No read
+//! tool changes a workspace, and nothing here holds a rule of the product: names are resolved by
+//! the core's `resolve_*` functions, a limit or a filter is checked by the core, and an answer is
+//! the core's view type. The types for arguments and refusals are the write tools' too (`write`).
 //!
 //! # Arguments
 //!
@@ -9,9 +9,12 @@
 //! person would write for it (a project's key prefix, name or ID; a task's key or ID), as `keel`
 //! does, and the same option means the same in both adapters. Every argument object, nested ones
 //! included, refuses a key it does not know, and every property of every input schema has a
-//! description (`tests` below check both). A call that cannot be read as the tool's arguments, or
-//! whose arguments contradict each other, is a refusal of kind `usage`; what the core refuses is
-//! a refusal of its own kind (see [`Refusal`]).
+//! description (`tests` below check both). A top-level argument that is `null` counts as left
+//! out, in every tool (`parse_keeping_null`; the one exception is `value` of `set_field_value`),
+//! and a `null` for a key the tool does not know is refused like any other value.
+//! A call that cannot be read as the tool's arguments, or whose arguments contradict each other,
+//! is a refusal of kind `usage`; what the core refuses is a refusal of its own kind (see
+//! [`Refusal`]).
 //!
 //! # Answers
 //!
@@ -48,6 +51,19 @@ pub enum Refusal {
     /// A refusal or a failure of the core, with the kind the core gives it (`validation`,
     /// `not_found`, `read_only`, `conflict`, `storage`).
     Keel(KeelError),
+    /// A write whose command was committed and whose answer then could not be completed. The
+    /// refusal says what the write did, so that the client does not make it twice.
+    Committed(Box<Committed>),
+}
+
+/// What a write did before its answer failed; see [`Refusal::Committed`].
+#[derive(Debug)]
+pub struct Committed {
+    pub error: KeelError,
+    /// What was done, as words: "created task KEEL-7 (<id>)".
+    pub what: String,
+    /// What was done, as the client reads it: `action`, `kind` and, when known, `key` and `id`.
+    pub found: Value,
 }
 
 impl Refusal {
@@ -58,6 +74,28 @@ impl Refusal {
         match self {
             Self::Usage(message) => json!({"kind": "usage", "message": message}),
             Self::Keel(error) => error_json(error),
+            Self::Committed(done) => {
+                let Committed { error, what, found } = &**done;
+                let mut refusal = error_json(error);
+                if let Value::Object(object) = &mut refusal {
+                    let reason = object
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    object.insert(
+                        "message".to_owned(),
+                        json!(format!(
+                            "the change was made ({what}), but the answer could not be \
+                             completed: {reason}; do not repeat the call, read the task or \
+                             project to see the result"
+                        )),
+                    );
+                    object.insert("changed".to_owned(), json!(true));
+                    object.insert("written".to_owned(), found.clone());
+                }
+                refusal
+            }
         }
     }
 }
@@ -126,11 +164,6 @@ impl Op {
             Self::GetHistory => "get_history",
             Self::GetActivity => "get_activity",
         }
-    }
-
-    #[must_use]
-    pub fn by_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|op| op.name() == name)
     }
 
     const fn title(self) -> &'static str {
@@ -272,12 +305,36 @@ pub fn run(core: &Core, op: Op, arguments: Option<JsonObject>) -> Result<Value> 
     }
 }
 
-fn parse<T: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<T> {
-    serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
+/// The arguments of a call as the tool's argument type. An argument of the type (a property of
+/// its schema, the one source of the names) that is `null` is left out, in every tool: a client
+/// that sends `null` for what it does not use gets what it would get without it, and a flag or a
+/// list that is `null` is not an error; a required one that is `null` is missing. An argument
+/// the type does not have stays whatever its value, and the type refuses it. `keep_null` names
+/// the arguments for which `null` is a value (the one of `set_field_value`).
+pub(crate) fn parse_keeping_null<T: DeserializeOwned + JsonSchema>(
+    arguments: Option<JsonObject>,
+    keep_null: &[&str],
+) -> Result<T> {
+    let mut arguments = arguments.unwrap_or_default();
+    let schema = schemars::schema_for!(T);
+    let known = schema
+        .as_value()
+        .get("properties")
+        .and_then(Value::as_object);
+    arguments.retain(|name, value| {
+        !value.is_null()
+            || keep_null.contains(&name.as_str())
+            || !known.is_some_and(|known| known.contains_key(name))
+    });
+    serde_json::from_value(Value::Object(arguments))
         .map_err(|error| Refusal::Usage(error.to_string()))
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<Value> {
+pub(crate) fn parse<T: DeserializeOwned + JsonSchema>(arguments: Option<JsonObject>) -> Result<T> {
+    parse_keeping_null(arguments, &[])
+}
+
+pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<Value> {
     serde_json::to_value(value).map_err(|error| {
         Refusal::Keel(KeelError::Storage(format!(
             "an answer cannot be written as JSON: {error}"
@@ -332,21 +389,39 @@ fn named_project(core: &Core, text: Option<&str>, include_deleted: bool) -> Resu
         .transpose()?)
 }
 
+/// A project or an item a text names, and the project it belongs to (itself, for a project).
+pub(crate) struct Located {
+    pub id: NodeId,
+    pub project: NodeId,
+}
+
 /// The project or the item `text` names: an item's key reads as an item, an ID as an item or a
 /// project, anything else as a project.
-fn resolve_node(core: &Core, text: &str, include_deleted: bool) -> Result<NodeId> {
+pub(crate) fn resolve_located(core: &Core, text: &str, include_deleted: bool) -> Result<Located> {
     let wanted = text.trim();
+    let item = |detail: keel_core::ItemDetail| Located {
+        id: detail.node.id,
+        project: detail.project,
+    };
     if wanted.to_ascii_uppercase().parse::<ItemKey>().is_ok() {
-        return Ok(resolve_item(core, wanted, include_deleted)?.node.id);
+        return Ok(item(resolve_item(core, wanted, include_deleted)?));
     }
     if wanted.to_ascii_lowercase().parse::<NodeId>().is_ok() {
         match resolve_item(core, wanted, include_deleted) {
-            Ok(detail) => return Ok(detail.node.id),
+            Ok(detail) => return Ok(item(detail)),
             Err(KeelError::Validation(ValidationError::NoMatch { .. })) => {}
             Err(other) => return Err(other.into()),
         }
     }
-    Ok(resolve_project(core, wanted, include_deleted)?.id)
+    let project = resolve_project(core, wanted, include_deleted)?.id;
+    Ok(Located {
+        id: project,
+        project,
+    })
+}
+
+fn resolve_node(core: &Core, text: &str, include_deleted: bool) -> Result<NodeId> {
+    resolve_located(core, text, include_deleted).map(|located| located.id)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -417,7 +492,7 @@ impl From<CategoryArg> for StatusCategory {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum KindArg {
+pub(crate) enum KindArg {
     Epic,
     Task,
     Subtask,
@@ -435,7 +510,7 @@ impl From<KindArg> for NodeKind {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum PriorityArg {
+pub(crate) enum PriorityArg {
     Low,
     Medium,
     High,
@@ -554,7 +629,7 @@ struct ListTasksArgs {
     include_deleted: bool,
 }
 
-fn date(text: &str) -> Result<LocalDate> {
+pub(crate) fn date(text: &str) -> Result<LocalDate> {
     LocalDate::from_str(text).map_err(|error| Refusal::Usage(format!("{text:?}: {error}")))
 }
 
@@ -951,9 +1026,7 @@ mod tests {
             );
             let annotations = tool.annotations.unwrap_or_default();
             assert_eq!(annotations.read_only_hint, Some(true), "{}", op.name());
-            assert_eq!(Op::by_name(op.name()), Some(op));
         }
-        assert_eq!(Op::by_name("create_task"), None);
     }
 
     #[test]

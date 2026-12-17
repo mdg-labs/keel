@@ -35,9 +35,10 @@ read through `ListViews` and `GetView`; the sidebar lists the views of a project
 renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
 and history, and creates and changes projects and tasks, as text or as JSON (section 6). The
-`keel-mcp` server (`crates/keel-mcp`) reads the same over stdio, as MCP tools (section 6). The Gantt
+`keel-mcp` server (`crates/keel-mcp`) reads the same over stdio, as MCP tools, and creates and
+changes projects and tasks (section 6). The Gantt
 and Calendar views, the CLI's write commands for workflows, fields, people and views and the MCP
-server's write tools are not implemented; a saved view of the Gantt or Calendar kind is
+server's write tools for them are not implemented; a saved view of the Gantt or Calendar kind is
 listed in the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
@@ -99,7 +100,7 @@ flowchart TB
 | `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
-| `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries (the write tools follow). | `keel-core` only |
+| `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries, the write tools core commands. | `keel-core` only |
 | `apps/desktop/src` | React UI: routes, views, components (coss ui), TanStack Query over the generated bindings. Never touches storage. | generated bindings |
 
 The dependency rule ("adapters depend on `keel-core` only") is checked in CI by inspecting
@@ -598,24 +599,50 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
     value that says whether anything changed; a command that changed nothing says so and exits
     with 0. A workspace written by a newer Keel refuses every write with the core's read-only
     error.
-- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the read tools exist: `list_projects`,
+- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the tools are `list_projects`,
   `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
   description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
-  `list_views`, `get_history` and `get_activity`. The tools that write (create/update/move/delete
-  tasks, set status/fields, comment later) follow. Each tool maps to one core query, with the same
-  validation, and every one is annotated read-only.
+  `list_views`, `get_history` and `get_activity`, and the tools that write: `create_project`,
+  `rename_project`, `delete_project`, `restore_project`, `create_task`, `update_task`,
+  `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`, `delete_task`
+  and `restore_task`. Each tool maps to one core query or command, with the same validation: the
+  read tools are annotated read-only, the write tools are not, and only the deletes are marked
+  destructive (they are the core's soft deletes, and the answer names the restore tool). Comments
+  (Q10) and the tools for workflows, field definitions, views and people (`keel exec` covers them)
+  are not offered, and no tool takes a raw command, raw document data or SQL.
   - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the
     identity is "<name> via MCP", client `mcp`) mean what they mean for `keel`. A workspace that
     cannot be chosen or opened ends the server with a message on standard error that says which
     workspaces there are; standard output carries protocol messages only. The server keeps the
     workspace open until its standard input is closed, as a peer of its own, and opens it with
-    `CompactionPolicy::never()`: no tool edits anything, and the server writes no person. Like
-    the app's, its open migrates a document of an older schema version, rewrites a schema version
-    that a merge left low and repairs the states a merge left (commits of the system author), takes
-    a peer slot with a log segment of its own and builds or catches up the index file; taking in
-    other processes' changes repairs and rewrites the version the same way. Only the repairs are
-    reported. A compaction needs the workspace lock exclusively, which fails while another process
-    has the workspace open.
+    the core's default compaction policy: a long-lived process that writes would otherwise leave
+    its log to the next one. Opening and reading write no person; the first command that changes
+    the document does, as for `keel`. Like the app's, its open migrates a document of an older
+    schema version, rewrites a schema version that a merge left low and repairs the states a merge
+    left (commits of the system author), takes a peer slot with a log segment of its own and
+    builds or catches up the index file; taking in other processes' changes repairs and rewrites
+    the version the same way. Only the repairs are reported. A compaction needs the workspace
+    lock exclusively, which fails while another process has the workspace open. Every call can
+    make the attempt, a read too: the core checks whether the log is due after every command and
+    after taking in other processes' changes, and counts the records it took in. An attempt waits
+    up to 250 ms for the lock inside that call, and a refused one is repeated after the log has
+    grown by a quarter of the record threshold.
+  - *Writes:* a write tool resolves its names through the core's `resolve_*` functions and runs
+    exactly one command as the agent, and the server checks nothing itself. The command is one
+    commit; the first command of an agent whose person the document does not hold is preceded by
+    a commit of its own that writes the person, which stays if the command's commit fails. The
+    answer says whether the command changed anything (`changed`: `false` writes nothing and makes
+    no history entry), what it did, the key and ID, the document version and the project or task
+    as the read tools show it; a delete also names the call that undoes it. A call refused by
+    the core, or whose arguments cannot be read, makes no commit of the agent's. When the command was committed
+    and the answer could not be completed, the tool error says that the change was made, so that
+    the client does not repeat it. `create_task` takes no description and
+    `set_description` and `set_assignees` replace the whole text or set, so a client reads the
+    task right before (refusing a text made from an old read would need a new argument of the
+    command and is not made). A date or priority is taken away with a `clear_` argument, never
+    with `null`; a top-level argument that is `null` counts as left out in every tool, except
+    the value of `set_field_value`, where `null` clears the field. The module docs of
+    `crates/keel-mcp/src/write.rs` have the rules.
   - *Arguments and answers:* an argument that names an entity takes a key, a name or an ID, as in
     the CLI. Every input schema describes each property and refuses unknown ones, at every depth.
     An answer is the core's view type as structured content; a list is one page, `{rows, total}`
@@ -625,11 +652,16 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
     and `message`, a call whose arguments cannot be read is a tool error of kind `usage`, and the
     server goes on; only a tool name that does not exist is a protocol error.
   - *Looking for other processes' changes:* every call first runs `Core::take_in_local_changes`,
-    so the next call answers with what the app or the CLI wrote meanwhile. A call runs on tokio's
-    blocking pool under one mutex: calls run on the core one at a time, and a slow call does not
-    stop the server from reading the next message. A look that fails is a tool error and the call
-    reads nothing (a core that could not open the workspace again is closed for good, and the
-    error says that `keel-mcp` has to be started again); damage in another process's log, a repair
+    so the next call answers with what the app or the CLI wrote meanwhile, and runs its tool in
+    the same hold of the core. A call runs on tokio's blocking pool under one mutex: calls run on
+    the core one at a time, in the order the transport read them (the transport numbers every
+    `tools/call` as it reads it, since `rmcp` handles each request in a task of its own, and ends
+    the number of a call that was cancelled before a handler began), so two
+    writes sent one after the other without waiting are applied in that order and a read sent after
+    a write sees it; a slow call does not stop the server from reading the next message. A look
+    that fails is a tool error and the call runs nothing, a write included (a core that could not
+    open the workspace again is closed for good, and the error says that `keel-mcp` has to be
+    started again); damage in another process's log, a repair
     made after taking changes in and a workspace that became read-only are told in notes after
     the answer's JSON (text blocks starting with `note:`), damage and read-only on every answer
     from then on. The module docs of `crates/keel-mcp/src/server.rs` have the details.
@@ -640,7 +672,7 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   opens the workspace, two processes that use it for the first time at once write one person, and
   renaming the person does not make the next call create another. `keel_core::choose_workspace`
   picks the workspace of the data folder by ID or name (the only one when no text is given) and
-  `Core::open_as_agent` opens it as the identity. Opening and reading write nothing: the first
+  `Core::open_as_agent` opens it as the identity. Opening and reading write no person: the first
   command that changes the document makes two commits, `create_person` (authored by the new person,
   which also records the peer's row) and the command; a command that is refused or changes nothing
   makes none, a later one makes one. A deleted person refuses every command of its identity, naming

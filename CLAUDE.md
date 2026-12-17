@@ -49,7 +49,7 @@ crates/
   keel-index/                 SQLite index: schema, rebuild, incremental update, queries, FTS
   keel-core/                  command and query layer: the only public API for data
   keel-cli/                   `keel` CLI: the read commands and the project and task write commands
-  keel-mcp/                   `keel-mcp` stdio MCP server: the read tools (the write tools follow in M3)
+  keel-mcp/                   `keel-mcp` stdio MCP server: the read tools and the project and task write tools
 apps/desktop/
   src-tauri/                  Tauri shell crate: thin adapters from Tauri commands to keel-core
   src/                        React + TypeScript frontend
@@ -95,7 +95,7 @@ The e2e script (`pnpm --dir apps/desktop run e2e`) sets its own, `target/e2e/dat
 The `keel` and `keel-mcp` binaries take their data directory the same way, so every run of them by
 an agent, by hand or from a test, sets `KEEL_DATA_DIR` to a temporary folder as well (the tests of
 `keel-cli` start it in one helper, `tests/common/mod.rs`, which also clears `KEEL_WORKSPACE` and
-`KEEL_AGENT`; the tests of `keel-mcp` do the same in `tests/stdio.rs`).
+`KEEL_AGENT`; the tests of `keel-mcp` do the same in `tests/common/mod.rs`).
 
 `scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
 it. The `check` script is defined in `apps/desktop/package.json`. The convergence suite
@@ -212,8 +212,8 @@ Spike code lives in `spikes/<name>/` and its report in `docs/spikes/<name>.md`.
   export) and `apps/desktop/src/main.tsx` plus the router's route files under
   `apps/desktop/src/routes/` (UI routes).
 - CLI: `crates/keel-cli/src/main.rs` (`keel workspace|project|task|search|workflow|field|person|view|history`).
-- MCP server: `crates/keel-mcp/src/main.rs` (read tools: `read.rs`; the server and its session:
-  `server.rs`; the write tools follow in M3).
+- MCP server: `crates/keel-mcp/src/main.rs` (read tools: `read.rs`; write tools: `write.rs`; the
+  server, its session and the order calls run in: `server.rs`).
 - CI: `.github/workflows/ci.yml`; gate: `scripts/gate.sh`.
 
 ### Hazards
