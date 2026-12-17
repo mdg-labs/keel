@@ -1,0 +1,324 @@
+# Using Keel from Claude Code
+
+Keel has two programs for agents. `keel` is a command line that reads and changes a workspace.
+`keel-mcp` is a stdio MCP server that gives an MCP client, such as Claude Code, the same reads and
+changes as tools. Both run the same `keel-core` commands as the app, so the same rules apply, and
+every change is recorded under the agent's own identity ("Claude via CLI", "Claude via MCP"), not
+under yours. The design is in [ARCHITECTURE.md](../ARCHITECTURE.md) section 6 and
+[ADR-0012](adr/0012-agent-access-process-model.md).
+
+This guide is for Windows 11. The commands run in Git Bash and in PowerShell unless it says
+otherwise. The installer of M5 will ship both programs; until then you build them from the
+repository.
+
+## Before you start: a workspace
+
+Neither program creates a workspace. The app creates one called "My workspace" the first time it
+starts, so start the app once (see [Development setup](development.md)) before you use `keel` or
+`keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
+`keel workspace list` prints `No workspaces.`.
+
+All three programs find the workspaces in the data folder: `%APPDATA%\Keel`, or the folder in the
+`KEEL_DATA_DIR` environment variable when that is set and not empty. Leave it unset for your own
+projects. To try the programs on a throwaway workspace, give the app and every program the same
+temporary folder:
+
+```bash
+export KEEL_DATA_DIR="$(mktemp -d)"
+pnpm --dir apps/desktop tauri dev    # creates "My workspace" there; close the window afterwards
+```
+
+In PowerShell, set `$env:KEEL_DATA_DIR` to an empty folder in the same way. Never point a trial at
+the folder that holds your real projects, and keep the data folder out of OneDrive
+([development setup](development.md#where-the-repository-lives)).
+
+## Install `keel` and `keel-mcp`
+
+You need the Rust toolchain of the [development setup](development.md#prerequisites); the two
+programs need no Node. From the repository root:
+
+```bash
+cargo install --locked --path crates/keel-cli
+cargo install --locked --path crates/keel-mcp
+keel --version
+keel-mcp --version
+```
+
+Cargo copies `keel.exe` and `keel-mcp.exe` to `%USERPROFILE%\.cargo\bin`, which rustup puts on
+`PATH`. Open a new terminal if `keel` is not found. To update, run the same two commands again
+after you pull.
+
+Do not run the programs from `target\debug` or `target\release`, and do not register a path
+there with Claude Code. An MCP client keeps its server running for the whole session, and Windows
+does not let a build replace the file of a running program: with a server running, a reinstall of
+`keel-mcp` fails with an access error (`os error 5`). A running server also holds its workspace
+folder. Close the Claude Code sessions that use `keel-mcp` before you reinstall.
+
+## Choose the workspace and the agent name
+
+| What | Option | Environment variable | Default |
+|------|--------|----------------------|---------|
+| Workspace, by name or ID | `--workspace` | `KEEL_WORKSPACE` | the only workspace of the data folder; with several, the program fails and lists them |
+| Agent name | `--agent` | `KEEL_AGENT` | `Claude` |
+
+`keel workspace list` prints the workspaces with their IDs. An option wins over the variable, and
+an empty variable counts as not set.
+
+The agent's name makes its identity: a person of kind `agent` called "<name> via CLI" for `keel`
+and "<name> via MCP" for `keel-mcp`. The two are different people. The same name in the same
+workspace is always the same person, so a name that differs only in case or outer spaces does not
+make another one. Use one name per agent that should be told apart in history, for example
+`--agent "Claude Code"`. The person is written by the first command that changes something;
+reading, a refused command and a command that changes nothing write none.
+
+## Register the server in Claude Code
+
+This changes your Claude Code settings, so run it yourself. The syntax is from the Claude Code
+documentation, [Connect Claude Code to tools via MCP](https://code.claude.com/docs/en/mcp)
+("Adding a local stdio server", "Scopes").
+
+```bash
+claude mcp add --transport stdio --scope user keel -- keel-mcp
+```
+
+Everything before `--` is for `claude`; everything after it is the server's command line, passed
+on unchanged. To name the agent or the workspace, add the options there:
+
+```bash
+claude mcp add --transport stdio --scope user keel -- keel-mcp --agent "Claude Code" --workspace "My workspace"
+```
+
+- `--scope user` makes the server available in every project you open in Claude Code and keeps the
+  entry in your `~/.claude.json`. The default, `local`, limits it to the current project (also in
+  `~/.claude.json`). `project` writes a `.mcp.json` in the project folder, which is meant to be
+  committed: do not put a workspace name, a path or a data folder of yours in it.
+- To set an environment variable for the server, use `--env KEY=value`, with another option
+  between it and the server name (`--env KEEL_AGENT="Claude Code" --transport stdio keel -- keel-mcp`),
+  because a name that follows `--env` directly is read as another `KEY=value`.
+- The documentation page names no Windows-specific step for a stdio server. `keel-mcp.exe` is a
+  native program that is on `PATH` after the install, so its bare name is the command.
+- `claude mcp list` shows whether the server connects, `claude mcp get keel` shows its entry,
+  `claude mcp remove keel` removes it, and `/mcp` in a session shows its status.
+
+Claude Code starts the server as a child process and talks to it over its standard input and
+output. Standard output carries protocol messages only. A start that fails says why on standard
+error (no workspace, or several and none chosen).
+
+On Windows, Claude Code ends the server by closing its standard input and, if the process is still
+running 300 ms later, ending its process tree (the documentation page above). After its input
+closes the server goes on with the calls it already has for several seconds, which is longer than
+that, so a session that ends while a call runs can cut the call off. A change the server answered
+is in the workspace even when the process is killed (the test
+`a_killed_server_leaves_every_acknowledged_change_in_the_workspace` in `crates/keel-mcp` does
+that). A call that got no answer may or may not have been made: read the task before you repeat it.
+
+Then ask Claude for something that needs Keel, for example "list my Keel projects" or "create a
+task called Water the beds in project GRD".
+
+## What each program offers
+
+Every tool of the server maps to one core query or command, with the same validation as the app.
+A name argument takes a key, a name or an ID: a project by key prefix (`GRD`), name or ID, a task by
+key (`GRD-7`) or ID.
+
+| MCP tool | `keel` command |
+|----------|----------------|
+| `list_projects`, `get_project` | `project list`, `project show <project>` |
+| `list_tasks` (filters, sort, page) | `task list` (`--project --status --category --assignee --unassigned --kind --parent --priority --due-before --due-after --sort --limit --offset --deleted`) |
+| `get_task` (with its description) | `task show <task>` |
+| `list_children` | `task children <project or task>` |
+| `search` | `search <words>` |
+| `list_workflows`, `list_fields`, `list_people`, `list_views` | `workflow list`, `field list`, `person list`, `view list` |
+| `get_history` | `history <project or task>` |
+| `get_activity` | `history [--since <date or time>]` (the whole workspace) |
+| `create_project`, `rename_project` | `project create <name> --key <prefix>`, `project rename` |
+| `delete_project`, `restore_project` | `project delete`, `project restore` |
+| `create_task` (no description) | `task create <title> --project <p>` or `--parent <p>` (also `--kind --description --description-file --status --assignee --priority --start-date --due-date --field --first --after`) |
+| `update_task` (title, dates, priority) | `task edit <task>` |
+| `set_description` | `task describe <task>` |
+| `set_status` | `task status <task> <status>` |
+| `set_assignees` | `task assign <task>` (`--set`, `--add`, `--remove`, `--clear`) |
+| `set_field_value` | `task field <task> NAME=VALUE`, `--clear NAME` |
+| `move_task` | `task move <task> --parent <p>` (`--first`, `--after <sibling>`) |
+| `delete_task`, `restore_task` | `task delete`, `task restore` |
+
+`keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
+value on standard output. A list is one page: `--limit` (1 to 1000, default 100) and `--offset`, and
+the answer says how many there are.
+
+Creating, changing, moving, deleting and restoring workflows, custom field definitions, people and
+saved views, and batches of commands, have no tool and no subcommand of their own. They are
+reachable through `keel query` and `keel exec` (below). The server offers no tool that takes a raw
+command, raw document data or SQL.
+
+Behaviour of the server worth knowing:
+
+- Calls run one at a time, in the order they were sent. Before every call the server takes in what
+  other processes (the app, `keel`) wrote since the last one, so a read sees them.
+- An answer to a change says `changed`. `changed: false` means it was already so, and nothing was
+  written. A tool error that carries `"changed": true` means the change was made and the answer
+  could not be completed: do not repeat the call.
+- `set_description` and `set_assignees` replace the whole text or the whole set, so read the task
+  with `get_task` right before. `create_task` takes no description; set it with `set_description`.
+- A date or the priority is taken away with a `clear_` argument of `update_task`, never with
+  `null`. An argument that is `null` counts as left out, except the `value` of `set_field_value`,
+  where `null` clears the field.
+- A line that starts with `note:` after an answer's JSON tells what could make the answer
+  incomplete: a repair that normalization made, damage in another process's log, a workspace that a
+  newer Keel made read-only (which refuses every change).
+
+Example: a call of `create_task` and the answer's first fields.
+
+```json
+{"name": "create_task", "arguments": {"parent": "GRD", "title": "Water the beds"}}
+```
+
+```text
+{"action":"created","changed":true,"id":"01a2843e-c056-7342-9fa9-9ce88bda0d2a","key":"GRD-7","kind":"task", ...}
+```
+
+## `keel query` and `keel exec`
+
+`keel query` runs one core `Query` and `keel exec` one core `Command`, each given as JSON, and
+prints the core's answer as one JSON value. Together they reach everything the core can do. The
+JSON is one object: `type` names the query or command in snake_case and the other keys are that
+variant's fields. Entities are named by ID here; nothing is looked up by name. A key the variant
+does not have, a repeated key, a value of the wrong type and text after the object are refused
+before anything runs, with the list of valid names. `keel exec --list` prints the names of all
+commands and opens no workspace; `cargo doc -p keel-core --open` shows what each variant takes
+(`Query` in `crates/keel-core/src/query.rs`, `Command` in `crates/keel-core/src/commands/mod.rs`).
+
+Read the workflows of a workspace, as JSON:
+
+```bash
+keel query '{"type": "list_workflows", "include_deleted": false}'
+```
+
+Create a project through a command. The answer holds the version, what was created and changed,
+and the `inverse` command that undoes it:
+
+```bash
+keel exec '{"type": "create_project", "name": "Kitchen", "key_prefix": "KIT", "workflow": null}'
+```
+
+`exec` runs as the agent, with the client `cli`, in one commit (a `batch` is one commit of all its
+commands or none). A query is refused by `exec` and a command by `query`.
+
+**In Windows PowerShell 5.1 the quotes inside a JSON argument are lost** (`keel query` with the
+argument above fails with `key must be a string`), and text piped into a program loses the
+characters outside ASCII (`Gärten` arrives as `G?rten`, with exit code 0). Give the JSON in a file
+with `--file`:
+
+```powershell
+Set-Content -Encoding utf8 query.json '{"type": "list_workflows", "include_deleted": false}'
+keel query --file query.json
+```
+
+`Set-Content -Encoding utf8` writes a byte order mark, which `keel query` and `keel exec` ignore.
+`>` writes UTF-16, which they refuse (exit code 2). Text without non-ASCII characters can also be
+piped: `'{"type": "list_workflows"}' | keel query -`. A description file for `task describe
+--file` or `task create --description-file` is read as it is: a byte order mark or the line breaks
+`Set-Content` adds become part of the text. Write such a file without a mark:
+
+```powershell
+[System.IO.File]::WriteAllText("$PWD\description.md", "Gärten`n- tomatoes", (New-Object System.Text.UTF8Encoding($false)))
+keel task describe GRD-2 --file description.md
+```
+
+Git Bash does not have this problem: single quotes keep the JSON as it is.
+
+A text argument that looks like an option (`--name=…`, or one word that starts with a dash) is
+refused with exit code 2, so that a missing value is not taken for the text. A Markdown list
+(`- one`) is accepted; for anything else, give the text in a file.
+
+## Exit codes and errors
+
+| Code | Meaning |
+|------|---------|
+| 0 | Success, also for a command that changed nothing (`No change: …`) |
+| 1 | A refusal or a failure: an unknown or ambiguous name, a workspace that cannot be opened, a command the core refuses, JSON that is not a query or a command, output that cannot be written |
+| 2 | Wrong usage: an unknown command or option, an invalid value, options that contradict each other, a file or standard input that cannot be read |
+
+Without `--json` an error is one `keel: <message>` line (or several) on standard error. With
+`--json`, standard error holds one object, `{"kind": "...", "message": "..."}`. The kinds are the
+core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`), `usage` for exit code 2 and
+`output`. An unknown or ambiguous name lists the candidates, with their IDs. A note that is not an
+error (a workspace of a newer Keel opened read-only, a repair the open made) comes first, as
+`keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
+if there is one, is the last line and its kind is never `note`.
+
+A name that a live and a deleted project (or person) share is refused as ambiguous, with the IDs of
+both, only where deleted ones are candidates too: the project that `project rename`, `project
+delete` and `project restore` (and their tools) act on, the people of `task assign --remove` and
+`set_assignees`, and every read with `--deleted` or `include_deleted`. Give the ID there. Elsewhere
+the live one is taken: `project show Dup` and `task list --project Dup` answer for the live project
+`Dup`. `keel task create` with a description is two commits, the task and then its
+description. When the second fails, the task exists: the error names its key and says the
+description is missing, with exit code 1 (and `created` and `missing` in the JSON error).
+
+The MCP server reports the same way: a refusal of the core is a tool error whose structured
+content holds `kind` and `message`, a call whose arguments cannot be read is a tool error of kind
+`usage`, and the server goes on. Only a tool name that does not exist is a protocol error.
+
+## What history shows
+
+```bash
+keel history GRD-1                # one task or project, newest first
+keel history --since 2026-12-01   # the whole workspace; a date starts at 00:00 UTC
+```
+
+An entry has the time in UTC, the author with kind and client, the command, the entity (its key and
+title) and, for each field it changed, the old and the new value:
+
+```text
+2026-12-17 13:43:15Z  Claude via CLI (agent, cli)  set_status  node GRD-1 Plan the garden beds
+    status_id: "01a2843d-eeb0-7471-8483-11391ad22af3" -> "01a2843d-eeb0-7471-8483-113acb2c51ed"
+```
+
+Everything an agent does is there under its name, and what you do in the app is under yours
+(`Me (human, app)`). The creation of the agent's person is an entry of its own, authored by the
+new person. Creating a task also adds an entry for its project, whose item counter changed.
+The app shows the same entries in its Activity page and in the history of an item. `--json`
+gives the entries as objects (`time`, `author`, `client`, `command`, `entity`, `changes`); the MCP
+server has `get_history` for an entity and `get_activity` for the workspace.
+
+## Soft deletes and restoring
+
+Deletes are soft. `delete_project`, `delete_task`, `keel project delete` and
+`keel task delete` are soft deletes: the item and everything below it get a mark, disappear from
+lists and from names, and stay in the document and in history.
+
+- A delete says how to undo it: `Restore it with: keel task restore GRD-3` for `keel`, and a
+  `restore` member (the tool and its arguments) in the answer of the server.
+- Deleted projects and tasks are listed with `--deleted` (`include_deleted` in the tools) and are
+  marked as deleted. The app shows them in its trash.
+- A restore brings back what the delete took, as it was, including what was below it. Deleting an
+  item that is already deleted, or restoring one that is not, is refused.
+- The answer of `keel exec` holds the `inverse` command that undoes it. Some commands have none;
+  the docs of `Command` in `keel-core` say which.
+
+## A deleted agent identity
+
+An agent's person can be deleted, for example in the people settings of the app or with the
+`delete_person` command. A deleted person refuses every command of its identity (exit code 1 for
+`keel`, a tool error for the server; the message names the person and says to restore it) until it
+is restored. Reading still works, and another agent name still writes.
+
+```bash
+keel person list --deleted                  # shows the ID of "Claude via CLI (deleted)"
+keel --agent "Claude Admin" exec '{"type": "restore_person", "id": "<person id>"}'
+```
+
+The restore has to run as another identity, as here, or in the app's people settings. Restoring a
+person that is not deleted is refused.
+
+## The app and agents at the same time
+
+The app, `keel` and `keel-mcp` are separate processes that open the workspace folder at the same
+time and share nothing but its files. The running app takes in what another process wrote within
+a moment (it looks every 100 ms), and the server looks before every call. Two things to know:
+
+- While the app and a server both have the workspace open, none of them compacts the update log,
+  so it grows until one of them is alone. Nothing is lost.
+- Ctrl+Z in the app puts back the value that was there before your own change, also when an agent
+  changed the same thing since.

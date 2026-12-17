@@ -9,17 +9,25 @@ through a CLI and an MCP server.
 
 ## Status
 
-**M0 – Foundation.** The repository holds the Cargo workspace with placeholder core crates, the
-Tauri desktop app showing a themed sample screen, CI on Linux and Windows, and the M0 spikes with
-their reports in [docs/spikes/](docs/spikes/) and their decisions in accepted ADRs. There are no
-product features yet: no data model, storage, views, CLI or MCP server. See the
-[roadmap](docs/roadmap.md).
+**M3 – Agent access**, on top of M2 (UI basics) and M1 (core). The Rust core holds a CRDT document
+per workspace with a rebuildable SQLite index, commands and queries, history and merge
+normalization. The Tauri desktop app has the list and board views of a project, item details,
+filters, saved views, search, a command palette and keyboard shortcuts, undo, trash, an activity
+page, and settings for workflows, custom fields and people. The `keel` CLI and the `keel-mcp` stdio
+MCP server read projects and tasks, search, workflows, fields, people, views and history, and create
+and change projects and tasks, under an agent identity of their own; `keel query` and `keel exec`
+reach every other core query and command. The running app shows what they write within a moment.
+Install and register them with [docs/agent-access.md](docs/agent-access.md).
+
+Not built yet: the Gantt and Calendar views (M4), the installer, backup and import (M5) and sync
+(M6, M7). Until M5 you build Keel from the repository. See the [roadmap](docs/roadmap.md).
 
 ## Vision
 
 - **Phase 1 (M0–M5):** a solid project management tool for one person, 100 % local.
 - **Agent access (M3):** a `keel` CLI and a `keel-mcp` server, so agents can read, create and edit
-  projects and tasks under their own identity.
+  projects and tasks under their own identity
+  ([guide](docs/agent-access.md)).
 - **Later (M6–M7):** sync between your own devices, then teams, through a self-hostable relay that
   only stores and forwards updates, optionally end-to-end encrypted. The data layer is built for this from day one.
 
@@ -38,6 +46,7 @@ product features yet: no data model, storage, views, CLI or MCP server. See the
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): layers, data flow, data model, sync readiness, agent access
 - [docs/adr/](docs/adr/README.md): architecture decision records
+- [docs/agent-access.md](docs/agent-access.md): using Keel from Claude Code (install, register, tools, CLI)
 - [docs/roadmap.md](docs/roadmap.md): milestones M0–M7
 - [docs/open-questions.md](docs/open-questions.md): open questions with recommended defaults
 - [docs/issues/](docs/issues/): M0 and M1 work items

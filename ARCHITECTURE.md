@@ -5,8 +5,8 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: M2 (UI basics) on top of M1 (core). The core crates (`keel-domain`, `keel-store`,
-`keel-index`, `keel-core`) implement the data model, persistence
+Status: M3 (agent access) on top of M2 (UI basics) and M1 (core). The core crates (`keel-domain`,
+`keel-store`, `keel-index`, `keel-core`) implement the data model, persistence
 ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
 commands, queries, the index, history and merge normalization described below. The randomized
 convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
@@ -34,12 +34,14 @@ commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` a
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
 renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
-and history, and creates and changes projects and tasks, as text or as JSON (section 6). The
-`keel-mcp` server (`crates/keel-mcp`) reads the same over stdio, as MCP tools, and creates and
-changes projects and tasks (section 6). The Gantt
-and Calendar views, the CLI's write commands for workflows, fields, people and views and the MCP
-server's write tools for them are not implemented; a saved view of the Gantt or Calendar kind is
-listed in the sidebar and cannot be opened.
+and history, creates and changes projects and tasks, and runs any other query or command of the
+core given as JSON (`keel query`, `keel exec`), as text or as JSON (section 6). The `keel-mcp`
+server (`crates/keel-mcp`) reads the same over stdio, as MCP tools, and creates and changes
+projects and tasks (section 6). How to install and register them is in
+[docs/agent-access.md](docs/agent-access.md). The Gantt and Calendar views are not implemented,
+and workflows, fields, people and views have no write subcommand of the CLI and no write tool of
+the MCP server (`keel exec` reaches them); a saved view of the Gantt or Calendar kind is listed in
+the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
 
@@ -167,7 +169,7 @@ themselves are read from the document. Every other query
 `Query::Markers`, and `ListChildren` with `include_deleted`) reads the document.
 
 When the index cannot answer for exactly the document version the core holds (it is unavailable, the
-workspace is read-only and has none, another process rewrote the file, or a read failed), the
+workspace is read-only, another process rewrote the file, or a read failed), the
 answer is still the document's: `ListChildren`, `ListProjects` and `ItemByKey` read the document
 directly (`ItemByKey` reads every node);
 `Items` and `Search` run the same query on a temporary index built from the document in memory,
@@ -256,7 +258,7 @@ sequenceDiagram
   `Core::take_in_local_changes`. They keep their original authors, and all three run the same
   normalization and index steps. The last is the one a running process uses to pick up the others'
   writes: the desktop app polls it (100 ms gave a median pickup of 61 to 88 ms at 0.1 ms per idle
-  scan, ADR-0012) and the MCP server will call it before each tool call; the core starts no
+  scan, ADR-0012) and the MCP server calls it before each tool call; the core starts no
   thread. It is an entry point of its own next to `import_updates` because another process's record
   is in that process's log already, so `import_updates` would store every record a second time, in
   the log of every running process. The store keeps how far it has read each log segment and reads
@@ -535,6 +537,9 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 ([ADR-0007](docs/adr/0007-sync-via-dumb-relay.md)). Nothing in the data model changes for it.
 
 ## 6. Agent access
+
+How to install the two programs, register the server in Claude Code and use them is in
+[docs/agent-access.md](docs/agent-access.md); this section is the design.
 
 - **CLI** `keel`: subcommands mirror core queries and commands (`keel task list --project KEEL
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by

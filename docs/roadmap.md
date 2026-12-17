@@ -74,8 +74,10 @@ dependencies (finish-to-start first), drag to reschedule and resize, dark mode.
 ## M5 – Production readiness
 
 Backup and restore of a workspace, export (JSON, CSV), import (CSV, possibly Jira), attachments
-(content-addressed blob store and commands, included in backups; Q24), signed Windows installer,
-auto-update, crash-safe upgrades of the document schema, release process.
+(content-addressed blob store and commands, included in backups; Q24), signed Windows installer
+that ships `keel` and `keel-mcp` next to the app (until then they are installed from the
+repository, [docs/agent-access.md](agent-access.md)), auto-update, crash-safe upgrades of the
+document schema, release process.
 
 ## M6 – Personal sync
 

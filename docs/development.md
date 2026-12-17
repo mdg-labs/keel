@@ -275,6 +275,24 @@ the reason given [above](#where-the-repository-lives).
 While you develop, never point a test, a spike or an agent at the folder you use for real
 projects. Tests and spikes use temporary directories only.
 
+## The CLI and the MCP server
+
+`keel` (`crates/keel-cli`) and `keel-mcp` (`crates/keel-mcp`) use the same data directory as the
+app ([Workspace data](#workspace-data)). While you develop, run them from the repository on a
+temporary one:
+
+```bash
+KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-cli -- --help
+KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-mcp -- --help
+```
+
+Neither creates a workspace: start the app once with the same `KEEL_DATA_DIR` (see
+[Everyday commands](#everyday-commands)) before you run a command that reads or writes. Their
+tests run in `cargo test --workspace`. A `keel-mcp` that runs from `target\` keeps the build from
+replacing its file on Windows, so close it before the next `cargo build`; for daily use install
+both binaries as [docs/agent-access.md](agent-access.md) describes, which also covers registering
+the server in Claude Code.
+
 ## The agent workflow
 
 The repository carries a vendored agent workflow under `.claude/` (skills, agents, scripts and the

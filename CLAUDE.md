@@ -48,7 +48,7 @@ crates/
   keel-store/                 CRDT document, persistence, schema version, migrations, attachments
   keel-index/                 SQLite index: schema, rebuild, incremental update, queries, FTS
   keel-core/                  command and query layer: the only public API for data
-  keel-cli/                   `keel` CLI: the read commands and the project and task write commands
+  keel-cli/                   `keel` CLI: the read commands, the project and task write commands, `query`, `exec`
   keel-mcp/                   `keel-mcp` stdio MCP server: the read tools and the project and task write tools
 apps/desktop/
   src-tauri/                  Tauri shell crate: thin adapters from Tauri commands to keel-core
@@ -181,6 +181,8 @@ server give agents the same commands. Development is native on Windows; scripts 
   applies until the maintainer decides.
 - `docs/roadmap.md`: milestones M0–M7.
 - `docs/design.md`: the design guide for every UI surface (colour, type, size, marks, patterns).
+- `docs/agent-access.md`: using Keel from Claude Code: install, register, tools, CLI, `query` and
+  `exec`.
 - `docs/spikes/<name>.md`: spike reports (measurements, commands, verdict).
 - `CLAUDE.md` (this file): invariants that bind every change.
 
@@ -211,7 +213,7 @@ Spike code lives in `spikes/<name>/` and its report in `docs/spikes/<name>.md`.
 - Desktop app: `apps/desktop/src-tauri/src/lib.rs` (Tauri builder, command registration, binding
   export) and `apps/desktop/src/main.tsx` plus the router's route files under
   `apps/desktop/src/routes/` (UI routes).
-- CLI: `crates/keel-cli/src/main.rs` (`keel workspace|project|task|search|workflow|field|person|view|history`).
+- CLI: `crates/keel-cli/src/main.rs` (`keel workspace|project|task|search|workflow|field|person|view|history|query|exec`).
 - MCP server: `crates/keel-mcp/src/main.rs` (read tools: `read.rs`; write tools: `write.rs`; the
   server, its session and the order calls run in: `server.rs`).
 - CI: `.github/workflows/ci.yml`; gate: `scripts/gate.sh`.
