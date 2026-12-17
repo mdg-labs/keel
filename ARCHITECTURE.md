@@ -33,8 +33,9 @@ commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` a
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
 renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
-and history, as text or as JSON (section 6). The Gantt and Calendar views, the CLI's write
-commands and the MCP server are not implemented; a saved view of the Gantt or Calendar kind is
+and history, and creates and changes projects and tasks, as text or as JSON (section 6). The Gantt
+and Calendar views, the CLI's write commands for workflows, fields, people and views and the MCP
+server are not implemented; a saved view of the Gantt or Calendar kind is
 listed in the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
@@ -511,7 +512,9 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
   default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
-  `view list`, `history [<task or project>] [--since]`); the write commands are not built yet.
+  `view list`, `history [<task or project>] [--since]`) and so do the write commands for projects
+  and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
+  field|move|delete|restore`); workflows, fields, people and views have no write commands yet.
   - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the
     data folder, and with several the command fails and lists them), `--agent <name>`
     (`KEEL_AGENT`, default `Claude`) and `--json`; the data folder is the core's
@@ -538,6 +541,21 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
     the system author (the CLI reports a repair in a note) and a missing index is rebuilt. A
     workspace another process has open is read; an open waits up to 2 s for a compaction or
     creation in another process and then fails with a storage error.
+  - *What writing does:* every write opens the workspace as the agent (client `cli`), resolves
+    each name through the core's `resolve_*` functions, builds one core command and runs it, so a
+    command is one commit and what a value may be is the command's rule: a refusal is printed as
+    the core words it, with exit code 1, and writes nothing, the agent's person included. An
+    invocation that needs several commands on entities that exist (`task field` with several
+    fields) is one `Command::Batch`. `task create` with a description is two commits, `create_item`
+    and `set_description`, because a batch cannot name the item an earlier command of it creates;
+    when the second fails the error names the key of the task that exists and says that its
+    description is missing (exit code 1, and with `--json` the error object also holds `created`
+    and `missing`). A description comes from an argument, a file or standard input (`-`) and keeps
+    its line breaks as given. Deletes are the core's soft deletes and the output says which
+    command restores. A write prints the key and ID of what it changed and, with `--json`, one
+    value that says whether anything changed; a command that changed nothing says so and exits
+    with 0. A workspace written by a newer Keel refuses every write with the core's read-only
+    error.
 - **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): tools for reading (list/search/get projects,
   tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
   later). Each tool maps to one core command or query, with the same validation.

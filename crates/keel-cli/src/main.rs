@@ -1,12 +1,16 @@
-//! `keel`: reads a Keel workspace through `keel-core`, as text for people or as JSON for scripts
-//! and agents. This module is the process: it reads the command line and the environment, runs
-//! the read, and writes the answer, the notes and the exit code. The rules of the product are the
-//! core's; see `read` for what each command asks of it.
+//! `keel`: reads and changes a Keel workspace through `keel-core`, as text for people or as JSON
+//! for scripts and agents. This module is the process: it reads the command line and the
+//! environment, runs the command, and writes the answer, the notes and the exit code. The rules
+//! of the product are the core's; see `read` and `write` for what each command asks of it.
 
 mod args;
 mod output;
 mod read;
+#[cfg(test)]
+#[path = "../../keel-core/tests/common/temp_dir.rs"]
+mod temp_dir;
 mod when;
+mod write;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -21,6 +25,7 @@ use crate::output::clean;
 use crate::read::{DEFAULT_AGENT, Settings};
 
 /// Why a command did not answer.
+#[derive(Debug)]
 enum Failure {
     /// A failure or a refusal of the core.
     Keel(KeelError),
@@ -28,13 +33,15 @@ enum Failure {
     Usage(String),
     /// The answer could not be written.
     Output(String),
+    /// A `task create` that made the task and could not describe it.
+    Partial(write::Partial),
 }
 
 impl Failure {
     fn code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
-            Self::Keel(_) | Self::Output(_) => 1,
+            Self::Keel(_) | Self::Output(_) | Self::Partial(_) => 1,
         }
     }
 
@@ -46,6 +53,7 @@ impl Failure {
             }),
             Self::Usage(message) => json!({"kind": "usage", "message": message}).to_string(),
             Self::Output(message) => json!({"kind": "output", "message": message}).to_string(),
+            Self::Partial(partial) => partial.json(),
         }
     }
 
@@ -53,6 +61,7 @@ impl Failure {
         let message = match self {
             Self::Keel(error) => error.to_string(),
             Self::Usage(message) | Self::Output(message) => message.clone(),
+            Self::Partial(partial) => partial.message(),
         };
         let lines: Vec<String> = message.lines().map(clean).collect();
         format!("keel: {}\n", lines.join("\n"))
@@ -102,10 +111,14 @@ fn execute(cli: &Cli) -> (Vec<String>, Result<String, Failure>) {
         Ok(settings) => settings,
         Err(failure) => return (Vec::new(), Err(failure)),
     };
-    let done = read::run(&cli.command, &settings);
+    let done = if cli.command.writes() {
+        write::run(&cli.command, &settings)
+    } else {
+        read::run(&cli.command, &settings)
+    };
     let answer = match done.answer {
         Ok(answer) => answer,
-        Err(error) => return (done.notes, Err(error.into())),
+        Err(failure) => return (done.notes, Err(failure)),
     };
     let stdout = if cli.json {
         match answer.json() {
@@ -146,7 +159,11 @@ fn settings(cli: &Cli) -> Result<Settings, Failure> {
         Some(text) => given("--agent", text)?,
         None => env_text("KEEL_AGENT")?.unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
     };
-    Ok(Settings { workspace, agent })
+    Ok(Settings {
+        workspace,
+        workspace_option: cli.workspace.is_some(),
+        agent,
+    })
 }
 
 /// An option's value, which has to say something.

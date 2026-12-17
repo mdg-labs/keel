@@ -1,10 +1,13 @@
 //! The command line: what `keel` takes, as `clap` reads it.
 //!
 //! Nothing here holds a rule of the product. A value that names an entity stays text until
-//! `read` resolves it through the core; the values this module does read (dates, a sort, a page
-//! size) are the ones that are about the command line itself.
+//! `read` or `write` resolves it through the core; the values this module does read (dates, a
+//! sort, a page size, the `NAME=VALUE` of a custom field) are the ones that are about the command
+//! line itself.
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use keel_core::{
     DEFAULT_PAGE_LIMIT, Direction, LocalDate, MAX_PAGE_LIMIT, NodeKind, Priority, SortKey,
     SortSpec, StatusCategory, Timestamp,
@@ -16,9 +19,10 @@ const EXIT_CODES: &str = "\
 Exit codes:
   0  success
   1  a refusal or a failure: an unknown or ambiguous name, a workspace that cannot be
-     opened, a read that fails, output that cannot be written
+     opened, a read or a write that the core refuses or that fails, output that cannot be
+     written
   2  wrong usage: an unknown command or option, a value that is not valid, options that
-     contradict each other
+     contradict each other, a description file or standard input that cannot be read
 
 Output:
   By default the output is text for people. With --json, standard output holds exactly one
@@ -43,9 +47,21 @@ Environment:
 
 Reading changes no task and writes no person. Like the app, opening a workspace migrates a
 document of an older version, repairs the states a merge left (a commit of the system author,
-reported in a note) and rebuilds an index that is missing.";
+reported in a note) and rebuilds an index that is missing.
 
-/// `keel`: reads a Keel workspace, as text or as JSON.
+Writing: every project and task command that changes something runs as the agent (--agent) and
+the client `cli`, and is one commit of the core, so it happens as a whole or not at all. The
+agent's person (\"<name> via CLI\") is written by the first command that changes something; a
+command that is refused or changes nothing writes no person. Names and keys are resolved by the
+core, and what a value may be is the core's rule: a refusal is printed as the core words it, with
+exit code 1. Deletes are soft: `keel project restore` and `keel task restore` bring back what a
+delete took. A workspace written by a newer Keel is read-only and refuses every write. With
+--json a write prints one JSON value that says whether anything changed (`changed`); a command
+that changed nothing says so and exits with 0. `keel task create` with a description is two
+commands of the core (the task, then its description): when the second fails the task exists, the
+error names its key and says the description is missing, and the exit code is 1.";
+
+/// `keel`: reads and changes a Keel workspace, as text or as JSON.
 #[derive(Debug, Parser)]
 #[command(name = "keel", version, about, after_help = EXIT_CODES, arg_required_else_help = true)]
 #[command(disable_help_subcommand = true)]
@@ -54,7 +70,8 @@ pub struct Cli {
     /// used; with several, the command fails and lists them
     #[arg(long, global = true, value_name = "NAME_OR_ID")]
     pub workspace: Option<String>,
-    /// The name of the agent that reads; its person is "<name> via CLI" [default: Claude]
+    /// The name of the agent that reads and writes; its person is "<name> via CLI" [default:
+    /// Claude]
     #[arg(long, global = true, value_name = "NAME")]
     pub agent: Option<String>,
     /// Print one JSON value on standard output instead of text
@@ -107,6 +124,33 @@ pub enum Command {
     History(HistoryArgs),
 }
 
+impl Command {
+    /// Whether the command changes the workspace.
+    #[must_use]
+    pub const fn writes(&self) -> bool {
+        match self {
+            Self::Project { command } => matches!(
+                command,
+                ProjectCommand::Create(_)
+                    | ProjectCommand::Rename { .. }
+                    | ProjectCommand::Delete { .. }
+                    | ProjectCommand::Restore { .. }
+            ),
+            Self::Task { command } => !matches!(
+                command,
+                TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
+            ),
+            Self::Workspace { .. }
+            | Self::Search(_)
+            | Self::Workflow { .. }
+            | Self::Field { .. }
+            | Self::Person { .. }
+            | Self::View { .. }
+            | Self::History(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum WorkspaceCommand {
     /// List the workspaces of the data folder
@@ -123,6 +167,26 @@ pub enum ProjectCommand {
         project: String,
         #[command(flatten)]
         deleted: DeletedArgs,
+    },
+    /// Create a project
+    Create(ProjectCreateArgs),
+    /// Rename a project; its key prefix does not change
+    Rename {
+        /// The project's key prefix, name or ID
+        project: String,
+        /// The new name
+        #[arg(allow_hyphen_values = true, value_parser = parse_text)]
+        name: String,
+    },
+    /// Delete a project (it can be restored with `keel project restore`)
+    Delete {
+        /// The project's key prefix, name or ID
+        project: String,
+    },
+    /// Bring a deleted project back as it was
+    Restore {
+        /// The project's key prefix, name or ID
+        project: String,
     },
 }
 
@@ -143,6 +207,35 @@ pub enum TaskCommand {
         parent: String,
         #[command(flatten)]
         deleted: DeletedArgs,
+    },
+    /// Create an epic, task or subtask
+    Create(TaskCreateArgs),
+    /// Change the title, priority or dates of a task
+    Edit(TaskEditArgs),
+    /// Set the description of a task, from an argument, a file or standard input
+    Describe(TaskDescribeArgs),
+    /// Move a task to a status of its project's workflow
+    Status {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The status, by name or ID
+        status: String,
+    },
+    /// Set, add, remove or clear the assignees of a task
+    Assign(TaskAssignArgs),
+    /// Set or clear the custom field values of a task
+    Field(TaskFieldArgs),
+    /// Move a task under another parent, or to another place under its parent
+    Move(TaskMoveArgs),
+    /// Delete a task and what is below it (it can be restored with `keel task restore`)
+    Delete {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+    },
+    /// Bring a deleted task back as it was, with what its deletion took
+    Restore {
+        /// The task's key (KEEL-7) or ID
+        task: String,
     },
 }
 
@@ -250,6 +343,197 @@ pub struct TaskListArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ProjectCreateArgs {
+    /// The project's name
+    #[arg(allow_hyphen_values = true, value_parser = parse_text)]
+    pub name: String,
+    /// The key prefix of the project's tasks (KEEL for KEEL-7); letters are stored in capitals
+    #[arg(long, value_name = "PREFIX")]
+    pub key: String,
+    /// The workflow the project follows (name or ID) [default: the workspace's default one]
+    #[arg(long, value_name = "WORKFLOW")]
+    pub workflow: Option<String>,
+}
+
+/// Where a task goes among its siblings: last unless one of these is given.
+#[derive(Debug, Clone, Args)]
+pub struct PlaceArgs {
+    /// Put it before every other child of its parent
+    #[arg(long, conflicts_with = "after")]
+    pub first: bool,
+    /// Put it right after this child of its parent (a task's key or ID)
+    #[arg(long, value_name = "SIBLING")]
+    pub after: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("under").required(true).args(["project", "parent"]))]
+#[command(group = ArgGroup::new("description_from").args(["description", "description_file"]))]
+pub struct TaskCreateArgs {
+    /// The title
+    #[arg(allow_hyphen_values = true, value_parser = parse_text)]
+    pub title: String,
+    /// Create it directly under this project (key prefix, name or ID)
+    #[arg(long, value_name = "PROJECT")]
+    pub project: Option<String>,
+    /// Create it under this project, epic or task (a key prefix, name, key or ID); the hierarchy
+    /// decides which kinds fit
+    #[arg(long, value_name = "PARENT")]
+    pub parent: Option<String>,
+    /// What it is
+    #[arg(long, value_enum, default_value = "task", value_name = "KIND")]
+    pub kind: KindArg,
+    /// The description, in Markdown, as given
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true, value_parser = parse_text)]
+    pub description: Option<String>,
+    /// Read the description from this file, as it is; - reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub description_file: Option<PathBuf>,
+    /// The status, by name or ID [default: the workflow's initial status]
+    #[arg(long, value_name = "STATUS")]
+    pub status: Option<String>,
+    /// An assignee (name, email or ID); repeat for several
+    #[arg(long, value_name = "PERSON", allow_hyphen_values = true, value_parser = parse_text)]
+    pub assignee: Vec<String>,
+    /// The priority
+    #[arg(long, value_enum, value_name = "PRIORITY")]
+    pub priority: Option<PriorityArg>,
+    /// The start date (YYYY-MM-DD, a calendar date in no time zone)
+    #[arg(long, value_name = "DATE", value_parser = parse_date)]
+    pub start_date: Option<LocalDate>,
+    /// The due date (YYYY-MM-DD, a calendar date in no time zone)
+    #[arg(long, value_name = "DATE", value_parser = parse_date)]
+    pub due_date: Option<LocalDate>,
+    /// A custom field value; repeat for several fields, not for one (a multi select value that
+    /// begins with [ is read as a JSON array of option names, any other as one option name)
+    #[arg(long, value_name = "FIELD=VALUE", value_parser = parse_field)]
+    pub field: Vec<FieldValue>,
+    #[command(flatten)]
+    pub place: PlaceArgs,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("change").required(true).multiple(true).args([
+    "title", "priority", "clear_priority", "start_date", "clear_start_date", "due_date",
+    "clear_due_date",
+]))]
+pub struct TaskEditArgs {
+    /// The task's key (KEEL-7) or ID
+    pub task: String,
+    /// The new title
+    #[arg(long, value_name = "TITLE", allow_hyphen_values = true, value_parser = parse_text)]
+    pub title: Option<String>,
+    /// The new priority
+    #[arg(
+        long,
+        value_enum,
+        value_name = "PRIORITY",
+        conflicts_with = "clear_priority"
+    )]
+    pub priority: Option<PriorityArg>,
+    /// Remove the priority
+    #[arg(long)]
+    pub clear_priority: bool,
+    /// The new start date (YYYY-MM-DD, a calendar date in no time zone)
+    #[arg(long, value_name = "DATE", value_parser = parse_date, conflicts_with = "clear_start_date")]
+    pub start_date: Option<LocalDate>,
+    /// Remove the start date
+    #[arg(long)]
+    pub clear_start_date: bool,
+    /// The new due date (YYYY-MM-DD, a calendar date in no time zone)
+    #[arg(long, value_name = "DATE", value_parser = parse_date, conflicts_with = "clear_due_date")]
+    pub due_date: Option<LocalDate>,
+    /// Remove the due date
+    #[arg(long)]
+    pub clear_due_date: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("source").required(true).args(["text", "file"]))]
+pub struct TaskDescribeArgs {
+    /// The task's key (KEEL-7) or ID
+    pub task: String,
+    /// The description, in Markdown, as given; an empty text removes the description
+    #[arg(value_name = "TEXT", allow_hyphen_values = true, value_parser = parse_text)]
+    pub text: Option<String>,
+    /// Read the description from this file, as it is; - reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("change").required(true).multiple(true).args([
+    "set", "add", "remove", "clear",
+]))]
+pub struct TaskAssignArgs {
+    /// The task's key (KEEL-7) or ID
+    pub task: String,
+    /// Make these the assignees (name, email or ID); repeat for several
+    #[arg(
+        long,
+        value_name = "PERSON",
+        allow_hyphen_values = true,
+        value_parser = parse_text,
+        conflicts_with_all = ["add", "remove", "clear"]
+    )]
+    pub set: Vec<String>,
+    /// Add an assignee; repeat for several
+    #[arg(
+        long,
+        value_name = "PERSON",
+        allow_hyphen_values = true,
+        value_parser = parse_text,
+        conflicts_with = "clear"
+    )]
+    pub add: Vec<String>,
+    /// Remove an assignee; repeat for several
+    #[arg(
+        long,
+        value_name = "PERSON",
+        allow_hyphen_values = true,
+        value_parser = parse_text,
+        conflicts_with = "clear"
+    )]
+    pub remove: Vec<String>,
+    /// Remove every assignee
+    #[arg(long)]
+    pub clear: bool,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("change").required(true).multiple(true).args(["set", "clear"]))]
+pub struct TaskFieldArgs {
+    /// The task's key (KEEL-7) or ID
+    pub task: String,
+    /// A value to set, each field once (a multi select value that begins with [ is read as a
+    /// JSON array of option names, any other as one option name)
+    #[arg(value_name = "FIELD=VALUE", value_parser = parse_field)]
+    pub set: Vec<FieldValue>,
+    /// A field whose value to remove; repeat for several
+    #[arg(long, value_name = "FIELD")]
+    pub clear: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct TaskMoveArgs {
+    /// The task's key (KEEL-7) or ID
+    pub task: String,
+    /// The new parent: a project, epic or task (a key prefix, name, key or ID); the task's own
+    /// parent to reorder it among its siblings
+    #[arg(long, value_name = "PARENT")]
+    pub parent: String,
+    #[command(flatten)]
+    pub place: PlaceArgs,
+}
+
+/// A `FIELD=VALUE` of the command line: the field as the user named it, and the text.
+#[derive(Debug, Clone)]
+pub struct FieldValue {
+    pub field: String,
+    pub text: String,
+}
+
+#[derive(Debug, Args)]
 pub struct SearchArgs {
     /// The words to find; every one must be found, a word matches the start of a word
     #[arg(required = true, num_args = 1.., value_name = "TEXT")]
@@ -331,8 +615,56 @@ impl From<PriorityArg> for Priority {
     }
 }
 
+/// The value of an option or positional that takes free text, which may begin with a dash
+/// (`- [ ] a step`). Two shapes are refused rather than stored, because each is the sign of a
+/// mistyped command line: one word shaped like an option (`--status`, a forgotten value), and a
+/// text that begins with an option name and `=` (`--title=Fix the bug`, an option this command
+/// does not have, glued to its value). A description that really begins that way can be given
+/// with `--description-file` or `--file`.
+fn parse_text(text: &str) -> Result<String, String> {
+    let name = text
+        .strip_prefix("--")
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or("");
+    let looks_like_option = !name.is_empty()
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !text.contains(char::is_whitespace);
+    if looks_like_option {
+        return Err(format!(
+            "{text:?} looks like an option, so a value may be missing; a text that is one dashed \
+             word cannot be given here"
+        ));
+    }
+    let name_len = name
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(name.len());
+    let begins_with_option_and_value =
+        name.starts_with(|c: char| c.is_ascii_alphabetic()) && name[name_len..].starts_with('=');
+    if begins_with_option_and_value {
+        return Err(format!(
+            "{text:?} begins like an option with a value (--name=value), but this command has \
+             no such option here; check the option's name. A description that really begins \
+             that way can be read from a file with --description-file or --file"
+        ));
+    }
+    Ok(text.to_owned())
+}
+
 fn parse_date(text: &str) -> Result<LocalDate, String> {
     text.parse::<LocalDate>().map_err(|err| err.to_string())
+}
+
+fn parse_field(text: &str) -> Result<FieldValue, String> {
+    let Some((field, value)) = text.split_once('=') else {
+        return Err(format!("{text:?} is not FIELD=VALUE"));
+    };
+    if field.trim().is_empty() {
+        return Err(format!("{text:?} names no field before the ="));
+    }
+    Ok(FieldValue {
+        field: field.to_owned(),
+        text: value.to_owned(),
+    })
 }
 
 fn parse_since(text: &str) -> Result<Timestamp, String> {

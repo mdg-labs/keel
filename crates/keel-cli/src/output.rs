@@ -1,6 +1,7 @@
-//! What a read prints: one JSON value, or text for people.
+//! What a command prints: one JSON value, or text for people.
 //!
-//! The JSON is the core's own view types, serialized as they are. The text is made here, and every
+//! The JSON of a read is the core's own view types, serialized as they are; a write prints what
+//! `write::Written` holds. The text is made here, and every
 //! piece of data in it (a title, a name, a description, a value) goes through [`clean`]: the data
 //! was written by someone else, and a line break in a title must not forge a line, nor an escape
 //! sequence drive the terminal.
@@ -16,8 +17,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::when;
+use crate::write::Written;
 
-/// What a read found.
+/// What a command found or did.
 pub enum Answer {
     Workspaces(Vec<WorkspaceSummary>),
     Projects(Vec<ProjectView>),
@@ -33,6 +35,8 @@ pub enum Answer {
     Views(ViewList),
     /// A page of history entries, and the offset it was asked at.
     History(HistoryPageView, u32),
+    /// What a write did.
+    Written(Box<Written>),
 }
 
 impl Answer {
@@ -56,6 +60,7 @@ impl Answer {
             Self::People(value) => to(value),
             Self::Views(value) => to(value),
             Self::History(value, _) => to(value),
+            Self::Written(value) => to(value),
         }
     }
 
@@ -73,6 +78,7 @@ impl Answer {
             Self::People(people) => people_text(people),
             Self::Views(views) => views_text(views),
             Self::History(page, offset) => history_text(page, *offset),
+            Self::Written(written) => written.text(),
         }
     }
 }

@@ -4,11 +4,12 @@
 use keel_core::{
     AgentIdentity, Client, CompactionPolicy, Core, DateFilter, Filter, HistoryEntity, ItemKey,
     ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult, SearchQuery,
-    ValidationError, WorkspaceSummary, choose_workspace, default_data_dir, list_workspaces,
-    resolve_item, resolve_person, resolve_project, resolve_status, view_history, view_item,
-    view_item_page, view_project, view_projects,
+    ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace, default_data_dir,
+    list_workspaces, resolve_item, resolve_person, resolve_project, resolve_status, view_history,
+    view_item, view_item_page, view_project, view_projects,
 };
 
+use crate::Failure;
 use crate::args::{
     Command, FieldCommand, HistoryArgs, PageArgs, PersonCommand, ProjectCommand, SearchArgs,
     TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand, WorkspaceCommand,
@@ -21,13 +22,16 @@ pub const DEFAULT_AGENT: &str = "Claude";
 /// Who reads, and which workspace, as the command line and the environment settled it.
 pub struct Settings {
     pub workspace: Option<String>,
+    /// Whether `workspace` came from `--workspace`, not from the environment.
+    pub workspace_option: bool,
     pub agent: String,
 }
 
-/// What a read came to: its answer or its error, and what it has to tell on standard error. The
-/// notes are those of an open that succeeded, so they are there when the read then fails.
+/// What a command came to: its answer or why it has none, and what it has to tell on standard
+/// error. The notes are those of an open that succeeded, so they are there when the command then
+/// fails.
 pub struct Done {
-    pub answer: Result<Answer>,
+    pub answer: std::result::Result<Answer, Failure>,
     pub notes: Vec<String>,
 }
 
@@ -35,24 +39,34 @@ type Result<T> = std::result::Result<T, KeelError>;
 
 pub fn run(command: &Command, settings: &Settings) -> Done {
     let mut notes = Vec::new();
-    let answer = answer(command, settings, &mut notes);
+    let answer = answer(command, settings, &mut notes).map_err(Failure::from);
     Done { answer, notes }
 }
 
 fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
-    let data_dir = default_data_dir()?;
     if matches!(
         command,
         Command::Workspace {
             command: WorkspaceCommand::List
         }
     ) {
-        return Ok(Answer::Workspaces(list_workspaces(&data_dir)?));
+        return Ok(Answer::Workspaces(list_workspaces(&default_data_dir()?)?));
     }
+    let (core, _) = connect(settings, notes)?;
+    ask(&core, command)
+}
+
+/// The workspace `settings` names, opened as the agent, with its ID. The notes of the open are
+/// added to `notes` before anything else is done with the workspace.
+pub fn connect(
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> Result<(Core, Option<WorkspaceId>)> {
+    let data_dir = default_data_dir()?;
     let summary = choose_workspace(&data_dir, settings.workspace.as_deref())?;
     let (core, opened) = open(&summary, &settings.agent)?;
     notes.extend(opened);
-    ask(&core, command)
+    Ok((core, summary.id))
 }
 
 /// Opens `summary` as the agent. A process that runs once never compacts, since another process
@@ -174,6 +188,10 @@ fn project(core: &Core, command: &ProjectCommand) -> Result<Answer> {
             let project = resolve_project(core, project, deleted.deleted)?;
             Ok(Answer::Project(Box::new(view_project(core, &project)?)))
         }
+        ProjectCommand::Create(_)
+        | ProjectCommand::Rename { .. }
+        | ProjectCommand::Delete { .. }
+        | ProjectCommand::Restore { .. } => Err(not_a_read()),
     }
 }
 
@@ -198,11 +216,25 @@ fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
             };
             Ok(Answer::Items(view_item_page(core, &page)?, 0))
         }
+        TaskCommand::Create(_)
+        | TaskCommand::Edit(_)
+        | TaskCommand::Describe(_)
+        | TaskCommand::Status { .. }
+        | TaskCommand::Assign(_)
+        | TaskCommand::Field(_)
+        | TaskCommand::Move(_)
+        | TaskCommand::Delete { .. }
+        | TaskCommand::Restore { .. } => Err(not_a_read()),
     }
 }
 
 fn query(core: &Core, query: &Query) -> Result<QueryResult> {
     core.query(query)
+}
+
+/// `main` runs the commands that write through `write`; one that reaches a read is a bug.
+fn not_a_read() -> KeelError {
+    KeelError::Storage("a command that writes was run as a read".to_owned())
 }
 
 fn unexpected() -> KeelError {
@@ -220,21 +252,39 @@ fn predicate(predicate: Predicate) -> Filter {
     Filter::Predicate(predicate)
 }
 
+/// A project or an item, and the project it is in (its own ID for a project).
+pub struct Located {
+    pub id: NodeId,
+    pub project: NodeId,
+}
+
 /// The project or the item `text` names: an item's key reads as an item, an ID as an item or a
 /// project, anything else as a project.
-fn resolve_node(core: &Core, text: &str, include_deleted: bool) -> Result<NodeId> {
+pub fn resolve_located(core: &Core, text: &str, include_deleted: bool) -> Result<Located> {
     let wanted = text.trim();
+    let item = |detail: keel_core::ItemDetail| Located {
+        id: detail.node.id,
+        project: detail.project,
+    };
     if wanted.to_ascii_uppercase().parse::<ItemKey>().is_ok() {
-        return Ok(resolve_item(core, wanted, include_deleted)?.node.id);
+        return Ok(item(resolve_item(core, wanted, include_deleted)?));
     }
     if wanted.to_ascii_lowercase().parse::<NodeId>().is_ok() {
         match resolve_item(core, wanted, include_deleted) {
-            Ok(detail) => return Ok(detail.node.id),
+            Ok(detail) => return Ok(item(detail)),
             Err(KeelError::Validation(ValidationError::NoMatch { .. })) => {}
             Err(other) => return Err(other),
         }
     }
-    Ok(resolve_project(core, wanted, include_deleted)?.id)
+    let project = resolve_project(core, wanted, include_deleted)?.id;
+    Ok(Located {
+        id: project,
+        project,
+    })
+}
+
+fn resolve_node(core: &Core, text: &str, include_deleted: bool) -> Result<NodeId> {
+    resolve_located(core, text, include_deleted).map(|located| located.id)
 }
 
 fn task_list(core: &Core, args: &TaskListArgs) -> Result<Answer> {
