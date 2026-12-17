@@ -1,0 +1,79 @@
+import { ClockIcon } from "lucide-react";
+import type { ComponentProps } from "react";
+import { ItemKey, StatusMark } from "@/components/marks";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import type { ItemRow_Serialize, LocalDate, Status_Serialize } from "@/lib/bindings.gen";
+import { cn } from "@/lib/utils";
+import { isOverdue } from "./calendar-days";
+
+/**
+ * An item on the calendar (docs/design.md section 6.11): the card of 6.4 as a 22 px chip with its
+ * status mark, its title and its key at the right. The title truncates; the key is the first thing
+ * to go when the chip is too narrow, since it wraps below the line and the chip clips it. The full
+ * line is in the tooltip. A done item has a muted title and an item past its due day that is not
+ * done carries a clock in `--overdue` before its key. `selected` is an item whose panel is open;
+ * `continuesBefore` and `continuesAfter` are the ends of a bar that goes on in the week before or
+ * after, drawn square. The chip is the button that opens the item: the rest of `props` and its
+ * `ref` go to that button, so that a wrapper can make it draggable.
+ */
+export function ItemChip({
+  row,
+  status,
+  today,
+  selected = false,
+  continuesBefore = false,
+  continuesAfter = false,
+  className,
+  ...props
+}: ComponentProps<"button"> & {
+  row: ItemRow_Serialize;
+  status: Status_Serialize | undefined;
+  today: LocalDate;
+  selected?: boolean;
+  continuesBefore?: boolean;
+  continuesAfter?: boolean;
+}) {
+  const { node } = row;
+  const done = status?.category === "done";
+  const overdue = isOverdue(node, status?.category, today);
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            aria-label={node.title}
+            className={cn(
+              "relative z-10 flex h-5.5 min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden rounded-control border border-card-border bg-card px-1.5 text-left text-card-foreground text-ui leading-5 outline-none transition-colors duration-(--motion-fast) hover:border-card-border-hover focus-visible:ring-2 focus-visible:ring-ring",
+              selected && "bg-brand-subtle",
+              continuesBefore && "rounded-s-none border-s-0",
+              continuesAfter && "rounded-e-none border-e-0",
+              className,
+            )}
+            data-done={done || undefined}
+            data-item-id={node.id}
+            data-selected={selected || undefined}
+            data-slot="calendar-chip"
+            type="button"
+            {...props}
+          />
+        }
+      >
+        <span className="flex max-w-full min-w-0 items-center gap-1.5">
+          {status ? (
+            <StatusMark category={status.category} color={status.color} label={status.name} />
+          ) : null}
+          <span className={cn("truncate", done && "text-muted-foreground")}>{node.title}</span>
+        </span>
+        <span className="ms-auto flex shrink-0 items-center gap-1">
+          {overdue ? (
+            <ClockIcon aria-label="Overdue" className="size-3 text-overdue" role="img" />
+          ) : null}
+          <ItemKey>{node.key}</ItemKey>
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup>
+        <span className="font-mono text-muted-foreground">{node.key}</span> {node.title}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}

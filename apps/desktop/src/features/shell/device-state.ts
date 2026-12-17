@@ -10,7 +10,7 @@ export const DISMISSED_SYNC_WARNINGS_KEY = "keel.dismissed-sync-warnings";
 export const RECENT_ITEMS_KEY = "keel.recent-items";
 export const LAST_VIEWS_KEY = "keel.last-views";
 
-export const PROJECT_VIEWS = ["list", "board"] as const;
+export const PROJECT_VIEWS = ["list", "board", "calendar"] as const;
 export type ProjectView = (typeof PROJECT_VIEWS)[number];
 
 export type LastOpen = { projectId: string; view: ProjectView };

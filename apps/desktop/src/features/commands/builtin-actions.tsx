@@ -1,5 +1,6 @@
 import {
   ActivityIcon,
+  CalendarIcon,
   ColumnsIcon,
   FolderIcon,
   FolderPlusIcon,
@@ -34,6 +35,12 @@ function openView(
   if (view === "board") {
     void context.navigate({
       to: "/projects/$projectId/board",
+      params,
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
+    });
+  } else if (view === "calendar") {
+    void context.navigate({
+      to: "/projects/$projectId/calendar",
       params,
       search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
     });
@@ -112,9 +119,23 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["kanban", "columns"],
     shortcut: shortcutOf("view:board"),
     icon: ColumnsIcon,
-    isAvailable: (context) => context.view === "list" && context.projectId !== undefined,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "board" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "board", true);
+    },
+  },
+  {
+    id: "view:calendar",
+    title: "Switch to calendar",
+    group: "View",
+    keywords: ["dates", "month", "week", "schedule"],
+    shortcut: shortcutOf("view:calendar"),
+    icon: CalendarIcon,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "calendar" && context.projectId !== undefined,
+    run: (context) => {
+      if (context.projectId !== undefined) openView(context, context.projectId, "calendar", true);
     },
   },
   {
@@ -124,7 +145,8 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["rows"],
     shortcut: shortcutOf("view:list"),
     icon: ListIcon,
-    isAvailable: (context) => context.view === "board" && context.projectId !== undefined,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "list" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "list", true);
     },

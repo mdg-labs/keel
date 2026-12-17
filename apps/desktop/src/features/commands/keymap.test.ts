@@ -44,6 +44,27 @@ describe("the keymap", () => {
     ]);
   });
 
+  it("has the keys of the calendar, which the duplicate check covers and the board's keys do not clash with", () => {
+    const calendar = KEYMAP.filter((entry) => entry.scope === "calendar");
+    expect(calendar.map((entry) => entry.id)).toEqual([
+      "calendar:previous-day",
+      "calendar:next-day",
+      "calendar:previous-week",
+      "calendar:next-week",
+      "calendar:week-start",
+      "calendar:week-end",
+      "calendar:previous-period",
+      "calendar:next-period",
+      "calendar:open-day",
+    ]);
+    expect(KEYMAP.find((entry) => entry.id === "view:calendar")?.keys).toEqual(["g c"]);
+    expect(
+      findConflicts([...KEYMAP, inScope("calendar", "calendar:extra", "PageDown")]).map(
+        (conflict) => conflict.ids,
+      ),
+    ).toEqual([["calendar:next-period", "calendar:extra"]]);
+  });
+
   it("has every binding under an ID of its own", () => {
     const ids = KEYMAP.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);

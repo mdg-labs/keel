@@ -8,7 +8,15 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { Board, SkeletonLanes } from "@/features/board/board";
-import type { Condition } from "@/features/filters/ast";
+import { Calendar } from "@/features/calendar/calendar";
+import { CalendarNav } from "@/features/calendar/calendar-nav";
+import {
+  type CalendarSearch,
+  calendarState,
+  parseCalendarSearch,
+  searchOfCalendar,
+} from "@/features/calendar/calendar-search";
+import { type Condition, localToday } from "@/features/filters/ast";
 import { ActiveFilters, FilterControl } from "@/features/filters/filter-bar";
 import { GroupMenu } from "@/features/filters/group-menu";
 import { SortMenu } from "@/features/filters/sort-menu";
@@ -74,6 +82,19 @@ function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView 
       >
         Board
       </SegmentedControlItem>
+      <SegmentedControlItem
+        className={SWITCH_ITEM}
+        render={
+          <Link
+            aria-current={view === "calendar" ? "page" : undefined}
+            params={{ projectId }}
+            search={search}
+            to="/projects/$projectId/calendar"
+          />
+        }
+      >
+        Calendar
+      </SegmentedControlItem>
     </SegmentedControl>
   );
 }
@@ -82,7 +103,7 @@ const SKELETON_TITLES = ["w-2/5", "w-3/5", "w-1/3", "w-1/2"];
 
 /**
  * What stands in for a project's page while the projects are read: the toolbar's line and, under
- * it, the rows of a list or the lanes of a board, drawn after 200 ms (docs/design.md section 6.9).
+ * it, the rows of a list, the lanes of a board or the days of a calendar, drawn after 200 ms (docs/design.md section 6.9).
  */
 function LoadingProject({ view }: { view: ProjectView }) {
   return (
@@ -94,6 +115,14 @@ function LoadingProject({ view }: { view: ProjectView }) {
         </div>
         {view === "board" ? (
           <SkeletonLanes />
+        ) : view === "calendar" ? (
+          <div aria-hidden className="grid min-h-0 flex-1 grid-cols-7 grid-rows-5">
+            {Array.from({ length: 35 }, (_, cell) => (
+              <div className="border-e border-b p-1.5" key={cell}>
+                <Skeleton className="h-3 w-4" />
+              </div>
+            ))}
+          </div>
         ) : (
           <div aria-hidden className="flex flex-col">
             {Array.from({ length: 8 }, (_, row) => (
@@ -115,7 +144,8 @@ function LoadingProject({ view }: { view: ProjectView }) {
  * A project's page: the header bar names it, the toolbar carries the view switch, the count, the
  * view's `controls` (filter, sort and group) and the actions, and `children` draws the view once
  * the project is known to exist. The view tells the toolbar how many items match through
- * `onTotal`, or never does, and then no count is shown (never a zero in its place). `search` is the
+ * `onTotal`, or never does, and then no count is shown (never a zero in its place). `nav` is what
+ * the view adds to the toolbar after the count. `search` is the
  * URL's state: "Save view" keeps it as a view, and the row under the toolbar shows the saved view
  * it names, if any; `onSearch` changes it.
  */
@@ -124,12 +154,14 @@ function ProjectPage({
   search,
   onSearch,
   controls,
+  nav,
   children,
 }: {
   view: ProjectView;
   search: ViewSearch;
   onSearch: (patch: Partial<ViewSearch>) => void;
   controls: (project: Node_Serialize) => ReactNode;
+  nav?: ReactNode;
   children: (project: Node_Serialize, onTotal: (total: number | null) => void) => ReactNode;
 }) {
   const { projectId } = useParams({ strict: false });
@@ -239,6 +271,7 @@ function ProjectPage({
                 {total.toLocaleString()} {total === 1 ? "item" : "items"}
               </Count>
             )}
+            {nav}
           </>
         }
       />
@@ -389,6 +422,90 @@ function ProjectBoardPage() {
     >
       {(project) => (
         <ProjectBoard conditions={conditions} project={project} setConditions={setConditions} />
+      )}
+    </ProjectPage>
+  );
+}
+
+/** The calendar of a project: the filter, the shown day and layout and the open item are in the URL, as on the board. */
+function ProjectCalendar({
+  project,
+  search,
+  conditions,
+  setConditions,
+  onTotal,
+  onSearch,
+  onOpenItem,
+}: {
+  project: Node_Serialize;
+  search: CalendarSearch;
+  conditions: Condition[];
+  setConditions: (conditions: Condition[]) => void;
+  onTotal: (total: number | null) => void;
+  onSearch: (patch: Partial<CalendarSearch>) => void;
+  onOpenItem: (id: string) => void;
+}) {
+  const { layout, date } = calendarState(search, localToday());
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ActiveFilters conditions={conditions} onChange={setConditions} projectId={project.id} />
+      <Calendar
+        conditions={conditions}
+        date={date}
+        layout={layout}
+        onAnchor={(next) => onSearch(searchOfCalendar(layout, next))}
+        onClearFilters={() => setConditions([])}
+        onOpenItem={onOpenItem}
+        onTotal={onTotal}
+        openItem={search.item}
+        projectId={project.id}
+      />
+    </div>
+  );
+}
+
+export const projectCalendarRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects/$projectId/calendar",
+  validateSearch: parseCalendarSearch,
+  component: ProjectCalendarPage,
+});
+
+function ProjectCalendarPage() {
+  const search = projectCalendarRoute.useSearch();
+  const navigate = useNavigate({ from: projectCalendarRoute.fullPath });
+  const update = (patch: Partial<CalendarSearch>) =>
+    void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
+  const conditions = conditionsOf(search.filter);
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
+  const { layout, date } = calendarState(search, localToday());
+  return (
+    <ProjectPage
+      controls={(project) => (
+        <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
+      )}
+      nav={
+        <CalendarNav
+          anchor={date}
+          layout={layout}
+          onAnchor={(next) => update(searchOfCalendar(layout, next))}
+          onLayout={(next) => update(searchOfCalendar(next, search.date ?? null))}
+        />
+      }
+      onSearch={update}
+      search={search}
+      view="calendar"
+    >
+      {(project, onTotal) => (
+        <ProjectCalendar
+          conditions={conditions}
+          onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+          onSearch={update}
+          onTotal={onTotal}
+          project={project}
+          search={search}
+          setConditions={setConditions}
+        />
       )}
     </ProjectPage>
   );

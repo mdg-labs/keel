@@ -7,7 +7,7 @@ import { settingsFieldRoute, settingsFieldsRoute } from "./settings/fields";
 import { settingsPeopleRoute } from "./settings/people";
 import { projectSettingsRoute } from "./settings/project";
 import { settingsWorkflowRoute, settingsWorkflowsRoute } from "./settings/workflows";
-import { projectBoardRoute, projectListRoute } from "./project";
+import { projectBoardRoute, projectCalendarRoute, projectListRoute } from "./project";
 import { RootError, rootRoute } from "./root";
 import { searchRoute } from "./search";
 import { trashRoute } from "./trash";
@@ -16,6 +16,7 @@ export const routeTree = rootRoute.addChildren([
   homeRoute,
   projectListRoute,
   projectBoardRoute,
+  projectCalendarRoute,
   projectSettingsRoute,
   searchRoute,
   activityRoute,

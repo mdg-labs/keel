@@ -1,0 +1,102 @@
+import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { RadioGroupPrimitive, RadioPrimitive } from "@/components/ui/radio-group";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import type { LocalDate } from "@/lib/bindings.gen";
+import { firstDayOfWeek, type Layout, rangeLabel, stepAnchor } from "./calendar-days";
+
+/** The type of a toolbar control: UI size, and the 24 px items a 28 px segmented control is made of. */
+const SWITCH_ITEM = "h-6 text-ui sm:h-6 sm:text-ui";
+
+const LAYOUTS: readonly { layout: Layout; name: string }[] = [
+  { layout: "month", name: "Month" },
+  { layout: "week", name: "Week" },
+];
+
+/**
+ * What the calendar adds to the toolbar after the count (docs/design.md section 6.11): the choice
+ * of layout, previous and next, "Today" and the range shown. `onAnchor` is given the day the
+ * range is around, or `null` for today. The controls wrap inside a line of their own height, so in
+ * a toolbar that is too narrow for all of them the last ones are left out whole instead of
+ * overlapping the controls after them.
+ */
+export function CalendarNav({
+  layout,
+  anchor,
+  onLayout,
+  onAnchor,
+}: {
+  layout: Layout;
+  anchor: LocalDate;
+  onLayout: (layout: Layout) => void;
+  onAnchor: (anchor: LocalDate | null) => void;
+}) {
+  const unit = layout === "month" ? "month" : "week";
+  return (
+    <div className="flex h-7 min-w-0 flex-wrap items-center gap-x-2 overflow-hidden" data-slot="calendar-nav">
+      <SegmentedControl
+        aria-label="Calendar layout"
+        className="shrink-0 rounded-md"
+        render={
+          <RadioGroupPrimitive
+            onValueChange={(value) => onLayout(value === "week" ? "week" : "month")}
+            value={layout}
+          />
+        }
+        size="sm"
+      >
+        {LAYOUTS.map(({ layout: value, name }) => (
+          <SegmentedControlItem
+            className={SWITCH_ITEM}
+            key={value}
+            render={<RadioPrimitive.Root value={value} />}
+          >
+            {name}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+      <div className="flex shrink-0 items-center gap-0.5">
+        {([-1, 1] as const).map((direction) => {
+          const label = `${direction < 0 ? "Previous" : "Next"} ${unit}`;
+          return (
+            <Tooltip key={direction}>
+              <TooltipTrigger
+                render={
+                  <Button
+                    aria-label={label}
+                    onClick={() => onAnchor(stepAnchor(layout, anchor, direction))}
+                    size="icon-sm"
+                    variant="ghost"
+                  />
+                }
+              >
+                {direction < 0 ? (
+                  <ChevronLeftIcon className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon className="size-3.5" />
+                )}
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{label}</TooltipPopup>
+            </Tooltip>
+          );
+        })}
+      </div>
+      <Button
+        className="shrink-0 text-ui sm:text-ui"
+        onClick={() => onAnchor(null)}
+        size="sm"
+        variant="ghost"
+      >
+        Today
+      </Button>
+      <h2
+        aria-live="polite"
+        className="min-w-0 max-w-full truncate font-semibold text-title tabular-nums"
+        data-slot="calendar-range"
+      >
+        {rangeLabel(layout, anchor, firstDayOfWeek())}
+      </h2>
+    </div>
+  );
+}
