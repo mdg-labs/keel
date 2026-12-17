@@ -105,6 +105,10 @@ fn ask(core: &Core, command: &Command) -> Result<Answer> {
         Command::Workspace { .. } => Err(KeelError::Storage(
             "`workspace list` does not read inside a workspace".to_owned(),
         )),
+        // `main` runs them through `json`.
+        Command::Query(_) | Command::Exec(_) => Err(KeelError::Storage(
+            "`query` and `exec` do not run as a read of the commands".to_owned(),
+        )),
         Command::Project { command } => project(core, command),
         Command::Task { command } => task(core, command),
         Command::Search(args) => search(core, args),

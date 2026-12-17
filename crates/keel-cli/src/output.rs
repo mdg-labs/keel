@@ -37,6 +37,11 @@ pub enum Answer {
     History(HistoryPageView, u32),
     /// What a write did.
     Written(Box<Written>),
+    /// The one JSON value a core query or command answered, already written: `keel query` and
+    /// `keel exec` print JSON whether or not `--json` is given.
+    Json(String),
+    /// The names of the core's commands, one per line as text and an array as JSON.
+    Names(&'static [&'static str]),
 }
 
 impl Answer {
@@ -61,6 +66,8 @@ impl Answer {
             Self::Views(value) => to(value),
             Self::History(value, _) => to(value),
             Self::Written(value) => to(value),
+            Self::Json(value) => Ok(value.clone()),
+            Self::Names(value) => to(value),
         }
     }
 
@@ -79,6 +86,8 @@ impl Answer {
             Self::Views(views) => views_text(views),
             Self::History(page, offset) => history_text(page, *offset),
             Self::Written(written) => written.text(),
+            Self::Json(value) => format!("{value}\n"),
+            Self::Names(names) => names.join("\n") + "\n",
         }
     }
 }

@@ -4,6 +4,7 @@
 //! of the product are the core's; see `read` and `write` for what each command asks of it.
 
 mod args;
+mod json;
 mod output;
 mod read;
 #[cfg(test)]
@@ -21,7 +22,7 @@ use keel_core::KeelError;
 use serde_json::json;
 
 use crate::args::Cli;
-use crate::output::clean;
+use crate::output::{Answer, clean};
 use crate::read::{DEFAULT_AGENT, Settings};
 
 /// Why a command did not answer.
@@ -31,6 +32,9 @@ enum Failure {
     Keel(KeelError),
     /// Wrong usage: exit code 2.
     Usage(String),
+    /// The JSON of `keel query` or `keel exec` is not a query or a command: exit code 1, as a
+    /// refusal of the core.
+    Input(String),
     /// The answer could not be written.
     Output(String),
     /// A `task create` that made the task and could not describe it.
@@ -41,7 +45,7 @@ impl Failure {
     fn code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
-            Self::Keel(_) | Self::Output(_) | Self::Partial(_) => 1,
+            Self::Keel(_) | Self::Input(_) | Self::Output(_) | Self::Partial(_) => 1,
         }
     }
 
@@ -52,6 +56,7 @@ impl Failure {
                 json!({"kind": "storage", "message": error.to_string()}).to_string()
             }),
             Self::Usage(message) => json!({"kind": "usage", "message": message}).to_string(),
+            Self::Input(message) => json!({"kind": "validation", "message": message}).to_string(),
             Self::Output(message) => json!({"kind": "output", "message": message}).to_string(),
             Self::Partial(partial) => partial.json(),
         }
@@ -61,6 +66,7 @@ impl Failure {
         let message = match self {
             Self::Keel(error) => error.to_string(),
             Self::Usage(message) | Self::Output(message) => message.clone(),
+            Self::Input(message) => format!("invalid: {message}"),
             Self::Partial(partial) => partial.message(),
         };
         let lines: Vec<String> = message.lines().map(clean).collect();
@@ -111,16 +117,16 @@ fn execute(cli: &Cli) -> (Vec<String>, Result<String, Failure>) {
         Ok(settings) => settings,
         Err(failure) => return (Vec::new(), Err(failure)),
     };
-    let done = if cli.command.writes() {
-        write::run(&cli.command, &settings)
-    } else {
-        read::run(&cli.command, &settings)
+    let done = match &cli.command {
+        args::Command::Query(_) | args::Command::Exec(_) => json::run(&cli.command, &settings),
+        command if command.writes() => write::run(command, &settings),
+        command => read::run(command, &settings),
     };
     let answer = match done.answer {
         Ok(answer) => answer,
         Err(failure) => return (done.notes, Err(failure)),
     };
-    let stdout = if cli.json {
+    let stdout = if cli.json || matches!(answer, Answer::Json(_)) {
         match answer.json() {
             Ok(mut json) => {
                 json.push('\n');
@@ -148,6 +154,15 @@ fn settings(cli: &Cli) -> Result<Settings, Failure> {
     {
         return Err(Failure::Usage(
             "`workspace list` lists every workspace of the data folder; --workspace does not apply"
+                .to_owned(),
+        ));
+    }
+    if let args::Command::Exec(exec) = &cli.command
+        && exec.list
+        && (cli.workspace.is_some() || cli.agent.is_some())
+    {
+        return Err(Failure::Usage(
+            "`exec --list` opens no workspace and runs nothing; --workspace and --agent do not apply"
                 .to_owned(),
         ));
     }

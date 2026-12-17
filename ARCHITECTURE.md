@@ -514,7 +514,8 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
   `view list`, `history [<task or project>] [--since]`) and so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
-  field|move|delete|restore`); workflows, fields, people and views have no write commands yet.
+  field|move|delete|restore`); every other query and command of the core, workflows, fields,
+  people, views and batches included, is reachable through `keel query` and `keel exec`.
   - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the
     data folder, and with several the command fails and lists them), `--agent <name>`
     (`KEEL_AGENT`, default `Claude`) and `--json`; the data folder is the core's
@@ -541,6 +542,20 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
     the system author (the CLI reports a repair in a note) and a missing index is rebuilt. A
     workspace another process has open is read; an open waits up to 2 s for a compaction or
     creation in another process and then fails with a storage error.
+  - *Query and exec:* `keel query` and `keel exec` read one core `Query` or `Command` as JSON from
+    an argument, from `--file <path>` or from standard input (`-`; a UTF-8 byte order mark in
+    front is ignored) and print the core's `QueryResult` or `Executed` as one JSON value, with or
+    without `--json` (which then only makes the errors and notes on stderr JSON). The text goes
+    to the core's strict reader, which refuses an unknown field at any depth and a repeated key,
+    so there is nothing between the text and the core that could drop one; entities are named by
+    ID, nothing is resolved by name. `exec` runs the command as the agent through
+    `Core::execute`, exactly like the write commands: one commit (a `batch` is one commit of
+    all its commands or none), the core's refusals with exit code 1, and the agent's person only
+    for a command that changes something. JSON that is not a command (for `exec`) or a query (for
+    `query`), including the other kind, is refused before the workspace is opened, with exit
+    code 1 and the kind `validation`; a file or standard input that cannot be read is wrong
+    usage. `exec --list` prints `Command::NAMES` and opens no workspace. There is no option for
+    raw document updates, document export or SQL: only a `Query` or a `Command` reaches the core.
   - *What writing does:* every write opens the workspace as the agent (client `cli`), resolves
     each name through the core's `resolve_*` functions, builds one core command and runs it, so a
     command is one commit and what a value may be is the command's rule: a refusal is printed as

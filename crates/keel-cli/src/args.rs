@@ -59,7 +59,13 @@ delete took. A workspace written by a newer Keel is read-only and refuses every 
 --json a write prints one JSON value that says whether anything changed (`changed`); a command
 that changed nothing says so and exits with 0. `keel task create` with a description is two
 commands of the core (the task, then its description): when the second fails the task exists, the
-error names its key and says the description is missing, and the exit code is 1.";
+error names its key and says the description is missing, and the exit code is 1.
+
+`keel query` and `keel exec` run any query or command of the core given as JSON, so that workflows,
+fields, people, views and batches are reachable too; see `keel exec --help`. Their answer is
+always one JSON value on standard output, with or without --json. JSON that is not a query or a
+command of the core (a key it does not have or repeats, a value of the wrong type, the other
+kind) is refused before anything runs, with exit code 1 and the kind `validation`.";
 
 /// `keel`: reads and changes a Keel workspace, as text or as JSON.
 #[derive(Debug, Parser)]
@@ -122,6 +128,12 @@ pub enum Command {
     },
     /// What changed, newest first: one task or project, or the whole workspace
     History(HistoryArgs),
+    /// Run one core query given as JSON and print its result as JSON
+    #[command(after_help = QUERY_HELP)]
+    Query(QueryArgs),
+    /// Run one core command given as JSON, as the agent, and print what it did as JSON
+    #[command(after_help = EXEC_HELP)]
+    Exec(ExecArgs),
 }
 
 impl Command {
@@ -140,7 +152,9 @@ impl Command {
                 command,
                 TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
             ),
+            Self::Exec(args) => !args.list,
             Self::Workspace { .. }
+            | Self::Query(_)
             | Self::Search(_)
             | Self::Workflow { .. }
             | Self::Field { .. }
@@ -545,6 +559,87 @@ pub struct SearchArgs {
     pub page: PageArgs,
     #[command(flatten)]
     pub deleted: DeletedArgs,
+}
+
+/// How the JSON of `keel query` and `keel exec` is given and read; `$what` is `query` or `command`.
+macro_rules! json_input_help {
+    ($what:literal) => {
+        concat!(
+            "The JSON is one object, read as the core reads it: its `type` names the ",
+            $what,
+            " (in snake_case) and the other keys are that variant's fields. A key the variant \
+             does not have, a key that is repeated, a value of the wrong type and text after the \
+             object are refused, with exit code 1, before anything runs. Entities are named by \
+             ID: the names and keys the other commands resolve are not resolved here.
+
+Give the JSON as the argument, from a file with --file, or on standard input with - (or \
+             --file -). A file or standard input is the safe way on a Windows command line, where \
+             quotes inside an argument are easily lost. A UTF-8 byte order mark at the start of a \
+             file or of standard input, which PowerShell writes, is ignored; a file in another \
+             encoding (PowerShell 5 writes UTF-16 with its > redirection) is refused with exit \
+             code 2."
+        )
+    };
+}
+
+const QUERY_HELP: &str = concat!(
+    "The query is a value of the core's `Query` (crates/keel-core/src/query.rs; `cargo doc -p \
+     keel-core` renders what each variant takes and returns). The result is the core's \
+     `QueryResult`, printed as one JSON value on standard output whether or not --json is given; \
+     --json makes the errors and notes on standard error JSON as well. A query changes nothing \
+     and writes no person. A command is refused: use `keel exec`.
+
+",
+    json_input_help!("query"),
+    "
+
+Example:
+  keel query '{\"type\": \"list_workflows\", \"include_deleted\": false}'"
+);
+
+const EXEC_HELP: &str = concat!(
+    "The command is a value of the core's `Command` (crates/keel-core/src/commands/mod.rs and \
+     docs/adr/0004-single-write-path.md; `cargo doc -p keel-core` renders what each variant \
+     takes); --list prints the names of all of them. It runs as the agent (--agent) and the \
+     client `cli`, exactly like the other write commands: the same checks, one commit (a \
+     `batch` is one commit of all its commands or none), the same refusals with exit code 1, and \
+     the agent's person is written only by a command that changes something. What the core \
+     answers, its `Executed`, is printed as one JSON value on standard output whether or not \
+     --json is given; --json makes the errors and notes on standard error JSON as well (and \
+     --list a JSON array). A query is refused: use `keel query`.
+
+",
+    json_input_help!("command"),
+    "
+
+Example:
+  keel exec '{\"type\": \"create_project\", \"name\": \"Garden\", \"key_prefix\": \"GRD\", \
+     \"workflow\": null}'"
+);
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("source").required(true).args(["json_text", "file"]))]
+pub struct QueryArgs {
+    /// The query as JSON; - reads it from standard input
+    #[arg(value_name = "JSON", allow_hyphen_values = true)]
+    pub json_text: Option<String>,
+    /// Read the JSON from this file; - reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+#[command(group = ArgGroup::new("source").required(true).args(["json_text", "file", "list"]))]
+pub struct ExecArgs {
+    /// The command as JSON; - reads it from standard input
+    #[arg(value_name = "JSON", allow_hyphen_values = true)]
+    pub json_text: Option<String>,
+    /// Read the JSON from this file; - reads standard input
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Print the names of all commands and run nothing; no workspace is opened
+    #[arg(long)]
+    pub list: bool,
 }
 
 #[derive(Debug, Args)]

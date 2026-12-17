@@ -543,7 +543,7 @@ fn patch<T>(set: Option<T>, clear: bool) -> Patch<T> {
 }
 
 /// The text of a file, or of standard input for `-`, exactly as it is.
-fn read_text(path: &Path) -> Result<String> {
+pub fn read_text(path: &Path) -> Result<String> {
     let cannot = |what: &str, error: &dyn std::fmt::Display| {
         Failure::Usage(format!("cannot read {what}: {error}"))
     };
