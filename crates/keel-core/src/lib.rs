@@ -5,7 +5,9 @@
 //! [`AuthorContext`]: it checks the command, makes exactly one CRDT commit that records the
 //! command's ID, author, client, name and time, flushes it, and sends a [`ChangeEvent`] to the
 //! subscribers. [`Core::query`] answers a typed [`Query`]. [`Core::export_updates_since`] and
-//! [`Core::import_updates`] exchange changes with other replicas. Nothing that can write
+//! [`Core::import_updates`] exchange changes with other replicas, and
+//! [`Core::take_in_local_changes`] takes in what other local processes have written since the
+//! caller last looked. Nothing that can write
 //! around the commands is exported: the storage crates' types do not appear in this API.
 //!
 //! [`choose_workspace`] picks one workspace of a data folder by the text a person gives (its ID or
@@ -146,7 +148,7 @@ pub use commands::{
     default_data_dir, default_data_dir_with, list_workspaces,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
-pub use core::{Core, Executed, Imported};
+pub use core::{Core, Executed, Imported, LocalChanges, LogDamage};
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,

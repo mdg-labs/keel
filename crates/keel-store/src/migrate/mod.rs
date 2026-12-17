@@ -45,14 +45,16 @@
 //!
 //! The version is read as the highest of register and set, so it never goes down. The register
 //! is also what a client that does not know the set reads, so a **writing** open (after its
-//! migrations), an import ([`Store::import_updates`]) and a compaction ([`Store::compact`])
-//! that find the register below the version rewrite it, as one command of the system identity
+//! migrations), an import ([`Store::import_updates`]), a compaction ([`Store::compact`]) and a
+//! call that takes in other processes' records ([`Store::take_in_local_changes`]) that find the
+//! register below the version rewrite it, as one command of the system identity
 //! named `repair:schema-register` whose ID is derived from the workspace and the version. Two
 //! replicas, or two processes on one folder, that both find it low write the same value, which
 //! merges to one, and a document whose register is right is not written. A read-only open
 //! writes nothing, so it never repairs. A crash before the rewrite, or a rewrite that fails, loses
 //! nothing: the version is right without it, and the next writing open repairs it. After an
-//! import or a compaction a failed rewrite does not fail the call, whose work is durable already;
+//! import, a compaction or a call that took in other processes' records a failed rewrite does not
+//! fail the call, whose work is durable already;
 //! one that fails after its commit leaves the store unusable ([`Store::is_usable`]), and the
 //! caller opens the workspace again.
 //!

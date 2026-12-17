@@ -162,6 +162,10 @@ pub struct Stats {
     /// history cannot place, or that wrote the `peers` map while the index holds history rows of
     /// commits without metadata, or whose catch-up failed.
     pub rebuilt_imports: u64,
+    /// Replicas on one folder: the calls of `take_in_local_changes`, and those that took
+    /// changes in.
+    pub local_takes: u64,
+    pub local_changed: u64,
 }
 
 impl Stats {
@@ -199,6 +203,8 @@ impl Stats {
             first_moves: 0,
             caught_up_imports: 0,
             rebuilt_imports: 0,
+            local_takes: 0,
+            local_changed: 0,
         }
     }
 
@@ -239,6 +245,8 @@ impl Stats {
         self.first_moves += other.first_moves;
         self.caught_up_imports += other.caught_up_imports;
         self.rebuilt_imports += other.rebuilt_imports;
+        self.local_takes += other.local_takes;
+        self.local_changed += other.local_changed;
     }
 }
 
@@ -505,6 +513,17 @@ impl Cluster {
     /// A workspace made from `case.setup`, copied to `case.replicas` folders and opened as that
     /// many replicas that have not exchanged anything.
     pub fn start(case: &Case) -> Result<Self, String> {
+        Self::start_in(case, false)
+    }
+
+    /// A workspace made from `case.setup` and opened as that many replicas on the one folder,
+    /// which stand for as many processes of a workspace: they take in each other's changes from
+    /// each other's logs (`take_in`), not from exported blobs.
+    pub fn start_shared(case: &Case) -> Result<Self, String> {
+        Self::start_in(case, true)
+    }
+
+    fn start_in(case: &Case, shared: bool) -> Result<Self, String> {
         let tmp = TempDir::new();
         let first = tmp.path("replica-0");
         let mut base = Core::create(
@@ -522,8 +541,12 @@ impl Cluster {
         drop(base);
         let mut replicas = Vec::new();
         for at in 0..case.replicas {
-            let dir = tmp.path(&format!("replica-{at}"));
-            if at > 0 {
+            let dir = if shared {
+                first.clone()
+            } else {
+                tmp.path(&format!("replica-{at}"))
+            };
+            if at > 0 && !shared {
                 copy_dir(&first, &dir);
             }
             let core = open_replica(case, at, &dir, workspace)
@@ -702,6 +725,97 @@ impl Cluster {
             }
             Err(error) => Err(fail(&format!("replica {to} imports"), &error)),
         }
+    }
+
+    /// Replica `at` takes in what the others wrote to their logs in the shared folder. Whether
+    /// the document changed. A call that changed it must leave its normalization settled; one
+    /// that did not must leave the replica as it was; damage is never expected in a case.
+    pub fn take_in(&mut self, at: usize) -> Result<bool, String> {
+        let core = &mut self.replicas[at].core;
+        let before = core
+            .version()
+            .map_err(|error| fail("read a version", &error))?;
+        self.stats.local_takes += 1;
+        let done = core
+            .take_in_local_changes()
+            .map_err(|error| fail(&format!("replica {at} takes in"), &error))?;
+        if !done.damage.is_empty() {
+            return Err(format!(
+                "[exchange] replica {at} found damage in a log: {:?}",
+                done.damage
+            ));
+        }
+        let after = core
+            .version()
+            .map_err(|error| fail("read a version", &error))?;
+        if done.version != after {
+            return Err(format!(
+                "[exchange] replica {at} reported another version than it holds"
+            ));
+        }
+        if !done.changed {
+            if before != after {
+                return Err(format!(
+                    "[exchange] replica {at} reported no change but moved its version"
+                ));
+            }
+            return Ok(false);
+        }
+        self.stats.local_changed += 1;
+        self.stats.repair_commits += u64::from(done.normalized.commits);
+        if !done.normalized.settled || done.normalized.error.is_some() {
+            return Err(format!(
+                "[exchange] replica {at} took in changes and normalization did not settle: {:?}",
+                done.normalized
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Between rounds: some of the replicas, in random order, look at the others' logs.
+    pub fn take_in_some(&mut self) -> Result<(), String> {
+        let mut order: Vec<usize> = (0..self.replicas.len()).collect();
+        self.rng.shuffle(&mut order);
+        for at in order {
+            if self.rng.one_in(2) {
+                self.take_in(at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every replica looks at the others' logs, pass after pass in random order, until they all
+    /// hold one version, which takes the repairs made on the way into every replica; fails when
+    /// that takes more than `max_exchanges` passes, and when a replica that has looked again
+    /// finds anything new.
+    pub fn take_in_everything(&mut self, max_exchanges: usize) -> Result<(), String> {
+        let n = self.replicas.len();
+        for round in 1..=max_exchanges {
+            if self.same_version()? {
+                break;
+            }
+            self.stats.exchanges += 1;
+            self.stats.max_exchanges = self.stats.max_exchanges.max(u64::try_from(round).unwrap());
+            let mut order: Vec<usize> = (0..n).collect();
+            self.rng.shuffle(&mut order);
+            for at in order {
+                self.take_in(at)?;
+            }
+        }
+        if !self.same_version()? {
+            return Err(format!(
+                "[exchange] the replicas still differ after {max_exchanges} passes of looking at \
+                 each other's logs: repairs made on the way keep arriving"
+            ));
+        }
+        for at in 0..n {
+            if self.take_in(at)? {
+                return Err(format!(
+                    "[exchange] replica {at} found something new after the replicas converged"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Every replica exports what it has made or taken in since its last export, into the pool.

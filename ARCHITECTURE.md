@@ -234,19 +234,34 @@ sequenceDiagram
 ```
 
 - The diagram is the path of a blob handed to `Core::import_updates`. Nothing outside tests calls
-  it yet; the relay will, and a running process picking up other processes' logs is M3
-  ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+  it yet; the relay will. The changes of other local processes take the same path after the
+  document changed, through `Core::take_in_local_changes` (below,
+  [ADR-0012](docs/adr/0012-agent-access-process-model.md)).
 - An import is not a command: the imported changes keep the authors, clients and command metadata
   their writers recorded, and the repairs that follow are system-authored commits
   ([ADR-0004](docs/adr/0004-single-write-path.md), implementation notes).
 - Before the document changes, the blob is checked: it must be an update, must not hold another
   workspace's creation, must not raise the schema version beyond what this client understands
   (judged by the version the document would have, see section 4), and must apply whole. A blob that waits for changes the document lacks is refused.
-- The changes of other local processes reach a process today through the store, not through
-  `import_updates`: when it opens the workspace (the store imports every peer's log) and when a
-  compaction takes in what other processes wrote. They keep their original authors, and both run
-  the same normalization and index steps. Importing another running process's new log
-  records while the workspace is open is not implemented.
+- The changes of other local processes reach a process through the store, not through
+  `import_updates`: when it opens the workspace (the store imports every peer's log), when a
+  compaction takes in what other processes wrote, and when its caller asks it to look with
+  `Core::take_in_local_changes`. They keep their original authors, and all three run the same
+  normalization and index steps. The last is the one a running process uses to pick up the others'
+  writes: the desktop app will poll it (100 ms gave a median pickup of 61 to 88 ms at 0.1 ms per
+  idle scan, ADR-0012) and the MCP server will call it before each tool call; the core starts no
+  thread. It is an entry point of its own next to `import_updates` because another process's record
+  is in that process's log already, so `import_updates` would store every record a second time, in
+  the log of every running process. The store keeps how far it has read each log segment and reads
+  only what was added; it imports complete records straight from the other peer's log without
+  writing them to its own, so `Core::take_in_local_changes` appends nothing for them (repairs of
+  normalization, and the rewrite of a schema version register that is low, are commits of this
+  process as after an import). It flushes the segments it imported from before its next own append.
+  A file that ends inside a record is an append that is not finished, whatever its size: nothing is
+  imported from it and nothing is reported until it is whole. A read-only process holds no peer
+  slot, so it reads the segments of its own peer as well. Damage stops the reading of that log only
+  and is in the call's result; a call that finds nothing new sends no event and writes nothing.
+  Records of a newer schema make the workspace read-only.
 - An import that took in changes, a compaction that took in changes, and an open that finds the
   index recording another version than the document's bring it current once, after the repairs,
   from the version the file records: the history records of the commits the file lacks name the

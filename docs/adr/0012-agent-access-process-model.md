@@ -83,8 +83,9 @@ for "app not running"; both A and B are far inside the targets.
   gets an error taking it, does not write as that peer.
 - **Picking up other processes' writes:** the running app polls the other peers' logs (100 ms gave
   a median pickup of 61 to 88 ms at 0.1 ms per idle scan); every process reads all logs when it
-  opens the workspace. The M3 epic (#4) makes the running app do this, through the
-  `Core::import_updates` entry point of the command layer (#27).
+  opens the workspace. The M3 epic (#4) makes the running app do this, through an entry point of
+  the command layer next to `Core::import_updates` (#27): `Core::take_in_local_changes` (see the
+  note of 2026-12-16 on why it is not `import_updates`).
 - **IPC security measure:** none needed, because there is no IPC channel. If one is added later, it
   starts from what the spike prototyped and tested for a named pipe (a protected DACL granting the
   current user only, `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE`, a token in the
@@ -124,6 +125,37 @@ decision was made on, and a file that moved is read again and decided on again (
 for one sync, then it stays unwritten and the document answers).
 ARCHITECTURE.md sections 3.1 and 3.3 and the module docs of `crates/keel-core/src/pipeline.rs` have
 the details (#54).
+
+## Note (2026-12-16): picking up other processes' writes is an entry point next to `import_updates`
+
+The decision above names `Core::import_updates` as the entry point for picking up the other
+processes' logs. It is built as `Core::take_in_local_changes`, next to it (#209). `import_updates`
+takes a blob that is in no log on this machine, so it appends the blob to this process's own log;
+a record of another local process is in that process's log already, and sending it through
+`import_updates` would store every record a second time, in the log of every running process. The
+two share everything after the document changed (normalization, one index update, one change event
+without a command ID, one event per repair). The caller decides when to look, so `keel-core` starts
+no thread; the app polls and the MCP server looks before each tool call (#215, #213).
+
+What the scan does follows the spike's rules and the persistence rules of ADR-0014. The store keeps
+an offset per log segment, opens only the segments whose length changed (and the ones that end in a
+record that does not check out, below), imports complete records whose checksum matches and never
+skips one. A file that ends inside a record, or a record that does not check out and reaches exactly
+to the end of the file (a file whose size grew before its data landed, which the spike's
+"zero-filled" case shows), is an append in flight: nothing is imported and nothing is reported. A
+file that ends inside a record is read again when it has grown (a search for a complete record
+inside it that runs out of its budget, as one over a large append does, shows no damage), and is not
+opened while its length is what it was. A record that is all there but does not check out is read
+again at every call, whatever the length, until it is whole or bytes follow it. Damage, with bytes
+after the record that does not check out, is reported once and stops the reading of that segment
+only (ADR-0014: a log is never cut and never read past a bad record). Segments imported from are
+flushed before the process's next append. A process that went read-only holds no slot, so it reads
+the segments of its own peer too: a newer build of the same person and client may take that slot and
+write there. A call that finds nothing new sends no event and writes nothing. The idle call lists
+the peer directories and the segments and compares lengths: about 0.3 ms on the development machine
+(Windows 11) with five peer directories, against the 0.1 ms the spike's scan took
+(`the_cost_of_an_idle_call` in `crates/keel-core/tests/local_changes.rs`, an ignored test), which at
+100 ms of polling is 0.3% of one core.
 
 ## References
 

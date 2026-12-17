@@ -39,6 +39,14 @@
 //! invariants and that the index equals a rebuild. It does not check what a command or a read
 //! ought to do against a model: a rule that is wrong in the same way on every replica passes.
 //!
+//! A second property, `replicas_on_one_folder_converge`, runs the same cases with the replicas
+//! opened on one folder, as the processes of one workspace are: no blob travels, each replica
+//! takes in the others' changes by reading their logs (`Core::take_in_local_changes`), at random
+//! moments between the rounds and then in passes until they all hold one version, and the
+//! converged replicas are held to `documents`, `queries` and `invariants`, to the index (where a
+//! replica's index is current: the processes share one index file, which records the version of
+//! whoever wrote it last), and to the document a fresh process reads from every log.
+//!
 //! The case count is 128 by default and is set by `KEEL_PROPTEST_CASES` (a value that is not a
 //! whole number above 0 is an error). Failing cases are shrunk by proptest and recorded in
 //! `convergence.proptest-regressions`, next to this file, which is read on every run. The tests
@@ -145,6 +153,53 @@ mod convergence {
         cluster.stats.cases_with_deleted_nodes += u64::from(deleted_below);
         let replica = &mut cluster.replicas[0];
         checks::queries_without_index(&mut replica.core, &replica.author)?;
+        Ok(cluster.stats)
+    }
+
+    /// What the cases of the shared-folder property did, added up.
+    static SHARED_TOTAL: std::sync::Mutex<Stats> = std::sync::Mutex::new(Stats::new());
+
+    /// The same case with the replicas on one folder: each takes in the others' logs.
+    fn shared_property(case: &Case) -> Result<Stats, String> {
+        let mut cluster = Cluster::start_shared(case)?;
+        for round in &case.rounds {
+            cluster.commands(round)?;
+            cluster.take_in_some()?;
+        }
+        cluster.take_in_everything(MAX_EXCHANGES)?;
+        checks::documents(&cluster.cores())?;
+        if cluster.stats.agent_commands > 0 {
+            checks::agent_person(
+                &cluster.replicas[0].core,
+                cluster.replicas[AGENT_REPLICA].author.person,
+            )?;
+        }
+        checks::queries(&cluster.cores())?;
+        checks::invariants(&cluster.cores())?;
+        // The processes share one index file: a replica whose index is current has what a rebuild
+        // holds, and the rebuilds, being derived from equal documents, are equal.
+        let mut rebuilt = None;
+        for (at, core) in cluster.cores().into_iter().enumerate() {
+            let fresh = core
+                .rebuilt_index_dump()
+                .map_err(|error| format!("[index] replica {at}: {error:?}"))?;
+            if rebuilt.get_or_insert_with(|| fresh.clone()) != &fresh {
+                return Err(format!(
+                    "[index] a rebuild of replica {at} differs from one of replica 0"
+                ));
+            }
+            if core.index_is_current() {
+                checks::index_of(core, &format!("replica {at}"), "after the final exchange")?;
+            }
+        }
+        // A process that starts now reads every log: nothing was lost on the way, and nothing
+        // the replicas took in from each other's logs was written to their own.
+        let observer = Core::open(&cluster.replicas[0].dir, crate::common::config(9, 77))
+            .map_err(|error| format!("[documents] open a fresh process: {error:?}"))?;
+        let mut everyone = cluster.cores();
+        everyone.push(&observer);
+        checks::documents(&everyone)?;
+        cluster.stats.cases = 1;
         Ok(cluster.stats)
     }
 
@@ -324,6 +379,59 @@ mod convergence {
         );
         if let Err(missing) = minimums(&total, total.cases) {
             panic!("the run did not reach what it claims to cover: {missing}");
+        }
+    }
+
+    #[test]
+    fn replicas_on_one_folder_converge() {
+        let cases = cases();
+        let started = Instant::now();
+        let mut runner = TestRunner::new(config(cases));
+        let result = runner.run(&collide::case(), |case| {
+            let stats = shared_property(&case).map_err(TestCaseError::fail)?;
+            SHARED_TOTAL.lock().unwrap().add(&stats);
+            Ok(())
+        });
+        if let Err(error) = result {
+            panic!("{error}");
+        }
+        let total = SHARED_TOTAL.lock().unwrap().clone();
+        eprintln!(
+            "convergence on one folder: {} cases passed in {:.1?}; tallies:\n{}",
+            total.cases,
+            started.elapsed(),
+            describe(&total)
+        );
+        // What the run has to have reached for its result to mean anything.
+        if total.cases >= 16 {
+            let accepted: u64 = total.accepted.values().sum();
+            let mut missing = Vec::new();
+            if accepted < total.cases * 3 {
+                missing.push(format!("only {accepted} commands were accepted"));
+            }
+            if total.local_changed < total.cases {
+                missing.push(format!(
+                    "only {} calls took changes in",
+                    total.local_changed
+                ));
+            }
+            if total.concurrent_entities < total.cases / 4 {
+                missing.push(format!(
+                    "only {} entities were written by two replicas in one round",
+                    total.concurrent_entities
+                ));
+            }
+            if total.repair_commits < total.cases / 32 {
+                missing.push(format!(
+                    "only {} repair commits were made",
+                    total.repair_commits
+                ));
+            }
+            assert!(
+                missing.is_empty(),
+                "the run did not reach what it claims to cover: {}",
+                missing.join("; ")
+            );
         }
     }
 

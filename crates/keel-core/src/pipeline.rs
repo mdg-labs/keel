@@ -33,7 +33,8 @@
 //!
 //! # Catching the index up
 //!
-//! An import, a compaction that took in changes, a reopen and an open call `IndexPipeline::sync`,
+//! An import, a compaction that took in changes, a call of `Core::take_in_local_changes` that
+//! took in changes, a reopen and an open call `IndexPipeline::sync`,
 //! which asks the file which document version it records (through the handle the process holds,
 //! or by opening it) and decides by that alone:
 //!
@@ -73,7 +74,9 @@
 //! A workspace written by a newer Keel opens read-only and has no index: creating or updating
 //! the file would write into a folder that open promises not to change, and its document may
 //! not be readable by this client's index code. Its queries are answered from the document. A
-//! workspace being created has none until the creation is finished.
+//! workspace that becomes read-only while it is open, because the changes of another process that
+//! it took in are of a newer schema, stops using the file the same way. A workspace being created
+//! has none until the creation is finished.
 //!
 //! # Several processes on one workspace
 //!

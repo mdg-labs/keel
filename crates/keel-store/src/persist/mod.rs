@@ -73,9 +73,9 @@
 //! another peer's records from a segment flushes that segment itself before it appends any
 //! record of its own ([`Store::command`]), and a command whose flush fails is refused before it
 //! writes anything. This holds for the records imported when the workspace is opened (and for
-//! those a compaction imports). Importing another process's new records while the workspace is
-//! open is not done; whatever does it has to keep the same order: the segments it imported from
-//! are flushed before the next append of its own.
+//! those a compaction imports, and for those [`Store::take_in_local_changes`] imports while the
+//! workspace is open: the segments it imported from are flushed before the next append of its
+//! own).
 //!
 //! # Updates handed in by another replica
 //!
@@ -110,6 +110,61 @@
 //! it wrote leaves the store unusable ([`Store::is_usable`]), as any failed command does, with
 //! a commit in the document that no log holds, so the caller opens the workspace again before it
 //! reads anything, and the next writing open rewrites the register.
+//!
+//! # What other processes append while the workspace is open
+//!
+//! [`Store::take_in_local_changes`] takes in the records the other processes of the workspace
+//! appended to their logs since the store last looked, for a caller that polls (ADR-0012: 100 ms
+//! gave a median pickup of 61 to 88 ms at 0.1 ms per idle scan). The caller decides when to look;
+//! the store starts no thread. The `follow` module docs have the rules of the scan; in short:
+//!
+//! * The store keeps, for every segment it has read, where the next record starts and how long
+//!   the file was. A call lists the peers and their segments, opens only the segments whose length
+//!   changed (and those that end in a record that does not check out, see below), reads them from
+//!   that offset on and imports the records that are complete and whose checksum matches. A call
+//!   that finds nothing new writes nothing, and opens no segment whose length is what it was
+//!   unless that segment ends in a record that does not check out. While
+//!   the store holds its peer slot, the segments of its own peer are not read: it is their only
+//!   writer. A store that holds none (it went read-only, and a newer build of the same person and
+//!   client may take the slot it let go of) reads them like the others'; what it appended itself
+//!   is in its document and is not counted.
+//! * A record is imported from the other peer's log and is not written again to this peer's: it is
+//!   in a log on this machine already, so the document is then marked as logged up to the version
+//!   it holds, and the store's next command logs its own changes only. The segments records were
+//!   imported from are flushed before that command appends (the rule of the previous section).
+//! * A file that ends inside a record, or a record that does not check out and reaches exactly to
+//!   the end of the file (a file whose size grew before its data landed), may be an append that
+//!   is not finished: nothing is imported from it and nothing is reported. A file that ends
+//!   inside a record is read again when it has grown, and is not opened while its length is what
+//!   it was. A record that is all there but does not check out is read again at every call,
+//!   whatever the length, until it is whole or until more bytes follow it, which is damage. A
+//!   search inside an incomplete tail for a complete record that ran out of its budget, as one
+//!   over a large append in flight does, is not damage for the scan; only a complete record found
+//!   inside the tail is (the load and a compaction keep such a segment either way). Damage (a
+//!   segment of another workspace, and a segment that became shorter than what was read from it,
+//!   included) stops the reading of that segment, is reported once by the call
+//!   that found it in [`TakenIn::skipped`], and leaves the other logs to be taken in. Logs are
+//!   never cut. A record that checks out and that the library refuses is reported and passed
+//!   over, as a load does.
+//! * A record may depend on a record in a log that is read later, or in a segment or peer
+//!   directory that does not exist yet. The library keeps it pending; it takes effect when the
+//!   record it waits for is imported, by the same call or a later one. Such a record counts in
+//!   [`TakenIn::records`] and does not make [`TakenIn::changed`] true.
+//! * Another process can compact only while this store has let go of the workspace lock (inside
+//!   [`Store::compact`], or between the two halves of [`Store::finish_create`]); the segments it
+//!   removed are then in a snapshot this store has not read. The next call finds the snapshot,
+//!   takes it in and reads every log again. A compaction of this store reads every log, and the
+//!   store keeps where it stopped; what the compaction removes is forgotten, because a segment of
+//!   the same name can be created again.
+//! * Records that raise the schema version above what this client understands make the store
+//!   read-only, as a compaction that meets them does: its peer slot is let go, nothing is
+//!   written, and the call succeeds. A register that the records left below the version is
+//!   rewritten, as after an import; that is the one write a call that took in changes makes
+//!   (and only when the register is low), and a rewrite that fails after its commit leaves the
+//!   store unusable ([`Store::is_usable`]).
+//! * The document in memory is ahead of the logs this store wrote as soon as a record is
+//!   imported, which is harmless: the record is in the log it came from. A call that fails after
+//!   the document changed leaves the store unusable, so that the workspace is opened again.
 //!
 //! # A record whose dependencies are in no log
 //!
@@ -154,7 +209,9 @@
 //! a migration runs. The workspace lock is shared, so nothing keeps another process from
 //! migrating between the two reads; what that open already did stays done, the temporary files
 //! it removed and the peer slot it took (a directory with no segment, whose lock is let go).
-//! A store whose compaction imports a newer schema becomes read-only too (see Compaction).
+//! A store whose compaction imports a newer schema becomes read-only too (see Compaction), and so
+//! does one that takes in other processes' records of a newer schema while it is open (see "What
+//! other processes append while the workspace is open").
 //!
 //! # Compaction
 //!
@@ -206,13 +263,14 @@
 //! when. The `peer_lock` module docs have the details.
 
 mod create;
+mod follow;
 mod layout;
 mod log;
 mod peek;
 mod peer_lock;
 mod snapshot;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -226,6 +284,7 @@ use crate::codec::Reader;
 use crate::doc::{ChangeId, ImportReport, META, Version, WorkspaceDoc, read_schema_version};
 use crate::error::StoreError;
 use crate::migrate::{self, AppliedMigration, Registry};
+use follow::{Follow, SegmentKey, SegmentRead};
 use layout::{Layout, io_err, sync_dir};
 use log::{LogWriter, Tail};
 
@@ -379,6 +438,22 @@ pub struct CompactReport {
     pub snapshots_removed: usize,
 }
 
+/// What [`Store::take_in_local_changes`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TakenIn {
+    /// Whether the document holds changes it did not hold before.
+    pub changed: bool,
+    /// How many log records of other peers were imported by this call. A record that waits for
+    /// changes the document does not have yet counts, though it changes nothing until they
+    /// arrive.
+    pub records: usize,
+    /// What the call could not take in: damage, a segment of another workspace, a record the
+    /// library refused, a file that could not be read. An append that is not finished is none of
+    /// these and is not reported. Each damaged segment is reported once, by the call that finds
+    /// it; opening the workspace again reports it again.
+    pub skipped: Vec<Skipped>,
+}
+
 /// One workspace folder, open for one process as one peer.
 pub struct Store {
     layout: Layout,
@@ -404,6 +479,9 @@ pub struct Store {
     fail_next_rewrite: bool,
     /// What the logs hold that the snapshot does not: what this process read and appended.
     log: LogStats,
+    /// How far the logs of the other processes were read, for
+    /// [`take_in_local_changes`](Self::take_in_local_changes).
+    follow: Follow,
     /// Whether the folder is an unfinished creation (see [`Store::begin_create`]): `shared` then
     /// holds the lock exclusively, and the folder is no workspace until
     /// [`finish_create`](Store::finish_create).
@@ -672,6 +750,7 @@ impl Store {
     ) -> Result<(Self, OpenReport)> {
         let mut skipped = Vec::new();
         let (snapshot, mut doc) = snapshot::load_newest(&layout, workspace, &mut skipped)?;
+        let snapshots_seen = newest_snapshot(&layout, snapshot)?;
         let baseline = doc.doc.oplog_vv();
         // A first read of the logs, before any peer slot is taken, only to learn the schema
         // version: taking a slot writes files, and a read-only open writes none.
@@ -695,7 +774,7 @@ impl Store {
                 snapshot,
                 shared,
                 (doc_version, registry.current()),
-                (first, skipped),
+                (first, skipped, snapshots_seen),
             );
         }
 
@@ -731,7 +810,7 @@ impl Store {
                 snapshot,
                 shared,
                 (doc_version, registry.current()),
-                (loaded, skipped),
+                (loaded, skipped, snapshots_seen),
             )?;
             report.removed_temp_files = removed_temp_files;
             return Ok((store, report));
@@ -769,6 +848,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
+            follow: Follow::new(loaded.reads, snapshots_seen),
             creating,
         };
         let migrated = migrate::run_pending(&mut store, registry, clock)?;
@@ -818,7 +898,7 @@ impl Store {
         snapshot: u64,
         shared: File,
         (doc_version, supported): (u32, u32),
-        (loaded, skipped): (LoadedLogs, Vec<Skipped>),
+        (loaded, skipped, snapshots_seen): (LoadedLogs, Vec<Skipped>, u64),
     ) -> Result<(Self, OpenReport)> {
         let peer = doc.peer_id();
         let report = OpenReport {
@@ -853,6 +933,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
+            follow: Follow::new(loaded.reads, snapshots_seen),
             creating: false,
         };
         Ok((store, report))
@@ -1084,6 +1165,154 @@ impl Store {
     #[doc(hidden)]
     pub const fn fail_next_register_rewrite(&mut self) {
         self.fail_next_rewrite = true;
+    }
+
+    /// Takes in what the other processes of this workspace appended to their logs since this
+    /// store last looked, as the module docs describe: complete records, read from the offset
+    /// the store kept, imported from the other peer's log without being written again. Nothing
+    /// is written for them, and a call that finds nothing new writes nothing and opens no segment
+    /// whose length is what it was, unless that segment ends in a record that does not check out
+    /// (see the module docs). The records are in the logs they came from, so a store
+    /// that ends right after has lost none; it flushes those segments before its next append.
+    ///
+    /// When what was taken in raises the schema version above what this client understands the
+    /// store becomes read-only, as a compaction that meets such records does (its peer slot is let
+    /// go and nothing is written); the call still succeeds, and
+    /// [`is_read_only`](Self::is_read_only) says so. When it leaves the schema version register
+    /// below the version of the document, the register is rewritten as after an import (see
+    /// [`is_usable`](Self::is_usable) for what a failed rewrite leaves).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unusable`], [`StoreError::UncommittedWrites`] with writes pending,
+    /// [`StoreError::Io`] when the peers or the snapshots cannot be listed (nothing was taken in)
+    /// or a snapshot another process wrote cannot be read. A segment that cannot be read is in
+    /// [`TakenIn::skipped`], and the others are still taken in. An error after the document
+    /// changed leaves the store unusable.
+    pub fn take_in_local_changes(&mut self) -> Result<TakenIn> {
+        if !self.usable {
+            return Err(StoreError::Unusable);
+        }
+        if self.creating {
+            // The folder is held exclusively and no other process has it open.
+            return Ok(TakenIn::default());
+        }
+        self.doc.require_committed("taking in local changes")?;
+        let before = self.doc.doc.oplog_vv();
+        let mut skipped = Vec::new();
+        let result = self.follow_other_logs(&mut skipped);
+        let changed = self.doc.doc.oplog_vv() != before;
+        let followed = match result {
+            Ok(followed) => followed,
+            Err(err) => {
+                // The library cannot undo an import: what is in memory is ahead of `logged`.
+                if changed {
+                    self.usable = false;
+                }
+                return Err(err);
+            }
+        };
+        if followed.records == 0 && !changed {
+            return Ok(TakenIn {
+                changed,
+                records: 0,
+                skipped,
+            });
+        }
+        let records = followed.records;
+        if let Err(err) = self.account_for_followed(followed, changed) {
+            if changed {
+                self.usable = false;
+            }
+            return Err(err);
+        }
+        if changed {
+            // What was taken in is on disk already; the rewrite that may follow is not part of it.
+            self.repair_register_after_taking_in();
+        }
+        Ok(TakenIn {
+            changed,
+            records,
+            skipped,
+        })
+    }
+
+    /// The part of [`take_in_local_changes`](Self::take_in_local_changes) that reads: the
+    /// snapshots another process wrote since the folder was last looked at, then the new records
+    /// of the logs.
+    fn follow_other_logs(&mut self, skipped: &mut Vec<Skipped>) -> Result<follow::Followed> {
+        let newest = self
+            .layout
+            .snapshots()?
+            .last()
+            .copied()
+            .unwrap_or(self.follow.snapshots_seen);
+        if newest > self.follow.snapshots_seen {
+            // Another process compacted while this one let go of the lock (a compaction, or the
+            // end of a creation, of this store): the segments it removed are in its snapshot,
+            // and a segment of the same name may be another file. Every log is read again.
+            for (_, mut newer) in
+                snapshot::load_newer(&self.layout, self.workspace, self.follow.snapshots_seen)?
+            {
+                self.doc.import(&newer.export_snapshot()?)?;
+            }
+            self.follow.snapshots_seen = newest;
+            self.follow.forget_reads();
+        }
+        // A store that holds no slot (it went read-only) has let its peer go: another process
+        // may write as that peer from then on, so its segments are read too.
+        let writing = matches!(self.mode, Mode::Writing(_));
+        self.follow.scan(
+            &self.layout,
+            self.workspace,
+            &mut self.doc,
+            (self.peer, writing),
+            skipped,
+        )
+    }
+
+    /// What a store keeps true once records of other logs are in its document: they are on disk
+    /// where they were read, so they are not this peer's to log again, those segments are
+    /// flushed before this peer appends, and a schema version above what this client
+    /// understands ends its writing.
+    fn account_for_followed(&mut self, followed: follow::Followed, changed: bool) -> Result<()> {
+        self.log.records += followed.records;
+        self.log.bytes += followed.bytes;
+        if !changed {
+            // Records that wait for changes the document lacks, or that it held.
+            self.add_unflushed(followed.foreign_to_flush);
+            return Ok(());
+        }
+        self.logged = self.doc.version()?;
+        let doc_version = self.doc.schema_version()?;
+        if doc_version > self.supported {
+            self.mode = Mode::ReadOnly {
+                doc_version,
+                supported: self.supported,
+            };
+            return Ok(());
+        }
+        self.add_unflushed(followed.foreign_to_flush);
+        Ok(())
+    }
+
+    fn add_unflushed(&mut self, paths: Vec<PathBuf>) {
+        if self.is_read_only() {
+            return;
+        }
+        for path in paths {
+            if !self.unflushed_foreign.contains(&path) {
+                self.unflushed_foreign.push(path);
+            }
+        }
+    }
+
+    /// How many segments the calls of [`take_in_local_changes`](Self::take_in_local_changes)
+    /// opened for reading. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn segments_opened(&self) -> u64 {
+        self.follow.opened()
     }
 
     /// What the import did to the real document. The copy the blob was tried on cannot hold
@@ -1330,7 +1559,9 @@ impl Store {
         // written from it would shadow that one. Their changes are taken in first. The workspace
         // of each was checked when it was loaded, so the import cannot merge another document.
         let mut merged = Vec::new();
-        let (loaded, doc_version) = self.merge_from_disk(&mut merged)?;
+        let (mut loaded, doc_version) = self.merge_from_disk(&mut merged)?;
+        // Every log was read just now, whatever the compaction does next.
+        self.follow.replace_reads(std::mem::take(&mut loaded.reads));
         // What was just imported may be a newer schema than this process understands: a newer
         // client migrated while this one had the workspace open. This store then stops writing,
         // before it writes anything. A snapshot of that document would be written by a client
@@ -1359,6 +1590,7 @@ impl Store {
             return Err(err);
         }
         let loaded_from = std::mem::replace(&mut self.snapshot, number);
+        self.follow.snapshots_seen = number;
 
         // The own writer moves to a new segment first, so that a failure while deleting leaves
         // the store writing to a segment that stays.
@@ -1369,6 +1601,9 @@ impl Store {
         for segment in &loaded.segments {
             if segment.removable {
                 fs::remove_file(&segment.path).map_err(|err| io_err(&segment.path, &err))?;
+                // A segment of that name can be created again (a process that takes the slot of
+                // a peer left with no segment starts at 0); nothing is known of that file.
+                self.follow.forget_segment((segment.peer, segment.number));
                 touched.insert(self.layout.peer_dir(segment.peer));
                 removed += 1;
             } else {
@@ -1402,6 +1637,16 @@ impl Store {
     }
 }
 
+/// The number of the newest snapshot file in the folder, or `loaded` when no file is newer. A
+/// snapshot another process writes from here on is a compaction that happened while this store
+/// let go of the lock; one that is there now was skipped by the load.
+fn newest_snapshot(layout: &Layout, loaded: u64) -> Result<u64> {
+    Ok(layout
+        .snapshots()?
+        .last()
+        .map_or(loaded, |newest| (*newest).max(loaded)))
+}
+
 /// What a new slot's peer ID must avoid, and where it comes from.
 fn fresh_ids<'a>(policy: &'a PeerPolicy, doc: &WorkspaceDoc) -> peer_lock::NewPeers<'a> {
     peer_lock::NewPeers {
@@ -1419,6 +1664,7 @@ fn fresh_ids<'a>(policy: &'a PeerPolicy, doc: &WorkspaceDoc) -> peer_lock::NewPe
 
 struct SegmentInfo {
     peer: PeerId,
+    number: u64,
     path: PathBuf,
     /// Every record is in the document and nothing but an interrupted append follows them.
     removable: bool,
@@ -1432,6 +1678,8 @@ struct LoadedLogs {
     orphaned: Vec<LogPosition>,
     /// Segments of other peers with records the document did not hold before.
     foreign_to_flush: Vec<PathBuf>,
+    /// How far each segment was read.
+    reads: BTreeMap<SegmentKey, SegmentRead>,
     /// Peer IDs that records waiting on missing predecessors write as or depend on beyond what
     /// the document holds. Writing as one of them would reuse operation IDs that are taken.
     blocked: BTreeSet<PeerId>,
@@ -1455,6 +1703,7 @@ fn load_logs(
     skipped: &mut Vec<Skipped>,
 ) -> Result<LoadedLogs> {
     let mut segments = Vec::new();
+    let mut reads = BTreeMap::new();
     let mut foreign_to_flush = Vec::new();
     // Each record that imported, with its segment and the version it ends at.
     let mut imported: Vec<(usize, LogPosition, RecordSpan)> = Vec::new();
@@ -1492,11 +1741,16 @@ fn load_logs(
             if let Some(entry) = skip_for_tail(&parsed.tail, bytes.len(), &at) {
                 skipped.push(entry);
             }
+            reads.insert(
+                (peer, number),
+                SegmentRead::after(&parsed.tail, bytes.len() as u64),
+            );
             if Some(peer) != own && brings_new {
                 foreign_to_flush.push(path.clone());
             }
             segments.push(SegmentInfo {
                 peer,
+                number,
                 path,
                 removable: intact && (parsed.tail == Tail::Clean || parsed.tail.is_torn_only()),
             });
@@ -1533,6 +1787,7 @@ fn load_logs(
         segments,
         orphaned,
         foreign_to_flush,
+        reads,
         blocked,
     })
 }
@@ -1563,6 +1818,7 @@ fn skip_for_tail(
         Tail::Incomplete {
             offset,
             record_inside: false,
+            ..
         } => (
             SkipKind::IncompleteTail,
             *offset,
@@ -1574,6 +1830,7 @@ fn skip_for_tail(
         Tail::Incomplete {
             offset,
             record_inside: true,
+            ..
         } => (
             SkipKind::Damaged,
             *offset,
@@ -1583,7 +1840,7 @@ fn skip_for_tail(
                 unread(*offset)
             ),
         ),
-        Tail::Invalid { offset, reason } => (
+        Tail::Invalid { offset, reason, .. } => (
             SkipKind::Damaged,
             *offset,
             format!("{reason}; {} bytes not read", unread(*offset)),
@@ -1772,6 +2029,115 @@ mod tests {
             assert!(store.doc().get_person(expected.id).unwrap().is_some());
         }
         drop(store);
+    }
+
+    #[test]
+    fn a_compaction_by_another_process_while_a_creation_lets_go_is_taken_in_by_the_next_call() {
+        let scratch = ScratchDir::new("create-gap-follow");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(12);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let creator = AuthorContext::new(ids.next_id(), Client::App);
+        let other = AuthorContext::new(ids.next_id(), Client::Cli);
+        let meta = |author: AuthorContext| {
+            CommitMeta::new(
+                ids.next_id(),
+                author,
+                "add_person",
+                Timestamp::from_millis(1_760_000_000_000),
+            )
+        };
+        let people = [person(&ids), person(&ids), person(&ids)];
+
+        let mut store =
+            Store::begin_create(&dir, ids.next_id(), &ids, &clock, &PeerPolicy::new(creator))
+                .unwrap();
+        store
+            .command(&meta(creator), |doc| doc.put_person(&people[0]))
+            .unwrap();
+        // The creation lets go of the folder; another process opens the workspace, writes and
+        // compacts: its record, like the creator's, is in a snapshot and in no segment.
+        let (remote_dir, remote_person, remote_meta) =
+            (dir.clone(), people[1].clone(), meta(other));
+        RELEASED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let (mut remote, _) = Store::open(&remote_dir, &PeerPolicy::new(other)).unwrap();
+                remote
+                    .command(&remote_meta, |doc| doc.put_person(&remote_person))
+                    .unwrap();
+                remote.compact().unwrap();
+            }));
+        });
+        store.finish_create().unwrap();
+        assert!(store.doc().get_person(people[1].id).unwrap().is_none());
+
+        let taken = store.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert!(store.doc().get_person(people[1].id).unwrap().is_some());
+        assert!(!store.take_in_local_changes().unwrap().changed);
+
+        // What was taken in from the snapshot is not logged again as this peer's.
+        store
+            .command(&meta(creator), |doc| doc.put_person(&people[2]))
+            .unwrap();
+        drop(store);
+        let (store, report) = Store::open(&dir, &PeerPolicy::new(creator)).unwrap();
+        assert!(report.is_clean(), "{:?}", report.skipped);
+        for expected in &people {
+            assert!(store.doc().get_person(expected.id).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn a_segment_that_became_shorter_than_what_was_read_is_damage_and_stops_there() {
+        let scratch = ScratchDir::new("shorter");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(13);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let (writer_author, reader_author) = (
+            AuthorContext::new(ids.next_id(), Client::Cli),
+            AuthorContext::new(ids.next_id(), Client::App),
+        );
+        let meta = |author: AuthorContext| {
+            CommitMeta::new(
+                ids.next_id(),
+                author,
+                "add_person",
+                Timestamp::from_millis(1_760_000_000_000),
+            )
+        };
+        let people = [person(&ids), person(&ids), person(&ids)];
+        let (mut reader, _) = Store::open(&dir, &PeerPolicy::new(reader_author)).unwrap();
+        let (mut writer, report) = Store::open(&dir, &PeerPolicy::new(writer_author)).unwrap();
+        writer
+            .command(&meta(writer_author), |doc| doc.put_person(&people[0]))
+            .unwrap();
+        writer
+            .command(&meta(writer_author), |doc| doc.put_person(&people[1]))
+            .unwrap();
+        assert_eq!(reader.take_in_local_changes().unwrap().records, 2);
+
+        // The file is cut back behind the first record, which no writer does.
+        let path = dir
+            .join("doc")
+            .join("updates")
+            .join(report.peer.to_string())
+            .join("0.seg");
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 5]).unwrap();
+        let taken = reader.take_in_local_changes().unwrap();
+        assert!(!taken.changed && taken.records == 0, "{taken:?}");
+        assert_eq!(taken.skipped.len(), 1, "{taken:?}");
+        assert_eq!(taken.skipped[0].kind, SkipKind::Damaged);
+        // Reported once; the segment is not read again, even when it grows past what it was.
+        let mut grown = bytes.clone();
+        grown.extend([0_u8; 40]);
+        fs::write(&path, &grown).unwrap();
+        let later = reader.take_in_local_changes().unwrap();
+        assert!(later.skipped.is_empty() && later.records == 0, "{later:?}");
+        drop(writer);
+        drop(reader);
     }
 
     #[test]

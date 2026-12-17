@@ -329,8 +329,8 @@ Adjusted:
   compaction, flushes that segment before it appends a record of its own, and a command whose flush
   fails is refused before it writes anything (`foreign_records_are_flushed_before_an_append`). The
   same holds for the segments of a retired slot, whose records are another peer's from then on.
-  Importing another process's new records while the workspace is open is not implemented here
-  (M3); whatever does it keeps this order.
+  `Store::take_in_local_changes` (#209) imports another process's new records while the workspace
+  is open and keeps this order.
 - **Orphaned updates are reported and kept (decided by #25).** Damage, a deleted file or a lost
   record can leave a record whose predecessors are in no log and no snapshot. The library keeps it
   pending; the load compares every record's end version with the document's, reports each record

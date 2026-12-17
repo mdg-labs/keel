@@ -249,6 +249,86 @@ mod schema_version {
         assert_equals_rebuild(&core, "after the second import");
     }
 
+    #[test]
+    fn taking_in_local_changes_that_lowered_the_register_rewrites_it() {
+        let tmp = TempDir::new();
+        let (dir, other) = replicas(&tmp);
+        drop(other);
+        let mut core = Core::open(&dir, config(1, 11)).unwrap();
+        let events = core.subscribe();
+        let before = core.version().unwrap();
+        // Another process of the workspace took in the other replica's commits (its migration
+        // lowered the register) and wrote them to its log, after this process opened it.
+        ship_logs(&tmp.path("other"), &dir);
+
+        let taken = core.take_in_local_changes().unwrap();
+        assert!(taken.changed && taken.damage.is_empty(), "{taken:?}");
+        assert_ne!(taken.version, before);
+        assert_eq!(taken.version, core.version().unwrap());
+        assert_last_event_names_the_version(&core, &drain(&events));
+        assert_equals_rebuild(&core, "after taking the changes in");
+        assert_eq!(
+            held_by(&mut core),
+            (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1),
+            "the call rewrote the register"
+        );
+        let names: Vec<String> = people(&core, false)
+            .into_iter()
+            .map(|person| person.display_name)
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.starts_with("Replica"))
+                .count(),
+            5,
+            "{names:?}"
+        );
+        // Another look finds nothing, and does not rewrite it again.
+        let again = core.take_in_local_changes().unwrap();
+        assert!(!again.changed);
+        assert_eq!(held_by(&mut core).2, 1);
+        drop(core);
+        assert_eq!(
+            on_disk(&dir),
+            (CURRENT_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION, 1)
+        );
+    }
+
+    #[test]
+    fn taking_in_local_changes_whose_rewrite_of_the_register_fails_reads_the_workspace_again_first()
+    {
+        let tmp = TempDir::new();
+        let (dir, other) = replicas(&tmp);
+        drop(other);
+        let mut core = Core::open(&dir, config(1, 11)).unwrap();
+        let events = core.subscribe();
+        ship_logs(&tmp.path("other"), &dir);
+
+        core.fail_next_register_rewrite();
+        let taken = core.take_in_local_changes().unwrap();
+        assert!(taken.changed);
+        assert_eq!(taken.version, core.version().unwrap());
+        assert_last_event_names_the_version(&core, &drain(&events));
+        assert_equals_rebuild(&core, "after taking the changes in");
+
+        // The core is usable, and the next open finds the register as the rewrite left it or
+        // repairs it.
+        let later = core.subscribe();
+        let again = core.take_in_local_changes().unwrap();
+        assert!(!again.changed);
+        assert!(later.try_recv().is_none(), "nothing more to announce");
+        core.execute(
+            &author(1),
+            crate::common::create_person(PersonKind::Human, "Ada D"),
+        )
+        .unwrap();
+        assert_equals_rebuild(&core, "after the next command");
+        drop(core);
+        let reopened = Core::open(&dir, config(1, 12)).unwrap();
+        assert_equals_rebuild(&reopened, "after a fresh open");
+    }
+
     // ---- a rewrite of the register that fails after its commit ---------------------------------
 
     fn drain(events: &keel_core::Subscription) -> Vec<keel_core::ChangeEvent> {
