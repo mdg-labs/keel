@@ -31,9 +31,11 @@ shortcuts (`features/commands/`), undo and redo (`features/undo/`) and the switc
 (`features/workspaces/`) are in the shell. The document also holds saved views, written by the
 commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and `RestoreView` and
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
-renames, reorders, deletes and restores them (`features/views/`). The Gantt and Calendar views, the
-CLI and the MCP server are not implemented; a saved view of the Gantt or Calendar kind is listed in
-the sidebar and cannot be opened.
+renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
+(`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
+and history, as text or as JSON (section 6). The Gantt and Calendar views, the CLI's write
+commands and the MCP server are not implemented; a saved view of the Gantt or Calendar kind is
+listed in the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
 
@@ -507,7 +509,35 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 
 - **CLI** `keel`: subcommands mirror core queries and commands (`keel task list --project KEEL
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
-  default, `--json` for machines.
+  default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
+  `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
+  `view list`, `history [<task or project>] [--since]`); the write commands are not built yet.
+  - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the
+    data folder, and with several the command fails and lists them), `--agent <name>`
+    (`KEEL_AGENT`, default `Claude`) and `--json`; the data folder is the core's
+    (`KEEL_DATA_DIR`). An empty environment variable counts as not set; one that is not valid
+    Unicode is wrong usage. Every argument that names an entity is a key, a name or an ID, resolved
+    by the core's `resolve_*` functions; an unknown or ambiguous name prints the candidates.
+  - *Output:* with `--json`, stdout is exactly one JSON value, the core's view types, and a page
+    has `total`; an error is one `{"kind", "message"}` object on stderr (the kinds of `KeelError`,
+    plus `usage` and `output`). A note that is no error (a workspace written by a newer Keel is
+    read-only; a repair made or failed while opening) is told as soon as the workspace is open,
+    before the answer and also when the command then fails: one `{"kind": "note", ...}` object per
+    line, so standard error holds the notes and, last, the error, whose kind is never `note`.
+    Without `--json`
+    the output is text, every piece of stored data written with its control characters, line
+    breaks and direction marks as escapes, and a page that is not complete says how many there are.
+    The exit code is 0 for success, 1 for a refusal or a failure (a reader that went away
+    included) and 2 for wrong usage, documented in `keel --help`.
+  - *Dates:* the due filters take a calendar date (`YYYY-MM-DD`, no time zone, as the core
+    compares due dates). `--since` takes a date, which is the start of that day in UTC, or an
+    RFC 3339 timestamp with a zone, and applies to the history of the whole workspace only.
+  - *What reading does:* it opens the workspace as the agent's identity, which writes no person
+    and makes no commit, and the process never compacts. Opening does what the app's open does: a
+    document of an older version is migrated, the states a merge left are repaired by commits of
+    the system author (the CLI reports a repair in a note) and a missing index is rebuilt. A
+    workspace another process has open is read; an open waits up to 2 s for a compaction or
+    creation in another process and then fails with a storage error.
 - **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): tools for reading (list/search/get projects,
   tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
   later). Each tool maps to one core command or query, with the same validation.

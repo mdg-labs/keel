@@ -1,0 +1,676 @@
+//! What a read prints: one JSON value, or text for people.
+//!
+//! The JSON is the core's own view types, serialized as they are. The text is made here, and every
+//! piece of data in it (a title, a name, a description, a value) goes through [`clean`]: the data
+//! was written by someone else, and a line break in a title must not forge a line, nor an escape
+//! sequence drive the terminal.
+
+use std::fmt::{Display, Write as _};
+
+use keel_core::{
+    AuditView, AuthorRef, ChangeView, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
+    HistoryPageView, ItemDetailView, ItemPageView, ItemView, ParentRef, Person, PersonRef,
+    ProjectView, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::when;
+
+/// What a read found.
+pub enum Answer {
+    Workspaces(Vec<WorkspaceSummary>),
+    Projects(Vec<ProjectView>),
+    Project(Box<ProjectView>),
+    /// A page of items, and the offset it was asked at.
+    Items(ItemPageView, u32),
+    Item(Box<ItemDetailView>),
+    /// The workflows, and whether deleted statuses are shown in the text.
+    Workflows(Vec<Workflow>, bool),
+    /// The fields, and whether deleted options are shown in the text.
+    Fields(Vec<FieldDef>, bool),
+    People(Vec<Person>),
+    Views(ViewList),
+    /// A page of history entries, and the offset it was asked at.
+    History(HistoryPageView, u32),
+}
+
+impl Answer {
+    /// The answer as the one JSON value the command prints.
+    ///
+    /// # Errors
+    ///
+    /// The serializer's error, for a value JSON cannot hold (a folder name that is not Unicode).
+    pub fn json(&self) -> Result<String, serde_json::Error> {
+        fn to<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
+            serde_json::to_string(value)
+        }
+        match self {
+            Self::Workspaces(value) => to(value),
+            Self::Projects(value) => to(value),
+            Self::Project(value) => to(value),
+            Self::Items(value, _) => to(value),
+            Self::Item(value) => to(value),
+            Self::Workflows(value, _) => to(value),
+            Self::Fields(value, _) => to(value),
+            Self::People(value) => to(value),
+            Self::Views(value) => to(value),
+            Self::History(value, _) => to(value),
+        }
+    }
+
+    /// The answer as text for a person, ending in a line break.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Workspaces(workspaces) => workspaces_text(workspaces),
+            Self::Projects(projects) => projects_text(projects),
+            Self::Project(project) => project_text(project),
+            Self::Items(page, offset) => items_text(page, *offset),
+            Self::Item(item) => item_text(item),
+            Self::Workflows(workflows, deleted) => workflows_text(workflows, *deleted),
+            Self::Fields(fields, deleted) => fields_text(fields, *deleted),
+            Self::People(people) => people_text(people),
+            Self::Views(views) => views_text(views),
+            Self::History(page, offset) => history_text(page, *offset),
+        }
+    }
+}
+
+/// `text` with every control character, line break and direction mark written as an escape, so
+/// that it stays on its line and says nothing to the terminal.
+#[must_use]
+pub fn clean(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() || is_direction_mark(c) => {
+                let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The marks that reorder how text is drawn, and the line and paragraph separators.
+const fn is_direction_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// The name of an enum as the JSON of the core writes it (`in_progress`, `human`).
+fn tag(value: &impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(name)) => name,
+        Ok(other) => other.to_string(),
+        Err(_) => "?".to_owned(),
+    }
+}
+
+/// Rows of cells as lines, every column but the last padded to its widest cell.
+fn table(rows: &[Vec<String>]) -> String {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns.saturating_sub(1))
+        .map(|at| {
+            rows.iter()
+                .filter_map(|row| row.get(at))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for row in rows {
+        let mut line = String::new();
+        for (at, cell) in row.iter().enumerate() {
+            if at > 0 {
+                line.push_str("  ");
+            }
+            line.push_str(cell);
+            if let Some(width) = widths.get(at).filter(|_| at + 1 < row.len()) {
+                line.extend(std::iter::repeat_n(' ', width - cell.chars().count()));
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+fn empty(what: &str) -> String {
+    format!("No {what}.\n")
+}
+
+/// `name`, or the ID of what has none, and `(deleted)` for what is deleted.
+fn named(name: Option<&str>, id: &impl Display, deleted: bool) -> String {
+    let mut shown = name.map_or_else(|| id.to_string(), clean);
+    if deleted {
+        shown.push_str(" (deleted)");
+    }
+    shown
+}
+
+fn person(person: &PersonRef) -> String {
+    named(person.name.as_deref(), &person.id, person.deleted)
+}
+
+fn author(author: &AuthorRef) -> String {
+    named(author.name.as_deref(), &author.id, author.deleted)
+}
+
+fn status(status: &StatusRef) -> String {
+    named(status.name.as_deref(), &status.id, status.deleted)
+}
+
+fn field(field: &FieldRef) -> String {
+    named(field.name.as_deref(), &field.id, field.deleted)
+}
+
+fn parent(parent: &ParentRef) -> String {
+    let key = parent
+        .key
+        .as_deref()
+        .map_or_else(|| parent.id.to_string(), clean);
+    let title = parent
+        .title
+        .as_deref()
+        .map_or_else(String::new, |title| format!(" {}", clean(title)));
+    format!(
+        "{key}{title}{}",
+        if parent.deleted { " (deleted)" } else { "" }
+    )
+}
+
+fn audit(label: &str, at: keel_core::Timestamp, by: &PersonRef) -> String {
+    format!("{label} {} by {}", when::show(at), person(by))
+}
+
+fn count(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// What a page that is not complete says: where it is among how many.
+fn footer(what: &str, rows: usize, total: u64, offset: u32) -> String {
+    let rows = count(rows);
+    if rows == total {
+        return String::new();
+    }
+    let first = u64::from(offset) + 1;
+    if rows == 0 {
+        return format!("No {what} at offset {offset}; there are {total} in all.\n");
+    }
+    let last = u64::from(offset) + rows;
+    if last < total {
+        format!("Showing {first}-{last} of {total} {what}; --offset {last} shows the next page.\n")
+    } else {
+        format!("Showing {first}-{last} of {total} {what}.\n")
+    }
+}
+
+fn workspaces_text(workspaces: &[WorkspaceSummary]) -> String {
+    if workspaces.is_empty() {
+        return empty("workspaces");
+    }
+    let rows: Vec<Vec<String>> = workspaces
+        .iter()
+        .map(|workspace| {
+            let mut notes = Vec::new();
+            if workspace.read_only {
+                notes.push("read-only (written by a newer Keel)".to_owned());
+            }
+            if let Some(problem) = &workspace.problem {
+                notes.push(format!("cannot be opened: {}", clean(problem)));
+            }
+            vec![
+                workspace
+                    .id
+                    .map_or_else(|| "?".to_owned(), |id| id.to_string()),
+                workspace
+                    .name
+                    .as_deref()
+                    .map_or_else(|| "(no name)".to_owned(), clean),
+                clean(&workspace.dir.display().to_string()),
+                notes.join("; "),
+            ]
+        })
+        .collect();
+    table(&rows)
+}
+
+fn projects_text(projects: &[ProjectView]) -> String {
+    if projects.is_empty() {
+        return empty("projects");
+    }
+    let rows: Vec<Vec<String>> = projects
+        .iter()
+        .map(|project| {
+            vec![
+                clean(&project.key),
+                named(Some(&project.name), &project.id, project.deleted),
+                project
+                    .workflow
+                    .as_ref()
+                    .map_or_else(String::new, |workflow| {
+                        format!(
+                            "workflow {}",
+                            named(workflow.name.as_deref(), &workflow.id, workflow.deleted)
+                        )
+                    }),
+            ]
+        })
+        .collect();
+    table(&rows)
+}
+
+fn project_text(project: &ProjectView) -> String {
+    let mut rows = vec![
+        vec![
+            "Project:".to_owned(),
+            format!(
+                "{}  {}",
+                clean(&project.key),
+                named(Some(&project.name), &project.id, project.deleted)
+            ),
+        ],
+        vec!["ID:".to_owned(), project.id.to_string()],
+    ];
+    if let Some(workflow) = &project.workflow {
+        rows.push(vec![
+            "Workflow:".to_owned(),
+            named(workflow.name.as_deref(), &workflow.id, workflow.deleted),
+        ]);
+    }
+    if !project.enabled_fields.is_empty() {
+        let fields: Vec<String> = project.enabled_fields.iter().map(field).collect();
+        rows.push(vec!["Fields:".to_owned(), fields.join(", ")]);
+    }
+    if let Some(next) = project.next_item_number {
+        rows.push(vec!["Next number:".to_owned(), next.to_string()]);
+    }
+    rows.extend(audit_rows(&project.audit));
+    table(&rows)
+}
+
+fn audit_rows(view: &AuditView) -> Vec<Vec<String>> {
+    let mut rows = vec![
+        vec![
+            "Created:".to_owned(),
+            audit("", view.created_at, &view.created_by)
+                .trim_start()
+                .to_owned(),
+        ],
+        vec![
+            "Updated:".to_owned(),
+            audit("", view.updated_at, &view.updated_by)
+                .trim_start()
+                .to_owned(),
+        ],
+    ];
+    if let Some(deleted) = &view.deleted {
+        rows.push(vec![
+            "Deleted:".to_owned(),
+            audit("", deleted.at, &deleted.by).trim_start().to_owned(),
+        ]);
+    }
+    rows
+}
+
+fn item_row(item: &ItemView) -> Vec<String> {
+    let mut extras = Vec::new();
+    let kind = tag(&item.kind);
+    if kind != "task" {
+        extras.push(kind);
+    }
+    if let Some(priority) = &item.priority {
+        extras.push(format!("!{}", tag(priority)));
+    }
+    if let Some(due) = &item.due_date {
+        extras.push(format!("due {due}"));
+    }
+    for assignee in &item.assignees {
+        extras.push(format!("@{}", person(assignee)));
+    }
+    if item.deleted {
+        extras.push("(deleted)".to_owned());
+    }
+    let mut title = clean(&item.title);
+    if !extras.is_empty() {
+        let _ = write!(title, "  [{}]", extras.join(", "));
+    }
+    vec![
+        clean(&item.key),
+        item.status.as_ref().map_or_else(String::new, status),
+        title,
+    ]
+}
+
+fn items_text(page: &ItemPageView, offset: u32) -> String {
+    if page.rows.is_empty() {
+        return match footer("tasks", 0, page.total, offset) {
+            note if note.is_empty() => empty("tasks"),
+            note => note,
+        };
+    }
+    let mut out = String::new();
+    let rows: Vec<Vec<String>> = page.rows.iter().map(item_row).collect();
+    // A search match is shown under its row, so the table is built row by row.
+    let rendered = table(&rows);
+    for (line, item) in rendered.lines().zip(&page.rows) {
+        out.push_str(line);
+        out.push('\n');
+        if let Some(excerpt) = item
+            .search
+            .as_ref()
+            .and_then(|found| found.excerpt.as_ref())
+        {
+            let _ = writeln!(
+                out,
+                "    {}{}{}",
+                if excerpt.cut_before { "... " } else { "" },
+                clean(&excerpt.text),
+                if excerpt.cut_after { " ..." } else { "" }
+            );
+        }
+    }
+    out.push_str(&footer("tasks", page.rows.len(), page.total, offset));
+    out
+}
+
+fn value_text(value: &FieldValueView) -> String {
+    if !value.readable {
+        return "(not readable as the field's current type)".to_owned();
+    }
+    if !value.options.is_empty() {
+        let names: Vec<String> = value
+            .options
+            .iter()
+            .map(|option| named(option.name.as_deref(), &option.id, option.deleted))
+            .collect();
+        return names.join(", ");
+    }
+    if let Some(chosen) = &value.person {
+        return person(chosen);
+    }
+    match value.value.get("value") {
+        Some(Value::String(text)) => clean(text),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => clean(&other.to_string()),
+    }
+}
+
+fn item_text(detail: &ItemDetailView) -> String {
+    let item = &detail.item;
+    let mut rows = vec![vec![
+        "Task:".to_owned(),
+        format!("{}  {}", clean(&item.key), clean(&item.title)),
+    ]];
+    rows.push(vec!["Kind:".to_owned(), tag(&item.kind)]);
+    rows.push(vec![
+        "Project:".to_owned(),
+        named(
+            item.project.name.as_deref(),
+            &item.project.id,
+            item.project.deleted,
+        ) + &item
+            .project
+            .key
+            .as_deref()
+            .map_or_else(String::new, |key| format!(" ({})", clean(key))),
+    ]);
+    if let Some(shown_under) = &item.parent {
+        rows.push(vec!["Under:".to_owned(), parent(shown_under)]);
+    }
+    if let Some(shown) = &item.status {
+        rows.push(vec!["Status:".to_owned(), status(shown)]);
+    }
+    if let Some(priority) = &item.priority {
+        rows.push(vec!["Priority:".to_owned(), tag(priority)]);
+    }
+    if let Some(start) = &item.start_date {
+        rows.push(vec!["Start:".to_owned(), start.to_string()]);
+    }
+    if let Some(due) = &item.due_date {
+        rows.push(vec!["Due:".to_owned(), due.to_string()]);
+    }
+    if !item.assignees.is_empty() {
+        let names: Vec<String> = item.assignees.iter().map(person).collect();
+        rows.push(vec!["Assignees:".to_owned(), names.join(", ")]);
+    }
+    for value in &item.fields {
+        rows.push(vec![format!("{}:", field(&value.field)), value_text(value)]);
+    }
+    if !detail.unreadable_fields.is_empty() {
+        let names: Vec<String> = detail.unreadable_fields.iter().map(field).collect();
+        rows.push(vec!["Unreadable:".to_owned(), names.join(", ")]);
+    }
+    rows.push(vec!["ID:".to_owned(), item.id.to_string()]);
+    rows.extend(audit_rows(&detail.audit));
+    let mut out = table(&rows);
+    if !detail.description.is_empty() {
+        out.push_str("\nDescription:\n");
+        for line in detail.description.lines() {
+            let _ = writeln!(out, "    {}", clean(line));
+        }
+    }
+    out
+}
+
+fn workflows_text(workflows: &[Workflow], show_deleted: bool) -> String {
+    if workflows.is_empty() {
+        return empty("workflows");
+    }
+    let mut out = String::new();
+    for workflow in workflows {
+        let _ = writeln!(
+            out,
+            "{} ({}){}",
+            clean(&workflow.name),
+            workflow.id,
+            if workflow.is_live() { "" } else { " (deleted)" }
+        );
+        let mut statuses = workflow.live_statuses();
+        if show_deleted {
+            let mut deleted: Vec<&Status> = workflow
+                .statuses
+                .iter()
+                .filter(|status| !status.is_live())
+                .collect();
+            deleted.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+            statuses.extend(deleted);
+        }
+        let rows: Vec<Vec<String>> = statuses
+            .into_iter()
+            .map(|status| {
+                vec![
+                    String::new(),
+                    named(Some(&status.name), &status.id, !status.is_live()),
+                    tag(&status.category),
+                ]
+            })
+            .collect();
+        for line in table(&rows).lines() {
+            let _ = writeln!(out, "  {}", line.trim_start());
+        }
+    }
+    out
+}
+
+fn fields_text(fields: &[FieldDef], show_deleted: bool) -> String {
+    if fields.is_empty() {
+        return empty("custom fields");
+    }
+    let rows: Vec<Vec<String>> = fields
+        .iter()
+        .map(|def| {
+            let mut notes = Vec::new();
+            if def.required {
+                notes.push("required".to_owned());
+            }
+            let options: Vec<String> = def
+                .options
+                .iter()
+                .filter(|option| show_deleted || option.tombstone.is_none())
+                .map(|option| named(Some(&option.name), &option.id, option.tombstone.is_some()))
+                .collect();
+            if !options.is_empty() {
+                notes.push(format!("options: {}", options.join(", ")));
+            }
+            if def.tombstone.is_some() {
+                notes.push("(deleted)".to_owned());
+            }
+            vec![clean(&def.name), tag(&def.field_type), notes.join("; ")]
+        })
+        .collect();
+    table(&rows)
+}
+
+fn people_text(people: &[Person]) -> String {
+    if people.is_empty() {
+        return empty("people");
+    }
+    let rows: Vec<Vec<String>> = people
+        .iter()
+        .map(|who| {
+            vec![
+                named(Some(&who.display_name), &who.id, who.tombstone.is_some()),
+                tag(&who.kind),
+                who.email.as_deref().map_or_else(String::new, clean),
+                who.id.to_string(),
+            ]
+        })
+        .collect();
+    table(&rows)
+}
+
+fn view_row(view: &SavedView) -> Vec<String> {
+    vec![
+        named(Some(&view.name), &view.id, view.tombstone.is_some()),
+        tag(&view.kind),
+        match view.scope {
+            ViewScope::Workspace => "workspace".to_owned(),
+            ViewScope::Project { project } => format!("project {project}"),
+        },
+        view.id.to_string(),
+    ]
+}
+
+fn views_text(list: &ViewList) -> String {
+    let mut out = if list.views.is_empty() {
+        empty("saved views")
+    } else {
+        table(&list.views.iter().map(view_row).collect::<Vec<_>>())
+    };
+    if !list.unreadable.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} saved view(s) cannot be read and are left out; --json lists them.",
+            list.unreadable.len()
+        );
+    }
+    out
+}
+
+/// A JSON value on one line, cut at `LIMIT` characters.
+fn short(value: &Value) -> String {
+    const LIMIT: usize = 80;
+    let text = value.to_string();
+    if text.chars().count() <= LIMIT {
+        return clean(&text);
+    }
+    let mut cut: String = text.chars().take(LIMIT).collect();
+    cut.push_str("...");
+    clean(&cut)
+}
+
+fn entry_text(entry: &HistoryEntryView) -> String {
+    let entity = &entry.entity;
+    let name = entity
+        .key
+        .as_deref()
+        .or(entity.id.as_deref())
+        .map_or_else(String::new, clean);
+    let title = entity
+        .title
+        .as_deref()
+        .map_or_else(String::new, |title| format!(" {}", clean(title)));
+    let mut out = format!(
+        "{}  {} ({}, {})  {}  {} {name}{title}\n",
+        when::show(entry.time),
+        author(&entry.author),
+        tag(&entry.author.kind),
+        tag(&entry.client),
+        clean(&entry.command),
+        clean(entity.kind),
+    );
+    for change in &entry.changes {
+        let _ = writeln!(out, "    {}: {}", clean(&change.field), change_text(change));
+    }
+    out
+}
+
+/// What a field's change shows: its old and new value, or for a text or a list that the history
+/// keeps by size only, how many characters or entries it gained and lost.
+fn change_text(change: &ChangeView) -> String {
+    match &change.delta {
+        Some(delta) => format!("changed (+{} -{})", delta.added, delta.removed),
+        None => format!("{} -> {}", short(&change.old), short(&change.new)),
+    }
+}
+
+fn history_text(page: &HistoryPageView, offset: u32) -> String {
+    if page.entries.is_empty() {
+        return match footer("entries", 0, page.total, offset) {
+            note if note.is_empty() => empty("history entries"),
+            note => note,
+        };
+    }
+    let mut out: String = page.entries.iter().map(entry_text).collect();
+    out.push_str(&footer("entries", page.entries.len(), page.total, offset));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_characters_and_direction_marks_are_written_as_escapes() {
+        assert_eq!(clean("a\nb\r\nc\td"), "a\\nb\\r\\nc\\td");
+        assert_eq!(clean("\u{1b}[31mred\u{1b}[0m"), "\\u{1b}[31mred\\u{1b}[0m");
+        assert_eq!(clean("\u{9b}\u{7f}\u{0}"), "\\u{9b}\\u{7f}\\u{0}");
+        assert_eq!(
+            clean("a\u{202e}b\u{2028}c\u{2066}d"),
+            "a\\u{202e}b\\u{2028}c\\u{2066}d"
+        );
+        assert_eq!(clean("Größe \u{1f600} 日本"), "Größe \u{1f600} 日本");
+    }
+
+    #[test]
+    fn a_page_that_is_not_complete_says_how_many_there_are() {
+        assert_eq!(footer("tasks", 3, 3, 0), "");
+        assert_eq!(
+            footer("tasks", 2, 5, 0),
+            "Showing 1-2 of 5 tasks; --offset 2 shows the next page.\n"
+        );
+        assert_eq!(footer("tasks", 2, 4, 2), "Showing 3-4 of 4 tasks.\n");
+        assert_eq!(
+            footer("tasks", 0, 4, 9),
+            "No tasks at offset 9; there are 4 in all.\n"
+        );
+    }
+
+    #[test]
+    fn a_table_aligns_every_column_but_the_last() {
+        let rows = vec![
+            vec!["a".to_owned(), "bb".to_owned(), "x".to_owned()],
+            vec!["ccc".to_owned(), "d".to_owned(), String::new()],
+        ];
+        assert_eq!(table(&rows), "a    bb  x\nccc  d\n");
+    }
+}

@@ -48,7 +48,7 @@ crates/
   keel-store/                 CRDT document, persistence, schema version, migrations, attachments
   keel-index/                 SQLite index: schema, rebuild, incremental update, queries, FTS
   keel-core/                  command and query layer: the only public API for data
-  keel-cli/                   `keel` CLI (M3)
+  keel-cli/                   `keel` CLI: the read commands (the write commands follow in M3)
   keel-mcp/                   `keel-mcp` stdio MCP server (M3)
 apps/desktop/
   src-tauri/                  Tauri shell crate: thin adapters from Tauri commands to keel-core
@@ -62,7 +62,7 @@ docs/
   roadmap.md, open-questions.md
 ```
 
-Everything in the layout exists except the crates marked (M3), `keel-cli` and `keel-mcp`.
+Everything in the layout exists except the crate marked (M3), `keel-mcp`.
 
 ## Commands
 
@@ -77,6 +77,8 @@ All commands run from the repo root, in Git Bash or PowerShell on Windows.
 | Convergence suite, 5,000 cases | `KEEL_PROPTEST_CASES=5000 cargo test -p keel-core --release --test convergence` |
 | Frontend typecheck, lint, unit/component tests | `pnpm --dir apps/desktop run check` |
 | Run the app in dev mode | `pnpm --dir apps/desktop tauri dev` |
+| Run the CLI | `KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-cli -- --help` |
+| CLI cold-start benchmark (ignored test, 10,000 items) | `cargo test -p keel-cli --release --test bench -- --ignored --nocapture` |
 | Regenerate TS bindings | `bash scripts/check-bindings.sh` (rewrites `bindings.gen.ts`; fails until the change is staged) |
 | Workflow lint | `actionlint` |
 
@@ -88,6 +90,10 @@ empty, `%APPDATA%\Keel` otherwise. An agent sets `KEEL_DATA_DIR` to a temporary 
 it starts, for example `KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev` in Git Bash.
 The e2e script (`pnpm --dir apps/desktop run e2e`) sets its own, `target/e2e/data`
 (`apps/desktop/wdio.conf.ts`).
+
+The `keel` binary takes its data directory the same way, so every run of it by an agent, by hand
+or from a test, sets `KEEL_DATA_DIR` to a temporary folder as well (the tests of `keel-cli` start
+it in one helper, `tests/common/mod.rs`, which also clears `KEEL_WORKSPACE` and `KEEL_AGENT`).
 
 `scripts/gate.sh` runs its steps in order and stops at the first failure; the `linux` CI job runs
 it. The `check` script is defined in `apps/desktop/package.json`. The convergence suite
@@ -203,7 +209,7 @@ Spike code lives in `spikes/<name>/` and its report in `docs/spikes/<name>.md`.
 - Desktop app: `apps/desktop/src-tauri/src/lib.rs` (Tauri builder, command registration, binding
   export) and `apps/desktop/src/main.tsx` plus the router's route files under
   `apps/desktop/src/routes/` (UI routes).
-- CLI: `crates/keel-cli/src/main.rs` (M3).
+- CLI: `crates/keel-cli/src/main.rs` (`keel workspace|project|task|search|workflow|field|person|view|history`).
 - MCP server: `crates/keel-mcp/src/main.rs` (M3).
 - CI: `.github/workflows/ci.yml`; gate: `scripts/gate.sh`.
 
