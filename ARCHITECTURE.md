@@ -33,9 +33,10 @@ commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` a
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
 renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
-and history, and creates and changes projects and tasks, as text or as JSON (section 6). The Gantt
+and history, and creates and changes projects and tasks, as text or as JSON (section 6). The
+`keel-mcp` server (`crates/keel-mcp`) reads the same over stdio, as MCP tools (section 6). The Gantt
 and Calendar views, the CLI's write commands for workflows, fields, people and views and the MCP
-server are not implemented; a saved view of the Gantt or Calendar kind is
+server's write tools are not implemented; a saved view of the Gantt or Calendar kind is
 listed in the sidebar and cannot be opened.
 
 ## 1. Goals and constraints
@@ -97,7 +98,7 @@ flowchart TB
 | `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
-| `keel-mcp` | `keel-mcp` binary: stdio MCP server; tools = core commands and queries. | `keel-core` only |
+| `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries (the write tools follow). | `keel-core` only |
 | `apps/desktop/src` | React UI: routes, views, components (coss ui), TanStack Query over the generated bindings. Never touches storage. | generated bindings |
 
 The dependency rule ("adapters depend on `keel-core` only") is checked in CI by inspecting
@@ -578,9 +579,41 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
     value that says whether anything changed; a command that changed nothing says so and exits
     with 0. A workspace written by a newer Keel refuses every write with the core's read-only
     error.
-- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): tools for reading (list/search/get projects,
-  tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
-  later). Each tool maps to one core command or query, with the same validation.
+- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the read tools exist: `list_projects`,
+  `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
+  description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
+  `list_views`, `get_history` and `get_activity`. The tools that write (create/update/move/delete
+  tasks, set status/fields, comment later) follow. Each tool maps to one core query, with the same
+  validation, and every one is annotated read-only.
+  - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the
+    identity is "<name> via MCP", client `mcp`) mean what they mean for `keel`. A workspace that
+    cannot be chosen or opened ends the server with a message on standard error that says which
+    workspaces there are; standard output carries protocol messages only. The server keeps the
+    workspace open until its standard input is closed, as a peer of its own, and opens it with
+    `CompactionPolicy::never()`: no tool edits anything, and the server writes no person. Like
+    the app's, its open migrates a document of an older schema version, rewrites a schema version
+    that a merge left low and repairs the states a merge left (commits of the system author), takes
+    a peer slot with a log segment of its own and builds or catches up the index file; taking in
+    other processes' changes repairs and rewrites the version the same way. Only the repairs are
+    reported. A compaction needs the workspace lock exclusively, which fails while another process
+    has the workspace open.
+  - *Arguments and answers:* an argument that names an entity takes a key, a name or an ID, as in
+    the CLI. Every input schema describes each property and refuses unknown ones, at every depth.
+    An answer is the core's view type as structured content; a list is one page, `{rows, total}`
+    (`{entries, total}` for history), with a default limit of 100 and a largest of 1000, and the
+    ones the core answers whole are cut here into the page asked for. A refusal of the core
+    (unknown or ambiguous name, a limit) is a tool error whose structured content carries `kind`
+    and `message`, a call whose arguments cannot be read is a tool error of kind `usage`, and the
+    server goes on; only a tool name that does not exist is a protocol error.
+  - *Looking for other processes' changes:* every call first runs `Core::take_in_local_changes`,
+    so the next call answers with what the app or the CLI wrote meanwhile. A call runs on tokio's
+    blocking pool under one mutex: calls run on the core one at a time, and a slow call does not
+    stop the server from reading the next message. A look that fails is a tool error and the call
+    reads nothing (a core that could not open the workspace again is closed for good, and the
+    error says that `keel-mcp` has to be started again); damage in another process's log, a repair
+    made after taking changes in and a workspace that became read-only are told in notes after
+    the answer's JSON (text blocks starting with `note:`), damage and read-only on every answer
+    from then on. The module docs of `crates/keel-mcp/src/server.rs` have the details.
 - **Identity:** each agent client runs as a person of kind `agent` (e.g. "Claude via MCP"), created
   on first use, so history shows who did what. An identity is a name and a client (`cli` or `mcp`);
   its person is called "<name> via CLI" or "<name> via MCP" and has an ID derived from the workspace,

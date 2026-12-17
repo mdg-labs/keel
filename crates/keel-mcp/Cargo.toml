@@ -1,0 +1,29 @@
+[package]
+name = "keel-mcp"
+version = "0.0.0"
+description = "The keel-mcp server: Keel's workspace over the Model Context Protocol on stdio"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "keel-mcp"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+keel-core = { path = "../keel-core" }
+rmcp = { version = "3.15.0", default-features = false, features = ["server", "transport-io"] }
+schemars = "1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "sync"] }
+
+[dev-dependencies]
+# Test-only helpers of the core (a workspace newer than this build), which the server cannot
+# build itself: it does not reach the storage crates.
+keel-core = { path = "../keel-core", features = ["test-support"] }
+
+[lints]
+workspace = true
