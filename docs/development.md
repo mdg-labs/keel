@@ -254,8 +254,11 @@ against a throwaway workspace, set `KEEL_DATA_DIR` to a temporary folder:
 KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev
 ```
 
-An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` sets its own data
-directory, `target/e2e/data` (`apps/desktop/wdio.conf.ts`), whatever the environment holds.
+An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` builds `keel` and
+`keel-mcp` next to the app and sets its own data directory, `target/e2e/data`
+(`apps/desktop/wdio.conf.ts`), whatever the environment holds. The specs that start an app of
+their own give it a new folder under `target/e2e/specs`, and the helper that runs `keel` and
+`keel-mcp` on that folder refuses any folder outside `target/e2e`.
 
 ## Workspace data
 

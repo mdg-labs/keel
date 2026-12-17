@@ -177,6 +177,10 @@ jobs:
           }
           Write-Output "WebView2 runtime: $version"
 
+      # Built in the debug profile like the E2E run, so that both share the dependencies built here.
+      - name: Test the CLI and the MCP server
+        run: cargo test -p keel-cli -p keel-mcp
+
       - name: Run the E2E tests
         run: pnpm --dir apps/desktop run e2e
 
