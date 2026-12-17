@@ -1,11 +1,11 @@
 /**
  * Where a binding is handled: by the shortcut layer, which runs the registered action with the
  * binding's ID (`global`); by the list, on the row that has the focus (`list`); by the board, on the card that has the focus
- * (`board`); or by something
+ * (`board`); by the calendar, on the day that has the focus (`calendar`); or by something
  * else that owns the key already (`elsewhere`), which is listed here only so that no binding
  * takes it twice and so that the shortcuts dialog can name it.
  */
-export type BindingScope = "global" | "list" | "board" | "elsewhere";
+export type BindingScope = "global" | "list" | "board" | "calendar" | "elsewhere";
 
 /** How long the first key of a sequence waits for the next. */
 export const SEQUENCE_TIMEOUT_MS = 1500;
@@ -32,6 +32,7 @@ export const KEYMAP: readonly Binding[] = [
   { id: "go-to:search", title: "Go to Search", group: "Go to", scope: "global", keys: ["/"] },
   { id: "view:list", title: "Switch to list", group: "View", scope: "global", keys: ["g l"] },
   { id: "view:board", title: "Switch to board", group: "View", scope: "global", keys: ["g b"] },
+  { id: "view:calendar", title: "Switch to calendar", group: "View", scope: "global", keys: ["g c"] },
   { id: "new-item", title: "New item", group: "Create", scope: "global", keys: ["c"] },
   { id: "shortcuts", title: "Keyboard shortcuts", group: "Help", scope: "global", keys: ["?"] },
 
@@ -107,6 +108,70 @@ export const KEYMAP: readonly Binding[] = [
   },
 
   {
+    id: "calendar:previous-day",
+    title: "Previous day",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["h", "ArrowLeft"],
+  },
+  {
+    id: "calendar:next-day",
+    title: "Next day",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["l", "ArrowRight"],
+  },
+  {
+    id: "calendar:previous-week",
+    title: "The same day a week earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["k", "ArrowUp"],
+  },
+  {
+    id: "calendar:next-week",
+    title: "The same day a week later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["j", "ArrowDown"],
+  },
+  {
+    id: "calendar:week-start",
+    title: "First day of the week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["Home"],
+  },
+  {
+    id: "calendar:week-end",
+    title: "Last day of the week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["End"],
+  },
+  {
+    id: "calendar:previous-period",
+    title: "Previous month or week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["PageUp"],
+  },
+  {
+    id: "calendar:next-period",
+    title: "Next month or week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["PageDown"],
+  },
+  {
+    id: "calendar:open-day",
+    title: "Open the day's items",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["Enter"],
+  },
+
+  {
     id: "panel:close",
     title: "Close the item's panel",
     group: "Item panel",
@@ -146,7 +211,8 @@ export function stepsOf(keys: string): string[] {
 export type Conflict = { keys: string; other: string; ids: [string, string] };
 
 /** Whether a binding belongs to one view, whose keys are live only while that view has the focus. */
-const inView = (scope: BindingScope) => scope === "list" || scope === "board";
+const inView = (scope: BindingScope) =>
+  scope === "list" || scope === "board" || scope === "calendar";
 
 /**
  * The pairs of ways to press that cannot both work: identical sequences, and a sequence that is the

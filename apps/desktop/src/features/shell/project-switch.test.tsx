@@ -96,6 +96,17 @@ describe("the project switch in the header bar", () => {
       .toBe(JSON.stringify({ projectId: "p2", view: "board" }));
   });
 
+  it("opens the calendar of the chosen project when the calendar is open", async () => {
+    seed();
+    const { router } = await renderApp("/projects/p1/calendar");
+    await switcher().click();
+    await page.getByRole("menuitem", { name: /Website/ }).click();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p2/calendar");
+    await expect
+      .poll(() => window.localStorage.getItem("keel.last-open"))
+      .toBe(JSON.stringify({ projectId: "p2", view: "calendar" }));
+  });
+
   it("opens the list of the chosen project when the list is open, without the filter of this one", async () => {
     seed();
     const { router } = await renderApp("/projects/p1/list?sort=title&dir=descending&group=status");

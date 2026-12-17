@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { datedFilter, overlapFilter } from "@/features/calendar/use-calendar-items";
 import {
   addDays,
   canAdd,
@@ -212,5 +213,22 @@ describe("the limits of the core", () => {
     const merged = itemsFilter("p1", fits, TODAY, [predicate({ type: "unassigned" }) as never]);
     expect(countNodes(merged)).toBeLessThanOrEqual(MAX_FILTER_NODES);
     expect(depthOf(merged)).toBeLessThanOrEqual(MAX_FILTER_DEPTH);
+  });
+
+  it("leaves room for what the calendar adds, at the limit of the node count", () => {
+    const fits = withinLimits(Array.from({ length: 400 }, (_, index) => title(index)));
+    const calendarExtras = [
+      [overlapFilter("2026-12-01", "2026-12-31")],
+      [datedFilter()],
+    ];
+    for (const extras of calendarExtras) {
+      const merged = itemsFilter("p1", fits, TODAY, extras);
+      expect(countNodes(merged)).toBeLessThanOrEqual(MAX_FILTER_NODES);
+      expect(depthOf(merged)).toBeLessThanOrEqual(MAX_FILTER_DEPTH);
+    }
+    // The conditions that fit are the most there is room for: with the range's overlap added, the
+    // merged filter has exactly as many nodes as the core allows.
+    expect(countNodes(itemsFilter("p1", fits, TODAY, calendarExtras[0]))).toBe(MAX_FILTER_NODES);
+    expect(fitsLimits([...fits, title(fits.length)])).toBe(false);
   });
 });

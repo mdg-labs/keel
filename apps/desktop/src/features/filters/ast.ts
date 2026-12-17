@@ -317,15 +317,29 @@ export function depthOf(filter: Filter_Deserialize): number {
   }
 }
 
-/** What a list group or a board column adds to the merged filter: one predicate, with room to spare. */
+/**
+ * What a view adds to the merged filter, as room in the limits: the costliest extra of any view,
+ * which is the calendar's overlap of a range (an `or` of two predicates and an `and` of two more,
+ * six nodes and three levels). A list group or a board column adds one predicate and the calendar's
+ * dated filter five nodes, so all of them fit in it.
+ */
 const RESERVED_EXTRAS: Filter_Deserialize[] = [
-  predicate({ type: "unassigned" }),
-  not(predicate({ type: "unassigned" })),
+  {
+    type: "or",
+    value: [
+      predicate({ type: "unassigned" }),
+      predicate({ type: "unassigned" }),
+      {
+        type: "and",
+        value: [predicate({ type: "unassigned" }), predicate({ type: "unassigned" })],
+      },
+    ],
+  },
 ];
 
 /**
- * Whether the conditions, merged with the project, the kinds and what a group or a column adds,
- * stay within the core's limits on a filter.
+ * Whether the conditions, merged with the project, the kinds and what a view adds, stay within the
+ * core's limits on a filter.
  */
 export function fitsLimits(conditions: readonly Condition[]): boolean {
   const merged = itemsFilter("project", conditions, "2000-01-01", RESERVED_EXTRAS);
