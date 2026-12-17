@@ -82,9 +82,17 @@
 //! A workspace written by a newer Keel opens read-only and has no index: creating or updating
 //! the file would write into a folder that open promises not to change, and its document may
 //! not be readable by this client's index code. Its queries are answered from the document. A
-//! workspace that becomes read-only while it is open, because the changes of another process that
-//! it took in are of a newer schema, stops using the file the same way. A workspace being created
-//! has none until the creation is finished.
+//! workspace that becomes read-only while it is open, whichever way (a compaction, including the
+//! one a command or an import triggers, `Core::take_in_local_changes`, or a reopen after a failed
+//! write; an import of a blob of a newer schema is refused and does not make it read-only), stops
+//! using the file the same way: it writes nothing new to it from then on (neither rows, nor a
+//! rebuild, nor a replacement of the file), lets go of its handle, so that the newer Keel can
+//! replace the file (as the last connection, SQLite then checkpoints the frames this process had
+//! already committed into the file and removes `-wal` and `-shm`, so the bytes of the main file
+//! may change, not its content or its recorded version), and answers from the document. Every write of the core to
+//! the index goes through one gate (`Core::with_index`) that checks this, and a call that may have
+//! made the workspace read-only checks it before it goes on. A workspace being created has no
+//! index until the creation is finished.
 //!
 //! # Several processes on one workspace
 //!
@@ -301,6 +309,12 @@ impl IndexPipeline {
     pub(crate) fn start(&mut self, path: &Path, doc: &WorkspaceDoc) {
         self.slot = Slot::Unavailable;
         self.sync(path, doc);
+    }
+
+    /// Lets go of the index and its file: nothing is read from it or written to it until
+    /// [`start`](Self::start). For a workspace that became read-only while it was open.
+    pub(crate) fn turn_off(&mut self) {
+        self.slot = Slot::Off;
     }
 
     pub(crate) const fn is_on(&self) -> bool {

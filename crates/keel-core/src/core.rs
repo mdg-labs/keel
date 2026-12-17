@@ -183,7 +183,12 @@
 //! what a failing index does (queries use the document until the index is rebuilt, and no
 //! command fails for it, so an index that could not be built does not stop a workspace from
 //! opening), what a workspace that is read-only or still being created has, and how the
-//! processes of one workspace share the file.
+//! processes of one workspace share the file. A workspace that becomes read-only while it is open
+//! (changes of a newer schema version taken in by a compaction, including the one a command or
+//! an import triggers, or by [`Core::take_in_local_changes`], or found by a reopen after a failed
+//! write) writes nothing new to the index file, lets go of it (SQLite then checkpoints what this
+//! process had already committed into the file, so its bytes may change, not its content or
+//! recorded version) and answers from the document, from the call that made it read-only on.
 //!
 //! [`Query::Items`], [`Query::Search`] and [`Query::ListProjects`], and [`Query::ListChildren`]
 //! without `include_deleted`, are answered by the index; every other query, and `ListChildren`
@@ -460,9 +465,7 @@ impl Core {
         hook(CreateStage::CommandDurable);
         core.store.as_mut().ok_or_else(closed)?.finish_create()?;
         // The folder is a workspace now, and only now gets an index file.
-        if let Some(store) = &core.store {
-            core.index.start(&store.index_path(), store.doc());
-        }
+        core.start_index();
         core.compact_if_due();
         Ok(core)
     }
@@ -541,19 +544,15 @@ impl Core {
             drop(store);
             store = Store::open(dir, &config.store_policy().after_release_of(peer))?.0;
         }
-        let mut index = IndexPipeline::off();
-        if !store.is_read_only() {
-            index.start(&store.index_path(), store.doc());
-        }
         let published = store.doc().version().ok().map(Version);
-        Ok(Self {
+        let mut core = Self {
             dir: dir.to_path_buf(),
             store: Some(store),
             config,
             subscribers: Vec::new(),
             fail_after: None,
             retry_compaction_at: 0,
-            index,
+            index: IndexPipeline::off(),
             rank_cache: None,
             after_commit: None,
             event_probe: None,
@@ -563,7 +562,9 @@ impl Core {
             max_passes,
             agent: None,
             compaction_attempts: 0,
-        })
+        };
+        core.start_index();
+        Ok(core)
     }
 
     /// Opens `workspace`, as [`choose_workspace`](crate::choose_workspace) or
@@ -706,7 +707,12 @@ impl Core {
     ///
     /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
-        query::run(self.store()?.doc(), self.index.reader(), query)
+        let reader = if self.is_read_only() {
+            None
+        } else {
+            self.index.reader()
+        };
+        query::run(self.store()?.doc(), reader, query)
     }
 
     /// Subscribes to the changes of the document: one event per command that changed it, and one
@@ -871,10 +877,7 @@ impl Core {
             if let Some(hook) = &self.after_commit {
                 hook();
             }
-            if let Some(store) = &self.store {
-                self.index
-                    .after_command(&store.index_path(), store.doc(), &changed, change);
-            }
+            self.with_index(|index, path, doc| index.after_command(path, doc, &changed, change));
             self.emit(&ChangeEvent {
                 command_id: Some(command_id),
                 entities: changed.clone(),
@@ -979,14 +982,8 @@ impl Core {
             (normalized, repairs, failed) = self.normalize_after_taking_in();
             reopened |= failed;
         }
-        if self.is_read_only() {
-            // Changes that raised the schema version past what this build understands: the index
-            // file is not written for a document this build cannot read, and the document answers.
-            self.index = IndexPipeline::off();
-        } else {
-            // One index update for the changes and their repairs.
-            self.sync_index();
-        }
+        // One index update for the changes and their repairs.
+        self.sync_index();
         let version = self.version().unwrap_or_else(|_| imported.clone());
         if changed {
             self.emit(&ChangeEvent {
@@ -1094,6 +1091,7 @@ impl Core {
         ) {
             self.reopen();
         }
+        self.bar_index_if_read_only();
         err.into()
     }
 
@@ -1153,9 +1151,41 @@ impl Core {
     /// Brings the index current with the document when something other than a command may have
     /// changed it. Never fails (see the `pipeline` module docs).
     fn sync_index(&mut self) {
-        if let Some(store) = &self.store {
-            self.index.sync(&store.index_path(), store.doc());
+        self.with_index(IndexPipeline::sync);
+    }
+
+    /// Turns the index on for a workspace that has just been opened or created.
+    fn start_index(&mut self) {
+        self.with_index(IndexPipeline::start);
+    }
+
+    /// Runs `step`, which may write the index file, on the index, the path of its file and the
+    /// document, unless the workspace is read-only (then it does not run, and `None` is
+    /// returned). Every write to the index file from the core goes through here, so that no way
+    /// into read-only (an open, a reopen, a compaction, taking in changes) can miss the rule of
+    /// the `pipeline` module docs: a read-only workspace has no index.
+    fn with_index<R>(
+        &mut self,
+        step: impl FnOnce(&mut IndexPipeline, &Path, &keel_store::WorkspaceDoc) -> R,
+    ) -> Option<R> {
+        if self.bar_index_if_read_only() {
+            return None;
         }
+        let store = self.store.as_ref()?;
+        Some(step(&mut self.index, &store.index_path(), store.doc()))
+    }
+
+    /// When the workspace is read-only, lets go of the index and its file (a handle kept open
+    /// would stop a newer Keel from replacing the file on Windows) and returns `true`. A workspace
+    /// can become read-only while it is open when a compaction, `take_in_local_changes` or a
+    /// reopen takes in changes of a newer schema version; a call that may have done that makes
+    /// this check before it goes on.
+    fn bar_index_if_read_only(&mut self) -> bool {
+        let read_only = self.is_read_only();
+        if read_only {
+            self.index.turn_off();
+        }
+        read_only
     }
 
     fn emit(&mut self, event: &ChangeEvent) {
@@ -1200,6 +1230,9 @@ impl Core {
         if reopen {
             self.reopen();
         }
+        // A compaction that meets a newer schema version makes the workspace read-only, whether
+        // or not it took anything in.
+        self.bar_index_if_read_only();
         // A compaction takes in what processes that ended since this one loaded wrote.
         let after = self
             .store
