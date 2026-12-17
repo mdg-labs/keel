@@ -93,6 +93,7 @@ mod tests {
             let state = AppState::new(Host {
                 data_dir: Ok(data.to_path_buf()),
                 attach: Box::new(drop),
+                look_every: None,
             });
             state.run_start();
             app.manage(state);

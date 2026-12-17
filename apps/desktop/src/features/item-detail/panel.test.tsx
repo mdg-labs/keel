@@ -426,6 +426,26 @@ describe("the item detail panel", () => {
     expect(core.commandsOf("update_item")).toEqual([]);
   });
 
+  it("keeps a title being typed when another process changes the item and the event names no entity", async () => {
+    const core = seed();
+    await open();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.fill("Half a ti");
+    core.state.items[0]!.priority = "high";
+    core.state.items[0]!.status = DOING;
+    const reads = core.queriesOf("get_item").length;
+    await core.emitChange();
+    await expect.element(page.getByRole("combobox", { name: "Priority" })).toHaveTextContent("High");
+    await expect.element(page.getByRole("combobox", { name: "Status" })).toHaveTextContent("In progress");
+    expect(core.queriesOf("get_item").length).toBeGreaterThan(reads);
+    await expect.element(title).toHaveValue("Half a ti");
+    expect(core.commandsOf("update_item")).toEqual([]);
+    // What was typed is still the draft: confirming it sends it.
+    await userEvent.click(title);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => core.commandsOf("update_item")).toHaveLength(1);
+  });
+
   it("shows the title another writer changed when none is being typed", async () => {
     const core = seed();
     await open();

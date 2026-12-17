@@ -696,6 +696,35 @@ describe("reads of the core while a save runs", () => {
     expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "abcx\nsomeone else!" });
   });
 
+  it("keeps the text being typed when another process changes the description and the event names no entity", async () => {
+    const core = await openEditing("Alpha\n\nBeta");
+    await typeAtEnd("!");
+    const reads = core.queriesOf("get_item").length;
+    core.state.descriptions.set("t1", "ALPHA\n\nBeta");
+    core.state.items.find((item) => item.id === "t1")!.audit.updated_at = 2_000;
+    await core.emitChange();
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+    await expect.poll(shownText).toBe("ALPHA\n\nBeta!");
+    expect(described(core)).toEqual([]);
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)[0]).toEqual({ type: "set_description", id: "t1", text: "ALPHA\n\nBeta!" });
+  });
+
+  it("keeps the text being typed when an event that names no entity brings no change of the description", async () => {
+    const core = await openEditing("abc");
+    await typeAtEnd("x");
+    const reads = core.queriesOf("get_item").length;
+    await core.emitChange();
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+    await settled();
+    await frames();
+    expect(shownText()).toBe("abcx");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "abcx" }]);
+  });
+
   it("merges a change by someone else that arrives while a save runs, and saves the merged text", async () => {
     const core = await openEditing("Alpha\n\nBeta", 150);
     const applied = gate();

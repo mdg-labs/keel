@@ -222,7 +222,7 @@ mod tests {
 
     use super::*;
     use crate::bindings;
-    use crate::state::{Host, testdir::Dir};
+    use crate::state::testdir::Dir;
 
     /// A mock app with a workspace of its own in a temporary folder, wired the way `run` wires
     /// the real one: events mounted, state managed, changes forwarded.
@@ -240,18 +240,10 @@ mod tests {
             let app = mock_app();
             bindings::<MockRuntime>().mount_events(&app).unwrap();
             let forwarders = Arc::new(Mutex::new(Vec::new()));
-            let host = Host {
-                data_dir: Ok(data.path().to_path_buf()),
-                attach: Box::new({
-                    let (handle, forwarders) = (app.handle().clone(), forwarders.clone());
-                    move |events| {
-                        forwarders
-                            .lock()
-                            .unwrap()
-                            .push(crate::forward_changes(handle.clone(), events));
-                    }
-                }),
-            };
+            let host = crate::host(app.handle().clone(), Ok(data.path().to_path_buf()), {
+                let forwarders = forwarders.clone();
+                move |forwarder| forwarders.lock().unwrap().push(forwarder)
+            });
             app.manage(AppState::new(host));
             Self {
                 app,
@@ -274,8 +266,11 @@ mod tests {
     }
 
     impl Drop for Fixture {
-        /// Lets go of the workspace and waits until the thread that forwards its changes has
-        /// ended, so that nothing holds the folder when it is removed.
+        /// Lets go of the workspace and waits until the threads that look for changes of other
+        /// processes (`AppState::close`) and the thread that forwards its changes have ended,
+        /// so that nothing holds the folder when it is removed. The forwarder ends when the
+        /// core's subscribers are dropped, which is before its index, so the wait for the look
+        /// threads is what makes the folder free.
         fn drop(&mut self) {
             self.state().close();
             for forwarder in self.forwarders.lock().unwrap().drain(..) {
@@ -1104,6 +1099,112 @@ mod tests {
                 break;
             }
         }
+    }
+
+    /// The folder of the workspace the fixture has open.
+    fn workspace_folder(fixture: &Fixture) -> std::path::PathBuf {
+        let folder = std::fs::read_dir(fixture.data.path().join("workspaces"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        folder.path()
+    }
+
+    /// Calls `listen` with each `core-changed` payload as a value, in a channel.
+    fn core_changed_events(fixture: &Fixture) -> std::sync::mpsc::Receiver<serde_json::Value> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        fixture.app.handle().listen("core-changed", move |event| {
+            let _ = sender.send(serde_json::from_str(event.payload()).unwrap());
+        });
+        receiver
+    }
+
+    #[test]
+    fn the_app_looks_for_changes_of_other_processes_every_100_ms() {
+        // The fixture, and so every test of the shell, is wired by `host`, as the app is.
+        let app = mock_app();
+        let host = crate::host(app.handle().clone(), Ok(std::path::PathBuf::new()), drop);
+        assert_eq!(host.look_every, Some(Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn a_change_of_another_process_reaches_the_ui_as_core_changed_and_core_query() {
+        let fixture = Fixture::new();
+        let me = block_on(workspace_info(fixture.state(), false))
+            .unwrap()
+            .person
+            .id;
+        let events = core_changed_events(&fixture);
+        let author = AuthorContext::new(me, Client::Cli);
+        let mut other = Core::open(&workspace_folder(&fixture), CoreConfig::new(author)).unwrap();
+
+        other
+            .execute(
+                &author,
+                Command::CreateProject {
+                    name: "From the CLI".to_owned(),
+                    key_prefix: "CLI".to_owned(),
+                    workflow: None,
+                },
+            )
+            .unwrap();
+        let event = events
+            .recv_timeout(Duration::from_secs(20))
+            .expect("core-changed was emitted");
+        // Not itemised, so that every view refetches.
+        assert!(event["command_id"].is_null());
+        assert_eq!(event["entities"], serde_json::json!([]));
+        let titles: Vec<String> = projects(&fixture).into_iter().map(|p| p.title).collect();
+        assert_eq!(titles, ["From the CLI"]);
+        drop(other);
+    }
+
+    #[test]
+    fn a_change_of_another_process_that_makes_the_workspace_read_only_reaches_the_ui() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        assert!(
+            !block_on(workspace_info(fixture.state(), false))
+                .unwrap()
+                .read_only
+        );
+        let events = core_changed_events(&fixture);
+
+        // A newer Keel opens the workspace, which the app has open, and migrates it.
+        keel_core::test_support::make_newer_than_this_build(
+            &workspace_folder(&fixture),
+            AuthorContext::new(SystemIdSource::new().next_id::<PersonId>(), Client::Cli),
+        )
+        .unwrap();
+        // The event of the project created above may still be on its way: read until the one
+        // that is not a command's.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let event = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = events
+                .recv_timeout(left)
+                .expect("core-changed was emitted for the migration");
+            if event["command_id"].is_null() {
+                break event;
+            }
+        };
+        assert_eq!(event["entities"], serde_json::json!([]));
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+        assert!(info.read_only);
+        let refused = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Changed".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(refused, CommandError::ReadOnly { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(projects(&fixture)[0].title, "Alpha");
     }
 
     #[test]

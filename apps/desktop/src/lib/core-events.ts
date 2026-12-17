@@ -7,6 +7,7 @@ import {
   type Query_Deserialize,
 } from "./bindings.gen";
 import { CORE_QUERY_KEY } from "./query-client";
+import { WORKSPACE_INFO_KEY } from "./use-core";
 
 type EntityKind = ChangedEntity["type"];
 
@@ -78,8 +79,14 @@ export function affects(
   return event.entities.some((entity) => reads.includes(entity.type));
 }
 
-/** Marks the core queries the change can alter as stale; the mounted ones refetch. */
+/**
+ * Marks the core queries the change can alter as stale; the mounted ones refetch. A change that
+ * names no entity can be a newer Keel migrating the workspace, which makes it read-only: the
+ * workspace info says so (`read_only`), and the notice and the disabled write controls follow it,
+ * so it is read again too.
+ */
 export function invalidateAffected(client: QueryClient, event: ChangeEvent_Serialize) {
+  if (event.entities.length === 0) void client.invalidateQueries({ queryKey: WORKSPACE_INFO_KEY });
   return client.invalidateQueries({
     queryKey: [CORE_QUERY_KEY],
     predicate: (cached) => {

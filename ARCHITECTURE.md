@@ -28,7 +28,8 @@ trash, where deleted projects, items and views are restored (`trash.tsx`); and t
 workspace: appearance, workflows, custom fields and people (`settings/`). The detail panel of the
 open item is part of every route (`features/item-detail/`). The command palette and the keyboard
 shortcuts (`features/commands/`), undo and redo (`features/undo/`) and the switch between workspaces
-(`features/workspaces/`) are in the shell. The document also holds saved views, written by the
+(`features/workspaces/`) are in the shell. The running app shows the changes other local processes
+make to its workspace within a moment (section 3.3). The document also holds saved views, written by the
 commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and `RestoreView` and
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
 renames, reorders, deletes and restores them (`features/views/`). The `keel` CLI
@@ -216,7 +217,8 @@ answers `GetItem`'s `ItemDetail`.
 document on every call, never from the index.
 
 The UI caches query results with TanStack Query and invalidates them on change events from the
-core.
+core; an event that names no entity (a change another local process made, section 3.3) refetches
+every mounted query and the workspace info.
 
 ### 3.3 Remote changes (other local processes through the store now, other devices later)
 
@@ -252,8 +254,8 @@ sequenceDiagram
   compaction takes in what other processes wrote, and when its caller asks it to look with
   `Core::take_in_local_changes`. They keep their original authors, and all three run the same
   normalization and index steps. The last is the one a running process uses to pick up the others'
-  writes: the desktop app will poll it (100 ms gave a median pickup of 61 to 88 ms at 0.1 ms per
-  idle scan, ADR-0012) and the MCP server will call it before each tool call; the core starts no
+  writes: the desktop app polls it (100 ms gave a median pickup of 61 to 88 ms at 0.1 ms per idle
+  scan, ADR-0012) and the MCP server will call it before each tool call; the core starts no
   thread. It is an entry point of its own next to `import_updates` because another process's record
   is in that process's log already, so `import_updates` would store every record a second time, in
   the log of every running process. The store keeps how far it has read each log segment and reads
@@ -266,6 +268,23 @@ sequenceDiagram
   slot, so it reads the segments of its own peer as well. Damage stops the reading of that log only
   and is in the call's result; a call that finds nothing new sends no event and writes nothing.
   Records of a newer schema make the workspace read-only.
+- The desktop shell looks about every 100 ms while a workspace is open (`look_for_changes` in
+  `apps/desktop/src-tauri/src/state.rs`, started when a session opens and wired in
+  `apps/desktop/src-tauri/src/lib.rs`): a thread of its own per open workspace calls
+  `Core::take_in_local_changes`, and what the core announces reaches the UI as `core-changed`
+  through the subscription that forwards every event of the workspace. A look never waits for the
+  core: when a command or a query holds it, the look is skipped, not queued. The thread holds its
+  session only while it looks, so a switch, a close or a retry ends it, and the session that
+  replaces it starts one of its own. A look that fails leaves the workspace open, is reported once
+  per cause and is repeated after a pause; a damaged foreign log is reported once, by the look
+  that finds it. A core that a failure closed ends the thread without an event: the UI finds out
+  with its next call, which is answered as `workspace_closed` and offers the retry that opens the
+  workspace and starts the looking again.
+- The event of changes taken in names no entity, so the UI refetches every mounted query
+  (section 3.2) and reads the workspace info again, which is how a workspace that a newer Keel
+  migrated becomes read-only on screen: the notice shows and the write controls are disabled
+  without a restart. An editor that is open keeps what the user is typing, as for any change from
+  elsewhere.
 - An import that took in changes, a compaction that took in changes, and an open that finds the
   index recording another version than the document's bring it current once, after the repairs,
   from the version the file records: the history records of the commits the file lacks, and the

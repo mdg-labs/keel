@@ -295,9 +295,23 @@ export function installDetailCore() {
   return {
     calls,
     state,
-    /** `core-changed` for a change the app did not make. */
-    async emitChange(entities: ChangedEntity[]) {
-      await sendChange(entities);
+    /**
+     * `core-changed` for a change the app did not make. Without `entities` it is the event of a
+     * change that is not itemised (another process's, taken in by the core): no command, no
+     * entities, which asks every view to refresh.
+     */
+    async emitChange(entities: ChangedEntity[] = []) {
+      if (entities.length > 0) {
+        await sendChange(entities);
+        return;
+      }
+      version += 1;
+      if (state.suppressEvents) return;
+      await emit("core-changed", {
+        command_id: null,
+        entities,
+        version: version.toString(16).padStart(2, "0"),
+      });
     },
     /** The description of the item is now `text`, written by someone else: `core-changed` follows, as for any change. */
     async changeDescription(id: string, text: string) {
