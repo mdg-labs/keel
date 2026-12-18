@@ -20,6 +20,36 @@ use keel_core::{
 };
 use serde_json::{Value, json};
 
+// ---- names that read as an item's key -----------------------------------------------------------
+
+#[test]
+fn a_project_named_like_an_item_key_is_found_and_an_unknown_key_names_the_item() {
+    let data = TempDir::new();
+    let mut home = home(&data);
+    let nine = project(&mut home.core, "KEEL-9", "NINE");
+    item(&mut home.core, NodeKind::Task, nine, "Nine task");
+    let mut mcp = Mcp::start(&data);
+
+    // The name reads as the key of an item, no item has it, and the project of that name is the
+    // parent. An item of that key wins over a project of that name.
+    let children = mcp.ok("list_children", &json!({"parent": "KEEL-9"}));
+    assert_eq!(keys(&children), ["NINE-1"]);
+    let under = mcp.ok("list_tasks", &json!({"parent": "KEEL-9"}));
+    assert_eq!(keys(&under), ["NINE-1"]);
+    let children = mcp.ok("list_children", &json!({"parent": "KEEL-2"}));
+    assert_eq!(keys(&children), ["KEEL-4"]);
+
+    // A key that names neither is the item's refusal, with no project candidates.
+    let unknown = mcp.refused("list_children", &json!({"parent": "KEEL-998"}));
+    assert_eq!(unknown["kind"], "validation");
+    let message = unknown["message"].as_str().unwrap();
+    assert!(
+        message.contains("KEEL-998") && !message.contains("Operations (OPS)"),
+        "{unknown}"
+    );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
 // ---- initialize and the tool list ---------------------------------------------------------------
 
 #[test]

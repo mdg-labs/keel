@@ -270,7 +270,9 @@ pub struct Located {
 }
 
 /// The project or the item `text` names: an item's key reads as an item, an ID as an item or a
-/// project, anything else as a project.
+/// project, anything else as a project. A project's name is free text, so a text that reads as an
+/// item's key and names no item is looked up as a project; when that finds none either, the
+/// answer is the one for the item.
 pub fn resolve_located(core: &Core, text: &str, include_deleted: bool) -> Result<Located> {
     let wanted = text.trim();
     let item = |detail: keel_core::ItemDetail| Located {
@@ -278,7 +280,20 @@ pub fn resolve_located(core: &Core, text: &str, include_deleted: bool) -> Result
         project: detail.project,
     };
     if wanted.to_ascii_uppercase().parse::<ItemKey>().is_ok() {
-        return Ok(item(resolve_item(core, wanted, include_deleted)?));
+        return match resolve_item(core, wanted, include_deleted) {
+            Ok(detail) => Ok(item(detail)),
+            Err(no_item @ KeelError::Validation(ValidationError::NoMatch { .. })) => {
+                match resolve_project(core, wanted, include_deleted) {
+                    Ok(project) => Ok(Located {
+                        id: project.id,
+                        project: project.id,
+                    }),
+                    Err(KeelError::Validation(ValidationError::NoMatch { .. })) => Err(no_item),
+                    Err(other) => Err(other),
+                }
+            }
+            Err(other) => Err(other),
+        };
     }
     if wanted.to_ascii_lowercase().parse::<NodeId>().is_ok() {
         match resolve_item(core, wanted, include_deleted) {

@@ -479,6 +479,38 @@ fn search_finds_words_and_children_lists_what_is_shown_under_a_node() {
 // ---- names that are not one entity ----------------------------------------------------------
 
 #[test]
+fn a_project_named_like_an_item_key_is_found_and_an_unknown_key_names_the_item() {
+    let data = TempDir::new();
+    let mut home = home(&data);
+    let nine = project(&mut home.core, "KEEL-9", "NINE");
+    home.core
+        .execute(&human(), create_item_command(nine, "Nine task".to_owned()))
+        .unwrap();
+
+    // The name reads as the key of an item, no item has it, and the project of that name is
+    // the parent.
+    for args in [
+        &["--json", "task", "children", "KEEL-9"][..],
+        &["--json", "task", "list", "--parent", "KEEL-9"][..],
+    ] {
+        assert_eq!(keys(&ok(&data, args)), set(&["NINE-1"]), "{args:?}");
+    }
+    // An item of that key wins over a project of that name.
+    assert_eq!(
+        keys(&ok(&data, &["--json", "task", "children", "KEEL-1"])),
+        set(&["KEEL-2"])
+    );
+
+    // A key that names neither is the item's refusal, with no project candidates.
+    let unknown = run_keel(&data, &["task", "children", "KEEL-98"]);
+    assert_eq!(unknown.code, 1, "{unknown:?}");
+    assert!(
+        unknown.stderr.contains("KEEL-98") && !unknown.stderr.contains("Operations (OPS)"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
 fn an_unknown_or_ambiguous_name_prints_the_candidates() {
     let data = TempDir::new();
     let mut home = home(&data);
