@@ -3,7 +3,9 @@
 //! and must end in the same state.
 //!
 //! A case (`support::collide::Case`) is a starting workspace, 2 to 4 replicas and 1 to 3 rounds
-//! of commands per replica. After each round's commands the incrementally updated index of
+//! of commands per replica. Replica 1 runs as an agent identity ("Claude via MCP"), opened with
+//! `Core::open_as_agent`: its person is written by its first command that changes the document, in
+//! a commit of its own, and `checks::agent_person` holds the converged document to having it. After each round's commands the incrementally updated index of
 //! every replica that changed its document is compared with a rebuild; then the replicas
 //! exchange updates, either each taking in a random subset of what the others exported, or
 //! paired at random and exchanging everything at the same moment (so that each of the two
@@ -37,6 +39,14 @@
 //! invariants and that the index equals a rebuild. It does not check what a command or a read
 //! ought to do against a model: a rule that is wrong in the same way on every replica passes.
 //!
+//! A second property, `replicas_on_one_folder_converge`, runs the same cases with the replicas
+//! opened on one folder, as the processes of one workspace are: no blob travels, each replica
+//! takes in the others' changes by reading their logs (`Core::take_in_local_changes`), at random
+//! moments between the rounds and then in passes until they all hold one version, and the
+//! converged replicas are held to `documents`, `queries` and `invariants`, to the index (where a
+//! replica's index is current: the processes share one index file, which records the version of
+//! whoever wrote it last), and to the document a fresh process reads from every log.
+//!
 //! The case count is 128 by default and is set by `KEEL_PROPTEST_CASES` (a value that is not a
 //! whole number above 0 is an error). Failing cases are shrunk by proptest and recorded in
 //! `convergence.proptest-regressions`, next to this file, which is read on every run. The tests
@@ -49,11 +59,11 @@ mod common;
 mod support;
 
 mod convergence {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::time::Instant;
 
-    use keel_core::{Command, Core, KeelError, Query, QueryResult, ValidationError};
+    use keel_core::{Command, Core, KeelError, PeerId, Query, QueryResult, ValidationError};
     use keel_domain::Handling;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -62,10 +72,15 @@ mod convergence {
     use crate::common::{TempDir, author, copy_dir, create};
     use crate::support::checks;
     use crate::support::collide::{self, Case, KINDS, MAX_REPLICAS, Setup};
-    use crate::support::delivery::{self, Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case};
+    use crate::support::delivery::{
+        self, AGENT_REPLICA, Cluster, MAX_EXCHANGES, Stats, TOTAL, run_case,
+    };
     use crate::support::generator::{command, seed, world};
 
     const DEFAULT_CASES: u32 = 128;
+
+    /// The dependency commands, by the name a result tallies them under.
+    const DEPENDENCY_COMMANDS: [&str; 2] = ["add_dependency", "remove_dependency"];
 
     /// The view commands, by the name a result tallies them under.
     const VIEW_COMMANDS: [&str; 6] = [
@@ -126,15 +141,80 @@ mod convergence {
             )
         })?;
         checks::documents(&cluster.cores())?;
+        if cluster.stats.agent_commands > 0 {
+            checks::agent_person(
+                &cluster.replicas[0].core,
+                cluster.replicas[AGENT_REPLICA].author.person,
+            )?;
+        }
         checks::queries(&cluster.cores())?;
         checks::invariants(&cluster.cores())?;
         checks::index(&cluster.cores(), "after the final exchange")?;
         let (markers, tolerated, deleted_below) = checks::merge_states(&cluster.replicas[0].core);
         cluster.stats.cases_with_markers += u64::from(markers);
         cluster.stats.cases_with_tolerated += u64::from(tolerated);
+        cluster.stats.cases_with_dependency_cycles +=
+            u64::from(checks::has_dependency_cycle(&cluster.replicas[0].core));
         cluster.stats.cases_with_deleted_nodes += u64::from(deleted_below);
         let replica = &mut cluster.replicas[0];
         checks::queries_without_index(&mut replica.core, &replica.author)?;
+        Ok(cluster.stats)
+    }
+
+    /// What the cases of the shared-folder property did, added up.
+    static SHARED_TOTAL: std::sync::Mutex<Stats> = std::sync::Mutex::new(Stats::new());
+
+    /// The same case with the replicas on one folder: each takes in the others' logs.
+    fn shared_property(case: &Case) -> Result<Stats, String> {
+        let mut cluster = Cluster::start_shared(case)?;
+        for round in &case.rounds {
+            cluster.commands(round)?;
+            cluster.take_in_some()?;
+        }
+        cluster.take_in_everything(MAX_EXCHANGES)?;
+        checks::documents(&cluster.cores())?;
+        if cluster.stats.agent_commands > 0 {
+            checks::agent_person(
+                &cluster.replicas[0].core,
+                cluster.replicas[AGENT_REPLICA].author.person,
+            )?;
+        }
+        checks::queries(&cluster.cores())?;
+        checks::invariants(&cluster.cores())?;
+        // The processes share one index file: a replica whose index is current has what a rebuild
+        // holds, and the rebuilds, being derived from equal documents, are equal.
+        let mut rebuilt = None;
+        let mut current = 0;
+        for (at, core) in cluster.cores().into_iter().enumerate() {
+            let fresh = core
+                .rebuilt_index_dump()
+                .map_err(|error| format!("[index] replica {at}: {error:?}"))?;
+            if rebuilt.get_or_insert_with(|| fresh.clone()) != &fresh {
+                return Err(format!(
+                    "[index] a rebuild of replica {at} differs from one of replica 0"
+                ));
+            }
+            if core.index_is_current() {
+                current += 1;
+                checks::index_of(core, &format!("replica {at}"), "after the final exchange")?;
+            }
+        }
+        // The index file records the version of whoever wrote it last, so a handle may find it
+        // recorded for another version; at least one handle holds a current index, and that one
+        // has to equal a rebuild before the observer opens.
+        if current == 0 {
+            return Err(
+                "[index] no replica holds a current index after the final exchange".to_owned(),
+            );
+        }
+        // A process that starts now reads every log: nothing was lost on the way, and nothing
+        // the replicas took in from each other's logs was written to their own.
+        let observer = Core::open(&cluster.replicas[0].dir, crate::common::config(9, 77))
+            .map_err(|error| format!("[documents] open a fresh process: {error:?}"))?;
+        let mut everyone = cluster.cores();
+        everyone.push(&observer);
+        checks::documents(&everyone)?;
+        cluster.stats.cases = 1;
         Ok(cluster.stats)
     }
 
@@ -149,7 +229,8 @@ mod convergence {
     /// commands accepted, key prefix changes accepted and written while another replica wrote
     /// to the same project, entities written by two replicas in one round, views among them,
     /// updates delivered twice and delivered before the ones they build on, simultaneous
-    /// deliveries, deliveries in which two replicas repaired the same merged document on their
+    /// deliveries, cases in which the agent replica ran a command that changed its document,
+    /// deliveries in which two replicas repaired the same merged document on their
     /// own, cases that made a repair during delivery and that ended with a tolerated violation,
     /// batches that created an item and then deleted or restored one, item creations to the first
     /// place among the siblings and, counted apart from them, item moves to it, and, from 64
@@ -185,6 +266,30 @@ mod convergence {
                 .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
                 .sum(),
             cases / 8,
+        );
+        need(
+            "dependency commands were accepted",
+            DEPENDENCY_COMMANDS
+                .iter()
+                .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
+                .sum(),
+            cases / 8,
+        );
+        need(
+            "remove_dependency commands were accepted",
+            stats
+                .accepted
+                .get("remove_dependency")
+                .copied()
+                .unwrap_or(0),
+            cases / 32,
+        );
+        // The fixed case (`cycle_case`) always ends on a cycle, so the bound holds whatever the
+        // random cases drew; their own tally is in the printout.
+        need(
+            "cases ended with a dependency on a cycle",
+            stats.cases_with_dependency_cycles,
+            cases / 128,
         );
         need(
             "set_project_key_prefix commands were accepted",
@@ -226,6 +331,11 @@ mod convergence {
             cases / 32,
         );
         need(
+            "imports that changed the document were followed by an index caught up, not rebuilt",
+            stats.caught_up_imports,
+            cases,
+        );
+        need(
             "cases made a repair during delivery",
             stats.cases_with_repairs,
             cases / 32,
@@ -233,6 +343,11 @@ mod convergence {
         need(
             "deliveries were simultaneous",
             stats.simultaneous_passes,
+            cases / 2,
+        );
+        need(
+            "cases ran a command that changed the document on the agent replica",
+            stats.cases_with_agent_commands,
             cases / 2,
         );
         need(
@@ -279,10 +394,41 @@ mod convergence {
         }
     }
 
+    /// A case that always ends with a dependency on a cycle: the first two replicas add the two
+    /// opposite dependencies between the same two items of the seed project in one round. The
+    /// random cases reach a cycle in about one case in sixteen, which would leave a run of 128
+    /// cases without one now and then; this one is part of every run of `replicas_converge`, and
+    /// is held to all the properties as the others are.
+    fn cycle_case() -> Case {
+        let race = |from, to| vec![[collide::RACING_DEPENDENCY, from, to, 1]];
+        Case {
+            setup: Setup {
+                people: 0,
+                projects: 0,
+                workflows: 0,
+                fields: 0,
+                deleted: 0,
+                items: 0,
+                item_seed: 0,
+            },
+            replicas: 2,
+            rounds: vec![[race(0, 1), race(1, 0), Vec::new(), Vec::new()]],
+            clocks: [(0, 1_000); MAX_REPLICAS],
+            seed: 1,
+        }
+    }
+
     #[test]
     fn replicas_converge() {
         let cases = cases();
         let started = Instant::now();
+        let fixed =
+            property(&cycle_case()).unwrap_or_else(|error| panic!("the cycle case: {error}"));
+        assert_eq!(
+            fixed.cases_with_dependency_cycles, 1,
+            "the cycle case did not end with a dependency on a cycle"
+        );
+        TOTAL.lock().unwrap().add(&fixed);
         let mut runner = TestRunner::new(config(cases));
         let result = runner.run(&collide::case(), |case| {
             let stats = property(&case).map_err(TestCaseError::fail)?;
@@ -303,6 +449,59 @@ mod convergence {
         );
         if let Err(missing) = minimums(&total, total.cases) {
             panic!("the run did not reach what it claims to cover: {missing}");
+        }
+    }
+
+    #[test]
+    fn replicas_on_one_folder_converge() {
+        let cases = cases();
+        let started = Instant::now();
+        let mut runner = TestRunner::new(config(cases));
+        let result = runner.run(&collide::case(), |case| {
+            let stats = shared_property(&case).map_err(TestCaseError::fail)?;
+            SHARED_TOTAL.lock().unwrap().add(&stats);
+            Ok(())
+        });
+        if let Err(error) = result {
+            panic!("{error}");
+        }
+        let total = SHARED_TOTAL.lock().unwrap().clone();
+        eprintln!(
+            "convergence on one folder: {} cases passed in {:.1?}; tallies:\n{}",
+            total.cases,
+            started.elapsed(),
+            describe(&total)
+        );
+        // What the run has to have reached for its result to mean anything.
+        if total.cases >= 16 {
+            let accepted: u64 = total.accepted.values().sum();
+            let mut missing = Vec::new();
+            if accepted < total.cases * 3 {
+                missing.push(format!("only {accepted} commands were accepted"));
+            }
+            if total.local_changed < total.cases {
+                missing.push(format!(
+                    "only {} calls took changes in",
+                    total.local_changed
+                ));
+            }
+            if total.concurrent_entities < total.cases / 4 {
+                missing.push(format!(
+                    "only {} entities were written by two replicas in one round",
+                    total.concurrent_entities
+                ));
+            }
+            if total.repair_commits < total.cases / 32 {
+                missing.push(format!(
+                    "only {} repair commits were made",
+                    total.repair_commits
+                ));
+            }
+            assert!(
+                missing.is_empty(),
+                "the run did not reach what it claims to cover: {}",
+                missing.join("; ")
+            );
         }
     }
 
@@ -427,10 +626,10 @@ mod convergence {
     /// generated and accepted; this test is what guarantees that each can be.
     #[test]
     fn every_command_variant_is_accepted_by_the_core() {
-        let order: [u8; 48] = [
+        let order: [u8; 50] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
             32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 41, 42, 43, 44, 45,
-            46, 47,
+            46, 47, 48, 49,
         ];
         let tmp = TempDir::new();
         let mut core = rich_core(&tmp.path("rich"));
@@ -526,6 +725,120 @@ mod convergence {
             .collect();
         let stored = serde_json::json!({ "type": "single_select", "value": option });
         assert_eq!(held, [(&"Task".to_owned(), &stored)]);
+    }
+
+    /// The segments of the log of the process with `peer` in the folder `dir`, with their bytes.
+    fn log_segments(dir: &std::path::Path, peer: PeerId) -> BTreeMap<String, Vec<u8>> {
+        let folder = dir.join("doc").join("updates").join(peer.to_string());
+        std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "seg"))
+            .map(|entry| {
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// What the replicas of one folder took in from each other's logs is not written to their
+    /// own: an intake that changes the document and needs no repair appends nothing, where a
+    /// redundant copy of a foreign change would still converge to the same document and pass
+    /// `checks::documents`.
+    #[test]
+    fn taking_in_the_logs_of_other_replicas_appends_nothing_to_the_own_log() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("shared");
+        let mut a = create(&dir);
+        seed(&mut a);
+        let mut b = Core::open(&dir, crate::common::config(2, 22)).unwrap();
+        let (a_peer, b_peer) = (a.peer_id().unwrap(), b.peer_id().unwrap());
+        assert_ne!(a_peer, b_peer);
+        b.take_in_local_changes().unwrap();
+        let project = seed_project(&b);
+
+        let a_before = log_segments(&dir, a_peer);
+        assert!(
+            a_before.values().any(|bytes| bytes.len() > 56),
+            "A has records of its own, so that the comparison can see an append"
+        );
+        let made = b
+            .execute(
+                &author(2),
+                crate::common::create_item(keel_core::NodeKind::Task, project, "From B"),
+            )
+            .unwrap();
+        let task = crate::common::created_item(&made);
+        b.execute(&author(2), crate::common::retitle(task, "From B, renamed"))
+            .unwrap();
+        let b_before = log_segments(&dir, b_peer);
+
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert_eq!(
+            taken.normalized.commits, 0,
+            "no repair was needed: {taken:?}"
+        );
+        assert_eq!(a.version().unwrap(), b.version().unwrap());
+        assert_eq!(
+            log_segments(&dir, a_peer),
+            a_before,
+            "A wrote a foreign change to its own log"
+        );
+        assert_eq!(log_segments(&dir, b_peer), b_before);
+
+        // The other way round: what A writes next is taken in by B and not written again.
+        a.execute(&author(1), crate::common::retitle(task, "From B, by A"))
+            .unwrap();
+        let a_after = log_segments(&dir, a_peer);
+        assert_ne!(a_after, a_before, "a command of A is appended to its log");
+        let taken = b.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert_eq!(
+            taken.normalized.commits, 0,
+            "no repair was needed: {taken:?}"
+        );
+        assert_eq!(log_segments(&dir, b_peer), b_before);
+        assert_eq!(log_segments(&dir, a_peer), a_after);
+        assert_eq!(checks::documents(&[&a, &b]), Ok(()));
+    }
+
+    /// The two commands of the cycle race, with the selectors exchanged, aim at opposite pairs of
+    /// one project, whichever project the workspace has them in and whatever else it holds.
+    #[test]
+    fn the_racing_dependencies_aim_at_opposite_pairs_of_one_project() {
+        let tmp = TempDir::new();
+        let core = rich_core(&tmp.path("rich"));
+        let world = world(&core);
+        let mut pairs = 0;
+        for d in 1..6u8 {
+            for shift in 0..2u8 {
+                let mut counter = 0;
+                let mut pair = |b: u8, c: u8| {
+                    let op = [collide::RACING_DEPENDENCY, b, c, d];
+                    match collide::command_for(&world, &mut counter, op) {
+                        Some(Command::AddDependency { from, to }) => Some((from, to)),
+                        None => None,
+                        other => panic!("not a dependency: {other:?}"),
+                    }
+                };
+                let first = pair(shift, shift + 1);
+                let second = pair(shift + 1, shift);
+                assert_eq!(first.map(|(from, to)| (to, from)), second, "d {d}");
+                if let Some((from, to)) = first {
+                    assert_ne!(from, to, "d {d}");
+                    assert_eq!(
+                        world.project_of(from).map(|project| project.id),
+                        world.project_of(to).map(|project| project.id),
+                        "d {d}: the ends are in one project"
+                    );
+                    pairs += 1;
+                }
+            }
+        }
+        assert!(pairs > 0, "the workspace has no two items to aim at");
     }
 
     // ---- each check can fail ---------------------------------------------------------------
@@ -682,6 +995,59 @@ mod convergence {
         assert_eq!(checks::invariants(&[&a, &a]), Ok(()));
         let reason = checks::invariants(&[&a, &b]).unwrap_err();
         assert!(reason.contains("tolerates other violations"), "{reason}");
+    }
+
+    #[test]
+    fn the_invariants_check_tolerates_a_workflow_that_a_merge_left_without_a_todo_status() {
+        let (_tmp, mut a, mut b) = two_cores();
+        let workflow = crate::common::list_workflows(&a, false).remove(0);
+        a.execute(
+            &author(1),
+            Command::AddStatus {
+                workflow: workflow.id,
+                name: "Second".to_owned(),
+                category: keel_core::StatusCategory::Todo,
+                color: "blue".to_owned(),
+                after: None,
+            },
+        )
+        .unwrap();
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        b.import_updates(&for_b).unwrap();
+        let todos: Vec<_> = crate::common::list_workflows(&b, false)
+            .remove(0)
+            .live_statuses()
+            .into_iter()
+            .filter(|status| status.category == keel_core::StatusCategory::Todo)
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(todos.len(), 2);
+        for (core, person, status, to) in [
+            (&mut a, 1, todos[0], todos[1]),
+            (&mut b, 2, todos[1], todos[0]),
+        ] {
+            core.execute(
+                &author(person),
+                Command::DeleteStatus {
+                    status,
+                    move_items_to: to,
+                },
+            )
+            .unwrap();
+        }
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        a.import_updates(&for_a).unwrap();
+        b.import_updates(&for_b).unwrap();
+        assert_eq!(checks::documents(&[&a, &b]), Ok(()));
+        assert_eq!(checks::invariants(&[&a, &b]), Ok(()));
+        let tolerated = a.check_invariants().unwrap();
+        let missing = keel_domain::Violation::WorkflowWithoutCategory {
+            workflow: workflow.id,
+            category: keel_core::StatusCategory::Todo,
+        };
+        assert!(tolerated.contains(&missing), "{tolerated:?}");
+        assert_eq!(missing.handling(), Handling::Tolerated);
     }
 
     #[test]

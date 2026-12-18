@@ -66,7 +66,12 @@
 //! The view commands (`view`) create, rename, update, reorder, delete and restore saved views.
 //! A view is one row, so each command plans one write of it; a view a batch has planned is read
 //! from the batch's draft, not the document.
+//!
+//! The dependency commands (`dependency`) add a finish-to-start dependency between two items of
+//! a project and remove it again. Each is the other's inverse, so undoing needs no restore
+//! command; a removed row stays in the document as a tombstone.
 
+mod dependency;
 mod field;
 mod item;
 mod person;
@@ -78,10 +83,11 @@ mod workspace;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
-    Audit, ColumnKey, FieldDef, FieldId, FieldLookup, FieldType, Filter, GroupKey, LocalDate, Node,
-    NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId, PersonKind, PlaceView, Priority,
-    Rank, SavedView, SortSpec, Status, StatusCategory, StatusId, Timestamp, TreeView, ViewId,
-    ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
+    Audit, ColumnKey, Dependency, DependencyId, FieldDef, FieldId, FieldLookup, FieldType, Filter,
+    GroupKey, LocalDate, Node, NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId,
+    PersonKind, PlaceView, Priority, Rank, SavedView, SortSpec, Status, StatusCategory, StatusId,
+    Timestamp, TreeView, ViewId, ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId,
+    WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -95,7 +101,8 @@ pub(crate) use project::{project_nodes, rekeyed};
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
 pub use workspace::{
-    NewPerson, WorkspaceSummary, default_data_dir, default_data_dir_with, list_workspaces,
+    NewPerson, WorkspaceSummary, choose_workspace, default_data_dir, default_data_dir_with,
+    list_workspaces,
 };
 
 /// Where an item goes among its new siblings, deleted ones included: first, last, or right after
@@ -532,6 +539,19 @@ pub enum Command {
     DeleteView { id: ViewId },
     /// Brings a deleted view back as it was; restoring a view that is not deleted is refused.
     RestoreView { id: ViewId },
+    /// Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+    /// is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+    /// shown somewhere, two different ones, in one project. Refused when a live dependency of
+    /// the pair is there, and when the new one would close a cycle among the live dependencies
+    /// between shown items. Nothing about the dates is checked: a dependency whose dates
+    /// disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+    AddDependency { from: NodeId, to: NodeId },
+    /// Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+    /// in the one commit (two rows when two replicas added it concurrently). A pair with no live
+    /// row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+    /// writes a new row; there is none when that would be refused in the state the removal
+    /// leaves (an end deleted since, or a cycle that the removal was the way out of).
+    RemoveDependency { from: NodeId, to: NodeId },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -561,6 +581,9 @@ impl<'de> Deserialize<'de> for Command {
 // is read: the JSON given is compared with the JSON the value read from it serializes to, and an
 // object key the latter lacks at the same place is refused. That covers every type a command or
 // a query carries, and one added later.
+//
+// An object that repeats a key is refused too, wherever it is, free-form data included. That is
+// seen only while the JSON is read as text; see [`Unrepeated`] for which readers do.
 //
 // The keys of free-form data (the `fields` map of `CreateItem`, the `mapping` of
 // `SetProjectWorkflow`, the value of `SetFieldValue`) are in the serialized value too: an ID key
@@ -615,8 +638,105 @@ fn unknown_field(
     }
 }
 
-/// Reads a `T` with `read` from the JSON `deserializer` holds, and refuses the input when it has
-/// an object key that `T` serializes without.
+/// A JSON value read from `deserializer` that refuses an object with a repeated key, at any
+/// depth, as `serde`'s derived readers refuse a repeated field. [`serde_json::Value`] keeps one
+/// entry per key, so reading through it would let the last value win.
+///
+/// The check sees the keys one by one, so it applies when the deserializer reads JSON text
+/// (`serde_json::from_str`, `from_slice`, `from_reader`). A deserializer that walks a value
+/// already parsed (`serde_json::from_value`, a Tauri IPC payload, an MCP tool's arguments) hands
+/// over each key once, and nothing is refused there.
+struct Unrepeated(serde_json::Value);
+
+impl<'de> Deserialize<'de> for Unrepeated {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde_json::{Map, Number, Value};
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Unrepeated;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("any valid JSON value")
+            }
+
+            fn visit_bool<E>(self, value: bool) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Bool(value)))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Number(value.into())))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Number(value.into())))
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(
+                    Number::from_f64(value).map_or(Value::Null, Value::Number),
+                ))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::String(value.to_owned())))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::String(value)))
+            }
+
+            fn visit_none<E>(self) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Null))
+            }
+
+            fn visit_some<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Unrepeated, D::Error> {
+                Unrepeated::deserialize(deserializer)
+            }
+
+            fn visit_unit<E>(self) -> Result<Unrepeated, E> {
+                Ok(Unrepeated(Value::Null))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Unrepeated, A::Error> {
+                let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                while let Some(Unrepeated(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Unrepeated(Value::Array(items)))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Unrepeated, A::Error> {
+                use serde::de::Error as _;
+
+                let mut object = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let Unrepeated(value) = map.next_value()?;
+                    if object.contains_key(&key) {
+                        return Err(A::Error::custom(format!("duplicate field `{key}`")));
+                    }
+                    object.insert(key, value);
+                }
+                Ok(Unrepeated(Value::Object(object)))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Reads a `T` with `read` from the JSON `deserializer` holds, and refuses the input when an
+/// object repeats a key (see [`Unrepeated`]) or has a key that `T` serializes without.
 pub(crate) fn read_strictly<'de, D, T>(
     deserializer: D,
     read: fn(&serde_json::Value) -> Result<T, serde_json::Error>,
@@ -627,7 +747,7 @@ where
 {
     use serde::de::Error;
 
-    let given = serde_json::Value::deserialize(deserializer)?;
+    let Unrepeated(given) = Unrepeated::deserialize(deserializer)?;
     let value = read(&given).map_err(D::Error::custom)?;
     let read = serde_json::to_value(&value).map_err(D::Error::custom)?;
     match unknown_field(&given, &read, &mut String::new()) {
@@ -738,6 +858,8 @@ command_table! {
     ReorderView => "reorder_view", None;
     DeleteView => "delete_view", None;
     RestoreView => "restore_view", None;
+    AddDependency => "add_dependency", None;
+    RemoveDependency => "remove_dependency", None;
     Batch => "batch", None;
 }
 
@@ -789,6 +911,7 @@ enum Step {
     PutField(FieldDef),
     PutProject(Node),
     PutView(SavedView),
+    PutDependency(Dependency),
     /// A new item, placed under `parent` at `place`.
     CreateItem {
         node: Node,
@@ -827,6 +950,66 @@ enum Step {
     Rederived {
         node: NodeId,
     },
+}
+
+impl Plan {
+    /// A plan that writes `person`, which is the author of its own creation. The first command of an agent
+    /// identity is preceded by it (see [`Core::execute`](crate::Core::execute)).
+    pub(crate) fn create_person(person: Person) -> Self {
+        Self {
+            name: "create_person",
+            steps: vec![Step::PutPerson(person)],
+            inverse: None,
+        }
+    }
+
+    /// Whether [`apply`] would write anything to `doc`, without writing. The steps are read in
+    /// order up to the first that writes: the steps before it write nothing, so `doc` is what
+    /// [`apply`] would find at that step, and the answer is the one [`apply`] gives.
+    pub(crate) fn writes(
+        &self,
+        doc: &WorkspaceDoc,
+        at: Timestamp,
+        by: PersonId,
+    ) -> Result<bool, StoreError> {
+        for step in &self.steps {
+            let writes = match step {
+                Step::RenameWorkspace { name } => rename(doc, name, at, by)?.1,
+                Step::PutPerson(person) => doc.get_person(person.id)?.as_ref() != Some(person),
+                Step::PutWorkflow(workflow) => {
+                    doc.get_workflow(workflow.id)?.as_ref() != Some(workflow)
+                }
+                Step::PutField(field) => doc.get_field(field.id)?.as_ref() != Some(field),
+                Step::PutView(view) => doc.get_view(view.id)?.as_ref() != Some(view),
+                Step::PutDependency(dependency) => {
+                    doc.get_dependency(dependency.id)?.as_ref() != Some(dependency)
+                }
+                Step::PutProject(project) => doc
+                    .get_node(project.id)?
+                    .is_none_or(|current| current != *project),
+                Step::CreateItem { .. } => true,
+                Step::PutItem(item) | Step::PutItemDropping { item, .. } => {
+                    let current = doc
+                        .get_node(item.id)?
+                        .ok_or(StoreError::UnknownNode(item.id))?;
+                    current != *item
+                }
+                Step::MoveItem { id, parent, place } => {
+                    !doc.is_placed(*id, Some(*parent), place.position())?
+                }
+                Step::SetDescription { id, text } => doc.description_text(*id)? != *text,
+                Step::Mark { node, root } => doc.mark_of(*node)? != Some(*root),
+                Step::Unmark { node, root } => doc
+                    .mark_of(*node)?
+                    .is_some_and(|held| root.is_none_or(|wanted| wanted == held)),
+                Step::Rederived { .. } => false,
+            };
+            if writes {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// What [`apply`] wrote.
@@ -889,6 +1072,7 @@ pub(crate) struct Draft<'a> {
     workflows: BTreeMap<WorkflowId, Workflow>,
     fields: BTreeMap<FieldId, FieldDef>,
     views: BTreeMap<ViewId, SavedView>,
+    dependencies: BTreeMap<DependencyId, Dependency>,
     projects: BTreeMap<NodeId, Node>,
     /// The name the last planned rename gave the workspace.
     renamed: Option<String>,
@@ -921,6 +1105,7 @@ impl<'a> Draft<'a> {
             workflows: BTreeMap::new(),
             fields: BTreeMap::new(),
             views: BTreeMap::new(),
+            dependencies: BTreeMap::new(),
             projects: BTreeMap::new(),
             renamed: None,
             items: BTreeMap::new(),
@@ -1176,6 +1361,20 @@ impl<'a> Draft<'a> {
         Ok((found.into_values().collect(), unreadable))
     }
 
+    /// Every readable dependency, live and deleted, as the commands planned so far leave them. A
+    /// row the document cannot read as a dependency is left out.
+    fn dependencies(&self) -> Result<Vec<Dependency>, KeelError> {
+        let mut found: BTreeMap<DependencyId, Dependency> = self
+            .doc
+            .dependencies()?
+            .dependencies
+            .into_iter()
+            .map(|dependency| (dependency.id, dependency))
+            .collect();
+        found.extend(self.dependencies.clone());
+        Ok(found.into_values().collect())
+    }
+
     /// The name of the workspace as the commands planned so far leave it; `None` while the
     /// document holds no workspace row.
     fn workspace_name(&self) -> Result<Option<String>, KeelError> {
@@ -1225,6 +1424,10 @@ impl<'a> Draft<'a> {
 
     fn set_view(&mut self, view: SavedView) {
         self.views.insert(view.id, view);
+    }
+
+    fn set_dependency(&mut self, dependency: Dependency) {
+        self.dependencies.insert(dependency.id, dependency);
     }
 }
 
@@ -1603,6 +1806,8 @@ fn plan_command(
         Command::ReorderView { id, between } => view::reorder(draft, env, id, between, steps),
         Command::DeleteView { id } => view::delete(draft, env, id, steps),
         Command::RestoreView { id } => view::restore(draft, id, steps),
+        Command::AddDependency { from, to } => dependency::add(draft, env, from, to, steps),
+        Command::RemoveDependency { from, to } => dependency::remove(draft, env, from, to, steps),
         Command::Batch { .. } => Err(ValidationError::NestedBatch.into()),
     }
 }
@@ -1812,6 +2017,18 @@ pub(crate) fn apply(
                 if current.as_ref() != Some(view) {
                     doc.put_view(view)?;
                     let entity = ChangedEntity::View(view.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
+                }
+            }
+            Step::PutDependency(dependency) => {
+                let current = doc.get_dependency(dependency.id)?;
+                if current.as_ref() != Some(dependency) {
+                    doc.put_dependency(dependency)?;
+                    let entity = ChangedEntity::Dependency(dependency.id);
                     if current.is_some() {
                         applied.record(entity);
                     } else {

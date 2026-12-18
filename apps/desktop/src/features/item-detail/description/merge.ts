@@ -133,6 +133,17 @@ function hunksOf(a: string[], b: string[]): Hunk[] {
   return hunks;
 }
 
+/**
+ * How many lines differ between `a` and `b`: the larger side of each change from one to the other.
+ * It tells which of two texts a third was made from, by which one it is closer to.
+ */
+export function changedLines(a: string, b: string): number {
+  return hunksOf(parse(a).lines, parse(b).lines).reduce(
+    (sum, hunk) => sum + Math.max(hunk.aTo - hunk.aFrom, hunk.bTo - hunk.bFrom),
+    0,
+  );
+}
+
 /** Whether two changes of the same base touch the same lines (see the top of the file). */
 function clash(a: Hunk, b: Hunk): boolean {
   const insertA = a.aFrom === a.aTo;

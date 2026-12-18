@@ -173,7 +173,7 @@ function Palette({
   );
 }
 
-const PROJECT_VIEW_PATH = /^\/projects\/[^/]+\/(list|board)\/?$/;
+const PROJECT_VIEW_PATH = /^\/projects\/[^/]+\/(list|board|calendar|gantt)\/?$/;
 
 /**
  * The command palette: the dialog that Ctrl+K and the sidebar button open, the built-in actions

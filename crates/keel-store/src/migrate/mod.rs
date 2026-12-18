@@ -1,18 +1,24 @@
 //! Document schema migrations: explicit, versioned steps that run when a workspace is opened.
 //!
-//! The schema version lives in the document (`meta.schema_version`, ADR-0005 rule 5). A
-//! [`Migration`] takes a document from version `from` to `from + 1`; the [`Registry`] lists
+//! The schema version lives in the document (ADR-0005 rule 5): the `meta.schema_version`
+//! register and, from version 4, the `meta.schema_versions` set, and the version is the highest
+//! of the two ([`WorkspaceDoc::schema_version`]). A register alone cannot be the version,
+//! because the library resolves concurrent writes to one key by last writer, so two replicas
+//! that migrate concurrently to different versions can leave it at the lower one; a set merges
+//! as a union. A document of version 3 or below has no set, and its version is its register.
+//! A [`Migration`] takes a document from version `from` to `from + 1`; the [`Registry`] lists
 //! them in order and [`Registry::check`] proves the list has no gap. [`Store::open`] compares
 //! the document's version with the registry's:
 //!
-//! * **Equal:** nothing runs and nothing is written.
+//! * **Equal:** no step runs. A register that reads below the version (a merge left it there)
+//!   is rewritten, see "The register" below; otherwise nothing is written.
 //! * **Below:** each pending migration runs as its own command through [`Store::command`], so
 //!   each is one commit, appended to the log and flushed before the next one starts, and
 //!   `open` returns only when the document is current. The commit carries the system identity
 //!   ([`AuthorContext::system`]: `SYSTEM_PERSON`, client `system`) and the command
 //!   `migrate:<name>`, so history shows it like any other change (ADR-0004 rule 5). The
-//!   runner, not the migration, writes the new `schema_version` into the same commit, so a
-//!   migration cannot leave the version behind.
+//!   runner, not the migration, writes the new version into the same commit, to the register
+//!   and as a member of the set, so a migration cannot leave the version behind.
 //! * **Above:** this client does not understand the document. The store opens read-only: the
 //!   document is loaded and can be read, nothing is written (no peer slot, no log, no
 //!   compaction) and every write API returns [`StoreError::ReadOnly`].
@@ -35,6 +41,23 @@
 //! before it stay, and the next `open` resumes from the version the log holds. A failed open
 //! leaves no half-migrated document on disk: the log holds whole steps or none of a step.
 //!
+//! # The register
+//!
+//! The version is read as the highest of register and set, so it never goes down. The register
+//! is also what a client that does not know the set reads, so a **writing** open (after its
+//! migrations), an import ([`Store::import_updates`]), a compaction ([`Store::compact`]) and a
+//! call that takes in other processes' records ([`Store::take_in_local_changes`]) that find the
+//! register below the version rewrite it, as one command of the system identity
+//! named `repair:schema-register` whose ID is derived from the workspace and the version. Two
+//! replicas, or two processes on one folder, that both find it low write the same value, which
+//! merges to one, and a document whose register is right is not written. A read-only open
+//! writes nothing, so it never repairs. A crash before the rewrite, or a rewrite that fails, loses
+//! nothing: the version is right without it, and the next writing open repairs it. After an
+//! import, a compaction or a call that took in other processes' records a failed rewrite does not
+//! fail the call, whose work is durable already;
+//! one that fails after its commit leaves the store unusable ([`Store::is_usable`]), and the
+//! caller opens the workspace again.
+//!
 //! # Determinism
 //!
 //! Two replicas, or two processes on one folder, may migrate the same document concurrently
@@ -46,8 +69,10 @@
 //! fresh operation ID on each replica, so concurrent migrations would create two nodes carrying
 //! one ID. A migration must not create nodes unless the step is made safe against that first.
 
+mod add_dependencies;
 mod add_views;
 mod mark_descendants;
+mod record_versions;
 mod registry;
 
 pub use registry::Registry;
@@ -89,8 +114,9 @@ pub struct Migration {
     pub to: u32,
     /// Names the step in the commit's command, `migrate:<name>`.
     pub name: &'static str,
-    /// Changes the document. It does not commit and does not write `schema_version`: the runner
-    /// does both, so the step is one commit.
+    /// Changes the document. It does not commit and does not write the schema version (the
+    /// register and the set member of the version the step reaches): the runner does both, so
+    /// the step is one commit.
     pub apply: fn(&mut WorkspaceDoc, &MigrationContext) -> Result<()>,
 }
 
@@ -105,7 +131,8 @@ pub struct AppliedMigration {
 }
 
 /// Runs every migration `registry` holds for the store's document, one commit each, and returns
-/// them in order. The document must be older than `registry` ends at.
+/// them in order; then brings the register up to the version if a merge left it below. The
+/// document must not be newer than `registry` ends at.
 pub(crate) fn run_pending(
     store: &mut Store,
     registry: &Registry,
@@ -118,6 +145,7 @@ pub(crate) fn run_pending(
     loop {
         let version = store.doc().schema_version()?;
         if version == registry.current() {
+            repair_register(store, clock)?;
             return Ok(applied);
         }
         let step = registry
@@ -155,4 +183,25 @@ pub(crate) fn run_pending(
             change,
         });
     }
+}
+
+/// Rewrites the `schema_version` register when it reads below the document's version (the
+/// highest of register and set), in one commit of the system identity, so that a client that
+/// reads only the register sees the version. Returns the commit, or `None` when the register is
+/// right and nothing is written. The store must be writing.
+pub(crate) fn repair_register(store: &mut Store, clock: &impl Clock) -> Result<Option<ChangeId>> {
+    let version = store.doc().schema_version()?;
+    if store.doc().schema_register()? >= version {
+        return Ok(None);
+    }
+    let meta = CommitMeta::new(
+        derived_id::<CommandId>(
+            store.workspace_id(),
+            &format!("command:repair-schema-register:{version}"),
+        ),
+        AuthorContext::system(),
+        "repair:schema-register",
+        clock.now(),
+    );
+    store.command(&meta, |doc| doc.set_schema_register(version))
 }

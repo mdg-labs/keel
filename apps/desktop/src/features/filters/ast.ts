@@ -84,15 +84,29 @@ export type Condition = BuiltinCondition | CustomCondition;
 
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+/**
+ * The UTC midnight that starts `day`, `offsetDays` later. `Date.UTC` reads the years 0 to 99 as
+ * 1900 to 1999, so the year is set on its own.
+ */
+export function utcDate(day: LocalDate, offsetDays = 0): Date {
+  const [year, month, date] = day.split("-").map(Number) as [number, number, number];
+  const moved = new Date(0);
+  moved.setUTCFullYear(year, month - 1, date + offsetDays);
+  return moved;
+}
+
 /** Whether `value` is a real calendar day written `YYYY-MM-DD`. */
 export function isLocalDate(value: unknown): value is LocalDate {
   if (typeof value !== "string") return false;
   const match = LOCAL_DATE.exec(value);
   if (!match) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  const date = new Date(Date.UTC(year, month - 1, day));
+  const date = utcDate(value);
   return (
-    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    year >= 1 &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
   );
 }
 
@@ -105,8 +119,7 @@ export function localToday(now: Date = new Date()): LocalDate {
 
 /** The day `days` after `date`. */
 export function addDays(date: LocalDate, days: number): LocalDate {
-  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
-  const moved = new Date(Date.UTC(year, month - 1, day + days));
+  const moved = utcDate(date, days);
   return `${pad(moved.getUTCFullYear(), 4)}-${pad(moved.getUTCMonth() + 1, 2)}-${pad(moved.getUTCDate(), 2)}`;
 }
 
@@ -317,33 +330,51 @@ export function depthOf(filter: Filter_Deserialize): number {
   }
 }
 
-/** What a list group or a board column adds to the merged filter: one predicate, with room to spare. */
-const RESERVED_EXTRAS: Filter_Deserialize[] = [
-  predicate({ type: "unassigned" }),
-  not(predicate({ type: "unassigned" })),
+/**
+ * What the views other than the calendar add to the merged filter, as room in the limits: the
+ * costliest extra of any of them, which is the dated filter of the Gantt chart and the calendar's
+ * counts (an `or` of two `not` predicates, five nodes and three levels). A list group, a board
+ * column and the hidden-item check add at most two nodes, so all of them fit in it.
+ */
+const VIEW_EXTRAS: readonly Filter_Deserialize[] = [
+  { type: "or", value: [not(predicate({ type: "unassigned" })), not(predicate({ type: "unassigned" }))] },
 ];
 
 /**
- * Whether the conditions, merged with the project, the kinds and what a group or a column adds,
- * stay within the core's limits on a filter.
+ * Whether the conditions, merged with the project, the kinds and `extras` (what a view adds,
+ * `VIEW_EXTRAS` by default), stay within the core's limits on a filter. The calendar passes its
+ * range's overlap, which is costlier than what the other views add.
  */
-export function fitsLimits(conditions: readonly Condition[]): boolean {
-  const merged = itemsFilter("project", conditions, "2000-01-01", RESERVED_EXTRAS);
+export function fitsLimits(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): boolean {
+  const merged = itemsFilter("project", conditions, "2000-01-01", extras);
   return countNodes(merged) <= MAX_FILTER_NODES && depthOf(merged) <= MAX_FILTER_DEPTH;
 }
 
 /** Whether another condition of this shape can be offered without the merged filter outgrowing the limits. */
-export function canAdd(conditions: readonly Condition[]): boolean {
+export function canAdd(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): boolean {
   // The costliest condition is the overdue preset under a `not`: and, not, and, predicate, not, predicate.
   const worst: Condition = { field: "due", not: true, date: { op: "overdue" } };
-  return fitsLimits([...conditions, worst]);
+  return fitsLimits([...conditions, worst], extras);
 }
 
-/** The conditions that fit the limits: the first ones, in order, up to the one that would not. */
-export function withinLimits(conditions: readonly Condition[]): Condition[] {
+/**
+ * The conditions that fit the limits: the first ones, in order, up to the one that would not. What
+ * is read from a URL or a saved view is cut with the default `extras`, so every condition the
+ * list, the board and the Gantt chart accept is kept.
+ */
+export function withinLimits(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): Condition[] {
   const kept: Condition[] = [];
   for (const condition of conditions) {
-    if (!fitsLimits([...kept, condition])) break;
+    if (!fitsLimits([...kept, condition], extras)) break;
     kept.push(condition);
   }
   return kept;

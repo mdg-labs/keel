@@ -1,11 +1,33 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { playwright } from "@vitest/browser-playwright";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vitest/config";
 
 const host = process.env.TAURI_DEV_HOST;
+
+// Vite keeps the bundled dependencies of the component tests in `node_modules/.vite/vitest/` and
+// reuses them while the lockfile and the optimizer config are unchanged, without scanning the
+// sources again. A commit that imports a dependency entry the cache lacks then makes Vite bundle it
+// while the tests run and reload the page under them, and the tests see two copies of React.
+// Vite includes the plugin names in the hash it checks the cache against, so a plugin named after
+// the bare imports of the sources drops the cache whenever that set changes, before any test runs.
+function dependencyImports(): Plugin {
+  const specifiers = new Set<string>();
+  const srcDir = path.resolve(import.meta.dirname, "src");
+  for (const entry of readdirSync(srcDir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.tsx?$/.test(entry.name)) continue;
+    const source = readFileSync(path.join(entry.parentPath, entry.name), "utf8");
+    for (const match of source.matchAll(/(?:from|import)\s*\(?\s*["']([^"'./][^"']*)["']/g)) {
+      specifiers.add(match[1]);
+    }
+  }
+  const hash = createHash("sha1").update([...specifiers].sort().join("\n")).digest("hex");
+  return { name: `keel:dependency-imports-${hash.slice(0, 12)}` };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -55,7 +77,7 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["src/**/*.test.ts"],
+          include: ["src/**/*.test.ts", "e2e/support/**/*.test.ts"],
           setupFiles: ["src/test/node-window.ts"],
         },
       },
@@ -65,6 +87,7 @@ export default defineConfig({
         // test server on 23315 through the same option, so two runs on one machine would collide;
         // not strict, the second run takes the next free port.
         server: { strictPort: false },
+        plugins: [dependencyImports()],
         test: {
           name: "components",
           include: ["src/**/*.test.tsx"],

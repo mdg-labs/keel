@@ -1,8 +1,10 @@
 import {
   ActivityIcon,
+  CalendarIcon,
   ColumnsIcon,
   FolderIcon,
   FolderPlusIcon,
+  GanttChartIcon,
   KeyboardIcon,
   ListIcon,
   PlusIcon,
@@ -34,6 +36,18 @@ function openView(
   if (view === "board") {
     void context.navigate({
       to: "/projects/$projectId/board",
+      params,
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
+    });
+  } else if (view === "calendar") {
+    void context.navigate({
+      to: "/projects/$projectId/calendar",
+      params,
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
+    });
+  } else if (view === "gantt") {
+    void context.navigate({
+      to: "/projects/$projectId/gantt",
       params,
       search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
     });
@@ -112,9 +126,36 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["kanban", "columns"],
     shortcut: shortcutOf("view:board"),
     icon: ColumnsIcon,
-    isAvailable: (context) => context.view === "list" && context.projectId !== undefined,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "board" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "board", true);
+    },
+  },
+  {
+    id: "view:calendar",
+    title: "Switch to calendar",
+    group: "View",
+    keywords: ["dates", "month", "week", "schedule"],
+    shortcut: shortcutOf("view:calendar"),
+    icon: CalendarIcon,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "calendar" && context.projectId !== undefined,
+    run: (context) => {
+      if (context.projectId !== undefined) openView(context, context.projectId, "calendar", true);
+    },
+  },
+  {
+    id: "view:gantt",
+    title: "Switch to Gantt",
+    group: "View",
+    keywords: ["timeline", "schedule", "dates", "chart"],
+    shortcut: shortcutOf("view:gantt"),
+    icon: GanttChartIcon,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "gantt" && context.projectId !== undefined,
+    run: (context) => {
+      if (context.projectId !== undefined) openView(context, context.projectId, "gantt", true);
     },
   },
   {
@@ -124,7 +165,8 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["rows"],
     shortcut: shortcutOf("view:list"),
     icon: ListIcon,
-    isAvailable: (context) => context.view === "board" && context.projectId !== undefined,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "list" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "list", true);
     },

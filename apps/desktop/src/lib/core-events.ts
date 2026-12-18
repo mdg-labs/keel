@@ -7,6 +7,7 @@ import {
   type Query_Deserialize,
 } from "./bindings.gen";
 import { CORE_QUERY_KEY } from "./query-client";
+import { WORKSPACE_INFO_KEY } from "./use-core";
 
 type EntityKind = ChangedEntity["type"];
 
@@ -27,11 +28,21 @@ const ITEM_READS: readonly EntityKind[] = [
 
 /**
  * What the markers of the whole workspace (`nodes: null`) are read for: a project's duplicate
- * prefix, a status's or a field's duplicate name. The answer also lists the markers of every item,
- * but the readers of the workspace markers pick the duplicates only, so an item edit does not
- * refetch it; the markers of named items are `READS.markers`.
+ * prefix, a status's or a field's duplicate name, a dependency on a cycle. A dependency is marked
+ * for the cycle it lies on, which adding or removing another dependency changes, and which also
+ * changes when an item at one of its ends is deleted or restored: a dependency with a deleted end
+ * is not counted. An event names the kinds of entity only, so every item change refetches the
+ * answer, which the readers of the workspace markers pick the duplicates and cycles from; the
+ * markers of named items are `READS.markers`.
  */
-const WORKSPACE_MARKER_READS: readonly EntityKind[] = ["project", "workflow", "status", "field"];
+const WORKSPACE_MARKER_READS: readonly EntityKind[] = [
+  "project",
+  "workflow",
+  "status",
+  "field",
+  "dependency",
+  "item",
+];
 
 /**
  * The kinds of changed entity that can alter the answer of each query. A query is refetched when
@@ -60,6 +71,7 @@ const READS: Record<Query_Deserialize["type"], readonly EntityKind[] | typeof EV
   activity: EVERYTHING,
   list_views: ["view"],
   get_view: ["view"],
+  list_dependencies: ["dependency", "item", "project"],
 };
 
 /**
@@ -78,8 +90,14 @@ export function affects(
   return event.entities.some((entity) => reads.includes(entity.type));
 }
 
-/** Marks the core queries the change can alter as stale; the mounted ones refetch. */
+/**
+ * Marks the core queries the change can alter as stale; the mounted ones refetch. A change that
+ * names no entity can be a newer Keel migrating the workspace, which makes it read-only: the
+ * workspace info says so (`read_only`), and the notice and the disabled write controls follow it,
+ * so it is read again too.
+ */
 export function invalidateAffected(client: QueryClient, event: ChangeEvent_Serialize) {
+  if (event.entities.length === 0) void client.invalidateQueries({ queryKey: WORKSPACE_INFO_KEY });
   return client.invalidateQueries({
     queryKey: [CORE_QUERY_KEY],
     predicate: (cached) => {

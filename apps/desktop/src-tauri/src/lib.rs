@@ -8,6 +8,9 @@ mod hazard;
 mod state;
 mod workspaces;
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Manager, Runtime};
@@ -70,6 +73,25 @@ fn forward_changes<R: Runtime>(
     })
 }
 
+/// How often an open workspace is looked at for the changes other local processes (the CLI, the
+/// MCP server) wrote (ADR-0012).
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// What the state needs from the app: the data directory, the forwarding of the change events of
+/// every workspace it opens to the UI (`kept` gets the thread that does it), and the look for the
+/// changes of other processes, whose events take the same way.
+fn host<R: Runtime>(
+    handle: AppHandle<R>,
+    data_dir: Result<PathBuf, commands::CommandError>,
+    kept: impl Fn(tauri::async_runtime::JoinHandle<()>) + Send + Sync + 'static,
+) -> Host {
+    Host {
+        data_dir,
+        attach: Box::new(move |changes| kept(forward_changes(handle.clone(), changes))),
+        look_every: Some(LOOK_EVERY),
+    }
+}
+
 /// Builds and runs the desktop app.
 ///
 /// # Panics
@@ -87,10 +109,11 @@ pub fn run() {
         .setup(move |app| {
             bindings.mount_events(app)?;
             let handle = app.handle().clone();
-            let state = AppState::new(Host {
-                data_dir: keel_core::default_data_dir().map_err(commands::CommandError::from),
-                attach: Box::new(move |changes| drop(forward_changes(handle.clone(), changes))),
-            });
+            let state = AppState::new(host(
+                handle,
+                keel_core::default_data_dir().map_err(commands::CommandError::from),
+                drop,
+            ));
             app.manage(state.clone());
             // Opening can take seconds: not on the main thread, which has to show the window.
             tauri::async_runtime::spawn_blocking(move || state.run_start());

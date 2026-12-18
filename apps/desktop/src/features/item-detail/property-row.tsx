@@ -74,10 +74,11 @@ export function NoValue() {
 /**
  * The look of a field typed in place (the `className` of an `Input`): no border until it is
  * hovered or focused, 28 px high at the sizes the app runs at, so it sits in a row like a
- * `ValueButton`.
+ * `ValueButton`. The refused look is `has-aria-invalid:`, which matches `aria-invalid="true"` only;
+ * an attribute selector would also match the `aria-invalid="false"` that a valid editor carries.
  */
 export const GHOST_FIELD =
-  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-[[aria-invalid]]:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:placeholder:text-muted-foreground";
+  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-aria-invalid:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:placeholder:text-muted-foreground";
 
 /** An icon-only button's name, shown on hover and focus. */
 export function WithTooltip({

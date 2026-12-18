@@ -12,7 +12,8 @@
 //! pending (the `migrate` module docs have the rules), appends each command's update to the log
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
 //! newer than this client understands opens read-only. It also takes in updates another replica
-//! exported and logs them durably. The commands that write the document are another layer's work.
+//! exported and logs them durably, and, when asked, the records that other processes of the
+//! workspace appended to their own logs since it last looked. The commands that write the document are another layer's work.
 //! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
 
 mod codec;
@@ -28,13 +29,13 @@ mod text;
 mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
-pub use entities::StoredViews;
+pub use entities::{StoredDependencies, StoredViews};
 pub use error::StoreError;
-pub use history::HistoryWalk;
+pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{
     CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
-    SkipKind, Skipped, Source, Store, WorkspacePeek, peek_workspace,
+    SkipKind, Skipped, Source, Store, TakenIn, WorkspacePeek, peek_workspace,
 };
 pub use tree::Position;
 

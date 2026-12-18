@@ -5,8 +5,8 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: M2 (UI basics) on top of M1 (core). The core crates (`keel-domain`, `keel-store`,
-`keel-index`, `keel-core`) implement the data model, persistence
+Status: M4 (Calendar and Gantt) on top of M3 (agent access), M2 (UI basics) and M1 (core). The core crates (`keel-domain`,
+`keel-store`, `keel-index`, `keel-core`) implement the data model, persistence
 ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
 commands, queries, the index, history and merge normalization described below. The randomized
 convergence tests of [ADR-0006](docs/adr/0006-convergence-tests.md) are in
@@ -21,19 +21,30 @@ workspace a call is meant for and any core `Command`, and `core_query` the works
 nothing), next to `workspace_info` (which opens the workspace again after a failed start and names
 the person the app acts as) and `app_info`, with a `core-changed` event that carries the core's
 change event. The window is a sidebar and a page, routed by `apps/desktop/src/routes/`: the home
-page, which goes to the project and view that were open last (`home.tsx`); the list and the board of
-a project, with filters (`project.tsx`, `features/list/`, `features/board/`); the settings of a
+page, which goes to the project and view that were open last (`home.tsx`); the list, the board, the
+calendar and the Gantt chart of a project, with filters (`project.tsx`, `features/list/`,
+`features/board/`, `features/calendar/`, `features/gantt/`; section 7); the settings of a
 project (`settings/project.tsx`); search (`search.tsx`); the activity page (`activity.tsx`); the
 trash, where deleted projects, items and views are restored (`trash.tsx`); and the settings of the
 workspace: appearance, workflows, custom fields and people (`settings/`). The detail panel of the
 open item is part of every route (`features/item-detail/`). The command palette and the keyboard
 shortcuts (`features/commands/`), undo and redo (`features/undo/`) and the switch between workspaces
-(`features/workspaces/`) are in the shell. The document also holds saved views, written by the
+(`features/workspaces/`) are in the shell. The running app shows the changes other local processes
+make to its workspace within a moment (section 3.3). The document also holds saved views, written by the
 commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and `RestoreView` and
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
-renames, reorders, deletes and restores them (`features/views/`). The Gantt and Calendar views, the
-CLI and the MCP server are not implemented; a saved view of the Gantt or Calendar kind is listed in
-the sidebar and cannot be opened.
+renames, reorders, deletes and restores them (`features/views/`); a saved view of any of the four
+kinds opens its page. It also holds dependencies between items, written by the commands
+`AddDependency` and `RemoveDependency` and read through `ListDependencies`; the detail panel of an
+item lists and edits its dependencies (`features/item-detail/dependencies/`) and the Gantt chart
+draws them as links. The `keel` CLI
+(`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
+and history, creates and changes projects and tasks, and runs any other query or command of the
+core given as JSON (`keel query`, `keel exec`), as text or as JSON (section 6). The `keel-mcp`
+server (`crates/keel-mcp`) reads the same over stdio, as MCP tools, and creates and changes
+projects and tasks (section 6). How to install and register them is in
+[docs/agent-access.md](docs/agent-access.md). Workflows, fields, people and views have no write
+subcommand of the CLI and no write tool of the MCP server (`keel exec` reaches them).
 
 ## 1. Goals and constraints
 
@@ -94,7 +105,7 @@ flowchart TB
 | `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
-| `keel-mcp` | `keel-mcp` binary: stdio MCP server; tools = core commands and queries. | `keel-core` only |
+| `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries, the write tools core commands. | `keel-core` only |
 | `apps/desktop/src` | React UI: routes, views, components (coss ui), TanStack Query over the generated bindings. Never touches storage. | generated bindings |
 
 The dependency rule ("adapters depend on `keel-core` only") is checked in CI by inspecting
@@ -131,11 +142,22 @@ sequenceDiagram
   history rows of its commit, in one transaction together with the document version the index then
   reflects. That version is a version vector of the document (for each peer that has written, how
   much of its history the document holds, as bytes; not Loro's frontiers), compared byte for byte.
-  If the process dies between the commit and the index update, the recorded version differs from the
-  document's and the next open rebuilds the index in full. A catch-up from the entities changed
-  since the recorded version does not exist yet (#54).
-- An index update that fails never fails the command, which is durable. The core rebuilds the index
-  at once; if that fails too, the index is unavailable and queries are answered from the document
+  If the process dies between the commit and the index update, the recorded version is one the
+  document holds and has gone past, and the next open catches the index up from it (3.3).
+- The local processes of a workspace (the app, the CLI, the MCP server) share one index file,
+  `index.sqlite`, and the version it records is the rule for who may use or write it: a process uses
+  the file only when it records the version of its own document, brings it forward when it records
+  an older version of that document, and leaves it alone when it records a version its document has
+  not reached (it answers from its document, 3.2, until it has taken in the changes). A file another
+  process already brought to this process's version is used as it is. The index is not per process:
+  two processes that take in each other's changes do not rebuild it after one another. Every write
+  checks in its own SQLite transaction that the file still records what the decision was made on,
+  so a process that brought the file forward in between is not overwritten: the writer reads the
+  record again and decides again (a bounded number of times, after which it leaves the file alone
+  and answers from its document).
+- An index update that fails never fails the command, which is durable. The core brings the index
+  current at once (a catch-up from the recorded version, a full rebuild when that cannot be done);
+  if that fails too, the index is unavailable and queries are answered from the document
   (see 3.2) until the next command that reaches the commit stage, import or open brings it current.
 - Batch commands (multi-select edits) are still one commit.
 
@@ -150,7 +172,7 @@ themselves are read from the document. Every other query
 `Query::Markers`, and `ListChildren` with `include_deleted`) reads the document.
 
 When the index cannot answer for exactly the document version the core holds (it is unavailable, the
-workspace is read-only and has none, another process rewrote the file, or a read failed), the
+workspace is read-only, another process rewrote the file, or a read failed), the
 answer is still the document's: `ListChildren`, `ListProjects` and `ItemByKey` read the document
 directly (`ItemByKey` reads every node);
 `Items` and `Search` run the same query on a temporary index built from the document in memory,
@@ -197,11 +219,12 @@ candidates comes after: a current key before an alias, then the earlier by creat
 answers `GetItem`'s `ItemDetail`.
 
 `Query::Markers` lists the tolerated states of section 4.1 that a client shows with a marker
-(misplaced, duplicate prefix, duplicate name, incomplete). It is read from the document on every
-call, never from the index.
+(misplaced, duplicate prefix, duplicate name, missing category, incomplete, dependency cycle). It is read from the
+document on every call, never from the index.
 
 The UI caches query results with TanStack Query and invalidates them on change events from the
-core.
+core; an event that names no entity (a change another local process made, section 3.3) refetches
+every mounted query and the workspace info.
 
 ### 3.3 Remote changes (other local processes through the store now, other devices later)
 
@@ -218,27 +241,75 @@ sequenceDiagram
   S->>S: append the blob to this peer's log + fsync
   K->>N: normalize (reads the whole document)
   N->>S: repair commits if a domain rule broke (system author)
-  K->>I: rebuild the index (catch-up: #54)
+  K->>I: catch the index up from its recorded version
   K-->>U: change events (the import, then one per repair)
 ```
 
 - The diagram is the path of a blob handed to `Core::import_updates`. Nothing outside tests calls
-  it yet; the relay will, and a running process picking up other processes' logs is M3
-  ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
+  it yet; the relay will. The changes of other local processes take the same path after the
+  document changed, through `Core::take_in_local_changes` (below,
+  [ADR-0012](docs/adr/0012-agent-access-process-model.md)).
 - An import is not a command: the imported changes keep the authors, clients and command metadata
   their writers recorded, and the repairs that follow are system-authored commits
   ([ADR-0004](docs/adr/0004-single-write-path.md), implementation notes).
 - Before the document changes, the blob is checked: it must be an update, must not hold another
-  workspace's creation, must not raise the schema version beyond what this client understands, and
-  must apply whole. A blob that waits for changes the document lacks is refused.
-- The changes of other local processes reach a process today through the store, not through
-  `import_updates`: when it opens the workspace (the store imports every peer's log) and when a
-  compaction takes in what other processes wrote. They keep their original authors, and both run
-  the same normalization and index steps. Importing another running process's new log
-  records while the workspace is open is not implemented.
+  workspace's creation, must not raise the schema version beyond what this client understands
+  (judged by the version the document would have, see section 4), and must apply whole. A blob that waits for changes the document lacks is refused.
+- The changes of other local processes reach a process through the store, not through
+  `import_updates`: when it opens the workspace (the store imports every peer's log), when a
+  compaction takes in what other processes wrote, and when its caller asks it to look with
+  `Core::take_in_local_changes`. They keep their original authors, and all three run the same
+  normalization and index steps. The last is the one a running process uses to pick up the others'
+  writes: the desktop app polls it (100 ms gave a median pickup of 61 to 88 ms at 0.1 ms per idle
+  scan, ADR-0012) and the MCP server calls it before each tool call; the core starts no
+  thread. It is an entry point of its own next to `import_updates` because another process's record
+  is in that process's log already, so `import_updates` would store every record a second time, in
+  the log of every running process. The store keeps how far it has read each log segment and reads
+  only what was added; it imports complete records straight from the other peer's log without
+  writing them to its own, so `Core::take_in_local_changes` appends nothing for them (repairs of
+  normalization, and the rewrite of a schema version register that is low, are commits of this
+  process as after an import). It flushes the segments it imported from before its next own append.
+  A file that ends inside a record is an append that is not finished, whatever its size: nothing is
+  imported from it and nothing is reported until it is whole. A read-only process holds no peer
+  slot, so it reads the segments of its own peer as well. Damage stops the reading of that log only
+  and is in the call's result; a call that finds nothing new sends no event and writes nothing.
+  Records of a newer schema make the workspace read-only.
+- The desktop shell looks about every 100 ms while a workspace is open (`look_for_changes` in
+  `apps/desktop/src-tauri/src/state.rs`, started when a session opens and wired in
+  `apps/desktop/src-tauri/src/lib.rs`): a thread of its own per open workspace calls
+  `Core::take_in_local_changes`, and what the core announces reaches the UI as `core-changed`
+  through the subscription that forwards every event of the workspace. A look never waits for the
+  core: when a command or a query holds it, the look is skipped, not queued. The thread holds its
+  session only while it looks, so a switch, a close or a retry ends it, and the session that
+  replaces it starts one of its own. A look that fails leaves the workspace open, is reported once
+  per cause and is repeated after a pause; a damaged foreign log is reported once, by the look
+  that finds it. A core that a failure closed ends the thread without an event: the UI finds out
+  with its next call, which is answered as `workspace_closed` and offers the retry that opens the
+  workspace and starts the looking again.
+- The event of changes taken in names no entity, so the UI refetches every mounted query
+  (section 3.2) and reads the workspace info again, which is how a workspace that a newer Keel
+  migrated becomes read-only on screen: the notice shows and the write controls are disabled
+  without a restart. An editor that is open keeps what the user is typing, as for any change from
+  elsewhere.
 - An import that took in changes, a compaction that took in changes, and an open that finds the
-  recorded version different from the document's rebuild the index in full, once, after the
-  repairs. Catching the index up from the changes since its recorded version is #54.
+  index recording another version than the document's bring it current once, after the repairs,
+  from the version the file records: the history records of the commits the file lacks, and the
+  entities whose state differs between the two versions as the merged document reads it (a write
+  that wins against a concurrent one changes an entity that no record of its commit names), name
+  the entities to write again, and the records are written themselves, in one transaction, so the
+  cost grows with the commits taken in and not with the workspace (`Index::apply_changes`; the
+  commits and entities are found by `WorkspaceDoc::history_since`). A file that records the document's version is used as it is, also
+  when this process holds a handle on it from before, and one that records a version the document
+  is behind is not written to. The index is rebuilt in full instead when the catch-up cannot be
+  done safely: no completed rebuild, another index schema, a recorded version the document does
+  not hold and is not behind, a change history cannot place, a commit that began before the recorded version, a
+  commit that wrote the `peers` map while the index holds history rows of commits without
+  metadata (it can change their author), a container the recorded version held that the commits
+  took out of the document (a row another client wrote that a later write to the same key
+  replaced), a tree node the recorded version held whose `id` the commits set again or that they
+  bring back into the tree (a history record is placed by the container's path and the `id` of its
+  node as the document holds them now, so the records of the commits that wrote to them belong
+  elsewhere), or a failing step.
 
 ## 4. Data model sketch
 
@@ -261,21 +332,21 @@ erDiagram
   NODE ||--o{ FIELD_VALUE : "custom values"
   FIELD_VALUE }o--|| FIELD_DEF : "typed by"
   NODE ||--o{ ATTACHMENT_REF : attachments
-  NODE ||--o{ DEPENDENCY : "blocks / precedes (M4)"
+  NODE ||--o{ DEPENDENCY : "blocks / precedes"
 ```
 
 **Document root**
 
 | Key | Content |
 |---|---|
-| `meta` | `schema_version`, `workspace_id`, `name`, `created_at/by`, `updated_at/by` |
+| `meta` | `schema_version`, `schema_versions` (set, from version 4), `workspace_id`, `name`, `created_at/by`, `updated_at/by` |
 | `people` | map `PersonId → { kind: human \| agent, display_name, email?, created_at/by, updated_at/by, deleted_at/by? }` |
 | `peers` | map `PeerId` (decimal) `→ { person_id, client: app \| cli \| mcp, device_label, first_seen }` |
 | `workflows` | map `WorkflowId → { name, statuses, transitions?, created_at/by, updated_at/by, deleted_at/by? }`; `statuses` is a map `StatusId → { name, category: todo \| in_progress \| done, color, rank, deleted_at/by? }`, read in `rank` order with ties broken by status ID; `transitions` is the optional allow-list, a list of `[from, to]` status ID pairs, absent when every move is allowed |
 | `fields` | map `FieldId → { name, type, options, required, created_at/by, updated_at/by, deleted_at/by? }`; `options` is a map `OptionId → { name, rank, deleted_at/by? }`, read in `rank` order with ties broken by option ID |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
 | `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter, sort, group_by?, columns, rank, created_at/by, updated_at/by, deleted_at/by? }`; every property is a key of the row, so replicas that change different properties both keep their change; `scope`, `filter`, `sort`, `group_by` and `columns` are each one JSON text value: `scope` is `{"type":"workspace"}` or `{"type":"project","project":NodeId}`, `filter` the filter AST, `sort` a list of `{key, direction}`, `group_by` a tagged key (status, assignee, priority, kind, parent, custom field), absent for none, `columns` a list of tagged keys; two replicas that change the same one keep the later write whole. Read in `rank` order with ties broken by view ID; a row that cannot be read is reported beside the views, not dropped. Added by the migration from version 2 (`add-views`), which writes nothing but the version: a root map exists without being created |
-| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4, added by a migration) |
+| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, created_at, created_by, deleted_at/by? }`; `from` is the predecessor and `to` the successor, both node IDs, and `kind` is stored so that a later kind is an addition; every property is a key of the row. A command writes a dependency only between two items (epic, task or subtask, never a project) of one project, and never an item to itself (`keel_domain::check_ends`); a row read from the document is returned as stored even when it breaks that. `keel_domain::DependencyState` is computed from the two items' dates and never stored: `violated` when the successor's `start_date` is on or before the predecessor's `due_date`, `kept` when both are set and the start is after, `unscheduled` when either date is missing. The query `ListDependencies { project, include_deleted }` reads the document (not the index) and lists a project's dependencies by `(created_at, id)`, each with its two items and its state; a dependency belongs to the project its ends are in (one whose ends are in two projects belongs to neither); one that is deleted, or has an end that is deleted, shown nowhere (below a deleted project) or not an item the document holds, is left out unless `include_deleted`, and restoring the item brings it back without a write; of two live rows for one `(from, to)` pair (two replicas added it concurrently) the earlier by `(created_at, id)` is listed and the other is not; a row that cannot be read is reported beside the readable ones, in every answer. `AddDependency { from, to }` writes one new row and is refused for an end that is missing, deleted, shown nowhere or a project, for ends in two projects, for one item on itself, for a pair that has a live row, and for a dependency that would close a cycle among the live dependencies between shown items; `RemoveDependency { from, to }` writes the tombstone of every live row of the pair in one commit (two rows after a concurrent add) and makes no commit for a pair with no live row. Each is the other's inverse, so undo needs no restore command and a removed row stays in the document; a removal has no inverse when adding the pair back would be refused in the state it leaves (an end deleted since, or a cycle). Added by the migration from version 4 (`add-dependencies`), which writes nothing but the version: a root map exists without being created, so two replicas that migrate concurrently share one map |
 
 **Node (tree item)** — stored as the tree node's metadata map:
 
@@ -307,10 +378,23 @@ of the deleted item, in the same commit. A node is deleted when it has a tombsto
 mark. Restoring the item clears its tombstone and every mark in its project that names it, so
 exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
 Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
-shows that subtree again. The document schema version is 3; the migration from version 1
+shows that subtree again. The document schema version is 5; the migration from version 1
 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
 document, and leaves a node whose only deleted ancestor is a project unmarked; the migration from
-version 2 (`add-views`) adds the `views` root map.
+version 2 (`add-views`) adds the `views` root map; the migration from version 3
+(`record-schema-versions`) adds the `meta.schema_versions` set; the migration from version 4
+(`add-dependencies`) adds the `dependencies` root map.
+The schema version of a document is the highest of the `meta.schema_version` register and the
+members of the `meta.schema_versions` set, never the register alone. The register is one value
+that the library resolves by last writer, so when two replicas migrate concurrently to different
+versions it can read the lower of the two after they exchange commits; the set (a map from the
+version to `true`, which each creation and each migration step writes in the commit that reaches
+the version) merges as a union and its highest member never goes down. A document of version 3 or
+below has no set, and its version is the register; a set that lacks the register's version does
+not lower the version below the register. A client that opens a document whose version is above
+what it understands opens it read-only. A writing open, an import and a compaction that find the
+register below the version rewrite it in a commit of the system identity
+(`repair:schema-register`), so that a client that reads only the register sees the version.
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -355,7 +439,7 @@ index materializes it in its `history` table for the entity and activity views
   that grow faster than the commit; Keel never writes such a structure. Keeping the core working
   after an import of a malformed update, which covers this cost, is #56.
 
-**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 4):
+**Index schema** (`crates/keel-index/src/schema.rs`, index schema version 6):
 
 - `index_meta`: one row with the index schema version and the document version the index reflects
   (bytes; absent until a rebuild has completed).
@@ -363,7 +447,9 @@ index materializes it in its `history` table for the entity and activity views
   status is keyed by its workflow and ID, and has an index on its ID alone.
 - `nodes`: one row per node with its kind, key, title, parent, project, sibling position, workflow,
   status and the status's category, dates, priority, `rank`, a deleted flag with when and by whom
-  (the node's own tombstone or a deletion mark), and its audit fields. `key_aliases`, `assignees`
+  (the node's own tombstone or a deletion mark), the node whose deletion mark it reads its tombstone
+  from (`cascaded_from`, with a partial index on it: when that node's own deletion changes, the
+  nodes it marked are written again), and its audit fields. `key_aliases`, `assignees`
   and `field_values` (one row per value that reads as a value of the field's current type; a multi
   select has a row per chosen option) belong to it.
   Indexes cover the parent and sibling position, the project and rank, the status, the key and
@@ -375,7 +461,9 @@ index materializes it in its `history` table for the entity and activity views
   Lamport time, command ID, time, author, client, attribution (`commit`, `peer` or `unknown`),
   command name, entity kind and ID, and the field changes as JSON. The author's kind is read from
   `people` when history is read. Two indexes serve it, one keyed on entity kind and ID and one on
-  time; both end in the order history is read in, newest first, then by change and entity.
+  time; both end in the order history is read in, newest first, then by change and entity. A
+  partial index on the attribution holds only the rows of commits without readable metadata, whose
+  author the `peers` map names, so that asking whether there are any is a lookup.
 - `nodes_fts`: FTS5 over title and description (tokenizer `unicode61 remove_diacritics 2`, prefix
   indexes for 2 to 4 characters). `search_rows` holds the rowid each node's entry is stored
   under, so an entry is found, replaced and deleted by rowid, not by a scan of the FTS table.
@@ -395,7 +483,7 @@ idempotent when two replicas both apply them).
 
 - **When it runs:** after every `Core::import_updates` that took in changes, in `Core::open`, and
   after a compaction that took in the changes of other processes; in each case before the index is
-  brought current, so a repair costs no second rebuild. The two-replica scenarios in
+  brought current, so a repair costs no second index update. The two-replica scenarios in
   `crates/keel-core/tests/normalize.rs` exercise it; the randomized convergence tests of ADR-0006
   are #36. A workspace written by a newer Keel is read-only and is never repaired. Ordinary
   commands do not run it.
@@ -418,6 +506,10 @@ idempotent when two replicas both apply them).
 | Several items of a project with the same `rank` | Repair: the item with the highest ID keeps the rank, the others get ranks between the next smaller rank and it, in ID order, so no item changes place. `ReorderItem` re-spaces tied neighbours it meets by the same rule |
 | Two live projects with the same key prefix | Shown as-is with a "duplicate prefix" marker on the later project by `(created_at, id)`; offered rename; no write |
 | Two live statuses in one workflow, or two live fields, with the same name | Shown as-is with a "duplicate name" marker; offered rename; no write |
+| A live workflow with no live `todo` status, or none of `done` (two replicas each deleted, or moved to another category, a different one of the last two) | Reported (`Violation::WorkflowWithoutCategory`) and shown with a "missing category" marker on the workflow; offered fix: add a status of the category or change a status's category; no write. A command on the workflow is refused for it only when the command takes the last live status of a category away, so rename, reorder and `SetTransitions` work and `AddStatus` or `SetStatusCategory` into the category clears the state. `CreateItem` without a status (which starts the item in the first live `todo` status) in a project that follows it is refused (`NoLiveTodoStatus`) while no live `todo` status exists, and with a live status given it succeeds, and an item whose status is gone reads with no status when the workflow has no live `todo` status to fall back to |
+| Dependencies that form a cycle (two replicas each added one direction of a pair of items, or an item was restored whose dependencies close one) | Tolerated: every dependency of the cycle is kept and listed, `Violation::DependencyCycle` is reported and `Query::Markers` returns a `DependencyCycle` marker on each of them; offered fix: remove one dependency of the cycle (`RemoveDependency`); no write. Only a dependency that `ListDependencies` lists counts, so a dependency hidden by a deleted end closes no cycle until the end is restored; `AddDependency` is refused for a pair that would extend or close a cycle |
+| Two live dependencies for one pair of items (two replicas added the same pair) | Read as one: `ListDependencies` lists the earlier row by `(created_at, id)`, no marker, no violation; `AddDependency` of the pair is refused and `RemoveDependency` writes the tombstone of both rows; no write |
+| A dependency whose end was deleted concurrently (or whose end sits below a deleted project) | Hidden while the end is deleted, not removed: the row stays live, `ListDependencies` leaves it out unless `include_deleted`, and restoring the end brings it back; `RemoveDependency` of the pair still removes it; no write |
 | Item without a value for a required field | Shown as incomplete; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
 | Node whose `deleted_with` names a node that is no longer above it (it was moved out of the subtree concurrently with the deletion) or that is not deleted now (it was restored concurrently) | The node is deleted, as its mark says, wherever it is; reported as a stale deletion mark; restoring the marking node, if it is deleted, or the node itself clears the mark; no write |
@@ -427,10 +519,11 @@ project, a project without a usable workflow, ...) is unhandled: `check_invarian
 `Normalized::unhandled` report it and nothing writes it away.
 
 `Query::Markers` returns the markers of the tolerated states above that a client shows: misplaced,
-duplicate prefix, duplicate name and incomplete. They are read from the document, not the index.
-Asked for named nodes, it reads those nodes, their ancestors up to the project and, when a project
-is named, the project roots, rather than the whole workspace; the markers on statuses and fields
-(which belong to no node) are only in the answer without a list of nodes.
+duplicate prefix, duplicate name, missing category, incomplete and dependency cycle. They are read from the
+document, not the index. Asked for named nodes, it reads those nodes, their ancestors up to the
+project and, when a project is named, the project roots, rather than the whole workspace; the
+markers on statuses, fields, workflows and dependencies (which belong to no node) are only in the answer
+without a list of nodes.
 
 ## 5. Sync readiness
 
@@ -440,7 +533,7 @@ is named, the project roots, rather than the whole workspace; the markers on sta
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
 | Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
-| Schema version in the document | `meta.schema_version` (currently 3); `keel-store::migrate` |
+| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 5); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |
@@ -452,14 +545,158 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
 
 ## 6. Agent access
 
+How to install the two programs, register the server in Claude Code and use them is in
+[docs/agent-access.md](docs/agent-access.md); this section is the design.
+
 - **CLI** `keel`: subcommands mirror core queries and commands (`keel task list --project KEEL
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
-  default, `--json` for machines.
-- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): tools for reading (list/search/get projects,
-  tasks, views, history) and writing (create/update/move/delete tasks, set status/fields, comment
-  later). Each tool maps to one core command or query, with the same validation.
+  default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
+  `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
+  `view list`, `history [<task or project>] [--since]`) and so do the write commands for projects
+  and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
+  field|move|depend|undepend|delete|restore`); every other query and command of the core,
+  workflows, fields, people, views and batches included, is reachable through `keel query` and
+  `keel exec`.
+  - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the
+    data folder, and with several the command fails and lists them), `--agent <name>`
+    (`KEEL_AGENT`, default `Claude`) and `--json`; the data folder is the core's
+    (`KEEL_DATA_DIR`). An empty environment variable counts as not set; one that is not valid
+    Unicode is wrong usage. Every argument that names an entity is a key, a name or an ID, resolved
+    by the core's `resolve_*` functions; an unknown or ambiguous name prints the candidates.
+  - *Output:* with `--json`, stdout is exactly one JSON value, the core's view types, and a page
+    has `total`; an error is one `{"kind", "message"}` object on stderr (the kinds of `KeelError`,
+    plus `usage` and `output`). A note that is no error (a workspace written by a newer Keel is
+    read-only; a repair made or failed while opening) is told as soon as the workspace is open,
+    before the answer and also when the command then fails: one `{"kind": "note", ...}` object per
+    line, so standard error holds the notes and, last, the error, whose kind is never `note`.
+    Without `--json`
+    the output is text, every piece of stored data written with its control characters, line
+    breaks and direction marks as escapes, and a page that is not complete says how many there are.
+    The exit code is 0 for success, 1 for a refusal or a failure (a reader that went away
+    included) and 2 for wrong usage, documented in `keel --help`.
+  - *Dates:* the due filters take a calendar date (`YYYY-MM-DD`, no time zone, as the core
+    compares due dates). `--since` takes a date, which is the start of that day in UTC, or an
+    RFC 3339 timestamp with a zone, and applies to the history of the whole workspace only.
+  - *What reading does:* it opens the workspace as the agent's identity, which writes no person
+    and makes no commit, and the process never compacts. Opening does what the app's open does: a
+    document of an older version is migrated, the states a merge left are repaired by commits of
+    the system author (the CLI reports a repair in a note) and a missing index is rebuilt. A
+    workspace another process has open is read; an open waits up to 2 s for a compaction or
+    creation in another process and then fails with a storage error.
+  - *Query and exec:* `keel query` and `keel exec` read one core `Query` or `Command` as JSON from
+    an argument, from `--file <path>` or from standard input (`-`; a UTF-8 byte order mark in
+    front is ignored) and print the core's `QueryResult` or `Executed` as one JSON value, with or
+    without `--json` (which then only makes the errors and notes on stderr JSON). The text goes
+    to the core's strict reader, which refuses an unknown field at any depth and a repeated key,
+    so there is nothing between the text and the core that could drop one; entities are named by
+    ID, nothing is resolved by name. `exec` runs the command as the agent through
+    `Core::execute`, exactly like the write commands: one commit (a `batch` is one commit of
+    all its commands or none), the core's refusals with exit code 1, and the agent's person only
+    for a command that changes something. JSON that is not a command (for `exec`) or a query (for
+    `query`), including the other kind, is refused before the workspace is opened, with exit
+    code 1 and the kind `validation`; a file or standard input that cannot be read is wrong
+    usage. `exec --list` prints `Command::NAMES` and opens no workspace. There is no option for
+    raw document updates, document export or SQL: only a `Query` or a `Command` reaches the core.
+  - *What writing does:* every write opens the workspace as the agent (client `cli`), resolves
+    each name through the core's `resolve_*` functions, builds one core command and runs it, so a
+    command is one commit and what a value may be is the command's rule: a refusal is printed as
+    the core words it, with exit code 1, and writes nothing, the agent's person included. An
+    invocation that needs several commands on entities that exist (`task field` with several
+    fields) is one `Command::Batch`. `task create` with a description is two commits, `create_item`
+    and `set_description`, because a batch cannot name the item an earlier command of it creates;
+    when the second fails the error names the key of the task that exists and says that its
+    description is missing (exit code 1, and with `--json` the error object also holds `created`
+    and `missing`). A description comes from an argument, a file or standard input (`-`) and keeps
+    its line breaks as given. Deletes are the core's soft deletes and the output says which
+    command restores, with the workspace and the entity named by ID (`keel --workspace <ID> task
+    restore <ID>`); a removed dependency names its restore only when the core can add it again.
+    A write prints the key and ID of what it changed and, with `--json`, one value that says
+    whether anything changed; a command that changed nothing says so and exits with 0. A
+    workspace written by a newer Keel refuses every write with the core's read-only error.
+- **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the tools are `list_projects`,
+  `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
+  description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
+  `list_views`, `get_history` and `get_activity`, and the tools that write: `create_project`,
+  `rename_project`, `delete_project`, `restore_project`, `create_task`, `update_task`,
+  `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`,
+  `add_dependency`, `remove_dependency`, `delete_task` and `restore_task`. Each tool maps to one
+  core query or command, with the same validation: the read tools are annotated read-only, the
+  write tools are not, and the write tools that can remove something are marked destructive: the
+  deletes and `remove_dependency` (the core's soft deletes, whose answer names the restore call,
+  `remove_dependency`'s only when adding the dependency again would be accepted) and
+  `set_description`, `set_assignees`, `set_field_value` and `update_task`, which can empty a
+  value. Comments (Q10) and the tools for workflows, field definitions, views and people
+  (`keel exec` covers them) are not offered, and no tool takes a raw command, raw document data
+  or SQL.
+  - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the
+    identity is "<name> via MCP", client `mcp`) mean what they mean for `keel`. A workspace that
+    cannot be chosen or opened ends the server with a message on standard error that says which
+    workspaces there are; standard output carries protocol messages only. The server keeps the
+    workspace open until its standard input is closed, as a peer of its own, and opens it with
+    the core's default compaction policy: a long-lived process that writes would otherwise leave
+    its log to the next one. Opening and reading write no person; the first command that changes
+    the document does, as for `keel`. Like the app's, its open migrates a document of an older
+    schema version, rewrites a schema version that a merge left low and repairs the states a merge
+    left (commits of the system author), takes a peer slot with a log segment of its own and
+    builds or catches up the index file; taking in other processes' changes repairs and rewrites
+    the version the same way. Only the repairs are reported. A compaction needs the workspace
+    lock exclusively, which fails while another process has the workspace open. Every call can
+    make the attempt, a read too: the core checks whether the log is due after every command and
+    after taking in other processes' changes, and counts the records it took in. An attempt waits
+    up to 250 ms for the lock inside that call, and a refused one is repeated after the log has
+    grown by a quarter of the record threshold.
+  - *Writes:* a write tool resolves its names through the core's `resolve_*` functions and runs
+    exactly one command as the agent, and the server checks nothing itself. The command is one
+    commit; the first command of an agent whose person the document does not hold is preceded by
+    a commit of its own that writes the person, which stays if the command's commit fails. The
+    answer says whether the command changed anything (`changed`: `false` writes nothing and makes
+    no history entry), what it did, the key and ID, the document version and the project or task
+    as the read tools show it; a delete also names the call that undoes it. A call refused by
+    the core, or whose arguments cannot be read, makes no commit of the agent's. When the command was committed
+    and the answer could not be completed, the tool error says that the change was made, so that
+    the client does not repeat it. `create_task` takes no description and
+    `set_description` and `set_assignees` replace the whole text or set, so a client reads the
+    task right before (refusing a text made from an old read would need a new argument of the
+    command and is not made). A date or priority is taken away with a `clear_` argument, never
+    with `null`; a top-level argument that is `null` counts as left out in every tool, except
+    the value of `set_field_value`, where `null` clears the field. The module docs of
+    `crates/keel-mcp/src/write.rs` have the rules.
+  - *Arguments and answers:* an argument that names an entity takes a key, a name or an ID, as in
+    the CLI. Every input schema describes each property and refuses unknown ones, at every depth.
+    An answer is the core's view type as structured content; a list is one page, `{rows, total}`
+    (`{entries, total}` for history), with a default limit of 100 and a largest of 1000, and the
+    ones the core answers whole are cut here into the page asked for. A refusal of the core
+    (unknown or ambiguous name, a limit) is a tool error whose structured content carries `kind`
+    and `message`, a call whose arguments cannot be read is a tool error of kind `usage`, and the
+    server goes on; only a tool name that does not exist is a protocol error.
+  - *Looking for other processes' changes:* every call first runs `Core::take_in_local_changes`,
+    so the next call answers with what the app or the CLI wrote meanwhile, and runs its tool in
+    the same hold of the core. A call runs on tokio's blocking pool under one mutex: calls run on
+    the core one at a time, in the order the transport read them (the transport numbers every
+    `tools/call` as it reads it, since `rmcp` handles each request in a task of its own, and ends
+    the number of a call that was cancelled before a handler began), so two
+    writes sent one after the other without waiting are applied in that order and a read sent after
+    a write sees it; a slow call does not stop the server from reading the next message. A look
+    that fails is a tool error and the call runs nothing, a write included (a core that could not
+    open the workspace again is closed for good, and the error says that `keel-mcp` has to be
+    started again); damage in another process's log, a repair
+    made after taking changes in and a workspace that became read-only are told in notes after
+    the answer's JSON (text blocks starting with `note:`), damage and read-only on every answer
+    from then on. The module docs of `crates/keel-mcp/src/server.rs` have the details.
 - **Identity:** each agent client runs as a person of kind `agent` (e.g. "Claude via MCP"), created
-  on first use, so history shows who did what.
+  on first use, so history shows who did what. An identity is a name and a client (`cli` or `mcp`);
+  its person is called "<name> via CLI" or "<name> via MCP" and has an ID derived from the workspace,
+  the client and the trimmed, lower-cased name (ADR-0005, rule 1), so the process knows it before it
+  opens the workspace, two processes that use it for the first time at once write one person, and
+  renaming the person does not make the next call create another. `keel_core::choose_workspace`
+  picks the workspace of the data folder by ID or name (the only one when no text is given) and
+  `Core::open_as_agent` opens it as the identity. Opening and reading write no person: the first
+  command that changes the document makes two commits, `create_person` (authored by the new person,
+  which also records the peer's row) and the command; a command that is refused or changes nothing
+  makes none, a later one makes one. A deleted person refuses every command of its identity, naming
+  the person, until it is restored. A process that runs once can open with
+  `CompactionPolicy::never()`, so that it never pays for a compaction that another open process
+  makes fail.
 - **Process model:** independent peers ([ADR-0012](docs/adr/0012-agent-access-process-model.md)).
   The app, the CLI and the MCP server each open the workspace folder themselves as their own CRDT
   peer, write their own per-peer update log and import the other peers' logs; there is no IPC
@@ -479,8 +716,27 @@ attachments, device pairing, optional end-to-end encryption, signed changes and 
   for borrowed code).
 - Keyboard first: command palette (coss `command`), shortcuts for navigation and editing; every
   action reachable without a mouse.
-- Views: List and Board (M2), Calendar and Gantt (M4, library per
-  [ADR-0010](docs/adr/0010-gantt-library.md)).
+- Views: List and Board (M2), Calendar and Gantt (M4). Each is a route of a project
+  (`/projects/$projectId/list`, `/board`, `/calendar`, `/gantt`, in `routes/project.tsx`), with its
+  filter, and a saved view of its kind, in the URL.
+  - **Calendar** (`features/calendar/`): a month or week grid built from Keel's own components, with
+    no calendar library (Q19); an item with dates is a chip or a bar across its days. A chip is moved
+    and a bar resized by dragging with `@dnd-kit/core`, the board's drag and drop, or by Alt with
+    the arrow keys on a focused chip.
+  - **Gantt** (`features/gantt/`): DHTMLX Gantt Community
+    ([ADR-0010](docs/adr/0010-gantt-library.md)), whose official React wrapper is paid-only, so
+    it is mounted imperatively into a `div` (`mount.ts`) and loaded as a chunk of its own by one
+    dynamic import (`lazy-gantt.tsx`), which keeps it out of the chunks the project page starts
+    with. Keel's tokens are mapped onto its CSS variables, and its own editors, confirms and undo
+    are vetoed.
+  - **Edits go through core commands.** The chart and the calendar grid only draw and report gestures;
+    the chart vetoes its own change of data and the edit is sent as a command instead. A bar moved or resized, or a chip dropped, is one
+    `UpdateItem` of the dates; a row dropped is one `MoveItem`; a link drawn between two bars is
+    one `AddDependency` and a link removed (Delete on a selected link, or "Remove dependency" in its
+    menu) one `RemoveDependency`. The chart is drawn again from what the core answers, a refusal puts
+    the item back and shows the core's message, and an accepted edit's toast offers Undo
+    (`features/undo/`). The dependencies the Gantt chart draws are read through `ListDependencies`;
+    a link is drawn as violated when its `DependencyState` is `violated`.
 
 ## 8. Persistence and files
 

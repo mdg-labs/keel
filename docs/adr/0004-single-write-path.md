@@ -52,23 +52,35 @@ the UI never could.
 
 - **2026-12-11:** rule 5 and the consequence on bulk operations are worded for the single write
   path as `keel-core` implements it. `Core::import_updates` is the entry point for a blob another
-  replica exported, and it is not a command. Nothing outside tests calls it yet: the relay will,
-  and a running process picking up other processes' logs is M3 work through it
-  ([ADR-0012](0012-agent-access-process-model.md)). Today the changes of other local processes
-  reach a process through the store, when it opens the workspace (every peer's log is loaded) and
-  when a compaction takes in what other processes wrote; they keep their original authors, and
+  replica exported, and it is not a command. Nothing outside tests calls it yet: the relay will.
+  The changes of other local processes reach a process through the store, when it opens the
+  workspace (every peer's log is loaded), when a compaction takes in what other processes wrote
+  and, while the workspace is open, when its caller asks `Core::take_in_local_changes` to look
+  (see the note of 2026-12-16 below); they keep their original authors, and
   `keel-core` normalizes the document after them as after an import. For a blob, the store checks
   it before the document changes (an update, not another workspace's creation, no schema
   version above what this client understands, and one that applies whole), appends it as it arrived
   to this peer's log and flushes it, and `keel-core` then normalizes the document. The imported
   changes appear in history under their original authors, as ADR-0005 rule 2 asks of every change,
   where a system author would credit someone else's changes to the system; the repairs
-  normalization makes after an import, at open and after a compaction that took in changes are
+  normalization makes after an import, at open, after a compaction that took in changes and after a
+  call of `Core::take_in_local_changes` that did are
   system-authored commits named `normalize_keys` or `normalize_ranks`, which `Core::execute` cannot
   be asked for. The rule's purpose (nothing writes around `keel-core`, every change has an author
   and appears in history) holds, so this is a refinement and not a new decision. Whether an import
   should also be a command, and signed authorship for imported changes, are decisions not made
   here.
+- **2026-12-16:** [ADR-0012](0012-agent-access-process-model.md) names `Core::import_updates` as the entry point
+  for a running process to pick up other processes' logs. It is `Core::take_in_local_changes`, an
+  entry point next to it (#209), and rule 5 holds for it as for the others: it is not a command, the
+  changes keep the authors, clients and command metadata their writers recorded, normalization runs
+  after them as commits of the system identity, and nothing writes around `keel-core`. It is not
+  `import_updates` because that appends the blob it is given to this process's own log, which is
+  right for a blob that is in no log on this machine and wrong for a record that is in another
+  process's log already: every running process would store every record of every other one. The
+  store imports such a record straight from the log it is in, and marks the document as logged up to
+  what it then holds, so that this process's next commit exports its own changes only. The reasons
+  and the rules of the scan are in the ADR-0012 note and the `keel-store` persistence docs.
 
 ## Alternatives considered
 

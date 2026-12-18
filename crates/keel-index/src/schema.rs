@@ -6,7 +6,7 @@
 
 /// The version of the schema below. Changing any table, column or index here bumps it; an index
 /// written with another version is discarded and rebuilt, never migrated.
-pub const INDEX_SCHEMA_VERSION: u32 = 4;
+pub const INDEX_SCHEMA_VERSION: u32 = 6;
 
 /// Every table the index owns, in the order a rebuild empties them.
 pub(crate) const TABLES: [&str; 12] = [
@@ -97,9 +97,13 @@ CREATE TABLE nodes (
     created_at INTEGER NOT NULL,
     created_by TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
-    updated_by TEXT NOT NULL
+    updated_by TEXT NOT NULL,
+    cascaded_from TEXT
 ) WITHOUT ROWID;
 CREATE INDEX nodes_by_parent ON nodes (parent_id, position);
+-- The nodes whose tombstone is the one of an ancestor's deletion read it from that node's row:
+-- they are what an update of that row has to write again.
+CREATE INDEX nodes_by_cascade ON nodes (cascaded_from) WHERE cascaded_from IS NOT NULL;
 CREATE INDEX nodes_by_project ON nodes (project_id, rank);
 CREATE INDEX nodes_by_status ON nodes (status_id);
 CREATE INDEX nodes_by_key ON nodes (key);
@@ -172,4 +176,8 @@ CREATE INDEX history_by_entity ON history (
 CREATE INDEX history_by_time ON history (
     at DESC, lamport DESC, change_peer DESC, change_counter DESC, entity_kind, entity_id
 );
+-- The rows of commits without readable metadata, whose author is read from the document's `peers`
+-- map: the few rows an update of that map can change. A partial index, so that asking whether
+-- there are any costs a lookup.
+CREATE INDEX history_unattributed ON history (attribution) WHERE attribution <> 'commit';
 ";

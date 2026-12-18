@@ -17,20 +17,28 @@
 //!
 //! Switching opens the other workspace first and lets go of the open one only when that has
 //! worked, so a switch that fails leaves the open workspace as it was.
+//!
+//! Other local processes (the CLI, the MCP server) write to the same workspace folder. While a
+//! workspace is open, a thread of its own asks the core to take in what they wrote
+//! ([`Session::look`], ADR-0012), every [`Host::look_every`]; the core announces what it took in
+//! to the subscription like any other change. See [`look_for_changes`] for when the thread ends.
 
+use std::collections::BTreeSet;
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::TryLockError as LockBusy;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
     AuthorContext, Client, Command, Core, CoreConfig, EntityId, Executed, IdSource, IdSourceExt,
-    KeelError, NewPerson, Person, PersonId, PersonKind, Query, QueryResult, SYSTEM_PERSON,
-    Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary, list_workspaces,
+    KeelError, LogDamage, NewPerson, Person, PersonId, PersonKind, Query, QueryResult,
+    SYSTEM_PERSON, Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary,
+    list_workspaces,
 };
 use uuid::Uuid;
 
@@ -47,6 +55,10 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(25);
 /// The file, directly in the data directory, that remembers the workspace that was open last.
 const REMEMBER_FILE: &str = "last-workspace.json";
+/// How long the thread that looks for other processes' changes waits after a failed look before
+/// the next one: a failure makes the core open the workspace again, which is not worth doing ten
+/// times a second.
+const LOOK_AFTER_FAILURE: Duration = Duration::from_secs(1);
 /// The file that makes a folder a workspace (ADR-0014, point 8).
 const WORKSPACE_MARKER: &str = "workspace.json";
 /// What a folder holds instead of `workspace.json` while its creation is unfinished (ADR-0014,
@@ -140,6 +152,25 @@ impl Session {
         self.author
     }
 
+    /// Asks the core to take in what other local processes wrote since the last look. A core that
+    /// a command or a query holds is not waited for: the look is skipped, not queued, since the
+    /// next one comes soon and the user's calls come first.
+    fn look(&self) -> Look {
+        let mut core = match self.core.try_lock() {
+            Ok(core) => core,
+            Err(LockBusy::WouldBlock) => return Look::Busy,
+            // A command panicked while holding the core: it answers nothing any more.
+            Err(LockBusy::Poisoned(_)) => return Look::Closed,
+        };
+        match core.take_in_local_changes() {
+            Ok(taken) => Look::Taken {
+                damage: taken.damage,
+            },
+            Err(error) if core.peer_id().is_ok() => Look::Failed(error),
+            Err(_) => Look::Closed,
+        }
+    }
+
     /// Runs `command` as the app's author.
     pub fn execute(&self, command: Command) -> Result<Executed, KeelError> {
         self.core()?.execute(&self.author, command)
@@ -189,6 +220,137 @@ impl Session {
     }
 }
 
+/// What one look for other processes' changes came to.
+#[derive(Debug)]
+enum Look {
+    /// A command or a query held the core: nothing was looked at.
+    Busy,
+    /// The core looked. When it took changes in, it announced them to its subscription (the
+    /// event has no entities, so the UI refetches everything, and one more event follows each
+    /// repair); `damage` is what it could not read, which it reports once, to this call.
+    Taken { damage: Vec<LogDamage> },
+    /// The look failed and the core answers still: it opened the workspace again, and what it
+    /// had taken in is read again with it.
+    Failed(KeelError),
+    /// The core cannot answer any more, closed by a failure or by a command that panicked. No
+    /// event says so: the UI finds out with its next call, which is `workspace_closed` and
+    /// offers the retry.
+    Closed,
+}
+
+/// What has been reported about the looks of one workspace, so that the same trouble is said once
+/// and not at every look.
+#[derive(Default)]
+struct Reported {
+    failure: Option<String>,
+    /// The logs that were said to be damaged, which stay damaged: said once for good.
+    damage: BTreeSet<DamageKey>,
+    /// The logs the last look could not read: said when it happens, so a look that still meets
+    /// the error does not say it again, and one that reads the log forgets it.
+    unreadable: BTreeSet<DamageKey>,
+}
+
+/// Which trouble in which log: the peer, the segment, the offset and the words for it.
+type DamageKey = (u64, u64, u64, String);
+
+fn key_of(damage: &LogDamage) -> DamageKey {
+    (
+        damage.peer.get(),
+        damage.segment,
+        damage.offset,
+        damage.detail.clone(),
+    )
+}
+
+impl Reported {
+    /// What `look` says that has not been said yet.
+    fn news(&mut self, look: &Look) -> Vec<String> {
+        match look {
+            Look::Busy => Vec::new(),
+            Look::Taken { damage } => {
+                self.failure = None;
+                let unreadable: BTreeSet<DamageKey> = damage
+                    .iter()
+                    .filter(|damage| damage.retryable)
+                    .map(key_of)
+                    .collect();
+                let news = damage
+                    .iter()
+                    .filter(|damage| {
+                        let key = key_of(damage);
+                        if damage.retryable {
+                            !self.unreadable.contains(&key)
+                        } else {
+                            self.damage.insert(key)
+                        }
+                    })
+                    .map(|damage| {
+                        let place = format!(
+                            "peer {}, segment {}, offset {}",
+                            damage.peer, damage.segment, damage.offset
+                        );
+                        if damage.retryable {
+                            format!(
+                                "keel: a log of another process could not be read and is tried \
+                                 again at the next look ({place}): {}",
+                                damage.detail
+                            )
+                        } else {
+                            format!(
+                                "keel: a log of another process is damaged and is read up to \
+                                 the damage only ({place}): {}",
+                                damage.detail
+                            )
+                        }
+                    })
+                    .collect();
+                self.unreadable = unreadable;
+                news
+            }
+            Look::Failed(error) => {
+                let message = error.to_string();
+                if self.failure.replace(message.clone()).as_ref() == Some(&message) {
+                    return Vec::new();
+                }
+                vec![format!(
+                    "keel: could not look for changes of other processes: {message}"
+                )]
+            }
+            Look::Closed => vec![
+                "keel: the workspace is closed; no longer looking for changes of other processes"
+                    .to_owned(),
+            ],
+        }
+    }
+}
+
+/// Looks for the changes of other processes in the workspace of `session` every `every`, until the
+/// session is gone or its core is closed. Run on a thread of its own: it sleeps in between and
+/// holds the session only while it looks, so it never keeps a workspace that was closed, replaced
+/// or switched away from open. A retry or a switch opens a new session, which starts a thread
+/// of its own, so there is one thread for each workspace that is open.
+fn look_for_changes(session: &Weak<Session>, every: Duration) {
+    let mut reported = Reported::default();
+    let mut pause = every;
+    loop {
+        std::thread::sleep(pause);
+        let look = {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            session.look()
+        };
+        for line in reported.news(&look) {
+            eprintln!("{line}");
+        }
+        pause = match look {
+            Look::Closed => return,
+            Look::Failed(_) => LOOK_AFTER_FAILURE.max(every),
+            Look::Busy | Look::Taken { .. } => every,
+        };
+    }
+}
+
 /// The error for a query that answered with another kind of result than it asks for.
 pub fn unexpected(query: &str) -> CommandError {
     CommandError::Other {
@@ -202,6 +364,9 @@ pub struct Host {
     pub data_dir: Result<PathBuf, CommandError>,
     /// Receives the change events of every workspace the state opens, to send them on to the UI.
     pub attach: Box<dyn Fn(Subscription) + Send + Sync>,
+    /// How often a workspace that is open is looked at for the changes of other processes; none
+    /// looks never.
+    pub look_every: Option<Duration>,
 }
 
 enum Phase {
@@ -222,6 +387,11 @@ struct Shared {
     /// Held by whoever opens another workspace or opens the open one again, so that one such
     /// change runs at a time.
     changing: Mutex<()>,
+    /// The threads that look for other processes' changes, which tests wait for: a look thread
+    /// can hold the last reference to a session, so the core is dropped on that thread, after
+    /// whoever closed the workspace has returned.
+    #[cfg(test)]
+    looks: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 /// Where starting stands: under way, done with a workspace, or failed with the error that
@@ -237,6 +407,8 @@ impl AppState {
             changed: Condvar::new(),
             host,
             changing: Mutex::new(()),
+            #[cfg(test)]
+            looks: Mutex::new(Vec::new()),
         }))
     }
 
@@ -272,7 +444,7 @@ impl AppState {
                 })
             });
         *self.phase() = match outcome {
-            Ok(session) => Phase::Ready(Arc::new(session)),
+            Ok(session) => Phase::Ready(session),
             Err(error) => Phase::Failed {
                 error,
                 reopen: prefer,
@@ -281,17 +453,40 @@ impl AppState {
         self.0.changed.notify_all();
     }
 
-    fn open_for_start(&self, prefer: Option<WorkspaceId>) -> Result<Session, CommandError> {
+    fn open_for_start(&self, prefer: Option<WorkspaceId>) -> Result<Arc<Session>, CommandError> {
         let data_dir = self.data_dir()?;
         let (session, changes) = open_or_create_within(data_dir, prefer, LOCK_WAIT)?;
         self.opened(session, changes)
     }
 
-    /// Sends the changes of the workspace that was just opened to the UI and remembers it as the
-    /// one to open at the next start.
-    fn opened(&self, session: Session, changes: Subscription) -> Result<Session, CommandError> {
+    /// Sends the changes of the workspace that was just opened to the UI, remembers it as the
+    /// one to open at the next start and starts looking for the changes of other processes in it.
+    fn opened(
+        &self,
+        session: Session,
+        changes: Subscription,
+    ) -> Result<Arc<Session>, CommandError> {
         (self.0.host.attach)(changes);
         remember(self.data_dir()?, session.workspace_id());
+        let session = Arc::new(session);
+        if let Some(every) = self.0.host.look_every {
+            let looked = Arc::downgrade(&session);
+            let thread = std::thread::Builder::new()
+                .name("keel-look".to_owned())
+                .spawn(move || look_for_changes(&looked, every));
+            match thread {
+                #[cfg(test)]
+                Ok(thread) => self
+                    .0
+                    .looks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(thread),
+                #[cfg(not(test))]
+                Ok(_) => {}
+                Err(err) => eprintln!("keel: cannot look for changes of other processes: {err}"),
+            }
+        }
         Ok(session)
     }
 
@@ -411,7 +606,7 @@ impl AppState {
         changes: Subscription,
     ) -> Result<WorkspaceInfo, CommandError> {
         let info = session.info()?;
-        let session = Arc::new(self.opened(session, changes)?);
+        let session = self.opened(session, changes)?;
         let previous = std::mem::replace(&mut *self.phase(), Phase::Ready(session));
         self.0.changed.notify_all();
         drop(previous);
@@ -461,16 +656,53 @@ impl AppState {
         session.summary()
     }
 
-    /// Lets go of the open workspace, so that its locks and files are released once nothing
-    /// else holds it. For tests, which delete the folder afterwards.
+    /// Lets go of the open workspace and waits until every thread that looked at it has ended,
+    /// so that its locks and files are released when this returns, provided that nothing else
+    /// holds a session (a test that still does fails here after the wait). For tests, which
+    /// delete the folder afterwards.
     #[cfg(test)]
     pub fn close(&self) {
-        *self.phase() = Phase::Failed {
-            error: CommandError::Startup {
-                message: "closed".to_owned(),
+        let closed = std::mem::replace(
+            &mut *self.phase(),
+            Phase::Failed {
+                error: CommandError::Startup {
+                    message: "closed".to_owned(),
+                },
+                reopen: None,
             },
-            reopen: None,
-        };
+        );
+        drop(closed);
+        self.wait_for_looks(0);
+    }
+
+    /// Waits until at most `running` of the threads that look for other processes' changes are
+    /// still running: a thread ends once the session it looks at is gone, and the core of that
+    /// session is dropped, whichever thread dropped it last, before the thread ends. Panics
+    /// after a generous wait, unless the test is already failing.
+    #[cfg(test)]
+    pub fn wait_for_looks(&self, running: usize) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let alive = self
+                .0
+                .looks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|thread| !thread.is_finished())
+                .count();
+            if alive <= running {
+                return;
+            }
+            if Instant::now() >= deadline {
+                assert!(
+                    std::thread::panicking(),
+                    "{alive} threads that look for changes did not end: something holds a session"
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -846,7 +1078,8 @@ pub mod testdir {
 
     /// A new empty folder, removed on drop. A removal that fails fails the test (unless the test
     /// is already failing), so a folder cannot be left behind unnoticed: whatever holds the
-    /// workspace open has to be dropped first.
+    /// workspace open has to be dropped first, and a state that looks for changes is closed with
+    /// `AppState::close`, which waits for the threads that look.
     pub struct Dir(PathBuf);
 
     impl Dir {
@@ -884,8 +1117,8 @@ pub mod testdir {
 mod tests {
     use super::testdir::Dir;
     use super::*;
-    use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Barrier, mpsc};
 
     use keel_core::{Audit, ChangedEntity, ItemQuery, NodeKind, Timestamp, Tombstone};
 
@@ -1310,6 +1543,7 @@ mod tests {
                     opened.fetch_add(1, Ordering::SeqCst);
                 }
             }),
+            look_every: None,
         };
         (AppState::new(host), opened)
     }
@@ -1705,6 +1939,367 @@ mod tests {
         assert!(answers.iter().all(|answer| *answer), "{answers:?}");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
         state.close();
+    }
+
+    /// A state that looks every `every`, and the subscriptions of the workspaces it opens, in the
+    /// order it opens them.
+    fn looking_state(data: &Path, every: Duration) -> (AppState, mpsc::Receiver<Subscription>) {
+        let (sender, receiver) = mpsc::channel();
+        let state = AppState::new(Host {
+            data_dir: Ok(data.to_path_buf()),
+            attach: Box::new(move |changes| sender.send(changes).unwrap()),
+            look_every: Some(every),
+        });
+        (state, receiver)
+    }
+
+    /// The core of another process of the workspace of `session`: the same person, as the CLI.
+    fn other_process(session: &Session) -> (Core, AuthorContext) {
+        let author = AuthorContext::new(session.author().person, Client::Cli);
+        (
+            Core::open(&session.dir, CoreConfig::new(author)).unwrap(),
+            author,
+        )
+    }
+
+    fn create_project_command(name: &str, key: &str) -> Command {
+        Command::CreateProject {
+            name: name.to_owned(),
+            key_prefix: key.to_owned(),
+            workflow: None,
+        }
+    }
+
+    /// The next event of `changes`, waited for up to `wait`.
+    fn next_event(changes: &Subscription, wait: Duration) -> Option<keel_core::ChangeEvent> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(event) = changes.try_recv() {
+                return Some(event);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits up to `wait` until `done` holds.
+    fn wait_until(wait: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + wait;
+        while !done() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    /// Whether the core behind `changes` is dropped within a generous wait, which is when nothing
+    /// holds the workspace any more, and how many events it announced before that.
+    fn ends_after(changes: Subscription) -> Option<usize> {
+        let (done, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut events = 0;
+            while changes.recv().is_some() {
+                events += 1;
+            }
+            done.send(events).ok();
+        });
+        ended.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    #[test]
+    fn a_change_of_another_process_is_announced_and_readable() {
+        let data = Dir::new();
+        let (state, subscriptions) = looking_state(data.path(), Duration::from_millis(100));
+        state.run_start();
+        let session = state.session().unwrap();
+        let changes = subscriptions.recv().unwrap();
+        let (mut other, author) = other_process(&session);
+        assert!(changes.try_recv().is_none());
+
+        other
+            .execute(&author, create_project_command("From the CLI", "CLI"))
+            .unwrap();
+        let event =
+            next_event(&changes, Duration::from_secs(20)).expect("the change was announced");
+        // Not itemised: the UI refetches everything.
+        assert_eq!(event.command_id, None);
+        assert_eq!(event.entities, []);
+        assert_eq!(project_titles(&session), ["From the CLI"]);
+
+        drop((other, session));
+        state.close();
+    }
+
+    #[test]
+    fn a_burst_of_100_commands_of_another_process_ends_with_equal_documents() {
+        let data = Dir::new();
+        let (state, _subscriptions) = looking_state(data.path(), Duration::from_millis(20));
+        state.run_start();
+        let session = state.session().unwrap();
+        let (mut other, author) = other_process(&session);
+        let before = session.with_core(|core| core.version().unwrap());
+
+        for n in 0..100_u8 {
+            let key = format!(
+                "P{}{}",
+                char::from(b'A' + n / 26),
+                char::from(b'A' + n % 26)
+            );
+            other
+                .execute(&author, create_project_command(&format!("P{n}"), &key))
+                .unwrap();
+        }
+        let theirs = other.version().unwrap();
+        assert_ne!(theirs, before, "the other process made changes");
+        assert!(
+            wait_until(Duration::from_secs(20), || {
+                session.with_core(|core| core.version().unwrap()) == theirs
+            }),
+            "the app took in every command of the burst"
+        );
+        let mut titles = project_titles(&session);
+        titles.sort();
+        let mut expected: Vec<String> = (0..100).map(|n| format!("P{n}")).collect();
+        expected.sort();
+        assert_eq!(titles, expected);
+
+        drop((other, session));
+        state.close();
+    }
+
+    #[test]
+    fn a_switch_ends_the_looking_in_the_old_workspace_and_goes_on_in_the_new_one() {
+        let data = Dir::new();
+        let (state, subscriptions) = looking_state(data.path(), Duration::from_millis(20));
+        state.run_start();
+        let first = state.session().unwrap();
+        let first_dir = first.dir.clone();
+        let first_author = first.author();
+        let second_id = state.create_workspace("Second").unwrap().id.unwrap();
+        drop(first);
+        let old = subscriptions.recv().unwrap();
+
+        state.open_workspace(second_id).unwrap();
+        let new = subscriptions.recv().unwrap();
+        // The old core is dropped, which it is only once the thread that looked at it let go;
+        // only the thread of the new workspace is still running.
+        assert_eq!(ends_after(old), Some(0));
+        state.wait_for_looks(1);
+        let left = AuthorContext::new(first_author.person, Client::Cli);
+        let mut left_core = Core::open(&first_dir, CoreConfig::new(left)).unwrap();
+        left_core
+            .execute(&left, create_project_command("Old", "OLD"))
+            .unwrap();
+        drop(left_core);
+
+        let second = state.session().unwrap();
+        assert_eq!(second.workspace_id(), second_id);
+        let (mut other, author) = other_process(&second);
+        other
+            .execute(&author, create_project_command("New", "NEW"))
+            .unwrap();
+        assert!(next_event(&new, Duration::from_secs(20)).is_some());
+        assert_eq!(project_titles(&second), ["New"]);
+
+        drop((other, second));
+        state.close();
+    }
+
+    #[test]
+    fn a_closed_core_ends_the_looking_and_the_retry_starts_it_again() {
+        let data = Dir::new();
+        let (state, subscriptions) = looking_state(data.path(), Duration::from_millis(20));
+        state.run_start();
+        let session = state.session().unwrap();
+        let _closed_one = subscriptions.recv().unwrap();
+        assert_eq!(Arc::weak_count(&session), 1, "one look for the workspace");
+
+        let marker = session.dir.join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        session.core().unwrap().fail_next_command_after(1);
+        let failed = session.execute(create_project_command("Lost", "LOST"));
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+        assert!(!session.is_usable());
+        assert!(
+            wait_until(Duration::from_secs(10), || Arc::weak_count(&session) == 0),
+            "the closed core ended the looking"
+        );
+
+        fs::write(&marker, marker_bytes).unwrap();
+        state.retry();
+        let reopened = state.session().unwrap();
+        assert!(!Arc::ptr_eq(&session, &reopened));
+        assert_eq!(
+            Arc::weak_count(&reopened),
+            1,
+            "the retry started the looking"
+        );
+        let changes = subscriptions.recv().unwrap();
+        let (mut other, author) = other_process(&reopened);
+        other
+            .execute(&author, create_project_command("After the retry", "AFTER"))
+            .unwrap();
+        assert!(next_event(&changes, Duration::from_secs(20)).is_some());
+        assert_eq!(project_titles(&reopened), ["After the retry"]);
+
+        drop((other, session, reopened));
+        state.close();
+    }
+
+    #[test]
+    fn a_look_does_not_wait_for_a_core_that_a_call_holds_and_a_panicked_one_is_closed() {
+        let data = Dir::new();
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        // The core is held, as by a command: the look is skipped and the core stays as it was.
+        let held = session.with_core(|_| matches!(session.look(), Look::Busy));
+        assert!(held);
+        assert!(matches!(session.look(), Look::Taken { .. }));
+        assert!(session.is_usable());
+
+        // A call that panicked with the core held left it poisoned: that is not "busy".
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            session.with_core(|_| panic!("a command"))
+        }));
+        assert!(panicked.is_err());
+        assert!(matches!(session.look(), Look::Closed));
+    }
+
+    /// The offset of every record in the bytes of a log segment: a 56 byte header, then records
+    /// that each start with a little-endian length and 8 bytes of header.
+    fn record_offsets(bytes: &[u8]) -> Vec<usize> {
+        let mut offsets = Vec::new();
+        let mut at = 56;
+        while at < bytes.len() {
+            offsets.push(at);
+            let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            at += 8 + len;
+        }
+        offsets
+    }
+
+    #[test]
+    fn a_damaged_log_of_another_process_is_reported_once_and_leaves_the_workspace_usable() {
+        let data = Dir::new();
+        // No thread looks: every look is made by hand, so that what each finds is known.
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let (mut other, author) = other_process(&session);
+        for (name, key) in [("One", "ONE"), ("Two", "TWO"), ("Three", "THREE")] {
+            other
+                .execute(&author, create_project_command(name, key))
+                .unwrap();
+        }
+        let peer = other.peer_id().unwrap();
+        drop(other);
+        // The second record is damaged while another follows it.
+        let log = session
+            .dir
+            .join("doc")
+            .join("updates")
+            .join(peer.to_string())
+            .join("0.seg");
+        let mut bytes = fs::read(&log).unwrap();
+        let offsets = record_offsets(&bytes);
+        assert_eq!(offsets.len(), 3);
+        bytes[offsets[1] + 8 + 3] ^= 0xff;
+        fs::write(&log, &bytes).unwrap();
+
+        // What precedes the damage is taken in, and the damage is reported by this look only.
+        let Look::Taken { damage } = session.look() else {
+            panic!("the look took in what it could");
+        };
+        assert_eq!(damage.len(), 1, "{damage:?}");
+        assert_eq!(project_titles(&session), ["One"]);
+        let mut reported = Reported::default();
+        let said = reported.news(&Look::Taken {
+            damage: damage.clone(),
+        });
+        assert_eq!(said.len(), 1, "{said:?}");
+        // The same damage is not said again, whoever reports it.
+        assert_eq!(reported.news(&Look::Taken { damage }), no_lines());
+        assert!(matches!(session.look(), Look::Taken { damage } if damage.is_empty()));
+
+        // The workspace is not closed and still takes commands.
+        assert!(session.is_usable());
+        session
+            .execute(create_project_command("Mine", "MINE"))
+            .unwrap();
+        assert!(matches!(session.look(), Look::Taken { .. }));
+    }
+
+    fn no_lines() -> Vec<String> {
+        Vec::new()
+    }
+
+    fn damage_of(peer: u64, offset: u64, retryable: bool) -> LogDamage {
+        LogDamage {
+            peer: keel_core::PeerId::new(peer),
+            segment: 0,
+            offset,
+            detail: "the detail".to_owned(),
+            retryable,
+        }
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_read_is_worded_as_tried_again_and_said_when_it_happens() {
+        let stopped = || Look::Taken {
+            damage: vec![damage_of(7, 120, false)],
+        };
+        let unreadable = || Look::Taken {
+            damage: vec![damage_of(8, 0, true)],
+        };
+        let none = || Look::Taken { damage: Vec::new() };
+        let mut reported = Reported::default();
+
+        // A stopped log is damage: read up to the damage only, and said once for good.
+        let said = reported.news(&stopped());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("damaged"), "{said:?}");
+        assert!(said[0].contains("read up to the damage only"), "{said:?}");
+        assert_eq!(reported.news(&stopped()), no_lines());
+        assert_eq!(reported.news(&none()), no_lines());
+        assert_eq!(reported.news(&stopped()), no_lines());
+
+        // A log that could not be read is tried again by the next look, and is not called
+        // damaged: it is said when it happens, not at every look while it lasts.
+        let said = reported.news(&unreadable());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("could not be read"), "{said:?}");
+        assert!(said[0].contains("tried again"), "{said:?}");
+        assert!(
+            !said[0].contains("damaged") && !said[0].contains("read up to the damage only"),
+            "{said:?}"
+        );
+        assert_eq!(reported.news(&unreadable()), no_lines());
+        assert_eq!(reported.news(&Look::Busy), no_lines());
+        assert_eq!(reported.news(&unreadable()), no_lines());
+
+        // Once a look reads it, a later error is a new event and is said again.
+        assert_eq!(reported.news(&none()), no_lines());
+        assert_eq!(reported.news(&unreadable()).len(), 1);
+    }
+
+    #[test]
+    fn a_failure_is_reported_once_until_a_look_works_again() {
+        let failure = || Look::Failed(KeelError::Storage("cannot list the logs".to_owned()));
+        let mut reported = Reported::default();
+        assert_eq!(reported.news(&failure()).len(), 1);
+        assert_eq!(reported.news(&failure()), no_lines());
+        // A busy core says nothing and forgets nothing.
+        assert_eq!(reported.news(&Look::Busy), no_lines());
+        assert_eq!(reported.news(&failure()), no_lines());
+        assert_eq!(
+            reported.news(&Look::Taken { damage: Vec::new() }),
+            no_lines()
+        );
+        assert_eq!(reported.news(&failure()).len(), 1);
+        let other = Look::Failed(KeelError::Storage("another cause".to_owned()));
+        assert_eq!(reported.news(&other).len(), 1);
     }
 
     #[test]

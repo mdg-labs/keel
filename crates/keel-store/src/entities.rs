@@ -1,4 +1,5 @@
-//! People, peers, workflows, custom field definitions and saved views as document rows.
+//! People, peers, workflows, custom field definitions, saved views and dependencies as document
+//! rows.
 //!
 //! Each is a map from the entity's ID to a row map, and rows that hold further collections (a
 //! workflow's statuses, a field's options) keep them as child maps keyed by their own IDs, so
@@ -12,13 +13,14 @@
 use std::collections::BTreeMap;
 
 use keel_domain::{
-    FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person, PersonId, Rank, SavedView,
-    Status, StatusId, UnreadableView, ViewId, Workflow, WorkflowId,
+    Dependency, DependencyId, FieldDef, FieldId, FieldOption, FieldType, PeerId, PeerInfo, Person,
+    PersonId, Rank, SavedView, Status, StatusId, UnreadableDependency, UnreadableView, ViewId,
+    Workflow, WorkflowId,
 };
 use loro::{LoroMap, LoroValue, ValueOrContainer};
 
 use crate::codec::{Reader, Result, Writer, enum_name};
-use crate::doc::{FIELDS, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{DEPENDENCIES, FIELDS, PEERS, PEOPLE, VIEWS, WORKFLOWS, WorkspaceDoc};
 use crate::error::StoreError;
 
 fn row_map(root: &LoroMap, id: impl std::fmt::Display) -> Result<LoroMap> {
@@ -188,6 +190,19 @@ fn read_view(row: LoroMap, id: ViewId) -> Result<SavedView> {
     })
 }
 
+fn read_dependency(row: LoroMap, id: DependencyId) -> Result<Dependency> {
+    let row = Reader::new(row, "dependency", id);
+    Ok(Dependency {
+        id,
+        from: row.parse("from")?,
+        to: row.parse("to")?,
+        kind: row.named("kind")?,
+        created_at: row.timestamp("created_at")?,
+        created_by: row.person("created_by")?,
+        tombstone: row.tombstone()?,
+    })
+}
+
 /// The JSON a view property is stored as. A value that does not read back as the same type is
 /// refused rather than stored: serde writes a number that is not finite as `null`.
 fn view_json<T: serde::Serialize + serde::de::DeserializeOwned>(
@@ -210,6 +225,15 @@ pub struct StoredViews {
     pub views: Vec<SavedView>,
     /// The rows that could not be read, in ID order, each with the reason.
     pub unreadable: Vec<UnreadableView>,
+}
+
+/// The dependencies of a document: those that could be read, and those that could not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredDependencies {
+    /// The readable dependencies, live and deleted, in ID order.
+    pub dependencies: Vec<Dependency>,
+    /// The rows that could not be read, in ID order, each with the reason.
+    pub unreadable: Vec<UnreadableDependency>,
 }
 
 impl WorkspaceDoc {
@@ -287,6 +311,67 @@ impl WorkspaceDoc {
         views.sort_by_key(|view| view.id);
         unreadable.sort_by_key(|view| view.id);
         Ok(StoredViews { views, unreadable })
+    }
+
+    /// Writes a dependency. Every property is a key of its own in the dependency's row, and a
+    /// key the row already holds with the same value is not written.
+    ///
+    /// The dependency is not validated here (`check_ends` and the existence of both ends are the
+    /// command layer's to check).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Crdt`] when the library refuses a write.
+    pub fn put_dependency(&mut self, dependency: &Dependency) -> Result<()> {
+        let row = row_map(&self.doc.get_map(DEPENDENCIES), dependency.id)?;
+        let row = Writer::new(&row);
+        row.set("from", dependency.from.to_string())?;
+        row.set("to", dependency.to.to_string())?;
+        row.set("kind", enum_name(&dependency.kind))?;
+        row.set("created_at", dependency.created_at.as_millis())?;
+        row.set("created_by", dependency.created_by.to_string())?;
+        row.tombstone(dependency.tombstone.as_ref())
+    }
+
+    /// The dependency with this ID, live or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when the stored row is not a dependency.
+    pub fn get_dependency(&self, id: DependencyId) -> Result<Option<Dependency>> {
+        row_of(&self.doc.get_map(DEPENDENCIES), "dependency", id)?
+            .map(|row| read_dependency(row, id))
+            .transpose()
+    }
+
+    /// Every dependency, deleted ones included. A row that cannot be read as a dependency (a
+    /// property missing or of another shape, such as a kind a newer client wrote) is reported in
+    /// [`StoredDependencies::unreadable`] and does not keep the other dependencies from being
+    /// read; no row is repaired or written by reading.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Malformed`] when an entry of the `dependencies` map is not a row or its key
+    /// is not a dependency ID.
+    pub fn dependencies(&self) -> Result<StoredDependencies> {
+        let mut dependencies = Vec::new();
+        let mut unreadable = Vec::new();
+        for (key, row) in rows(&self.doc.get_map(DEPENDENCIES), "dependency")? {
+            let id: DependencyId = parse_key("dependency", &key)?;
+            match read_dependency(row, id) {
+                Ok(dependency) => dependencies.push(dependency),
+                Err(err) => unreadable.push(UnreadableDependency {
+                    id,
+                    reason: err.to_string(),
+                }),
+            }
+        }
+        dependencies.sort_by_key(|dependency| dependency.id);
+        unreadable.sort_by_key(|dependency| dependency.id);
+        Ok(StoredDependencies {
+            dependencies,
+            unreadable,
+        })
     }
 
     /// Writes a person.

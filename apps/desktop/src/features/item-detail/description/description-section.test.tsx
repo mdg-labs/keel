@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { toastManager } from "@/components/ui/toast";
-import { query } from "@/lib/core";
+import { commands } from "@/lib/bindings.gen";
+import { openWorkspace, query } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { workspaceInfo } from "@/test/mock-core";
 import { expectNeverShown } from "@/test/toast-absence";
@@ -643,15 +644,20 @@ describe("reads of the core while a save runs", () => {
 
   it("does not take a read that shows the state from before an acknowledged save for a change by someone else", async () => {
     const core = await openEditing("abc");
+    const applied = gate();
     const stale = gate();
-    // A read that is answered with the text of now and delivered late.
+    core.state.commandGates.set("set_description", applied.held);
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    // A read that is answered with the text from before the save, and delivered after it.
     core.state.lateGates.set("get_item", stale.held);
     await core.emitChange([{ type: "item", id: "t1" }]);
     await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
     core.state.suppressEvents = true;
-    await typeAtEnd("x");
-    blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
+    core.state.commandGates.delete("set_description");
+    applied.release();
+    await expect.poll(() => core.state.descriptions.get("t1")).toBe("abcx");
     await settled();
     core.state.lateGates.delete("get_item");
     stale.release();
@@ -690,6 +696,35 @@ describe("reads of the core while a save runs", () => {
     expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "abcx\nsomeone else!" });
   });
 
+  it("keeps the text being typed when another process changes the description and the event names no entity", async () => {
+    const core = await openEditing("Alpha\n\nBeta");
+    await typeAtEnd("!");
+    const reads = core.queriesOf("get_item").length;
+    core.state.descriptions.set("t1", "ALPHA\n\nBeta");
+    core.state.items.find((item) => item.id === "t1")!.audit.updated_at = 2_000;
+    await core.emitChange();
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+    await expect.poll(shownText).toBe("ALPHA\n\nBeta!");
+    expect(described(core)).toEqual([]);
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)[0]).toEqual({ type: "set_description", id: "t1", text: "ALPHA\n\nBeta!" });
+  });
+
+  it("keeps the text being typed when an event that names no entity brings no change of the description", async () => {
+    const core = await openEditing("abc");
+    await typeAtEnd("x");
+    const reads = core.queriesOf("get_item").length;
+    await core.emitChange();
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+    await settled();
+    await frames();
+    expect(shownText()).toBe("abcx");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "abcx" }]);
+  });
+
   it("merges a change by someone else that arrives while a save runs, and saves the merged text", async () => {
     const core = await openEditing("Alpha\n\nBeta", 150);
     const applied = gate();
@@ -711,6 +746,489 @@ describe("reads of the core while a save runs", () => {
     await frames();
     expect(core.state.descriptions.get("t1")).toBe("ALPHA\n\nBeta!");
     expect(shownText()).toBe("ALPHA\n\nBeta!");
+  });
+
+  describe("a change built on a save that is still running", () => {
+    /** Starts a save of "a" plus the line X that the core has applied and not answered, with no read of its own change out. */
+    async function saveRunning() {
+      const core = await openEditing("a");
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      core.state.suppressEvents = true;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("a\nX");
+      core.state.suppressEvents = false;
+      const before = core.queriesOf("get_item").length;
+      await core.changeDescription("t1", "a\nX\nY");
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+      await settled();
+      await frames();
+      return {
+        core,
+        answer() {
+          core.state.ackGates.delete("set_description");
+          ack.release();
+        },
+      };
+    }
+
+    it("shows the saved line once, and the core holds the text with the other change", async () => {
+      const { core, answer } = await saveRunning();
+      expect(shownText()).toBe("a\nX\nY");
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY");
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+
+    it("keeps the text typed after the save was sent, and saves it with the other change", async () => {
+      const { core, answer } = await saveRunning();
+      await userEvent.click(editor());
+      await userEvent.keyboard("{Control>}{End}{/Control}!");
+      expect(shownText()).toBe("a\nX\nY!");
+      blur();
+      answer();
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY!" });
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY!");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY!");
+    });
+
+    /** Another writer appends each of `lines` in turn, and the read of each is taken before the save is answered. */
+    async function appendWhileRunning(core: Core, text: string, lines: string[]) {
+      let current = text;
+      for (const line of lines) {
+        current = `${current}\n${line}`;
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", current);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      return current;
+    }
+
+    it.each([
+      ["two", ["Z"], "a\nX\nY\nZ"],
+      ["three", ["Z", "V"], "a\nX\nY\nZ\nV"],
+    ])("merges a change made after %s reads taken during the save against the last of them", async (_name, more, text) => {
+      const { core, answer } = await saveRunning();
+      await appendWhileRunning(core, "a\nX\nY", more);
+      expect(shownText()).toBe(text);
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe(text);
+      await core.changeDescription("t1", `${text}\nW`);
+      await expect.poll(shownText).toBe(`${text}\nW`);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe(`${text}\nW`);
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+
+    it("sends nothing after the answer when several reads were taken during the save", async () => {
+      const { core, answer } = await saveRunning();
+      await appendWhileRunning(core, "a\nX\nY", ["Z", "V"]);
+      answer();
+      await settled();
+      await frames();
+      await userEvent.click(editor());
+      blur();
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY\nZ\nV");
+    });
+  });
+
+  describe("a change built on a save whose own change was read first", () => {
+    /** Starts a save of "a" plus the line X, and takes the read that its own change raised, before the save is answered. */
+    async function saveRunningAfterOwnRead() {
+      const core = await openEditing("a");
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      const before = core.queriesOf("get_item").length;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe("a\nX");
+      return {
+        core,
+        answer() {
+          core.state.ackGates.delete("set_description");
+          ack.release();
+        },
+      };
+    }
+
+    async function append(core: Core, lines: string[]) {
+      let current = core.state.descriptions.get("t1") ?? "";
+      for (const line of lines) {
+        current = `${current}\n${line}`;
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", current);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      return current;
+    }
+
+    it.each([
+      ["one", ["Y"]],
+      ["two", ["Y", "Z"]],
+      ["three", ["Y", "Z", "V"]],
+    ])("merges a later change against the last of %s reads taken before the answer", async (_name, lines) => {
+      const { core, answer } = await saveRunningAfterOwnRead();
+      const text = await append(core, lines);
+      expect(shownText()).toBe(text);
+      answer();
+      await settled();
+      await frames();
+      expect(shownText()).toBe(text);
+      await core.changeDescription("t1", `${text}\nW`);
+      await expect.poll(shownText).toBe(`${text}\nW`);
+      await settled();
+      await frames();
+      expect(core.state.descriptions.get("t1")).toBe(`${text}\nW`);
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
+    });
+  });
+
+  describe("a save that fails after reads of the core were taken", () => {
+    it("keeps the typed text and the other writer's changes, and sends both when tried again", async () => {
+      const core = await openEditing("a");
+      const applied = gate();
+      core.state.commandGates.set("set_description", applied.held);
+      core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      for (const text of ["a\nY", "a\nY\nZ"]) {
+        const before = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", text);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+        await settled();
+        await frames();
+      }
+      expect(shownText()).toBe("a\nX\nY\nZ");
+      core.state.commandGates.delete("set_description");
+      applied.release();
+      await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+      await settled();
+      await frames();
+      expect(shownText()).toBe("a\nX\nY\nZ");
+      expect(core.state.descriptions.get("t1")).toBe("a\nY\nZ");
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY\nZ" });
+    });
+  });
+});
+
+describe("a save while a read of the core is out", () => {
+  const READ_FAILURE = "The index is busy.";
+  const CHANGED = [{ type: "item", id: "t1" }] as const;
+
+  /** Holds every `get_item` answer, the panel's own refresh included, until `release` is called. */
+  function holdReads(core: Core) {
+    const held = gate();
+    core.state.lateGates.set("get_item", held.held);
+    return {
+      release() {
+        core.state.lateGates.delete("get_item");
+        held.release();
+      },
+    };
+  }
+
+  /** Waits until `core-changed` has made the saver read the item again, after `before` reads. */
+  async function readAsked(core: Core, before: number) {
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+    await frames();
+  }
+
+  /** Makes every `get_item` read that starts after `start()` fail once `release()` is called, until `stop()`. */
+  function failingReads() {
+    const original = commands.coreQuery;
+    let hold: Promise<void> | null = null;
+    vi.spyOn(commands, "coreQuery").mockImplementation(async (workspace, question, options) => {
+      const waiting = hold;
+      if (!waiting || question.type !== "get_item") return original(workspace, question, options);
+      await waiting;
+      return { status: "error", error: { kind: "storage", message: READ_FAILURE } };
+    });
+    const held = gate();
+    return {
+      start() {
+        hold = held.held;
+      },
+      release: held.release,
+      stop() {
+        hold = null;
+      },
+    };
+  }
+
+  const retryDescription = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="item-detail-description"] button'),
+      (button) => button,
+    ).find((button) => button.textContent === "Try again");
+
+  async function typeBAtEnd() {
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{End}{/Control}{Backspace}B");
+  }
+
+  it("sends the text merged with a change of the core whose read is still out", async () => {
+    const core = await openEditing("a\nb");
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    await core.changeDescription("t1", "A\nb");
+    await readAsked(core, before);
+    await typeBAtEnd();
+    expect(shownText()).toBe("a\nB");
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+    await expect.poll(shownText).toBe("A\nB");
+    await settled();
+    expect(core.state.descriptions.get("t1")).toBe("A\nB");
+  });
+
+  it("holds the save of a typing pause as well as the one of a blur", async () => {
+    const core = await openEditing("a\nb", 100);
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    await core.changeDescription("t1", "A\nb");
+    await readAsked(core, before);
+    await typeBAtEnd();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
+    expect(described(core)).toEqual([]);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+  });
+
+  it("holds the second save of a queue until the read that follows the first one has been taken", async () => {
+    const core = await openEditing("Start");
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    const reads = holdReads(core);
+    await typeAtEnd("1");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    // The save changed the core, so a read of it is out; the answer to the save is not given yet.
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(2);
+    await userEvent.click(editor());
+    await userEvent.keyboard("2");
+    blur();
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await settled();
+    await frames();
+    expect(described(core)).toHaveLength(1);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
+  });
+
+  it("merges a change that a read shows and is not used, before the second save of a queue", async () => {
+    const core = await openEditing("a\nb\nc");
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    const reads = holdReads(core);
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    const before = core.queriesOf("get_item").length;
+    // Someone else changes the first line on top of the text of the save, while the save runs.
+    await core.changeDescription("t1", "A\nb\ncx");
+    await readAsked(core, before);
+    await typeAtEnd("y");
+    blur();
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await settled();
+    expect(described(core)).toHaveLength(1);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(2);
+    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "A\nb\ncxy" });
+    await expect.poll(shownText).toBe("A\nb\ncxy");
+  });
+
+  it("sends the text when the read shows what the saver already believes", async () => {
+    const core = await openEditing("abc");
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    await core.emitChange([...CHANGED]);
+    await readAsked(core, before);
+    await typeAtEnd("x");
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "abcx" }]);
+  });
+
+  it("sends the text merged with the change after the panel closed while the read was out", async () => {
+    const core = await openEditing("a\nb");
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    await core.changeDescription("t1", "A\nb");
+    await readAsked(core, before);
+    await typeBAtEnd();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await settled();
+    expect(described(core)).toEqual([]);
+    reads.release();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+  });
+
+  it("offers the text and sends nothing when the read is answered after the workspace was switched", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = await openEditing("a\nb");
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    await core.changeDescription("t1", "A\nb");
+    await readAsked(core, before);
+    await typeBAtEnd();
+    blur();
+    await settled();
+    await openWorkspace("w2");
+    expect(add).not.toHaveBeenCalled();
+    reads.release();
+    await expect
+      .poll(() => add.mock.calls.map(([options]) => options.description))
+      .toContain("The workspace was switched before it was sent.");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("keeps the text, shows the failure and sends nothing when the read fails, and the retry reads again first", async () => {
+    const core = await openEditing("a\nb");
+    const failing = failingReads();
+    failing.start();
+    await core.changeDescription("t1", "A\nb");
+    await frames();
+    await typeBAtEnd();
+    blur();
+    failing.release();
+    await expect.element(page.getByText(`The description could not be read before it was saved: ${READ_FAILURE}`)).toBeVisible();
+    expect(shownText()).toBe("a\nB");
+    expect(described(core)).toEqual([]);
+    await expect.poll(() => editorElement()?.getAttribute("aria-invalid")).toBe("true");
+
+    // Nothing is sent by itself, and a blur does not send against the old text.
+    await userEvent.click(editor());
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+
+    failing.stop();
+    const before = core.queriesOf("get_item").length;
+    retryDescription()?.click();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(core.queriesOf("get_item").length).toBeGreaterThan(before);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+    await expect.poll(shownText).toBe("A\nB");
+    await expect.element(page.getByText(READ_FAILURE)).not.toBeInTheDocument();
+  });
+
+  it("reads again before it sends the text that was typed after the read failed", async () => {
+    const core = await openEditing("a\nb");
+    const failing = failingReads();
+    failing.start();
+    await core.changeDescription("t1", "A\nb");
+    await frames();
+    await typeBAtEnd();
+    blur();
+    failing.release();
+    await expect.element(page.getByText(`The description could not be read before it was saved: ${READ_FAILURE}`)).toBeVisible();
+    failing.stop();
+    await userEvent.click(editor());
+    await userEvent.keyboard("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB!" }]);
+  });
+
+  it("reads again before it sends text typed after a read failed that no save waited for", async () => {
+    const core = await openEditing("a\nb");
+    const failing = failingReads();
+    failing.start();
+    await core.changeDescription("t1", "A\nb");
+    await frames();
+    failing.release();
+    await settled();
+    await frames();
+    failing.stop();
+    expect(shownText()).toBe("a\nb");
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nb!" }]);
+    await expect.poll(shownText).toBe("A\nb!");
+    expect(core.state.descriptions.get("t1")).toBe("A\nb!");
+  });
+
+  it("offers the text in a toast and sends nothing when the read finds no item", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = await openEditing("a\nb");
+    const reads = holdReads(core);
+    const before = core.queriesOf("get_item").length;
+    core.state.items.splice(
+      core.state.items.findIndex((item) => item.id === "t1"),
+      1,
+    );
+    await core.emitChange([...CHANGED]);
+    await readAsked(core, before);
+    await typeBAtEnd();
+    blur();
+    await settled();
+    expect(described(core)).toEqual([]);
+    reads.release();
+    // The panel loses the item as well, so the section is gone: the failure is offered in a toast.
+    await expect
+      .poll(() => add.mock.calls.map(([options]) => options.description))
+      .toContain("The description could not be read before it was saved: The item was not found.");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("offers the text in a toast when the read fails after the section went away", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = await openEditing("a\nb");
+    const failing = failingReads();
+    failing.start();
+    await core.changeDescription("t1", "A\nb");
+    await frames();
+    await typeBAtEnd();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    failing.release();
+    await expect
+      .poll(() => add.mock.calls.map(([options]) => options.description))
+      .toContain(`The description could not be read before it was saved: ${READ_FAILURE}`);
+    await settled();
+    expect(described(core)).toEqual([]);
   });
 });
 

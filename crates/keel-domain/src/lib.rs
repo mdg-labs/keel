@@ -8,7 +8,8 @@
 //! status workflows with their transition, fallback and switching rules, and the custom field
 //! definitions with their typed values, validation and type-change conversions. The filter AST
 //! with the sort and page of an item query sits next to them, and the saved views that store
-//! one. The commit
+//! one. The dependencies between two items, with the rules for their ends and the state their
+//! dates give them, follow. The commit
 //! metadata every command records and the read trait the document implements close the layer the
 //! store and the index share.
 
@@ -16,6 +17,7 @@ pub mod attachment;
 pub mod audit;
 pub mod author;
 pub mod commit;
+pub mod dependency;
 pub mod fields;
 pub mod filter;
 pub mod hierarchy;
@@ -38,6 +40,10 @@ pub use attachment::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use audit::{Audit, Tombstone};
 pub use author::{AuthorContext, Client};
 pub use commit::{CommitMeta, CommitMetaError};
+pub use dependency::{
+    Dependency, DependencyEnd, DependencyError, DependencyKind, DependencyState,
+    UnreadableDependency, check_ends, cycle_members,
+};
 pub use fields::{
     Completeness, Conversion, DropReason, FieldDef, FieldError, FieldLookup, FieldOption,
     FieldRead, FieldType, FieldValue, MAX_TEXT_CHARS, Write, check_name, check_required,
@@ -59,8 +65,8 @@ pub use history::{
     check_page,
 };
 pub use ids::{
-    CommandId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId, PeerId,
-    PersonId, SYSTEM_PERSON, SeededIdSource, StatusId, SystemIdSource, ViewId, WorkflowId,
+    CommandId, DependencyId, EntityId, FieldId, IdError, IdSource, IdSourceExt, NodeId, OptionId,
+    PeerId, PersonId, SYSTEM_PERSON, SeededIdSource, StatusId, SystemIdSource, ViewId, WorkflowId,
     WorkspaceId, derived_id,
 };
 pub use keys::{ItemKey, KeyError, NodeKey, ProjectKey};

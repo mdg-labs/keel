@@ -15,7 +15,7 @@
     "test": "vitest run",
     "check": "pnpm run typecheck && eslint . && vitest run",
     "screenshots:record": "vitest run --project components .screenshot.test. --update",
-    "e2e": "tauri build --debug --no-bundle --features e2e && wdio run wdio.conf.ts"
+    "e2e": "cargo build -p keel-cli -p keel-mcp && tauri build --debug --no-bundle --features e2e && wdio run wdio.conf.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -36,6 +36,7 @@
     "@tauri-apps/plugin-opener": "^2.7.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "dhtmlx-gantt": "10.1.1",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

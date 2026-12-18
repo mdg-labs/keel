@@ -13,6 +13,7 @@ mod support;
 
 mod index {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::fmt::Write as _;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command as Process, Stdio};
@@ -729,6 +730,141 @@ mod index {
         assert_eq!(titles(&core, keel), ["One"]);
         drop(core);
         assert_eq!(index_files(&dir), BTreeMap::new());
+    }
+
+    /// A version as a client reads it: the lower-case hex of its bytes.
+    fn hex_of(version: &Version) -> String {
+        serde_json::to_value(version)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The document version the index file in `dir` records as hex, read once no core holds the
+    /// file.
+    fn recorded_version(dir: &Path) -> Option<String> {
+        let (index, _) = Index::open(&dir.join("index.sqlite"), &[]).unwrap();
+        let bytes = index.doc_version().unwrap()?;
+        Some(bytes.iter().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        }))
+    }
+
+    /// Counts the writes `core` decides on for its index file.
+    fn count_index_writes(core: &mut Core) -> Arc<AtomicUsize> {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&writes);
+        core.set_index_before_write_hook(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        writes
+    }
+
+    /// A newer build opens the workspace in `dir` as person 2 and migrates it; the file of its
+    /// slot is released when the store drops.
+    fn migrated_by_a_newer_build(dir: &Path) {
+        let (newer, _) = Store::open_with_registry(
+            dir,
+            &PeerPolicy::new(author(2)),
+            &crate::common::ahead_of_this_build(TO_V2),
+            &SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
+        )
+        .unwrap();
+        drop(newer);
+    }
+
+    /// What a core that became read-only while open does with the index from then on: nothing is
+    /// written, no handle on the file is held, queries are answered from the document, which holds
+    /// `title` as the only item of `project` (the last one written), and the file still records
+    /// `recorded`. A command on `item` is refused as read-only.
+    fn assert_index_left_alone(
+        mut core: Core,
+        dir: &Path,
+        (project, item): (NodeId, NodeId),
+        title: &str,
+        recorded: &str,
+    ) {
+        assert!(core.is_read_only());
+        assert!(!core.index_is_current());
+        let files = index_files(dir);
+        assert_eq!(titles(&core, project), [title]);
+        let refused = core.execute(&author(1), retitle(item, "No"));
+        assert!(
+            matches!(refused, Err(KeelError::ReadOnly { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(titles(&core, project), [title]);
+        core.take_in_local_changes().unwrap();
+        assert_eq!(titles(&core, project), [title]);
+        assert!(!core.index_is_current());
+        assert_eq!(index_files(dir), files);
+        assert_eq!(recorded_version(dir).as_deref(), Some(recorded));
+        // The core holds no handle on the file: a newer Keel can replace it (Windows refuses to
+        // delete a file that is open).
+        fs::remove_file(dir.join("index.sqlite")).unwrap();
+    }
+
+    #[test]
+    fn a_core_that_becomes_read_only_in_a_compaction_stops_writing_the_index() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let one = make(&mut core, NodeKind::Task, keel, "One");
+        drop(core);
+        let policy = CompactionPolicy {
+            max_records: 2,
+            max_bytes: u64::MAX,
+        };
+        let mut core = Core::open(&dir, config(1, 40).with_compaction(policy)).unwrap();
+        assert!(core.index_is_current());
+        let writes = count_index_writes(&mut core);
+        migrated_by_a_newer_build(&dir);
+
+        // The compaction that follows the core's own commands meets the newer schema version.
+        let mut count = 0;
+        let mut own = 0;
+        let mut own_version = String::new();
+        while !core.is_read_only() {
+            count += 1;
+            assert!(count < 20, "no compaction met the newer schema version");
+            let before = writes.load(Ordering::SeqCst);
+            let done = run(&mut core, retitle(one, &format!("Title {count}")));
+            own = writes.load(Ordering::SeqCst) - before;
+            own_version = hex_of(&done.version);
+        }
+        assert_eq!(own, 1, "only the command's own update wrote the index");
+        assert_index_left_alone(
+            core,
+            &dir,
+            (keel, one),
+            &format!("Title {count}"),
+            &own_version,
+        );
+    }
+
+    #[test]
+    fn a_core_opened_again_after_a_failed_write_that_comes_back_read_only_leaves_the_index() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let one = make(&mut core, NodeKind::Task, keel, "One");
+        assert!(core.index_is_current());
+        let recorded = hex_of(&core.version().unwrap());
+        let writes = count_index_writes(&mut core);
+        migrated_by_a_newer_build(&dir);
+
+        // The write fails, the workspace is read again, and the document is the newer one.
+        core.fail_next_command_after(1);
+        let failed = core.execute(&author(1), retitle(one, "Lost"));
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+        assert_eq!(writes.load(Ordering::SeqCst), 0, "the index was written");
+        assert_index_left_alone(core, &dir, (keel, one), "One", &recorded);
     }
 
     #[test]

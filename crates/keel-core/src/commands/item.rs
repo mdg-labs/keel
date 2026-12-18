@@ -208,7 +208,7 @@ pub(super) fn editable(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
 
 /// Refuses a node that is shown nowhere (see [`keel_domain::placement`]), naming the nearest
 /// deleted ancestor that hides it.
-fn hidden_check(draft: &Draft, node: &Node) -> Result<(), KeelError> {
+pub(super) fn hidden_check(draft: &Draft, node: &Node) -> Result<(), KeelError> {
     if placement(draft, node.id) != Placement::Hidden {
         return Ok(());
     }

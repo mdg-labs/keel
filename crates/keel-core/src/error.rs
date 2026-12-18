@@ -1,12 +1,13 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError, NodeId,
-    NodeKind, OptionId, PersonError, ProjectKey, RankError, ReadError, StatusId, ViewError, ViewId,
-    WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, Client, DependencyError, FieldError, FieldId, FieldType, FilterError, KeyError,
+    NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError,
+    StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
+use std::fmt;
 
 /// Why a command or an import is not valid. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +29,16 @@ pub enum ValidationError {
     Rank(#[from] RankError),
     #[error(transparent)]
     View(#[from] ViewError),
+    /// The ends of a dependency break a rule of `keel_domain::check_ends`.
+    #[error(transparent)]
+    Dependency(#[from] DependencyError),
+    /// A live dependency from `from` to `to` is there already.
+    #[error("{from} already has a dependency to {to}")]
+    DependencyExists { from: NodeId, to: NodeId },
+    /// The dependency would close a cycle: `to` already waits, directly or through other items,
+    /// for `from`.
+    #[error("a dependency from {from} to {to} would close a cycle: {to} already leads to {from}")]
+    DependencyCycle { from: NodeId, to: NodeId },
     /// An item query beyond the limits of the filter.
     #[error(transparent)]
     Filter(#[from] FilterError),
@@ -41,6 +52,39 @@ pub enum ValidationError {
     /// `SYSTEM_PERSON` owns changes the system makes and is not managed by commands.
     #[error("the system person cannot be changed")]
     SystemPerson,
+    /// An agent identity is a person of the `cli` or the `mcp` client.
+    #[error("an agent identity runs as the cli or the mcp client, not {0:?}")]
+    AgentClient(Client),
+    /// The person of the agent identity this core runs as is deleted, so every command it runs
+    /// is refused until the person is restored. Reads still work.
+    #[error(
+        "the agent identity {name:?} (person {person}) is deleted; restore the person to run commands as it again"
+    )]
+    AgentPersonDeleted { person: PersonId, name: String },
+    /// The data folder holds no workspace.
+    #[error("there is no workspace in {data_dir}")]
+    NoWorkspace { data_dir: String },
+    /// The data folder holds several workspaces and no text named one.
+    #[error("the data folder holds several workspaces; name one by its ID or its name{candidates}")]
+    WorkspaceNotChosen { candidates: Candidates },
+    /// The folders hold one workspace more than once (a workspace folder that was copied), so
+    /// none of them is chosen, whether by the workspace's ID, by a name or without a text.
+    #[error(
+        "workspace {workspace} is in more than one folder: {}; none of them is chosen, so move or remove the copies until one folder holds it",
+        .folders.join(", ")
+    )]
+    WorkspaceCopied {
+        workspace: String,
+        folders: Vec<String>,
+    },
+    /// The chosen workspace cannot be read as one, so it is not opened. `available` are the
+    /// workspaces of the data folder.
+    #[error("workspace {workspace} cannot be opened: {problem}{available}")]
+    WorkspaceUnreadable {
+        workspace: String,
+        problem: String,
+        available: Candidates,
+    },
     #[error("the key prefix {0} is already used by a project")]
     KeyPrefixTaken(ProjectKey),
     #[error("workflow {0} does not exist or is deleted")]
@@ -97,10 +141,101 @@ pub enum ValidationError {
     EmptyBatch,
     #[error("a batch holds another batch")]
     NestedBatch,
+    /// A text names no entity of the kind (see [`ResolveKind`]). `candidates` are the entities
+    /// the text could have named in the place it was looked up in, none for an item.
+    #[error("no {kind} matches {text:?}{candidates}")]
+    NoMatch {
+        kind: ResolveKind,
+        text: String,
+        candidates: Candidates,
+    },
+    /// A text names more than one entity of the kind, and none is picked. `candidates` are the
+    /// entities it names.
+    #[error("{kind} {text:?} is ambiguous{candidates}")]
+    Ambiguous {
+        kind: ResolveKind,
+        text: String,
+        candidates: Candidates,
+    },
+    /// Two keys of a map of custom values name one field, so one of the values would be dropped.
+    #[error("the keys {first:?} and {second:?} both name field {field}")]
+    RepeatedField {
+        field: FieldId,
+        first: String,
+        second: String,
+    },
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]
     InvalidUpdates(String),
+}
+
+/// What kind of entity a text was resolved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ResolveKind {
+    Project,
+    Item,
+    Status,
+    Workflow,
+    Person,
+    Field,
+    Option,
+    View,
+    Workspace,
+}
+
+impl fmt::Display for ResolveKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Project => "project",
+            Self::Item => "item",
+            Self::Status => "status",
+            Self::Workflow => "workflow",
+            Self::Person => "person",
+            Self::Field => "field",
+            Self::Option => "option",
+            Self::View => "view",
+            Self::Workspace => "workspace",
+        })
+    }
+}
+
+/// The most candidates a [`ValidationError::NoMatch`] or [`ValidationError::Ambiguous`] lists.
+pub const MAX_CANDIDATES: usize = 20;
+
+/// An entity a text could have named: its ID and the name it is shown by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: String,
+    pub name: String,
+}
+
+/// The candidates of a resolution that found no single entity: the first [`MAX_CANDIDATES`] of
+/// them, in the order the entities are listed in, and how many there are in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidates {
+    pub shown: Vec<Candidate>,
+    pub total: usize,
+}
+
+impl fmt::Display for Candidates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.total == 0 {
+            return Ok(());
+        }
+        write!(f, "; candidates ({} in all): ", self.total)?;
+        for (at, candidate) in self.shown.iter().enumerate() {
+            if at > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{} {:?}", candidate.id, candidate.name)?;
+        }
+        if self.total > self.shown.len() {
+            write!(f, ", and {} more", self.total - self.shown.len())?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a command, query or import failed.

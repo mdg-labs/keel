@@ -33,7 +33,8 @@ The data model follows these rules from M1, even in single-user, single-device u
    own or a mark, and restoring the item clears the marks that name it. Deleting a project marks
    nothing and hides everything below it. Hard deletion of CRDT history (compaction) is a separate,
    explicit operation, not part of normal deletes.
-5. **Schema version** lives in the document (`meta.schema_version`). Migrations are explicit,
+5. **Schema version** lives in the document (`meta.schema_version` and, from version 4, the
+   `meta.schema_versions` set; see the note of 2026-12-16). Migrations are explicit,
    versioned functions that run on open with the system identity
    ([ADR-0004](0004-single-write-path.md), rule 5). A client that opens a
    document with a newer schema version than it understands opens it read-only.
@@ -70,6 +71,40 @@ The data model follows these rules from M1, even in single-user, single-device u
   view follows rules 2, 3 and 4 like the other entities: its commands record the author, its place
   in a list of views is a fractional rank (ties read by ID), and deleting it is a tombstone
   (`keel-core` `commands::view`).
+- **2026-12-16:** the document schema version is now 4, and rule 5 reads the version as the highest
+  of the `meta.schema_version` register and the `meta.schema_versions` set, never the register
+  alone. The library resolves concurrent writes to one map key by last writer, so two replicas
+  that migrated to different versions could leave the register at the lower one while the
+  commits of the higher migration were in the document, and a client that understood only the
+  lower version opened it for writing. Each creation and each migration step now also records the
+  version it reaches in the set, which merges as a union. The step from 3 (`record-schema-versions`,
+  `keel-store` `migrate`) records version 3, the one a document without a set has reached by its
+  register; a document of version 3 or below has no set and its version is its register. A writing
+  open, an import and a compaction that find the register below the version rewrite it in a commit
+  of the system identity (`repair:schema-register`).
+- **2026-12-16:** rule 1's exception, an ID computed from existing IDs, also covers the person of an
+  agent identity ("Claude via MCP"): its ID is `derived_id` of the workspace and a purpose made of
+  the client (`cli` or `mcp`) and the trimmed, lower-cased name of the identity, so a CLI or MCP
+  process knows its author before it opens the workspace, and two processes or devices that use the
+  identity for the first time at the same moment write one person row, which merges into one. The
+  person is written by the first command of the identity that changes the document, in a commit of
+  its own named `create_person` and authored by the new person, right before that command's commit;
+  opening and reading write no person (`keel-core` `agent`, `Core::open_as_agent`). Like any open,
+  an agent's open, also one that only reads, migrates a workspace of an older schema version and
+  makes the normalization repairs, unless the workspace is newer than this build and so read-only;
+  a client older than the version a migration reaches opens the workspace read-only from then on.
+  A person that is deleted stays deleted: the identity's commands are refused until it is restored.
+- **2026-12-18:** the document schema version is now 5. The step from 4 (`add-dependencies`,
+  `keel-store` `migrate`) adds the `dependencies` root map for finish-to-start dependencies between
+  two items of a project and writes nothing but the version, so replicas that migrate concurrently
+  share one map. A dependency follows rules 2, 3 and 4 like the other entities: its commands
+  (`AddDependency` and `RemoveDependency`) record the author, and removing one is a tombstone on its
+  row, which no command brings back (the inverse of a removal adds the pair again as a new row).
+  Concurrent duplicates and rows whose ends are deleted are read, not repaired
+  (ARCHITECTURE.md section 4.1): two live rows of one pair read as the earlier by
+  `(created_at, id)`, a dependency whose end is deleted is hidden while the end is deleted and comes
+  back with it, and dependencies that form a cycle are all kept and marked
+  (`Marker::DependencyCycle`). Nothing is written for any of them.
 
 ## Alternatives considered
 

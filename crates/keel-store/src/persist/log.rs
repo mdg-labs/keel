@@ -82,9 +82,23 @@ pub(crate) enum Tail {
     /// append never leaves: the length field was damaged. It is set as well when the search for
     /// such a record ran out of its budget ([`RECORD_SEARCH_BUDGET`]) before it had covered the
     /// tail: the tail is then not shown to be only a torn append, and its segment is kept.
-    Incomplete { offset: u64, record_inside: bool },
-    /// The next record, or the header, does not check out.
-    Invalid { offset: u64, reason: String },
+    /// `found` is set only when such a record was actually found: a budget that ran out shows
+    /// nothing about the tail, and a large append still in flight looks exactly like that.
+    Incomplete {
+        offset: u64,
+        record_inside: bool,
+        found: bool,
+    },
+    /// The next record, or the header, does not check out. `at_end` is set when nothing but
+    /// that record, or the header, is left in the file, or what is left is only zeros: what a
+    /// writer that is still appending can show a reader (a file extended before its data
+    /// landed, a record whose bytes landed in part). Bytes that follow a record that does not
+    /// check out show that its writer went on, so it is damage.
+    Invalid {
+        offset: u64,
+        reason: String,
+        at_end: bool,
+    },
     /// The header names another workspace.
     WrongWorkspace { found: String },
 }
@@ -124,29 +138,39 @@ pub(crate) fn parse(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Parse
             tail,
         };
     }
+    parse_records(&bytes[HEADER_LEN..], HEADER_LEN as u64)
+}
+
+/// Reads the records in `bytes`, which are the bytes of a segment from the offset `base` on, a
+/// record boundary of a segment whose header is known to be right. Offsets in the result are
+/// offsets in the segment.
+pub(crate) fn parse_records(bytes: &[u8], base: u64) -> Parsed<'_> {
     let mut records = Vec::new();
-    let mut at = HEADER_LEN;
+    let mut at = 0;
     let tail = loop {
         let rest = &bytes[at..];
         if rest.is_empty() {
             break Tail::Clean;
         }
-        let offset = at as u64;
+        let offset = base + at as u64;
         match record_at(rest) {
             RecordAt::Whole(blob) => {
                 records.push(Record { blob, offset });
                 at += RECORD_HEADER_LEN + blob.len();
             }
             RecordAt::Incomplete => {
+                let search = search_for_record(rest, RECORD_SEARCH_BUDGET);
                 break Tail::Incomplete {
                     offset,
-                    record_inside: record_may_be_inside(rest, RECORD_SEARCH_BUDGET),
+                    record_inside: search != Search::Nothing,
+                    found: search == Search::Found,
                 };
             }
-            RecordAt::Invalid(reason) => {
+            RecordAt::Invalid { reason, at_end } => {
                 break Tail::Invalid {
                     offset,
                     reason: reason.to_owned(),
+                    at_end,
                 };
             }
         }
@@ -158,6 +182,9 @@ fn check_header(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Result<()
     let invalid = |reason: &str| Tail::Invalid {
         offset: 0,
         reason: reason.to_owned(),
+        // A header that has nothing after it, or only zeros in the whole file, may be one a
+        // writer has not finished.
+        at_end: bytes.len() <= HEADER_LEN || bytes.iter().all(|byte| *byte == 0),
     };
     if bytes.len() < HEADER_LEN {
         let expected = encode_header(workspace, peer);
@@ -165,6 +192,7 @@ fn check_header(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Result<()
             Tail::Incomplete {
                 offset: 0,
                 record_inside: false,
+                found: false,
             }
         } else {
             invalid("the header is not a Keel log header")
@@ -187,9 +215,13 @@ fn check_header(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Result<()
     let found_peer =
         u64::from_le_bytes(header[PEER_AT..HEADER_CRC_AT].try_into().expect("8 bytes"));
     if found_peer != peer.get() {
-        return Err(invalid(&format!(
-            "the segment belongs to peer {found_peer}, not to the peer directory it is in"
-        )));
+        return Err(Tail::Invalid {
+            offset: 0,
+            reason: format!(
+                "the segment belongs to peer {found_peer}, not to the peer directory it is in"
+            ),
+            at_end: false,
+        });
     }
     Ok(())
 }
@@ -197,7 +229,7 @@ fn check_header(bytes: &[u8], workspace: WorkspaceId, peer: PeerId) -> Result<()
 enum RecordAt<'a> {
     Whole(&'a [u8]),
     Incomplete,
-    Invalid(&'static str),
+    Invalid { reason: &'static str, at_end: bool },
 }
 
 /// A record's frame that fits in the bytes there are: its length bytes, its blob and the
@@ -214,25 +246,43 @@ impl Frame<'_> {
     }
 }
 
+/// Whether `bytes` holds nothing but zeros.
+fn only_zeros(bytes: &[u8]) -> bool {
+    #[cfg(test)]
+    tests::ZERO_BYTES_SCANNED.with(|scanned| scanned.set(scanned.get() + bytes.len()));
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+/// What is wrong with the frame at the start of `rest`, found before any checksum is computed
+/// and without reading past the record header.
+enum FrameFault {
+    /// Fewer bytes than the frame claims.
+    Incomplete,
+    /// The length is zero. Whether only zeros follow is for the caller to find out, at a record
+    /// boundary: a search that tries every offset must not scan the rest of the tail at each.
+    ZeroLength,
+    Invalid(&'static str),
+}
+
 /// The frame at the start of `rest`, or what is wrong with it before any checksum is computed.
-fn frame_at(rest: &[u8]) -> Result<Frame<'_>, RecordAt<'_>> {
+fn frame_at(rest: &[u8]) -> Result<Frame<'_>, FrameFault> {
     if rest.len() < RECORD_HEADER_LEN {
-        return Err(RecordAt::Incomplete);
+        return Err(FrameFault::Incomplete);
     }
     let len_bytes = &rest[..4];
     let len = u32::from_le_bytes(len_bytes.try_into().expect("4 bytes"));
     let stored = u32::from_le_bytes(rest[4..8].try_into().expect("4 bytes"));
     let Ok(len) = usize::try_from(len) else {
-        return Err(RecordAt::Invalid("the record length does not fit memory"));
+        return Err(FrameFault::Invalid("the record length does not fit memory"));
     };
     if len == 0 {
-        return Err(RecordAt::Invalid("a record of length 0"));
+        return Err(FrameFault::ZeroLength);
     }
     let Some(end) = RECORD_HEADER_LEN.checked_add(len) else {
-        return Err(RecordAt::Invalid("the record length does not fit memory"));
+        return Err(FrameFault::Invalid("the record length does not fit memory"));
     };
     if rest.len() < end {
-        return Err(RecordAt::Incomplete);
+        return Err(FrameFault::Incomplete);
     }
     Ok(Frame {
         len_bytes,
@@ -241,34 +291,57 @@ fn frame_at(rest: &[u8]) -> Result<Frame<'_>, RecordAt<'_>> {
     })
 }
 
+/// Classifies the record at a boundary: the one place that looks at what follows a zero length.
 fn record_at(rest: &[u8]) -> RecordAt<'_> {
     match frame_at(rest) {
         Ok(frame) if frame.is_valid() => RecordAt::Whole(frame.blob),
-        Ok(_) => RecordAt::Invalid("the record checksum does not match"),
-        Err(other) => other,
+        Ok(frame) => RecordAt::Invalid {
+            reason: "the record checksum does not match",
+            at_end: rest.len() == RECORD_HEADER_LEN + frame.blob.len(),
+        },
+        Err(FrameFault::Incomplete) => RecordAt::Incomplete,
+        Err(FrameFault::ZeroLength) => RecordAt::Invalid {
+            reason: "a record of length 0",
+            at_end: only_zeros(rest),
+        },
+        Err(FrameFault::Invalid(reason)) => RecordAt::Invalid {
+            reason,
+            at_end: false,
+        },
     }
 }
 
-/// Whether a complete, valid record starts at some offset of `rest` after the first, or the
-/// search could not tell within `budget`, the most bytes it may checksum in all. Every candidate
-/// whose length fits `rest` costs its length and four bytes more, so a search over bytes that
-/// all claim long records stops after `budget` and answers `true`: the answer that keeps a
-/// segment is the safe one.
-fn record_may_be_inside(rest: &[u8], mut budget: usize) -> bool {
+/// What the search for a record inside an incomplete tail found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Search {
+    /// No complete, valid record starts inside the tail.
+    Nothing,
+    /// A complete, valid record starts inside the tail.
+    Found,
+    /// The search could not tell within its budget.
+    OutOfBudget,
+}
+
+/// Looks for a complete, valid record starting at some offset of `rest` after the first, with
+/// `budget` the most bytes it may checksum in all. Every candidate whose length fits `rest`
+/// costs its length and four bytes more, so a search over bytes that all claim long records
+/// stops after `budget` with [`Search::OutOfBudget`]: the answer that keeps a segment is the
+/// safe one.
+fn search_for_record(rest: &[u8], mut budget: usize) -> Search {
     for skip in 1..rest.len() {
         let Ok(frame) = frame_at(&rest[skip..]) else {
             continue;
         };
         let cost = frame.len_bytes.len() + frame.blob.len();
         let Some(left) = budget.checked_sub(cost) else {
-            return true;
+            return Search::OutOfBudget;
         };
         budget = left;
         if frame.is_valid() {
-            return true;
+            return Search::Found;
         }
     }
-    false
+    Search::Nothing
 }
 
 /// The one writer of a peer's current segment. The holder of the peer's lock creates it.
@@ -333,7 +406,14 @@ impl LogWriter {
 mod tests {
     use keel_domain::{IdSourceExt, SeededIdSource};
 
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// The bytes `only_zeros` has looked at on this thread.
+        pub(super) static ZERO_BYTES_SCANNED: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn ids() -> (WorkspaceId, PeerId) {
         (SeededIdSource::new(1).next_id(), PeerId::new(77))
@@ -393,6 +473,65 @@ mod tests {
     }
 
     #[test]
+    fn a_record_that_does_not_check_out_is_unfinished_only_when_nothing_follows_it() {
+        let (workspace, peer) = ids();
+        let whole = segment(&[b"one", b"a second record that is long enough"]);
+        let second = HEADER_LEN + RECORD_HEADER_LEN + 3;
+        let at_end = |bytes: &[u8]| match parse(bytes, workspace, peer).tail {
+            Tail::Invalid { at_end, .. } => at_end,
+            other => panic!("not invalid: {other:?}"),
+        };
+        // The record is all there, its blob landed in part: what a reader can see of an append.
+        let mut landing = whole.clone();
+        let half = second + RECORD_HEADER_LEN + 10;
+        landing[half..].fill(0);
+        assert!(at_end(&landing));
+        // The same bytes with one more after them: the writer went on, so it is damage.
+        landing.push(7);
+        assert!(!at_end(&landing));
+        // A file extended with zeros before the data landed.
+        let mut zeros = whole[..second].to_vec();
+        zeros.extend([0; 30]);
+        assert!(at_end(&zeros));
+        zeros.push(1);
+        assert!(!at_end(&zeros));
+        // A header with nothing after it, and one with records after it.
+        let mut header = whole[..HEADER_LEN].to_vec();
+        header[3] ^= 0xff;
+        assert!(at_end(&header));
+        let mut records = whole;
+        records[3] ^= 0xff;
+        assert!(!at_end(&records));
+    }
+
+    #[test]
+    fn records_read_from_an_offset_are_those_of_the_whole_segment() {
+        let (workspace, peer) = ids();
+        let bytes = segment(&[b"one", b"second", b"third one"]);
+        let whole = parse(&bytes, workspace, peer);
+        let from = whole.records[1].offset;
+        let rest = parse_records(&bytes[usize::try_from(from).unwrap()..], from);
+        assert_eq!(rest.tail, Tail::Clean);
+        assert_eq!(rest.records.len(), 2);
+        for (found, expected) in rest.records.iter().zip(&whole.records[1..]) {
+            assert_eq!((found.blob, found.offset), (expected.blob, expected.offset));
+        }
+        let torn = parse_records(
+            &bytes[usize::try_from(from).unwrap()..bytes.len() - 2],
+            from,
+        );
+        assert_eq!(torn.records.len(), 1);
+        assert_eq!(
+            torn.tail,
+            Tail::Incomplete {
+                offset: whole.records[2].offset,
+                record_inside: false,
+                found: false
+            }
+        );
+    }
+
+    #[test]
     fn damage_in_the_middle_stops_the_read_there() {
         let (workspace, peer) = ids();
         let mut bytes = segment(&[b"one", b"two", b"three"]);
@@ -404,7 +543,8 @@ mod tests {
             parsed.tail,
             Tail::Invalid {
                 offset: second as u64,
-                reason: "the record checksum does not match".to_owned()
+                reason: "the record checksum does not match".to_owned(),
+                at_end: false,
             }
         );
     }
@@ -421,7 +561,8 @@ mod tests {
             parsed.tail,
             Tail::Incomplete {
                 offset: second as u64,
-                record_inside: true
+                record_inside: true,
+                found: true
             }
         );
     }
@@ -441,12 +582,12 @@ mod tests {
     fn the_search_inside_a_tail_gives_up_at_its_budget_and_keeps_the_segment() {
         let tail = tail_of_long_claims(8192, 2000);
         // About 1,500 candidates of 2,000 bytes each: 3 million bytes in all.
-        assert!(!record_may_be_inside(&tail, 4 * 1024 * 1024));
-        assert!(record_may_be_inside(&tail, 1024 * 1024));
+        assert_eq!(search_for_record(&tail, 4 * 1024 * 1024), Search::Nothing);
+        assert_eq!(search_for_record(&tail, 1024 * 1024), Search::OutOfBudget);
         // The budget is spent by what is checksummed, not by the offsets looked at.
-        assert!(record_may_be_inside(&tail, 2000 + 3));
-        assert!(!record_may_be_inside(&tail, usize::MAX));
-        assert!(!record_may_be_inside(&[], 0));
+        assert_eq!(search_for_record(&tail, 2000 + 3), Search::OutOfBudget);
+        assert_eq!(search_for_record(&tail, usize::MAX), Search::Nothing);
+        assert_eq!(search_for_record(&[], 0), Search::Nothing);
     }
 
     #[test]
@@ -462,10 +603,61 @@ mod tests {
             parsed.tail,
             Tail::Incomplete {
                 offset: (HEADER_LEN + RECORD_HEADER_LEN + 5) as u64,
-                record_inside: true
+                record_inside: true,
+                found: false
             }
         );
         assert!(!parsed.tail.is_torn_only());
+    }
+
+    #[test]
+    fn a_large_torn_append_runs_the_search_out_of_budget_without_finding_a_record() {
+        let (workspace, peer) = ids();
+        // A record of 6 MB of noise cut in half: some offsets of the 3 MB that are there claim
+        // a length that fits, and their checksums spend the budget before the search is done.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let blob: Vec<u8> = std::iter::repeat_with(|| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .take(6 * 1024 * 1024)
+        .collect();
+        let whole = segment(&[b"first", &blob]);
+        let cut = HEADER_LEN + RECORD_HEADER_LEN + 5 + RECORD_HEADER_LEN + blob.len() / 2;
+        let parsed = parse(&whole[..cut], workspace, peer);
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(
+            parsed.tail,
+            Tail::Incomplete {
+                offset: (HEADER_LEN + RECORD_HEADER_LEN + 5) as u64,
+                record_inside: true,
+                found: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_suffix_after_an_incomplete_record_is_scanned_once_not_per_offset() {
+        let (workspace, peer) = ids();
+        let mut bytes = segment(&[b"first"]);
+        // A length that reaches past the end, then zeros: the search tries every offset of them.
+        bytes.extend([0xff; 8]);
+        bytes.extend(vec![0; 200_000]);
+        ZERO_BYTES_SCANNED.with(|scanned| scanned.set(0));
+        let parsed = parse(&bytes, workspace, peer);
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(
+            parsed.tail,
+            Tail::Incomplete {
+                offset: (HEADER_LEN + RECORD_HEADER_LEN + 5) as u64,
+                record_inside: false,
+                found: false
+            }
+        );
+        let scanned = ZERO_BYTES_SCANNED.with(Cell::get);
+        assert!(scanned <= bytes.len(), "{scanned} bytes scanned");
     }
 
     #[test]

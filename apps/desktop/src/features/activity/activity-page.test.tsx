@@ -209,6 +209,58 @@ describe("what an entry is about", () => {
   });
 });
 
+describe("a dependency entry", () => {
+  const added = (at: Date, dependency = "d1") =>
+    entry(
+      "add_dependency",
+      [
+        change("from", null, "i1"),
+        change("to", null, "i2"),
+        change("kind", null, "finish_to_start"),
+      ],
+      { entity: { type: "dependency", id: dependency }, ts: at.getTime() },
+    );
+  const removed = (at: Date, dependency = "d1") =>
+    entry("remove_dependency", [change("deleted", false, true)], {
+      entity: { type: "dependency", id: dependency },
+      ts: at.getTime(),
+    });
+  const lines = () =>
+    [...document.querySelectorAll("[data-slot=history-entry] > div > p")].map((line) => line.textContent);
+
+  it("is named by the keys of its two items, for the entry that added it and the one that removed it", async () => {
+    const core = seed();
+    const gone = node("i2", "task", "KEEL-2", "Second");
+    gone.tombstone = { deleted_at: 0, deleted_by: "u1" };
+    core.state.items.push(gone);
+    core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)), removed(new Date(2026, 2, 11, 10, 0)));
+    await renderApp("/activity");
+    await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
+    await expect
+      .poll(() => lines())
+      .toEqual(["Removed a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2", "Added a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2"]);
+    // The raw changes, which hold the IDs of the two items, are not shown.
+    const shown = document.body.textContent ?? "";
+    expect(shown).not.toContain("From:");
+    expect(shown).not.toContain("finish_to_start");
+    expect(document.querySelectorAll("[data-slot=history-entry] a")).toHaveLength(0);
+  });
+
+  it("is named neutrally when the entry that added it is not loaded", async () => {
+    const core = seed();
+    core.state.activity.push(removed(new Date(2026, 2, 11, 10, 0), "d9"));
+    await renderApp("/activity");
+    await expect.poll(() => lines()).toEqual(["Removed a dependency \u00b7 a dependency"]);
+  });
+
+  it("says an end is unknown when no item has its ID", async () => {
+    const core = seed();
+    core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)));
+    await renderApp("/activity");
+    await expect.poll(() => lines()).toEqual(["Added a dependency \u00b7 dependency KEEL-1 \u2192 unknown item"]);
+  });
+});
+
 describe("older entries", () => {
   it("appends the next page on 'Load older' and shows the total", async () => {
     const core = seed();

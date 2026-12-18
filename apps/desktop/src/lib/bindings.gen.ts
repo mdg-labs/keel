@@ -234,6 +234,8 @@ export type ChangedEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
 { type: "field_option"; id: OptionId } | 
 /**  A saved view. */
 { type: "view"; id: ViewId } | 
+/**  A finish-to-start dependency between two items. */
+{ type: "dependency"; id: DependencyId } | 
 /**
  *  A value a type change cleared from an item. It is not an entity of its own: it is
  *  reported next to the `Item` it was cleared from, which the same command rewrote.
@@ -597,6 +599,23 @@ export type Command_Deserialize =
 /**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
 { type: "restore_view"; id: ViewId } | 
 /**
+ *  Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+ *  is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+ *  shown somewhere, two different ones, in one project. Refused when a live dependency of
+ *  the pair is there, and when the new one would close a cycle among the live dependencies
+ *  between shown items. Nothing about the dates is checked: a dependency whose dates
+ *  disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+ */
+{ type: "add_dependency"; from: NodeId; to: NodeId } | 
+/**
+ *  Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+ *  in the one commit (two rows when two replicas added it concurrently). A pair with no live
+ *  row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+ *  writes a new row; there is none when that would be refused in the state the removal
+ *  leaves (an end deleted since, or a cycle that the removal was the way out of).
+ */
+{ type: "remove_dependency"; from: NodeId; to: NodeId } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -902,6 +921,23 @@ export type Command_Serialize =
 /**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
 { type: "restore_view"; id: ViewId } | 
 /**
+ *  Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+ *  is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+ *  shown somewhere, two different ones, in one project. Refused when a live dependency of
+ *  the pair is there, and when the new one would close a cycle among the live dependencies
+ *  between shown items. Nothing about the dates is checked: a dependency whose dates
+ *  disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+ */
+{ type: "add_dependency"; from: NodeId; to: NodeId } | 
+/**
+ *  Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+ *  in the one commit (two rows when two replicas added it concurrently). A pair with no live
+ *  row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+ *  writes a new row; there is none when that would be refused in the state the removal
+ *  leaves (an end deleted since, or a cycle that the removal was the way out of).
+ */
+{ type: "remove_dependency"; from: NodeId; to: NodeId } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -962,6 +998,111 @@ export type DateFilter =
 { type: "after"; date: LocalDate } | 
 /**  From `from` to `to`, both included. */
 { type: "between"; from: LocalDate; to: LocalDate } | { type: "empty" };
+
+/**  An entry of the document's `dependencies` map. A tombstoned dependency stays in the document. */
+export type Dependency = Dependency_Serialize | Dependency_Deserialize;
+
+/**  A dependency between two items. */
+export type DependencyId = string;
+
+/**  How the successor of a dependency waits for its predecessor. */
+export type DependencyKind = 
+/**  The successor starts after the predecessor is due. */
+"finish_to_start";
+
+/**  The dependencies [`Query::ListDependencies`] answers with. */
+export type DependencyList = DependencyList_Serialize | DependencyList_Deserialize;
+
+/**  The dependencies [`Query::ListDependencies`] answers with. */
+export type DependencyList_Deserialize = {
+	/**  The dependencies asked for, by creation time, then ID. */
+	dependencies: DependencyRow_Deserialize[],
+	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableDependency[],
+};
+
+/**  The dependencies [`Query::ListDependencies`] answers with. */
+export type DependencyList_Serialize = {
+	/**  The dependencies asked for, by creation time, then ID. */
+	dependencies: DependencyRow_Serialize[],
+	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	unreadable: UnreadableDependency[],
+};
+
+/**  One dependency of [`Query::ListDependencies`] with what is read of its ends. */
+export type DependencyRow = DependencyRow_Serialize | DependencyRow_Deserialize;
+
+/**  One dependency of [`Query::ListDependencies`] with what is read of its ends. */
+export type DependencyRow_Deserialize = {
+	dependency: Dependency_Deserialize,
+	/**
+	 *  The item the dependency starts from (`dependency.from`) as stored; `None` when that is
+	 *  not an item the document holds (see [`Query::ListDependencies`]).
+	 */
+	predecessor?: Node_Deserialize | null,
+	/**
+	 *  The item that waits (`dependency.to`) as stored; `None` when it is not an item the
+	 *  document holds.
+	 */
+	successor?: Node_Deserialize | null,
+	/**  Whether the dates of the two items keep the dependency. */
+	state: DependencyState,
+};
+
+/**  One dependency of [`Query::ListDependencies`] with what is read of its ends. */
+export type DependencyRow_Serialize = {
+	dependency: Dependency_Serialize,
+	/**
+	 *  The item the dependency starts from (`dependency.from`) as stored; `None` when that is
+	 *  not an item the document holds (see [`Query::ListDependencies`]).
+	 */
+	predecessor: Node_Serialize | null,
+	/**
+	 *  The item that waits (`dependency.to`) as stored; `None` when it is not an item the
+	 *  document holds.
+	 */
+	successor: Node_Serialize | null,
+	/**  Whether the dates of the two items keep the dependency. */
+	state: DependencyState,
+};
+
+/**  Whether the dates of a dependency's ends keep it. */
+export type DependencyState = 
+/**  The successor starts on a day after the predecessor is due. */
+"kept" | 
+/**  The successor starts on the predecessor's due day or before it. */
+"violated" | 
+/**
+ *  The predecessor has no due date, or the successor has no start date (or an end is not
+ *  there to read): the dates say nothing either way.
+ */
+"unscheduled";
+
+/**  An entry of the document's `dependencies` map. A tombstoned dependency stays in the document. */
+export type Dependency_Deserialize = {
+	id: DependencyId,
+	/**  The predecessor: the item that has to finish first. */
+	from: NodeId,
+	/**  The successor: the item that waits. */
+	to: NodeId,
+	kind: DependencyKind,
+	created_at: Timestamp,
+	created_by: PersonId,
+	tombstone?: Tombstone_Deserialize | null,
+};
+
+/**  An entry of the document's `dependencies` map. A tombstoned dependency stays in the document. */
+export type Dependency_Serialize = {
+	id: DependencyId,
+	/**  The predecessor: the item that has to finish first. */
+	from: NodeId,
+	/**  The successor: the item that waits. */
+	to: NodeId,
+	kind: DependencyKind,
+	created_at: Timestamp,
+	created_by: PersonId,
+	tombstone: Tombstone_Serialize | null,
+};
 
 /**  Which way a sort key runs. */
 export type Direction = "ascending" | "descending";
@@ -1189,6 +1330,11 @@ export type HistoryEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
  *  `rank`, ...).
  */
 { type: "view"; id: ViewId } | 
+/**
+ *  A dependency; every property of its row is listed under it by its key (`from`, `to`,
+ *  `kind`, and `deleted` when it is removed or brought back).
+ */
+{ type: "dependency"; id: DependencyId } | 
 /**  A project, epic, task or subtask. */
 { type: "node"; id: NodeId } | 
 /**
@@ -1493,8 +1639,18 @@ export type Marker =
 { type: "duplicate_prefix"; project: NodeId } | 
 /**  The status or field has the name of an earlier one; the fix is to rename one. */
 { type: "duplicate_name"; entity: NamedEntity } | 
+/**
+ *  The workflow has no live status of the category (`todo` or `done`); the fix is to add a
+ *  status of the category, or to change the category of one.
+ */
+{ type: "missing_category"; workflow: WorkflowId; category: StatusCategory } | 
 /**  The item has no usable value for these required fields, in field ID order. */
-{ type: "incomplete"; item: NodeId; fields: FieldId[] };
+{ type: "incomplete"; item: NodeId; fields: FieldId[] } | 
+/**
+ *  The dependency lies on a cycle of dependencies; the fix is to remove one dependency of
+ *  the cycle. Every dependency of the cycle has the marker.
+ */
+{ type: "dependency_cycle"; dependency: DependencyId };
 
 /**  What a name marker is on. */
 export type NamedEntity = { type: "status"; workflow: WorkflowId; status: StatusId } | { type: "field"; field: FieldId };
@@ -1781,7 +1937,9 @@ export type QueryResult_Deserialize =
 /**  The views [`Query::ListViews`] asks for. */
 { type: "views"; value: ViewList_Deserialize } | 
 /**  `None` when there is no view with that ID. */
-{ type: "view"; value?: SavedView_Deserialize | null };
+{ type: "view"; value?: SavedView_Deserialize | null } | 
+/**  The dependencies [`Query::ListDependencies`] asks for. */
+{ type: "dependencies"; value: DependencyList_Deserialize };
 
 /**  What a [`Query`] returns. */
 export type QueryResult_Serialize = 
@@ -1800,7 +1958,9 @@ export type QueryResult_Serialize =
 /**  The views [`Query::ListViews`] asks for. */
 { type: "views"; value: ViewList_Serialize } | 
 /**  `None` when there is no view with that ID. */
-{ type: "view"; value: SavedView_Serialize | null };
+{ type: "view"; value: SavedView_Serialize | null } | 
+/**  The dependencies [`Query::ListDependencies`] asks for. */
+{ type: "dependencies"; value: DependencyList_Serialize };
 
 /**  A read. Every query family adds the variants it needs. */
 export type Query_Deserialize = 
@@ -1967,21 +2127,45 @@ export type Query_Deserialize =
  */
 ({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
+ *  The finish-to-start dependencies of one project, oldest first (by creation time, then
+ *  ID), each with its two ends and the [`DependencyState`] their dates give it. The answer
+ *  is [`QueryResult::Dependencies`]. Read from the document, never from the index, and a
+ *  read writes nothing. The rules are those of reading, applied to what is stored:
+ * 
+ *  - A dependency belongs to the project its ends are in, and is listed for no other. A row
+ *    whose ends are in two projects (an item was moved after it was written) belongs to
+ *    neither.
+ *  - A deleted dependency is left out unless `include_deleted`.
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
+ *    subtask whose task is deleted) or not an item (a project, or a node the document does
+ *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
+ *    restoring the item brings the dependency back with no write. With `include_deleted`
+ *    the end that is not an item has no node on its row, and the state is
+ *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
+ *    the earlier by `(created_at, id)` is listed and the other is not, whatever
+ *    `include_deleted` says. A deleted row for the pair does not hide a live one.
+ *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
+ *    answer, whatever the project and `include_deleted` (its ends are not known).
+ */
+({ type: "list_dependencies"; project: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
+/**
  *  The markers of the states merge normalization tolerates (see the
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
  *  project whose key prefix an earlier live project has, an item without a value for a
- *  required field, and a status or a field whose name an earlier live one has. With `nodes`
- *  they are those of the nodes named, in that order (the nodes of the page of items a
- *  client shows): that reads each node, its ancestors up to its project, every field
+ *  required field, a status or a field whose name an earlier live one has, a workflow
+ *  without a live `todo` or `done` status, and a dependency that lies on a cycle. With
+ *  `nodes` they are those of the nodes named, in that order (the nodes of the page of items
+ *  a client shows): that reads each node, its ancestors up to its project, every field
  *  definition and, when a project is named, the root nodes of the tree, and no other node
  *  and no workflow, so the cost follows the list, its nodes' depth and the number of
- *  projects, not the size of the workspace. The markers on statuses and fields belong to no
- *  node, so they are in the answer only without `nodes`, which reads the whole document. At
- *  most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
- *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
- *  never from the index, so they are the same with and without a usable index. The answer
- *  is [`QueryResult::Markers`].
+ *  projects, not the size of the workspace. The markers on statuses, fields, workflows and
+ *  dependencies belong to no node, so they are in the answer only without `nodes`, which
+ *  reads the whole document. At most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes
+ *  can be named; more are refused with [`ValidationError::Filter`]. The markers are read
+ *  from the document on every call, never from the index, so they are the same with and
+ *  without a usable index. The answer is [`QueryResult::Markers`].
  */
 ({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 
@@ -2150,21 +2334,45 @@ export type Query_Serialize =
  */
 ({ type: "get_view"; id: ViewId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
+ *  The finish-to-start dependencies of one project, oldest first (by creation time, then
+ *  ID), each with its two ends and the [`DependencyState`] their dates give it. The answer
+ *  is [`QueryResult::Dependencies`]. Read from the document, never from the index, and a
+ *  read writes nothing. The rules are those of reading, applied to what is stored:
+ * 
+ *  - A dependency belongs to the project its ends are in, and is listed for no other. A row
+ *    whose ends are in two projects (an item was moved after it was written) belongs to
+ *    neither.
+ *  - A deleted dependency is left out unless `include_deleted`.
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
+ *    subtask whose task is deleted) or not an item (a project, or a node the document does
+ *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
+ *    restoring the item brings the dependency back with no write. With `include_deleted`
+ *    the end that is not an item has no node on its row, and the state is
+ *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
+ *    the earlier by `(created_at, id)` is listed and the other is not, whatever
+ *    `include_deleted` says. A deleted row for the pair does not hide a live one.
+ *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
+ *    answer, whatever the project and `include_deleted` (its ends are not known).
+ */
+({ type: "list_dependencies"; project: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
+/**
  *  The markers of the states merge normalization tolerates (see the
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
  *  project whose key prefix an earlier live project has, an item without a value for a
- *  required field, and a status or a field whose name an earlier live one has. With `nodes`
- *  they are those of the nodes named, in that order (the nodes of the page of items a
- *  client shows): that reads each node, its ancestors up to its project, every field
+ *  required field, a status or a field whose name an earlier live one has, a workflow
+ *  without a live `todo` or `done` status, and a dependency that lies on a cycle. With
+ *  `nodes` they are those of the nodes named, in that order (the nodes of the page of items
+ *  a client shows): that reads each node, its ancestors up to its project, every field
  *  definition and, when a project is named, the root nodes of the tree, and no other node
  *  and no workflow, so the cost follows the list, its nodes' depth and the number of
- *  projects, not the size of the workspace. The markers on statuses and fields belong to no
- *  node, so they are in the answer only without `nodes`, which reads the whole document. At
- *  most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
- *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
- *  never from the index, so they are the same with and without a usable index. The answer
- *  is [`QueryResult::Markers`].
+ *  projects, not the size of the workspace. The markers on statuses, fields, workflows and
+ *  dependencies belong to no node, so they are in the answer only without `nodes`, which
+ *  reads the whole document. At most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes
+ *  can be named; more are refused with [`ValidationError::Filter`]. The markers are read
+ *  from the document on every call, never from the index, so they are the same with and
+ *  without a usable index. The answer is [`QueryResult::Markers`].
  */
 ({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 
@@ -2522,6 +2730,15 @@ export type Tombstone_Serialize = {
 	deleted_at: Timestamp,
 	deleted_by: PersonId,
 	cascaded_from?: NodeId,
+};
+
+/**
+ *  A dependency the document holds that could not be read, and why. Its ID is the key of its
+ *  row.
+ */
+export type UnreadableDependency = {
+	id: DependencyId,
+	reason: string,
 };
 
 /**  A view the document holds that could not be read, and why. Its ID is the key of its row. */

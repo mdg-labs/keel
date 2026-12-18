@@ -1,0 +1,441 @@
+//! The reads: open the workspace as the agent, turn the arguments into a core query, and view
+//! what it answers. Nothing here changes a workspace.
+
+use keel_core::{
+    AgentIdentity, Client, CompactionPolicy, Core, DateFilter, Filter, HistoryEntity, ItemKey,
+    ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult, SearchQuery,
+    ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace, default_data_dir,
+    list_workspaces, resolve_item, resolve_person, resolve_project, resolve_status, view_history,
+    view_item, view_item_page, view_project, view_projects,
+};
+
+use crate::Failure;
+use crate::args::{
+    Command, FieldCommand, HistoryArgs, PageArgs, PersonCommand, ProjectCommand, SearchArgs,
+    TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand, WorkspaceCommand,
+};
+use crate::dependencies;
+use crate::output::Answer;
+
+/// The name an agent reads as when `--agent` and `KEEL_AGENT` name none.
+pub const DEFAULT_AGENT: &str = "Claude";
+
+/// Who reads, and which workspace, as the command line and the environment settled it.
+pub struct Settings {
+    pub workspace: Option<String>,
+    pub agent: String,
+}
+
+/// What a command came to: its answer or why it has none, and what it has to tell on standard
+/// error. The notes are those of an open that succeeded, so they are there when the command then
+/// fails.
+pub struct Done {
+    pub answer: std::result::Result<Answer, Failure>,
+    pub notes: Vec<String>,
+}
+
+type Result<T> = std::result::Result<T, KeelError>;
+
+pub fn run(command: &Command, settings: &Settings) -> Done {
+    let mut notes = Vec::new();
+    let answer = answer(command, settings, &mut notes).map_err(Failure::from);
+    Done { answer, notes }
+}
+
+fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
+    if matches!(
+        command,
+        Command::Workspace {
+            command: WorkspaceCommand::List
+        }
+    ) {
+        return Ok(Answer::Workspaces(list_workspaces(&default_data_dir()?)?));
+    }
+    let (core, _) = connect(settings, notes)?;
+    ask(&core, command)
+}
+
+/// The workspace `settings` names, opened as the agent, with its ID. The notes of the open are
+/// added to `notes` before anything else is done with the workspace.
+pub fn connect(
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> Result<(Core, Option<WorkspaceId>)> {
+    let data_dir = default_data_dir()?;
+    let summary = choose_workspace(&data_dir, settings.workspace.as_deref())?;
+    let (core, opened) = open(&summary, &settings.agent)?;
+    notes.extend(opened);
+    Ok((core, summary.id))
+}
+
+/// Opens `summary` as the agent. A process that runs once never compacts, since another process
+/// that has the workspace open would make it wait for a lock and fail.
+fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> {
+    let identity = AgentIdentity::new(agent, Client::Cli)?;
+    let core = Core::open_as_agent_with(summary, &identity, |config| {
+        config.with_compaction(CompactionPolicy::never())
+    })?;
+    let mut notes = Vec::new();
+    if core.is_read_only() {
+        notes.push(
+            "this workspace was written by a newer Keel and is opened read-only; what this \
+             version understands is shown"
+                .to_owned(),
+        );
+    }
+    let repaired = core.normalization();
+    if repaired.commits > 0 {
+        notes.push(format!(
+            "opening the workspace repaired it with {} commit(s) of the system author",
+            repaired.commits
+        ));
+    }
+    if let Some(error) = &repaired.error {
+        notes.push(format!(
+            "opening the workspace could not repair it: {error}"
+        ));
+    }
+    Ok((core, notes))
+}
+
+fn ask(core: &Core, command: &Command) -> Result<Answer> {
+    match command {
+        // `run` answers it before a workspace is chosen.
+        Command::Workspace { .. } => Err(KeelError::Storage(
+            "`workspace list` does not read inside a workspace".to_owned(),
+        )),
+        // `main` runs them through `json`.
+        Command::Query(_) | Command::Exec(_) => Err(KeelError::Storage(
+            "`query` and `exec` do not run as a read of the commands".to_owned(),
+        )),
+        Command::Project { command } => project(core, command),
+        Command::Task { command } => task(core, command),
+        Command::Search(args) => search(core, args),
+        Command::Workflow {
+            command: WorkflowCommand::List(deleted),
+        } => match query(
+            core,
+            &Query::ListWorkflows {
+                include_deleted: deleted.deleted,
+            },
+        )? {
+            QueryResult::Workflows(workflows) => Ok(Answer::Workflows(workflows, deleted.deleted)),
+            _ => Err(unexpected()),
+        },
+        Command::Field {
+            command: FieldCommand::List { project, deleted },
+        } => {
+            let project = named_project(core, project.as_deref(), deleted.deleted)?;
+            match query(
+                core,
+                &Query::ListFields {
+                    project,
+                    include_deleted: deleted.deleted,
+                },
+            )? {
+                QueryResult::Fields(fields) => Ok(Answer::Fields(fields, deleted.deleted)),
+                _ => Err(unexpected()),
+            }
+        }
+        Command::Person {
+            command: PersonCommand::List(deleted),
+        } => match query(
+            core,
+            &Query::ListPeople {
+                include_deleted: deleted.deleted,
+            },
+        )? {
+            QueryResult::People(people) => Ok(Answer::People(people)),
+            _ => Err(unexpected()),
+        },
+        Command::View {
+            command: ViewCommand::List { project, deleted },
+        } => {
+            let scope = named_project(core, project.as_deref(), deleted.deleted)?;
+            match query(
+                core,
+                &Query::ListViews {
+                    scope,
+                    include_deleted: deleted.deleted,
+                },
+            )? {
+                QueryResult::Views(views) => Ok(Answer::Views(views)),
+                _ => Err(unexpected()),
+            }
+        }
+        Command::History(args) => history(core, args),
+    }
+}
+
+/// The ID of the project `text` names, if it names one.
+fn named_project(core: &Core, text: Option<&str>, include_deleted: bool) -> Result<Option<NodeId>> {
+    text.map(|text| resolve_project(core, text, include_deleted).map(|project| project.id))
+        .transpose()
+}
+
+fn project(core: &Core, command: &ProjectCommand) -> Result<Answer> {
+    match command {
+        ProjectCommand::List(deleted) => {
+            let QueryResult::Projects(projects) = query(
+                core,
+                &Query::ListProjects {
+                    include_deleted: deleted.deleted,
+                },
+            )?
+            else {
+                return Err(unexpected());
+            };
+            Ok(Answer::Projects(view_projects(core, &projects)?))
+        }
+        ProjectCommand::Show { project, deleted } => {
+            let project = resolve_project(core, project, deleted.deleted)?;
+            Ok(Answer::Project(Box::new(view_project(core, &project)?)))
+        }
+        ProjectCommand::Create(_)
+        | ProjectCommand::Rename { .. }
+        | ProjectCommand::Delete { .. }
+        | ProjectCommand::Restore { .. } => Err(not_a_read()),
+    }
+}
+
+fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
+    match command {
+        TaskCommand::List(args) => task_list(core, args),
+        TaskCommand::Show { task, deleted } => {
+            let detail = resolve_item(core, task, deleted.deleted)?;
+            let view = view_item(core, &detail)?;
+            Ok(Answer::Item(Box::new(dependencies::shown(
+                core,
+                view,
+                &detail,
+                deleted.deleted,
+            )?)))
+        }
+        TaskCommand::Children { parent, deleted } => {
+            let parent = resolve_node(core, parent, deleted.deleted)?;
+            let QueryResult::Items(page) = query(
+                core,
+                &Query::ListChildren {
+                    parent,
+                    include_deleted: deleted.deleted,
+                },
+            )?
+            else {
+                return Err(unexpected());
+            };
+            Ok(Answer::Items(view_item_page(core, &page)?, 0))
+        }
+        TaskCommand::Create(_)
+        | TaskCommand::Edit(_)
+        | TaskCommand::Describe(_)
+        | TaskCommand::Status { .. }
+        | TaskCommand::Assign(_)
+        | TaskCommand::Field(_)
+        | TaskCommand::Move(_)
+        | TaskCommand::Depend(_)
+        | TaskCommand::Undepend(_)
+        | TaskCommand::Delete { .. }
+        | TaskCommand::Restore { .. } => Err(not_a_read()),
+    }
+}
+
+fn query(core: &Core, query: &Query) -> Result<QueryResult> {
+    core.query(query)
+}
+
+/// `main` runs the commands that write through `write`; one that reaches a read is a bug.
+fn not_a_read() -> KeelError {
+    KeelError::Storage("a command that writes was run as a read".to_owned())
+}
+
+fn unexpected() -> KeelError {
+    KeelError::Storage("the core answered a query with an answer of another kind".to_owned())
+}
+
+fn page(args: PageArgs) -> Page {
+    Page {
+        limit: args.limit,
+        offset: args.offset,
+    }
+}
+
+fn predicate(predicate: Predicate) -> Filter {
+    Filter::Predicate(predicate)
+}
+
+/// A project or an item, and the project it is in (its own ID for a project).
+pub struct Located {
+    pub id: NodeId,
+    pub project: NodeId,
+}
+
+/// The project or the item `text` names: an item's key reads as an item, an ID as an item or a
+/// project, anything else as a project. A project's name is free text, so a text that reads as an
+/// item's key and names no item is looked up as a project; when that finds none either, the
+/// answer is the one for the item.
+pub fn resolve_located(core: &Core, text: &str, include_deleted: bool) -> Result<Located> {
+    let wanted = text.trim();
+    let item = |detail: keel_core::ItemDetail| Located {
+        id: detail.node.id,
+        project: detail.project,
+    };
+    if wanted.to_ascii_uppercase().parse::<ItemKey>().is_ok() {
+        return match resolve_item(core, wanted, include_deleted) {
+            Ok(detail) => Ok(item(detail)),
+            Err(no_item @ KeelError::Validation(ValidationError::NoMatch { .. })) => {
+                match resolve_project(core, wanted, include_deleted) {
+                    Ok(project) => Ok(Located {
+                        id: project.id,
+                        project: project.id,
+                    }),
+                    Err(KeelError::Validation(ValidationError::NoMatch { .. })) => Err(no_item),
+                    Err(other) => Err(other),
+                }
+            }
+            Err(other) => Err(other),
+        };
+    }
+    if wanted.to_ascii_lowercase().parse::<NodeId>().is_ok() {
+        match resolve_item(core, wanted, include_deleted) {
+            Ok(detail) => return Ok(item(detail)),
+            Err(KeelError::Validation(ValidationError::NoMatch { .. })) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    let project = resolve_project(core, wanted, include_deleted)?.id;
+    Ok(Located {
+        id: project,
+        project,
+    })
+}
+
+fn resolve_node(core: &Core, text: &str, include_deleted: bool) -> Result<NodeId> {
+    resolve_located(core, text, include_deleted).map(|located| located.id)
+}
+
+fn task_list(core: &Core, args: &TaskListArgs) -> Result<Answer> {
+    let include_deleted = args.deleted.deleted;
+    let mut filters = Vec::new();
+    let kinds: Vec<NodeKind> = if args.kind.is_empty() {
+        vec![NodeKind::Epic, NodeKind::Task, NodeKind::Subtask]
+    } else {
+        args.kind.iter().map(|kind| (*kind).into()).collect()
+    };
+    filters.push(predicate(Predicate::Kind { kinds }));
+    if let Some(text) = &args.project {
+        let project = resolve_project(core, text, include_deleted)?;
+        filters.push(predicate(Predicate::Project {
+            projects: vec![project.id],
+        }));
+        if !args.status.is_empty() {
+            let statuses = args
+                .status
+                .iter()
+                .map(|text| resolve_status(core, project.id, text, include_deleted).map(|s| s.id))
+                .collect::<Result<Vec<_>>>()?;
+            filters.push(predicate(Predicate::Status { statuses }));
+        }
+    }
+    if !args.category.is_empty() {
+        filters.push(predicate(Predicate::StatusCategory {
+            categories: args
+                .category
+                .iter()
+                .map(|category| (*category).into())
+                .collect(),
+        }));
+    }
+    if !args.assignee.is_empty() {
+        let people = args
+            .assignee
+            .iter()
+            .map(|text| resolve_person(core, text, include_deleted).map(|person| person.id))
+            .collect::<Result<Vec<_>>>()?;
+        filters.push(predicate(Predicate::Assignee { people }));
+    }
+    if args.unassigned {
+        filters.push(predicate(Predicate::Unassigned));
+    }
+    if let Some(text) = &args.parent {
+        filters.push(predicate(Predicate::Parent {
+            parent: Some(resolve_node(core, text, include_deleted)?),
+        }));
+    }
+    if !args.priority.is_empty() {
+        filters.push(predicate(Predicate::Priority {
+            priorities: args
+                .priority
+                .iter()
+                .map(|priority| (*priority).into())
+                .collect(),
+        }));
+    }
+    if let Some(date) = args.due_before {
+        filters.push(predicate(Predicate::DueDate {
+            date: DateFilter::Before { date },
+        }));
+    }
+    if let Some(date) = args.due_after {
+        filters.push(predicate(Predicate::DueDate {
+            date: DateFilter::After { date },
+        }));
+    }
+    let items = ItemQuery {
+        filter: Filter::And(filters),
+        sort: args.sort.clone(),
+        page: page(args.page),
+        include_deleted,
+    };
+    let QueryResult::Items(found) = query(core, &Query::Items(items))? else {
+        return Err(unexpected());
+    };
+    Ok(Answer::Items(
+        view_item_page(core, &found)?,
+        args.page.offset,
+    ))
+}
+
+fn search(core: &Core, args: &SearchArgs) -> Result<Answer> {
+    let include_deleted = args.deleted.deleted;
+    let mut filters = Vec::new();
+    if let Some(text) = &args.project {
+        let project = resolve_project(core, text, include_deleted)?;
+        filters.push(predicate(Predicate::Project {
+            projects: vec![project.id],
+        }));
+    }
+    let search = SearchQuery {
+        text: args.text.join(" "),
+        filter: Filter::And(filters),
+        page: page(args.page),
+        include_deleted,
+    };
+    let QueryResult::Items(found) = query(core, &Query::Search(search))? else {
+        return Err(unexpected());
+    };
+    Ok(Answer::Items(
+        view_item_page(core, &found)?,
+        args.page.offset,
+    ))
+}
+
+fn history(core: &Core, args: &HistoryArgs) -> Result<Answer> {
+    let page = page(args.page);
+    let asked = match &args.entity {
+        Some(text) => Query::History {
+            entity: HistoryEntity::Node(resolve_node(core, text, true)?),
+            page,
+        },
+        None => Query::Activity {
+            since: args.since,
+            page,
+        },
+    };
+    let QueryResult::History(found) = query(core, &asked)? else {
+        return Err(unexpected());
+    };
+    Ok(Answer::History(
+        view_history(core, &found)?,
+        args.page.offset,
+    ))
+}

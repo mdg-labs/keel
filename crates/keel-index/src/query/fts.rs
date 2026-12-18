@@ -41,6 +41,7 @@ use super::{ItemList, ItemRows, compile, excerpt, read_page};
 use crate::error::IndexError;
 use crate::open::Index;
 use crate::read::check_kinds;
+use crate::rebuild::Expect;
 
 /// The FTS5 expression for `terms`, or `None` when there is none (nothing can match).
 fn match_expression<'a>(terms: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -134,7 +135,7 @@ pub fn search_items_in_document(
         });
     }
     let mut index = Index::in_memory()?;
-    index.rebuild(doc, VERSION, false)?;
+    index.rebuild(doc, VERSION, false, Expect::Anything)?;
     match index.search_items(query, VERSION)? {
         ItemList::Items(rows) => Ok(rows),
         ItemList::OtherVersion => unreachable!("the index was just rebuilt at this version"),

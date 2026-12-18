@@ -44,6 +44,56 @@ describe("the keymap", () => {
     ]);
   });
 
+  it("has the keys of the calendar, which the duplicate check covers and the board's keys do not clash with", () => {
+    const calendar = KEYMAP.filter((entry) => entry.scope === "calendar");
+    expect(calendar.map((entry) => entry.id)).toEqual([
+      "calendar:previous-day",
+      "calendar:next-day",
+      "calendar:previous-week",
+      "calendar:next-week",
+      "calendar:week-start",
+      "calendar:week-end",
+      "calendar:previous-period",
+      "calendar:next-period",
+      "calendar:open-day",
+      "calendar:move-earlier",
+      "calendar:move-later",
+      "calendar:move-week-earlier",
+      "calendar:move-week-later",
+      "calendar:due-earlier",
+      "calendar:due-later",
+    ]);
+    expect(KEYMAP.find((entry) => entry.id === "view:calendar")?.keys).toEqual(["g c"]);
+    expect(
+      findConflicts([...KEYMAP, inScope("calendar", "calendar:extra", "PageDown")]).map(
+        (conflict) => conflict.ids,
+      ),
+    ).toEqual([["calendar:next-period", "calendar:extra"]]);
+  });
+
+  it("has the keys of the Gantt rows and links, which the duplicate check covers and the other views' keys do not clash with", () => {
+    const gantt = KEYMAP.filter((entry) => entry.scope === "gantt");
+    expect(gantt.map((entry) => entry.id)).toEqual([
+      "gantt:next-row",
+      "gantt:previous-row",
+      "gantt:first-row",
+      "gantt:last-row",
+      "gantt:open",
+      "gantt:move-earlier",
+      "gantt:move-later",
+      "gantt:due-earlier",
+      "gantt:due-later",
+      "gantt:remove-link",
+    ]);
+    expect(KEYMAP.find((entry) => entry.id === "view:gantt")?.keys).toEqual(["g t"]);
+    expect(findConflicts(KEYMAP)).toEqual([]);
+    expect(
+      findConflicts([...KEYMAP, inScope("gantt", "gantt:extra", "Home")]).map(
+        (conflict) => conflict.ids,
+      ),
+    ).toEqual([["gantt:first-row", "gantt:extra"]]);
+  });
+
   it("has every binding under an ID of its own", () => {
     const ids = KEYMAP.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);

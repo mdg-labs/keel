@@ -519,11 +519,13 @@ mod incremental {
     }
 
     #[test]
-    fn an_index_recorded_at_another_version_is_rebuilt_not_patched() {
+    fn an_index_recorded_at_another_version_is_not_patched_and_not_written() {
         let mut generated = generate(30);
         let doc = &mut generated.doc;
         let dir = TempDir::new();
         let mut index = built(doc, &dir);
+        let held = index.canonical_dump().unwrap();
+        let recorded = index.doc_version().unwrap();
 
         let mut changed = doc.get_node(item(1)).unwrap().unwrap();
         changed.title = "Changed".to_owned();
@@ -539,9 +541,87 @@ mod incremental {
             &[IndexChange::Node(changed.id)],
             b"a version the index does not record",
         );
-        assert_eq!(applied, Applied::Rebuilt);
-        assert_equals_rebuild(&index, doc);
-        assert_eq!(index.doc_version().unwrap(), Some(token(doc)));
+        assert_eq!(applied, Applied::Stale);
+        assert_eq!(index.canonical_dump().unwrap(), held, "nothing was written");
+        assert_eq!(index.doc_version().unwrap(), recorded);
+    }
+
+    #[test]
+    fn a_rebuild_that_needs_the_whole_index_is_refused_when_the_file_moved() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let before = token(doc);
+        let held = index.canonical_dump().unwrap();
+
+        // The field gains an option, which makes the update rebuild; the file records another
+        // version than the one the update expects, so nothing is written.
+        let mut single = doc.get_field(id(ids::SINGLE)).unwrap().unwrap();
+        let last = single.options.last().unwrap().rank.clone();
+        single.options.push(FieldOption {
+            id: id(ids::SINGLE_OPTION + 9),
+            name: "Late".to_owned(),
+            rank: Rank::after(&last),
+            tombstone: None,
+        });
+        doc.put_field(&single).unwrap();
+        commit(doc, 2);
+        let applied = apply(
+            &mut index,
+            doc,
+            &[IndexChange::Field(single.id)],
+            b"another version",
+        );
+        assert_eq!(applied, Applied::Stale);
+        assert_eq!(index.canonical_dump().unwrap(), held);
+        assert_eq!(index.doc_version().unwrap(), Some(before));
+    }
+
+    #[test]
+    fn a_guarded_rebuild_writes_only_a_file_that_records_what_it_expects() {
+        let mut generated = generate(30);
+        let doc = &mut generated.doc;
+        let dir = TempDir::new();
+        let (mut index, _) = Index::open(&dir.path("index.sqlite"), &token(doc)).unwrap();
+        let source = src(doc);
+        let first = token(doc);
+
+        // A file with no completed rebuild records nothing.
+        assert!(
+            !index
+                .rebuild_from_if_recorded(&source, &first, Some(b"something"))
+                .unwrap()
+        );
+        assert_eq!(index.doc_version().unwrap(), None);
+        assert!(
+            index
+                .rebuild_from_if_recorded(&source, &first, None)
+                .unwrap()
+        );
+        assert_eq!(index.doc_version().unwrap(), Some(first.clone()));
+
+        // Now it records `first`: an expectation of nothing, or of another version, is refused
+        // and the rows and the version stay as they are.
+        let held = index.canonical_dump().unwrap();
+        assert!(
+            !index
+                .rebuild_from_if_recorded(&source, b"second", None)
+                .unwrap()
+        );
+        assert!(
+            !index
+                .rebuild_from_if_recorded(&source, b"second", Some(b"another"))
+                .unwrap()
+        );
+        assert_eq!(index.doc_version().unwrap(), Some(first.clone()));
+        assert_eq!(index.canonical_dump().unwrap(), held);
+        assert!(
+            index
+                .rebuild_from_if_recorded(&source, b"second", Some(&first))
+                .unwrap()
+        );
+        assert_eq!(index.doc_version().unwrap(), Some(b"second".to_vec()));
     }
 
     #[test]
@@ -617,5 +697,234 @@ mod incremental {
             Applied::Incremental
         );
         assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn the_entities_the_history_since_a_version_names_catch_the_index_up() {
+        let mut generated = generate(60);
+        let dir = TempDir::new();
+        let mut index = built(&generated.doc, &dir);
+        let before = token(&generated.doc);
+        let since = generated.doc.version().unwrap();
+        let doc = &mut generated.doc;
+
+        // Two commits: an item is retitled and given a description, and a new one is added.
+        let mut edited = doc.get_node(item(5)).unwrap().unwrap();
+        edited.title = "Retitled".to_owned();
+        doc.put_node_fields(&edited).unwrap();
+        doc.set_description(edited.id, "found by search").unwrap();
+        commit(doc, 2);
+        let first = doc.children(Some(project(0))).unwrap()[0];
+        let mut added = doc.get_node(item(12)).unwrap().unwrap();
+        added.id = id(0x7_0001);
+        added.key = "AAA-900".parse().unwrap();
+        added.title = "Added".to_owned();
+        doc.create_node(&added, Some(project(0)), Position::After(first))
+            .unwrap();
+        commit(doc, 3);
+
+        let found = doc
+            .history_since(&since)
+            .unwrap()
+            .expect("a version it holds");
+        let changes = IndexChange::from_history_since(&found.records, &found.changed)
+            .expect("everything placed");
+        assert_eq!(changes.len(), 2);
+        assert!(changes.contains(&IndexChange::Node(edited.id)));
+        assert!(changes.contains(&IndexChange::Node(added.id)));
+        assert_eq!(
+            index
+                .apply_changes(&src(doc), &changes, &found.records, &before, &token(doc))
+                .unwrap(),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn history_that_names_no_entity_leaves_the_rows_to_a_rebuild() {
+        let mut generated = generate(10);
+        let doc = &mut generated.doc;
+        let since = doc.version().unwrap();
+        let mut edited = doc.get_node(item(1)).unwrap().unwrap();
+        edited.title = "Retitled".to_owned();
+        doc.put_node_fields(&edited).unwrap();
+        commit(doc, 2);
+        let mut records = doc.history_since(&since).unwrap().unwrap().records;
+        assert!(IndexChange::from_history_since(&records, &[]).is_some());
+        let mut unplaced = records[0].clone();
+        unplaced.entity = keel_domain::HistoryEntity::Unplaced;
+        records.push(unplaced);
+        assert_eq!(IndexChange::from_history_since(&records, &[]), None);
+        // The workspace and a saved view have no rows; naming them asks for nothing.
+        records.pop();
+        let mut workspace = records[0].clone();
+        workspace.entity = keel_domain::HistoryEntity::Workspace(id(1));
+        let mut view = records[0].clone();
+        view.entity = keel_domain::HistoryEntity::View(id(2));
+        records.extend([workspace, view]);
+        assert_eq!(
+            IndexChange::from_history_since(&records, &[]),
+            Some(vec![IndexChange::Node(edited.id)])
+        );
+    }
+
+    #[test]
+    fn nodes_marked_by_a_deletion_read_the_tombstone_that_wins_a_concurrent_one() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let template = doc.get_node(item(12)).unwrap().unwrap();
+        let make = |number: u32, title: &str| {
+            let mut node = template.clone();
+            node.id = id(0x7_0000 + number);
+            node.key = format!("AAA-{}", 900 + number).parse().unwrap();
+            node.title = title.to_owned();
+            node
+        };
+        // A task with two subtasks.
+        let (parent, first, second) = (make(1, "Parent"), make(2, "First"), make(3, "Second"));
+        doc.create_node(&parent, Some(project(0)), Position::Last)
+            .unwrap();
+        doc.create_node(&first, Some(parent.id), Position::Last)
+            .unwrap();
+        doc.create_node(&second, Some(parent.id), Position::Last)
+            .unwrap();
+        commit(doc, 2);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        let mut other = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+        other.set_peer_id(keel_domain::PeerId::new(2)).unwrap();
+
+        // Both delete the parent, each marking one subtask; the other replica's deletion wins.
+        let deleted =
+            |at: i64, by: u32| Tombstone::new(Timestamp::from_millis(at), id::<PersonId>(by));
+        let base = token(doc);
+        doc.set_tombstone(parent.id, &deleted(5_000, 0x100))
+            .unwrap();
+        doc.set_mark(first.id, parent.id).unwrap();
+        commit(doc, 3);
+        assert_eq!(
+            apply(
+                &mut index,
+                doc,
+                &[IndexChange::Node(parent.id), IndexChange::Node(first.id)],
+                &base,
+            ),
+            Applied::Incremental
+        );
+        let mut retitled = other.get_node(item(1)).unwrap().unwrap();
+        retitled.title = "Raises the clock".to_owned();
+        other.put_node_fields(&retitled).unwrap();
+        commit(&mut other, 4);
+        other
+            .set_tombstone(parent.id, &deleted(9_000, 0x101))
+            .unwrap();
+        other.set_mark(second.id, parent.id).unwrap();
+        commit(&mut other, 5);
+
+        let before = token(doc);
+        let since = doc.version().unwrap();
+        let blob = other.export_updates_since(&since).unwrap();
+        doc.import(&blob).unwrap();
+        assert_eq!(
+            doc.get_node(first.id)
+                .unwrap()
+                .unwrap()
+                .tombstone
+                .unwrap()
+                .deleted_by,
+            id::<PersonId>(0x101),
+            "the marked subtask reads the tombstone that won"
+        );
+        let found = doc.history_since(&since).unwrap().unwrap();
+        let changes = IndexChange::from_history_since(&found.records, &[]).unwrap();
+        assert!(
+            !changes.contains(&IndexChange::Node(first.id)),
+            "the commits do not name it"
+        );
+        assert_eq!(
+            index
+                .apply_changes(&src(doc), &changes, &found.records, &before, &token(doc))
+                .unwrap(),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn a_node_whose_state_changed_without_a_record_naming_it_is_written_again() {
+        let mut generated = generate(60);
+        let doc = &mut generated.doc;
+        let task = item(5);
+        let deleted = |at: i64| Tombstone::new(Timestamp::from_millis(at), id::<PersonId>(0x100));
+        // The task is deleted and restored in one commit, once before the replicas part.
+        doc.set_tombstone(task, &deleted(1_000)).unwrap();
+        doc.clear_tombstone(task).unwrap();
+        commit(doc, 2);
+        let mut other = WorkspaceDoc::from_snapshot(&doc.export_snapshot().unwrap()).unwrap();
+        other.set_peer_id(keel_domain::PeerId::new(2)).unwrap();
+
+        // This replica deletes the task. The other deletes and restores it in a commit whose
+        // writes are the later ones: the task is live in the merged document, and the other's
+        // commit, taken on its own, changes nothing about it.
+        doc.set_tombstone(task, &deleted(5_000)).unwrap();
+        commit(doc, 3);
+        let dir = TempDir::new();
+        let mut index = built(doc, &dir);
+        for round in 0..3 {
+            let mut edited = other.get_node(item(1)).unwrap().unwrap();
+            edited.title = format!("Edit {round}");
+            other.put_node_fields(&edited).unwrap();
+            commit(&mut other, 4 + round);
+        }
+        other.set_tombstone(task, &deleted(9_000)).unwrap();
+        other.clear_tombstone(task).unwrap();
+        commit(&mut other, 8);
+
+        let before = token(doc);
+        let since = doc.version().unwrap();
+        let blob = other.export_updates_since(&since).unwrap();
+        doc.import(&blob).unwrap();
+        assert_eq!(doc.get_node(task).unwrap().unwrap().tombstone, None);
+        let found = doc.history_since(&since).unwrap().unwrap();
+        assert!(
+            !IndexChange::from_history_since(&found.records, &[])
+                .unwrap()
+                .contains(&IndexChange::Node(task)),
+            "the records do not name the task"
+        );
+        let changes = IndexChange::from_history_since(&found.records, &found.changed).unwrap();
+        assert!(changes.contains(&IndexChange::Node(task)));
+        assert_eq!(
+            index
+                .apply_changes(&src(doc), &changes, &found.records, &before, &token(doc))
+                .unwrap(),
+            Applied::Incremental
+        );
+        assert_equals_rebuild(&index, doc);
+    }
+
+    #[test]
+    fn entities_that_changed_are_listed_once_with_the_ones_the_records_name() {
+        let mut generated = generate(10);
+        let doc = &mut generated.doc;
+        let since = doc.version().unwrap();
+        let mut edited = doc.get_node(item(1)).unwrap().unwrap();
+        edited.title = "Retitled".to_owned();
+        doc.put_node_fields(&edited).unwrap();
+        commit(doc, 2);
+        let found = doc.history_since(&since).unwrap().unwrap();
+        let named = keel_domain::HistoryEntity::Node(item(1));
+        assert!(found.changed.contains(&named));
+        assert_eq!(
+            IndexChange::from_history_since(&found.records, &found.changed),
+            Some(vec![IndexChange::Node(edited.id)])
+        );
+        let mut unplaced = found.changed.clone();
+        unplaced.push(keel_domain::HistoryEntity::Unplaced);
+        assert_eq!(
+            IndexChange::from_history_since(&found.records, &unplaced),
+            None
+        );
     }
 }

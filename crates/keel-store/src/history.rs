@@ -18,7 +18,8 @@
 //! peer, the counter and the Lamport time of the commit's first operation, the same on every
 //! replica and after a rebuild. A replica that holds only some parts of a commit (a blob that
 //! ends inside one) describes the parts it holds; the record is complete again at the rebuild
-//! that follows the import of the rest, which every import triggers.
+//! that follows the import of the rest: [`WorkspaceDoc::history_since`] gives no history for a
+//! version inside a commit, so the index is rebuilt from the whole log then.
 //!
 //! # How a commit becomes records
 //!
@@ -76,13 +77,37 @@
 //! whole derivation), keys in one map (0.5 s), tree nodes (1.0 s), operations on one list
 //! (0.08 s) and a text of 5 MB (0.03 s).
 //!
+//! [`WorkspaceDoc::history_since`] also diffs the two versions it lies between, once each way, to
+//! name the entities whose merged state differs and to find the containers the commits took out of
+//! the document; those diffs cost what the operations after `since` do, as the diff of a commit
+//! does, and are not taken when a commit cannot be placed.
+//!
 //! # Placing a container
 //!
 //! A container is placed by its path from the document root: `people/<id>`, `views/<id>`,
-//! `workflows/<id>/statuses/<id>`, `tree/<node>/fields`, and so on. The entity is the first row
-//! on the path, the rest of the path prefixes the field name. The `peers` map is bookkeeping the
+//! `dependencies/<id>`, `workflows/<id>/statuses/<id>`, `tree/<node>/fields`, and so on. The
+//! entity is the first row on the path, the rest of the path prefixes the field name. The `peers` map is bookkeeping the
 //! first commit of a peer writes next to the command's own changes; it is the one place left out
 //! of history on purpose.
+//!
+//! A record is placed by what the document holds when it is derived, not by what it held when the
+//! commit was made, so a later commit can change where an older record belongs. Placement reads
+//! the container's path (the root's name and the keys below it, which a container keeps for as
+//! long as it is in the document), and, for a tree node, the `id` in the node's meta map. A later
+//! commit changes them in these ways, and [`WorkspaceDoc::history_since`] returns no history for
+//! a version that has them in the commits after it, so that the index is rebuilt:
+//!
+//! * a container `since` held is out of the document (a row replaced by a second writer's row
+//!   under the same key, or removed): it has no path now;
+//! * a tree node `since` held has its `id` set again, to another ID or to none, or comes back into
+//!   the tree after `since` had it out (its `id` is read again then). A node a commit after
+//!   `since` creates sets its `id` in its own commit and has no older record, so it is no case;
+//! * a node removed from the tree after `since`, or a tree node without a readable `id`: the
+//!   record of that commit is placed under [`HistoryEntity::Unplaced`], which a catch-up cannot
+//!   write.
+//!
+//! The author of a commit without metadata is read from the `peers` map as it is now, which
+//! [`HistorySince::peers_written`] reports.
 //!
 //! # What history cannot place
 //!
@@ -116,13 +141,13 @@
 //! so only a document that is corrupt locally), or, for `history_of`, when given a change the
 //! document does not hold.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use keel_domain::{
-    Attribution, Client, CommandId, CommitMeta, FieldChange, HistoryChange, HistoryEntity,
-    HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE,
-    NodeId, PeerId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId, WorkspaceId, cap_changes,
-    derived_id,
+    Attribution, Client, CommandId, CommitMeta, DependencyId, FieldChange, HistoryChange,
+    HistoryEntity, HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH,
+    MAX_HISTORY_VALUE_SIZE, NodeId, PeerId, PersonId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId,
+    WorkspaceId, cap_changes, derived_id,
 };
 use loro::event::{Diff, DiffBatch, ListDiffItem, MapDelta};
 use loro::{
@@ -132,7 +157,7 @@ use loro::{
 };
 
 use crate::codec::Result;
-use crate::doc::{ChangeId, TREE, WorkspaceDoc};
+use crate::doc::{ChangeId, TREE, Version, WorkspaceDoc};
 use crate::error::StoreError;
 
 /// Keys every row carries that restate the record's own author and time.
@@ -266,6 +291,27 @@ pub struct HistoryWalk<'a> {
     /// learned from the operations that create containers, so no commit looks up the path of a
     /// container nested deep.
     depths: HashMap<ContainerID, u8>,
+    /// Whether a commit the walk described wrote to the `peers` map, which history leaves out.
+    peers_touched: bool,
+}
+
+/// The history of the commits a document holds that another version of it does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistorySince {
+    /// The records of those commits, each commit after the commits it builds on.
+    pub records: Vec<HistoryRecord>,
+    /// Whether any of those commits wrote to the `peers` map. Which person and client a commit
+    /// without readable metadata is attributed to is read from that map, so the records of
+    /// earlier commits without metadata can read differently now.
+    pub peers_written: bool,
+    /// The entities whose state, as the merged document reads it, differs from what `since`
+    /// held, each once. The commits' own records name the entities each commit changed on its own
+    /// causal parents; a write that wins against a concurrent one (a commit that sets and clears a
+    /// key, say) can change an entity the records of its commit do not name, or name with no
+    /// field. These are the entities to read again, together with the records' own. Empty when a
+    /// record is under [`HistoryEntity::Unplaced`]: the merged state is not diffed then, and the
+    /// caller cannot name what to read again from such a record either.
+    pub changed: Vec<HistoryEntity>,
 }
 
 impl WorkspaceDoc {
@@ -341,6 +387,89 @@ impl WorkspaceDoc {
         Ok(walk.next_commit())
     }
 
+    /// The records of the commits the document holds that `since` does not, each commit after the
+    /// commits it builds on, or `None` when they cannot be told commit by commit: `since` is not
+    /// a version this document holds (it has a change the document lacks), or a commit began
+    /// before `since` and goes on after it (the rest of a commit whose first parts `since` holds,
+    /// whose record has to be derived again with them), or the commits change where a record
+    /// `since` already holds belongs (see "Placing a container" in the module docs: a container
+    /// `since` held that is out of the document, a tree node `since` held whose `id` is set again
+    /// or that returns to the tree), or the entities that differ cannot be placed.
+    ///
+    /// The records are those [`history_walk`](Self::history_walk) gives for the same commits.
+    /// Each commit is diffed on the document itself, as [`history_of`](Self::history_of) does, so
+    /// the cost of a commit grows with the operations that came after it (see the module docs):
+    /// for a version recent enough to hold most of the document it does not grow with the length
+    /// of the change log.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UncommittedWrites`] with writes pending, [`StoreError::Malformed`] when the
+    /// document has no workspace ID.
+    pub fn history_since(&self, since: &Version) -> Result<Option<HistorySince>> {
+        self.require_committed("reading the history")?;
+        let now = self.doc.oplog_vv();
+        if !matches!(
+            since.0.partial_cmp(&now),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            return Ok(None);
+        }
+        let mut changes = Vec::new();
+        for (peer, end) in now.iter() {
+            let held = since.0.get(peer).copied().unwrap_or(0).max(0);
+            let mut counter = held;
+            while counter < *end {
+                let Some(change) = self.doc.get_change(ID::new(*peer, counter)) else {
+                    return Ok(None);
+                };
+                if change.id.counter != counter {
+                    return Ok(None);
+                }
+                if counter == held
+                    && held > 0
+                    && self
+                        .doc
+                        .get_change(ID::new(*peer, held - 1))
+                        .is_some_and(|before| continues(&before, &change))
+                {
+                    return Ok(None);
+                }
+                match end_of(&change) {
+                    Some(next) if next > counter => counter = next,
+                    _ => return Ok(None),
+                }
+                changes.push(change);
+            }
+        }
+        // A change builds on changes of a lower Lamport time.
+        changes.sort_by_key(|change| (change.lamport, change.id.peer, change.id.counter));
+        let mut walk = HistoryWalk::new(self, commits_of(changes), None)?;
+        let mut records = Vec::new();
+        while !walk.commits.as_slice().is_empty() {
+            records.extend(walk.next_commit());
+        }
+        // A commit that history could not place may hold containers the library diffs at a cost
+        // that grows faster than the commit (see the module docs): the merged state is not diffed
+        // for it. The caller cannot name the rows to write for such a record anyway.
+        let merged = if records
+            .iter()
+            .any(|record| record.entity == HistoryEntity::Unplaced)
+        {
+            Vec::new()
+        } else {
+            let Some(entities) = walk.changed_since(since) else {
+                return Ok(None);
+            };
+            entities
+        };
+        Ok(Some(HistorySince {
+            records,
+            peers_written: walk.peers_touched,
+            changed: merged,
+        }))
+    }
+
     /// Walks the whole history and checks every container depth the walk learned from operations
     /// against the length of the container's path in the document, returning how many it checked.
     /// For tests. Not part of the API.
@@ -410,10 +539,29 @@ pub enum ForeignEdit {
     MapInListUnderMeta,
     /// A row in `views` that holds only a name, so that it is not a whole view.
     HalfView(ViewId),
+    /// A whole row in `dependencies`, written by `created_by` at `created_at` (milliseconds),
+    /// and deleted by the same person at `deleted_at` when that is set.
+    Dependency {
+        id: DependencyId,
+        from: NodeId,
+        to: NodeId,
+        created_by: PersonId,
+        created_at: i64,
+        deleted_at: Option<i64>,
+    },
+    /// A row in `dependencies` that holds only its predecessor, so that it is not a whole
+    /// dependency.
+    HalfDependency(DependencyId, NodeId),
     /// A key no entity defines on the node, holding a plain value.
     UnknownKey(NodeId),
     /// A key on the node holding a number that is not finite.
     NonFiniteValue(NodeId),
+    /// The node's `id` key set to another ID, so that the node is known by `to` from then on.
+    SetNodeId { node: NodeId, to: NodeId },
+    /// The node removed from the tree.
+    RemoveNode(NodeId),
+    /// The node moved to the top of the tree.
+    MoveNodeToTop(NodeId),
     /// A row in `people` whose key is not an ID.
     BadRowKey,
     /// A string of `count` times `character` under `meta.text`.
@@ -435,6 +583,7 @@ pub enum ForeignEdit {
 /// [`StoreError::InvalidBlob`] when `full` is not an update, [`StoreError::Crdt`] when the
 /// library refuses the edit.
 #[doc(hidden)]
+#[allow(clippy::too_many_lines)] // one arm per edit
 pub fn foreign_update(
     full: &[u8],
     peer: u64,
@@ -448,18 +597,8 @@ pub fn foreign_update(
     let before = doc.oplog_vv();
     doc.set_peer_id(peer).map_err(StoreError::crdt)?;
     let node_meta = |node: NodeId| -> Result<loro::LoroMap> {
-        let tree = doc.get_tree(TREE);
-        let found = tree.get_nodes(false).into_iter().find(|candidate| {
-            tree.get_meta(candidate.id).is_ok_and(|meta| {
-                matches!(
-                    meta.get("id"),
-                    Some(ValueOrContainer::Value(loro::LoroValue::String(text)))
-                        if text.as_str() == node.to_string()
-                )
-            })
-        });
-        let found = found.ok_or(StoreError::UnknownNode(node))?;
-        tree.get_meta(found.id).map_err(StoreError::crdt)
+        let found = tree_node(&doc, node)?;
+        doc.get_tree(TREE).get_meta(found).map_err(StoreError::crdt)
     };
     match edit {
         ForeignEdit::UnknownRootMap => {
@@ -474,6 +613,37 @@ pub fn foreign_update(
                 .map_err(StoreError::crdt)?;
             row.insert("name", "Half").map_err(StoreError::crdt)?;
         }
+        ForeignEdit::Dependency {
+            id,
+            from,
+            to,
+            created_by,
+            created_at,
+            deleted_at,
+        } => {
+            let row = doc
+                .get_map("dependencies")
+                .insert_container(&id.to_string(), loro::LoroMap::new())
+                .map_err(StoreError::crdt)?;
+            let set = |key: &str, value: loro::LoroValue| row.insert(key, value);
+            set("from", from.to_string().into()).map_err(StoreError::crdt)?;
+            set("to", to.to_string().into()).map_err(StoreError::crdt)?;
+            set("kind", "finish_to_start".into()).map_err(StoreError::crdt)?;
+            set("created_at", created_at.into()).map_err(StoreError::crdt)?;
+            set("created_by", created_by.to_string().into()).map_err(StoreError::crdt)?;
+            if let Some(at) = deleted_at {
+                set("deleted_at", at.into()).map_err(StoreError::crdt)?;
+                set("deleted_by", created_by.to_string().into()).map_err(StoreError::crdt)?;
+            }
+        }
+        ForeignEdit::HalfDependency(id, from) => {
+            let row = doc
+                .get_map("dependencies")
+                .insert_container(&id.to_string(), loro::LoroMap::new())
+                .map_err(StoreError::crdt)?;
+            row.insert("from", from.to_string())
+                .map_err(StoreError::crdt)?;
+        }
         ForeignEdit::MapInListUnderMeta => {
             let list = doc
                 .get_map("meta")
@@ -487,6 +657,22 @@ pub fn foreign_update(
         ForeignEdit::UnknownKey(node) => {
             node_meta(node)?
                 .insert("mystery", 5)
+                .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::SetNodeId { node, to } => {
+            node_meta(node)?
+                .insert("id", to.to_string())
+                .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::RemoveNode(node) => {
+            let tree = doc.get_tree(TREE);
+            let found = tree_node(&doc, node)?;
+            tree.delete(found).map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::MoveNodeToTop(node) => {
+            let tree = doc.get_tree(TREE);
+            let found = tree_node(&doc, node)?;
+            tree.mov(found, loro::TreeParentId::Root)
                 .map_err(StoreError::crdt)?;
         }
         ForeignEdit::NonFiniteValue(node) => {
@@ -541,6 +727,24 @@ pub fn foreign_update(
         .map_err(StoreError::crdt)
 }
 
+/// The tree node of `doc` that holds the ID `node`.
+fn tree_node(doc: &loro::LoroDoc, node: NodeId) -> Result<loro::TreeID> {
+    let tree = doc.get_tree(TREE);
+    tree.get_nodes(false)
+        .into_iter()
+        .find(|candidate| {
+            tree.get_meta(candidate.id).is_ok_and(|meta| {
+                matches!(
+                    meta.get("id"),
+                    Some(ValueOrContainer::Value(loro::LoroValue::String(text)))
+                        if text.as_str() == node.to_string()
+                )
+            })
+        })
+        .map(|found| found.id)
+        .ok_or(StoreError::UnknownNode(node))
+}
+
 /// The library's JSON form of an update by `peer` that nests `depth` maps in `meta`, each in the
 /// one before it (making them one by one takes time quadratic in the depth).
 fn deep_containers_update(peer: u64, depth: usize, message: Option<&str>) -> Result<String> {
@@ -589,7 +793,75 @@ impl<'a> HistoryWalk<'a> {
             buffer: VecDeque::new(),
             places: HashMap::new(),
             depths: HashMap::new(),
+            peers_touched: false,
         })
+    }
+
+    /// The entities whose state differs between `since` and the document, from the diff of the
+    /// two versions (which, unlike the diff of a commit, is of the merged state), or `None` when
+    /// that cannot be told: the library cannot diff the versions, a container that differs cannot
+    /// be placed, or a record `since` already holds is placed elsewhere now: a container `since`
+    /// held is no longer in the document, or a tree node `since` held has another `id`. The
+    /// records of the commits that wrote to them are placed by what the document holds now, so
+    /// rows written for them while it held the other would be wrong.
+    fn changed_since(&mut self, since: &Version) -> Option<Vec<HistoryEntity>> {
+        let before = self.doc.doc.vv_to_frontiers(&since.0);
+        let now = self.doc.doc.oplog_frontiers();
+        let forward = self.doc.doc.diff(&before, &now).ok()?;
+        let back = self.doc.doc.diff(&now, &before).ok()?;
+        if back
+            .iter()
+            .any(|(container, _)| self.doc.doc.get_path_to_container(container).is_none())
+        {
+            return None;
+        }
+        let mut changed = BTreeSet::new();
+        for (container, diff) in forward.iter() {
+            // A record of a tree node is placed by the `id` the node holds now. A node `since`
+            // already held whose `id` is set again (to another one, or removed), or that comes
+            // back into the tree after `since` had it out (its `id` reads again then), takes the
+            // records written for it so far with it.
+            if let Diff::Map(delta) = diff
+                && delta.updated.contains_key("id")
+                && self.held_node_meta(container, since)
+            {
+                return None;
+            }
+            match (self.place(container).ok()?, diff) {
+                (Place::Skipped | Place::Rows, _) => {}
+                (Place::Tree, Diff::Tree(tree)) => {
+                    for item in &tree.diff {
+                        changed.insert(HistoryEntity::Node(self.node_of(item.target).ok()?));
+                    }
+                }
+                (Place::Row { entity, .. }, _) => {
+                    changed.insert(entity);
+                }
+                (Place::Tree, _) => return None,
+            }
+        }
+        Some(changed.into_iter().collect())
+    }
+
+    /// Whether the tree node `tree_id` was created by an operation `since` holds.
+    fn held_node(tree_id: loro::TreeID, since: &Version) -> bool {
+        since
+            .0
+            .get(&tree_id.peer)
+            .is_some_and(|end| tree_id.counter < *end)
+    }
+
+    /// Whether `container` is the meta map of a tree node `since` holds.
+    fn held_node_meta(&self, container: &ContainerID, since: &Version) -> bool {
+        let Some(path) = self.doc.doc.get_path_to_container(container) else {
+            return false;
+        };
+        match path.as_slice() {
+            [(_, Index::Key(root)), (_, Index::Node(tree_id))] => {
+                root.to_string() == TREE && Self::held_node(*tree_id, since)
+            }
+            _ => false,
+        }
     }
 
     /// The records of the next commit, or none when the commits are used up.
@@ -834,7 +1106,7 @@ impl<'a> HistoryWalk<'a> {
         staged: &mut Vec<(HistoryEntity, Vec<FieldChange>)>,
     ) -> Placed<()> {
         match (self.place(container)?, diff) {
-            (Place::Skipped, _) => {}
+            (Place::Skipped, _) => self.peers_touched = true,
             (Place::Rows, Diff::Map(delta)) => ensure_only_rows(delta)?,
             (Place::Tree, Diff::Tree(tree)) => {
                 for item in &tree.diff {
@@ -1005,7 +1277,9 @@ impl<'a> HistoryWalk<'a> {
                 },
                 _ => return Err("a tree path step that is not a node".to_owned()),
             },
-            "people" | "workflows" | "fields" | "views" if path.len() == 1 => Place::Rows,
+            "people" | "workflows" | "fields" | "views" | "dependencies" if path.len() == 1 => {
+                Place::Rows
+            }
             "people" => row(HistoryEntity::Person(
                 row_id("a person row without an ID")?
                     .parse()
@@ -1025,6 +1299,11 @@ impl<'a> HistoryWalk<'a> {
                 row_id("a view row without an ID")?
                     .parse()
                     .map_err(|_| "the row key is not a view ID")?,
+            ))?,
+            "dependencies" => row(HistoryEntity::Dependency(
+                row_id("a dependency row without an ID")?
+                    .parse()
+                    .map_err(|_| "the row key is not a dependency ID")?,
             ))?,
             _ => return Err("a root container history does not know".to_owned()),
         })

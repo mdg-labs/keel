@@ -7,6 +7,8 @@
 //! variable names, with the folder and the file it works on in variables of their own; the
 //! child is killed and waited for when its guard drops.
 
+mod common;
+
 mod command {
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
@@ -14,8 +16,7 @@ mod command {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command as Process, Stdio};
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant};
 
     use keel_core::{
         AuthorContext, ChangeEvent, ChangedEntity, Client, Command, CompactionPolicy, Core,
@@ -26,6 +27,8 @@ mod command {
     use keel_domain::CommitMeta;
     use keel_store::test_support::{Migration, on_lock_busy};
     use keel_store::{ChangeId, PeerPolicy, Store};
+
+    use crate::common::TempDir;
 
     /// The role of a child process and the number of its writer, as `role|writer`.
     const CHILD_ENV: &str = "KEEL_CORE_CHILD";
@@ -39,36 +42,6 @@ mod command {
     const WAIT: Duration = Duration::from_secs(60);
 
     // ---- helpers -------------------------------------------------------------------------
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "keel-core-{}-{}-{nanos}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self, name: &str) -> PathBuf {
-            self.0.join(name)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            // The directory was made by `new` and is this test's own.
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn person(n: u32) -> PersonId {
         format!("01900000-0000-7000-8000-{:012x}", 0x10 + n)

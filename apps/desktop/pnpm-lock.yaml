@@ -244,6 +244,9 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      dhtmlx-gantt:
+        specifier: 10.1.1
+        version: 10.1.1
       lucide-react:
         specifier: ^1.89.0
         version: 1.89.0(@types/react@19.3.3)(react@19.3.1)
@@ -1944,6 +1947,9 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dhtmlx-gantt@10.1.1:
+    resolution: {integrity: sha512-SXdmo/PrfEqceEcGTDbY8nrUOWAsYgXkg0+T7Aq8AHDEqhxfvic4C02K7CsPpjrr04nzwwr9TrwsJXC8x1CSMA==}
 
   diff@9.0.0:
     resolution: {integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==}
@@ -4951,6 +4957,8 @@ snapshots:
   dequal@2.0.3: {}
 
   detect-libc@2.1.2: {}
+
+  dhtmlx-gantt@10.1.1: {}
 
   diff@9.0.0: {}
 

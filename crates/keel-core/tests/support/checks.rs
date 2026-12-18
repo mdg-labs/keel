@@ -8,11 +8,11 @@
 use std::collections::BTreeSet;
 
 use keel_core::{
-    AuthorContext, Command, Compare, Core, CustomOp, Direction, FieldType, Filter, HistoryEntity,
-    ItemQuery, KeelError, Node, NodeKey, NodeKind, Page, Predicate, Query, QueryResult,
-    SearchQuery, SortKey, SortSpec, StatusCategory, TextOp,
+    AuthorContext, AuthorKind, Command, Compare, Core, CustomOp, Direction, FieldType, Filter,
+    HistoryEntity, ItemQuery, KeelError, Node, NodeKey, NodeKind, Page, PersonId, PersonKind,
+    Predicate, Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory, TextOp,
 };
-use keel_domain::Handling;
+use keel_domain::{Handling, MAX_PAGE_LIMIT};
 
 use crate::support::generator::world;
 
@@ -162,6 +162,8 @@ fn search(text: &str, filter: Filter, include_deleted: bool) -> Query {
 ///   nodes and `GetItem` of the first 40 items, with and without deleted ones;
 /// * `ListViews` of the workspace and of each project, with and without deleted ones, and `GetView`
 ///   and the history of the first five views; no replica may have a view it cannot read;
+/// * `ListDependencies` of each project, with and without deleted ones, and the history of the
+///   first five dependencies;
 /// * the history of the first 44 nodes, the first three people, the first workflow and field,
 ///   the entries no entity holds, the workspace, and the activity feed;
 /// * the workspace row and the peers.
@@ -470,6 +472,16 @@ pub fn probes(core: &Core) -> Vec<Probe> {
         for project in &world.projects {
             found.push(probe(
                 format!(
+                    "dependencies of {} (deleted ones too: {include_deleted})",
+                    project.key
+                ),
+                Query::ListDependencies {
+                    project: project.id,
+                    include_deleted,
+                },
+            ));
+            found.push(probe(
+                format!(
                     "views of {} (deleted ones too: {include_deleted})",
                     project.key
                 ),
@@ -538,6 +550,15 @@ pub fn probes(core: &Core) -> Vec<Probe> {
         found.push(probe(
             format!("view {}", view.name),
             Query::GetView { id: view.id },
+        ));
+    }
+    for row in world.dependencies.iter().take(5) {
+        found.push(probe(
+            format!("history of dependency {}", row.dependency.id),
+            Query::History {
+                entity: HistoryEntity::Dependency(row.dependency.id),
+                page: WIDE,
+            },
         ));
     }
     found.push(probe(
@@ -779,10 +800,19 @@ pub fn invariants(cores: &[&Core]) -> Result<(), String> {
 pub fn compare_dumps(held: &keel_index::Dump, fresh: &keel_index::Dump) -> Result<(), String> {
     for (table, rows) in fresh {
         if held.get(table) != Some(rows) {
-            let held_rows = held.get(table).map_or(0, Vec::len);
+            let held_rows = held.get(table).map_or(&[][..], Vec::as_slice);
+            let first = |from: &[String], other: &[String]| {
+                from.iter()
+                    .find(|row| !other.contains(row))
+                    .map_or_else(|| "none".to_owned(), Clone::clone)
+            };
             return Err(format!(
-                "table {table} holds {held_rows} rows where a rebuild holds {}",
-                rows.len()
+                "table {table} holds {} rows where a rebuild holds {}; first row it holds that a \
+                 rebuild does not: {}; first row a rebuild holds that it does not: {}",
+                held_rows.len(),
+                rows.len(),
+                first(held_rows, rows),
+                first(rows, held_rows),
             ));
         }
     }
@@ -820,8 +850,18 @@ pub fn index(cores: &[&Core], context: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the document of `core` marks a dependency that lies on a cycle.
+pub fn has_dependency_cycle(core: &Core) -> bool {
+    matches!(
+        core.query(&Query::Markers { nodes: None }),
+        Ok(QueryResult::Markers(found))
+            if found.iter().any(|marker| matches!(marker, keel_core::Marker::DependencyCycle { .. }))
+    )
+}
+
 /// What a state of the document that only a merge makes looks like to the readers: whether
-/// replica 0 shows a marker or tolerates a violation.
+/// replica 0 shows a marker or tolerates a violation, and whether a live node is below a deleted
+/// one.
 pub fn merge_states(core: &Core) -> (bool, bool, bool) {
     let markers = matches!(
         core.query(&Query::Markers { nodes: None }),
@@ -841,4 +881,49 @@ pub fn merge_states(core: &Core) -> (bool, bool, bool) {
                 .any(|(up, _)| up.id == *parent && !up.is_live())
     });
     (markers, tolerated, deleted_with_live_below)
+}
+
+/// The person of an agent identity that ran a command on one replica is in the converged
+/// document as a person of kind agent, and history has the commit that wrote it, authored by
+/// itself: the first command of the identity wrote it, whatever the other replicas did meanwhile.
+/// (Its name and whether it is deleted are the other replicas' to change.)
+pub fn agent_person(core: &Core, person: PersonId) -> Result<(), String> {
+    let found = match core.query(&Query::ListPeople {
+        include_deleted: true,
+    }) {
+        Ok(QueryResult::People(people)) => people.into_iter().find(|found| found.id == person),
+        other => return Err(format!("[agent] the people could not be read: {other:?}")),
+    };
+    match found {
+        Some(found) if found.kind == PersonKind::Agent => {}
+        other => {
+            return Err(format!(
+                "[agent] the person {person} of the agent replica is not an agent in the \
+                 converged document: {other:?}"
+            ));
+        }
+    }
+    let page = Page {
+        limit: MAX_PAGE_LIMIT,
+        offset: 0,
+    };
+    let created = match core.query(&Query::History {
+        entity: HistoryEntity::Person(person),
+        page,
+    }) {
+        Ok(QueryResult::History(page)) => page.entries.iter().any(|entry| {
+            entry.command == "create_person"
+                && entry.author == person
+                && entry.author_kind == AuthorKind::Agent
+        }),
+        other => return Err(format!("[agent] the history could not be read: {other:?}")),
+    };
+    if created {
+        Ok(())
+    } else {
+        Err(format!(
+            "[agent] no create_person commit of {person} by itself in the history of the converged \
+             document"
+        ))
+    }
 }

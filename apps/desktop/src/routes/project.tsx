@@ -8,7 +8,25 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { Board, SkeletonLanes } from "@/features/board/board";
-import type { Condition } from "@/features/filters/ast";
+import { Calendar } from "@/features/calendar/calendar";
+import { CALENDAR_RESERVE } from "@/features/calendar/use-calendar-items";
+import {
+  type CalendarSearch,
+  calendarState,
+  parseCalendarSearch,
+  searchOfCalendar,
+} from "@/features/calendar/calendar-search";
+import { type Condition, localToday } from "@/features/filters/ast";
+import { GanttControls } from "@/features/gantt/gantt-controls";
+import {
+  type GanttScale,
+  type GanttSearch,
+  parseGanttSearch,
+  scaleOf,
+  searchOfScale,
+} from "@/features/gantt/gantt-search";
+import { GanttSkeleton } from "@/features/gantt/gantt-skeleton";
+import { LazyGanttView } from "@/features/gantt/lazy-gantt";
 import { ActiveFilters, FilterControl } from "@/features/filters/filter-bar";
 import { GroupMenu } from "@/features/filters/group-menu";
 import { SortMenu } from "@/features/filters/sort-menu";
@@ -74,6 +92,32 @@ function ViewSwitch({ projectId, view }: { projectId: string; view: ProjectView 
       >
         Board
       </SegmentedControlItem>
+      <SegmentedControlItem
+        className={SWITCH_ITEM}
+        render={
+          <Link
+            aria-current={view === "calendar" ? "page" : undefined}
+            params={{ projectId }}
+            search={search}
+            to="/projects/$projectId/calendar"
+          />
+        }
+      >
+        Calendar
+      </SegmentedControlItem>
+      <SegmentedControlItem
+        className={SWITCH_ITEM}
+        render={
+          <Link
+            aria-current={view === "gantt" ? "page" : undefined}
+            params={{ projectId }}
+            search={search}
+            to="/projects/$projectId/gantt"
+          />
+        }
+      >
+        Gantt
+      </SegmentedControlItem>
     </SegmentedControl>
   );
 }
@@ -82,7 +126,7 @@ const SKELETON_TITLES = ["w-2/5", "w-3/5", "w-1/3", "w-1/2"];
 
 /**
  * What stands in for a project's page while the projects are read: the toolbar's line and, under
- * it, the rows of a list or the lanes of a board, drawn after 200 ms (docs/design.md section 6.9).
+ * it, the rows of a list, the lanes of a board, the days of a calendar or the rows and bars of a Gantt chart, drawn after 200 ms (docs/design.md section 6.9).
  */
 function LoadingProject({ view }: { view: ProjectView }) {
   return (
@@ -94,6 +138,23 @@ function LoadingProject({ view }: { view: ProjectView }) {
         </div>
         {view === "board" ? (
           <SkeletonLanes />
+        ) : view === "gantt" ? (
+          <GanttSkeleton />
+        ) : view === "calendar" ? (
+          <>
+            <div aria-hidden className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+              <Skeleton className="h-7 w-28" />
+              <Skeleton className="h-6 w-14" />
+              <Skeleton className="h-4 w-28" />
+            </div>
+            <div aria-hidden className="grid min-h-0 flex-1 grid-cols-7 grid-rows-5">
+              {Array.from({ length: 35 }, (_, cell) => (
+                <div className="border-e border-b p-1.5" key={cell}>
+                  <Skeleton className="h-3 w-4" />
+                </div>
+              ))}
+            </div>
+          </>
         ) : (
           <div aria-hidden className="flex flex-col">
             {Array.from({ length: 8 }, (_, row) => (
@@ -389,6 +450,183 @@ function ProjectBoardPage() {
     >
       {(project) => (
         <ProjectBoard conditions={conditions} project={project} setConditions={setConditions} />
+      )}
+    </ProjectPage>
+  );
+}
+
+/** The calendar of a project: the filter, the shown day and layout and the open item are in the URL, as on the board. */
+function ProjectCalendar({
+  project,
+  search,
+  conditions,
+  setConditions,
+  onTotal,
+  onSearch,
+  onOpenItem,
+}: {
+  project: Node_Serialize;
+  search: CalendarSearch;
+  conditions: Condition[];
+  setConditions: (conditions: Condition[]) => void;
+  onTotal: (total: number | null) => void;
+  onSearch: (patch: Partial<CalendarSearch>) => void;
+  onOpenItem: (id: string) => void;
+}) {
+  const { layout, date } = calendarState(search, localToday());
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ActiveFilters
+        conditions={conditions}
+        extras={CALENDAR_RESERVE}
+        onChange={setConditions}
+        projectId={project.id}
+      />
+      <Calendar
+        conditions={conditions}
+        date={date}
+        layout={layout}
+        onAnchor={(next) => onSearch(searchOfCalendar(layout, next))}
+        onClearFilters={() => setConditions([])}
+        onLayout={(next) => onSearch(searchOfCalendar(next, search.date ?? null))}
+        onOpenItem={onOpenItem}
+        onTotal={onTotal}
+        openItem={search.item}
+        projectId={project.id}
+      />
+    </div>
+  );
+}
+
+export const projectCalendarRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects/$projectId/calendar",
+  validateSearch: parseCalendarSearch,
+  component: ProjectCalendarPage,
+});
+
+function ProjectCalendarPage() {
+  const search = projectCalendarRoute.useSearch();
+  const navigate = useNavigate({ from: projectCalendarRoute.fullPath });
+  const update = (patch: Partial<CalendarSearch>) =>
+    void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
+  const conditions = conditionsOf(search.filter);
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
+  return (
+    <ProjectPage
+      controls={(project) => (
+        <FilterControl
+          conditions={conditions}
+          extras={CALENDAR_RESERVE}
+          onChange={setConditions}
+          projectId={project.id}
+        />
+      )}
+      onSearch={update}
+      search={search}
+      view="calendar"
+    >
+      {(project, onTotal) => (
+        <ProjectCalendar
+          conditions={conditions}
+          onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+          onSearch={update}
+          onTotal={onTotal}
+          project={project}
+          search={search}
+          setConditions={setConditions}
+        />
+      )}
+    </ProjectPage>
+  );
+}
+
+/** The Gantt chart of a project: the filter, the scale and the open item are in the URL, as on the board. */
+function ProjectGantt({
+  project,
+  scale,
+  conditions,
+  setConditions,
+  onTotal,
+  onOpenItem,
+  openItem,
+  todayRequest,
+  onChart,
+}: {
+  project: Node_Serialize;
+  scale: GanttScale;
+  conditions: Condition[];
+  setConditions: (conditions: Condition[]) => void;
+  onTotal: (total: number | null) => void;
+  onOpenItem: (id: string) => void;
+  openItem: string | undefined;
+  todayRequest: number;
+  onChart: (charted: boolean) => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <ActiveFilters conditions={conditions} onChange={setConditions} projectId={project.id} />
+      <LazyGanttView
+        conditions={conditions}
+        onChart={onChart}
+        onClearFilters={() => setConditions([])}
+        onOpenItem={onOpenItem}
+        onTotal={onTotal}
+        openItem={openItem}
+        projectId={project.id}
+        scale={scale}
+        todayRequest={todayRequest}
+      />
+    </div>
+  );
+}
+
+export const projectGanttRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/projects/$projectId/gantt",
+  validateSearch: parseGanttSearch,
+  component: ProjectGanttPage,
+});
+
+function ProjectGanttPage() {
+  const search = projectGanttRoute.useSearch();
+  const navigate = useNavigate({ from: projectGanttRoute.fullPath });
+  const update = (patch: Partial<GanttSearch>) =>
+    void navigate({ search: (previous) => ({ ...previous, ...patch }), replace: true });
+  const conditions = conditionsOf(search.filter);
+  const setConditions = (next: Condition[]) => update({ filter: toFilterParam(next) });
+  const scale = scaleOf(search);
+  const [todayRequest, setTodayRequest] = useState(0);
+  const [charted, setCharted] = useState(false);
+  return (
+    <ProjectPage
+      controls={(project) => (
+        <>
+          <GanttControls
+            charted={charted}
+            onScale={(next) => update(searchOfScale(next))}
+            onToday={() => setTodayRequest((count) => count + 1)}
+            scale={scale}
+          />
+          <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
+        </>
+      )}
+      onSearch={update}
+      search={search}
+      view="gantt"
+    >
+      {(project, onTotal) => (
+        <ProjectGantt
+          conditions={conditions}
+          onChart={setCharted}
+          onOpenItem={(item) => void navigate({ search: (previous) => ({ ...previous, item }) })}
+          onTotal={onTotal}
+          openItem={search.item}
+          project={project}
+          scale={scale}
+          setConditions={setConditions}
+          todayRequest={todayRequest}
+        />
       )}
     </ProjectPage>
   );

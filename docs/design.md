@@ -94,7 +94,7 @@ shadow.
 | Colour | Tokens | Means |
 |--------|--------|-------|
 | Red | `--destructive`, `--overdue` | Destructive actions, refusals, overdue dates |
-| Amber | `--warning` | Warnings, markers that need attention (duplicate, misplaced, incomplete), read-only |
+| Amber | `--warning` | Warnings, markers that need attention (duplicate, missing category, misplaced, incomplete), read-only |
 | Green | `--success` | Success confirmations, the done category |
 | Blue | `--info` | Neutral information |
 | Priority | `--priority-urgent`, `--priority-high`, `--priority-medium`, `--priority-low` | Only inside the priority mark |
@@ -180,6 +180,15 @@ shows that marker's name; an item with both shows a single badge that names both
 incomplete"), in list rows, board cards and the detail panel's header alike. The badge's tooltip
 says what each marker means, and the detail panel carries one alert for each marker with its fix,
 so nothing is hidden by there being one badge.
+
+The markers on settings entities (duplicate prefix, duplicate name, missing category) are not part
+of that badge; each is its own warning `Badge`. A workflow without a live `todo` or `done` status
+has the badge "No To do status", "No Done status" or "No To do or Done status" on its row in the
+workflow list, and on its page an alert above the statuses that says what follows (a new item has
+no status to start in unless one is chosen; no status marks an item as finished), how to fix it
+(add a status of the category, or change the category of an existing one), and a button that opens
+"Add status" with the missing category chosen (the first, when both are missing). Badge and alert
+go away when the core stops reporting the marker.
 
 ## 6. Patterns
 
@@ -382,6 +391,166 @@ closes it, and focus returns to what had it before.
   be searched" follows the field with the core's message and "Try again"; the actions stay listed.
   When nothing matches, and the search has finished, the list is replaced by the compact empty
   state: a search icon, "No matches" and the hint "Try other words, or the key of an item.".
+
+### 6.11 Calendar
+
+The items of a project laid out on a month or a week, for planning by date. It is a view of the
+project page beside List and Board, in the frame of 6.1.
+
+- **Header bar and toolbar.** The header bar is the project's, as for the list and the board. The
+  toolbar is the one every view has (6.1): the view switch (6.8), the item count, Filter, Save
+  view, project settings and the primary action ("New item"). It holds nothing of the calendar's
+  navigation.
+- **Navigation row.** The calendar's own **header row** is its first element, under the toolbar and
+  above the weekday names, at every width. It is 40 px high with a `--border` hairline under it, on
+  `--background`, with the toolbar's horizontal padding, and its controls are 28 px high (section
+  4). From the left it holds a segmented control "Month" and "Week", previous and next icon buttons
+  (tooltips "Previous month" or "Previous week" and the next ones), a ghost "Today" button, and the
+  range as text ("December 2026", "14 to 20 December") in the Title weight, `--foreground`, with
+  tabular figures. The controls and the range text are 8 px apart. The row never wraps and never
+  scrolls; it needs about 250 px for the controls and the range text, so at 1024 px with the sidebar
+  open every control is visible and none is clipped. Dates are shown in local time and are date-only
+  (Q11): an item is on a day, never at an hour.
+- **Grid.** Seven columns under a 28 px line of weekday names in Small, muted, with a hairline
+  between cells. The week starts on the first day of the locale (`Intl.Locale` week info) and on
+  Monday when the platform does not say. The month layout shows whole weeks and its rows share the
+  pane's height; the week layout is one tall row of seven day columns. Both fill the pane and
+  scroll inside it, and no view sets a pixel height on itself. A day cell has its number in Small
+  at the top left.
+- **Today, weekends, other months** are told apart by surface tokens, never by a new colour:
+  weekend cells are `--surface-sunken`; the cell of today is `--brand-subtle`, its number in
+  `--brand-text` and weight 600 (and `aria-current="date"`); a day outside the month keeps
+  `--background`, its number in `--muted-foreground`; a weekend day outside the month has both
+  the `--surface-sunken` cell and the muted number.
+- **Items.** An item is a chip built from the card of 6.4, 22 px high, `--card` with a hairline
+  `--card-border`, a 6 px radius: its status mark (5.1), its title in UI size (truncates) and its
+  key (5.4) at the right. When the cell is too narrow the key goes first, then the title
+  truncates; the full line is in the tooltip. Hover, focus, selected (its panel is open) and done
+  follow the card (6.4). An item past its due day and not of the done category shows a 12 px
+  clock icon in `--overdue` before its key (2.3, 5.3). Priority, avatars and chips are not shown
+  here.
+- **Dates.** An item with both a start and a due date is one **bar** across its days, the same
+  chip stretched; it breaks at the end of a week with a square end and carries its title again at
+  the start of the next row. An item with only a due date, or only a start date, is a one-day chip
+  on that day. An item with no date is not on the calendar.
+- **Overflow.** A month cell shows as many 22 px chips, 2 px apart, as fit under its number; the
+  last line is "+N more", a ghost button that opens a popover (6.7) listing every item of the day as
+  rows (6.3). The week layout does not truncate; it scrolls.
+- **Dependencies.** The calendar draws no links. An item whose start day is on or before the due
+  day of an item it depends on (finish to start) carries a 12 px warning icon in `--destructive`
+  next to its key, with the tooltip "Starts before KEEL-4 is due" naming the predecessor, in light
+  and dark alike. The violation is shown, never refused: the core accepts the dates, so a drag
+  that causes one is carried out and the mark appears (see the Gantt, 6.12).
+- **Moving and resizing.** Dragging a chip or bar moves it by whole days with the board's drag and
+  drop (`@dnd-kit/core`, Q19): it lifts as in 6.4, its place stays visible as a dashed outline, and
+  the day under it is outlined with the brand ring. A dated span keeps its length; a one-date chip
+  moves its one date. A span has a 6 px handle at each end, shown on hover and on keyboard focus,
+  with the `ew-resize` cursor; dragging one changes the start or the due date, and cannot cross the
+  other. Each drop is one command; the chip stays in its new place only when the core accepts, and a
+  refusal puts it back and is shown as a toast (6.7). A read-only workspace has no handles and no
+  drag.
+- **Keyboard.** The tab order is the toolbar, then the navigation row (the Month and Week control,
+  previous, next, Today), then the grid, which is one tab stop for its days. The arrows or `H`, `J`,
+  `K` and `L` move between days (Up and Down by a week), Home and End go to the first and last day
+  of the week, PageUp and PageDown to the previous and next month or week. Enter on a day opens the
+  popover of its items, and Enter on a chip opens the detail panel as on the board (6.4); Esc closes
+  the popover and the panel and returns the focus. On a focused chip, Alt with the arrows moves it
+  by a day (Left, Right) or a week (Up, Down), and Alt and Shift with Left or Right moves its due
+  date alone. A move that sends nothing, or that the core refuses, is announced in a live region, as
+  on the board. Focus is the brand ring on a chip, and an inset 2 px `--brand-ring` on a day.
+- **States (6.9).** Empty, when the project has no item with a date: a calendar icon, "No dated
+  items" and "Give an item a start or a due date to see it here.", in place of the grid; the toolbar
+  and the navigation row stay. A month with no items still shows its grid. A filter that hides every
+  dated item is "Nothing matches the filter" with "Clear filters". Loading: after 200 ms a grid of
+  empty day cells with a few chip-shaped skeletons. Error: in place of the grid, "The calendar could
+  not be loaded", the core's message and "Try again"; a failed request is never an empty calendar.
+- **Dark and width.** Every colour above is a token with a dark value and a value per brand colour,
+  so the calendar holds in dark and with every brand colour. At 1024 px with the sidebar open each
+  day column is about 110 px: the key is dropped from chips and the weekday names stay full; the
+  layout does not scroll sideways.
+
+### 6.12 Gantt
+
+The items of a project with dates on a timeline, with the dependencies between them. It is a view
+of the project page in the frame of 6.1, drawn by DHTMLX Gantt Community (ADR-0010), whose look is
+Keel's.
+
+- **Header bar and toolbar.** The header bar is the project's. The toolbar holds the view switch
+  (6.8), the count, a segmented control for the scale, "Day", "Week" and "Month", a ghost "Today"
+  button that scrolls the timeline to today, then filter, and the primary action ("New item") at
+  the right. The scale is a view setting and does not change data.
+- **Grid and timeline.** The grid is on the left and the timeline on the right, one row of 32 px
+  for each item, aligned across both, with a hairline between rows (6.3). The grid's columns are
+  key (5.4), title with its kind icon (5.5) and a collapse arrow for parents, start and due date;
+  dates are tabular, in Small, written as in the list view, and an overdue due date uses
+  `--overdue` (5.3). A 28 px header line of column names in Small, muted, matches the timeline's
+  scale lines in height. Grid and timeline scroll together vertically. At 1024 px the key and start
+  columns drop out, in that order, and the width of the grid can be changed by dragging its edge. An
+  item without a date is not drawn; a row with one date is a one-day bar, with both a bar between
+  its days.
+- **Bars.** A bar is 22 px high in its 32 px row with a 6 px radius, and takes the colour of the
+  status's category (2.3, 5.1), never the status's own colour: to do `--muted-foreground`, in
+  progress `--brand-ring`, done `--success-foreground`. These are the bar fills, rather than
+  `--brand` and `--success`, because a bar is a mark that needs 3:1 against `--background` and the
+  logo teal is 2.5:1 on white (2.1). A bar carries no text; its row in the grid names it, and its
+  tooltip gives the title and the two dates. The row follows 6.3 for hover (`--accent`),
+  selected (`--brand-subtle`) and focus (the brand ring).
+- **Links.** A finish-to-start link is drawn in `--muted-foreground` and in `--foreground` on hover.
+  When the successor starts on or before the due day of the predecessor, the link is drawn in
+  `--destructive` and dashed, in light and dark alike, and the successor's row carries the same
+  warning icon and tooltip as the calendar's chip (6.11), next to its key. The violation is shown,
+  never refused: the core accepts the dates, a move or a resize that causes one is carried out, and
+  the link turns red. The red is a class on the link (DHTMLX's `link_class` template); no
+  `--dhx-gantt-*` variable carries it.
+- **Editing.** A bar is moved and resized by dragging, a link is made by dragging from a bar's end,
+  and each is a core command whose answer is written back (ADR-0010); a refusal puts the bar back
+  and is shown as a toast (6.7). A link is removed on the chart, by selecting it and pressing
+  Delete or by "Remove dependency" in its context menu, with an Undo toast, and in the Dependencies
+  section of the detail panel (6.5). The progress knob is off. Double-click or Enter on a bar or a
+  row opens the detail panel (6.5), and no editor or confirm of DHTMLX is shown: DHTMLX's lightbox,
+  confirm and message UI are never shown, and every dialog is coss ui (6.7). A read-only workspace
+  has no handles and no drag.
+- **Theme.** Keel's tokens are mapped onto DHTMLX's base `--dhx-gantt-*` variables on `html:root`,
+  where DHTMLX derives the others, so `.dark` on `<html>` restyles the chart without a remount:
+
+  | `--dhx-gantt-*` | Keel token |
+  |-----------------|------------|
+  | `font-family` | `--font-sans` |
+  | `base-colors-background` | `--background` |
+  | `base-colors-background-alt` | `--muted` |
+  | `base-colors-text-base` | `--foreground` |
+  | `base-colors-text-light` | `--muted-foreground` |
+  | `base-colors-text-on-fill` | `--primary-foreground` |
+  | `base-colors-border`, `base-colors-border-light` | `--border` |
+  | `base-colors-select`, `base-colors-hover-color` | `--accent` |
+  | `base-colors-icons`, `base-colors-neutral` | `--muted-foreground` |
+  | `base-colors-primary` | `--primary` |
+  | `base-colors-error` | `--destructive` |
+  | `border-radius` | 6 px, `calc(var(--radius) * 0.6)` |
+  | `task-background` | `--primary` (a category's class sets the colour of the bar, above) |
+  | `task-color` | `--primary-foreground` |
+  | `link-background` | `--muted-foreground` |
+  | `link-background-hover` | `--foreground` |
+
+  A mapped variable is always a Keel token or a calculation of one, never a hex value; the font is
+  Keel's, because DHTMLX's own face loads from a remote host.
+- **Keyboard.** The grid's rows take the keys of a list (6.3): the arrows or `J` and `K` move
+  between rows, Home and End go to the first and last, Enter opens the panel. On a focused row, Alt
+  with Left or Right moves its bar by a day, and Alt and Shift with Left or Right moves its due date
+  alone. DHTMLX's own keyboard navigation is off, as it would open its lightbox and confirm. The
+  scale control and "Today" are tab stops of the toolbar. Focus is visible on the row and its bar.
+- **States (6.9).** Empty, when the project has no item with a date: a gantt icon, "No dated items"
+  and "Give an item a start or a due date to see it on the timeline."; a filter that hides all of
+  them is "Nothing matches the filter" with "Clear filters". Loading: after 200 ms, skeleton rows
+  in the grid and bar-shaped skeletons in the timeline. Error: "The timeline could not be loaded",
+  the core's message and "Try again", in place of the chart; a failed request is never an empty
+  chart. The chart is loaded as its own chunk, and the loading state covers that too.
+- **Dark and width.** The chart's colours are the mapping above, the three bar categories and the
+  violated link, all Keel tokens, so it holds in dark and with every brand colour. The bars and
+  the links are to keep 3:1 against `--background` in both themes and with every brand colour. The
+  token test of section 8 covers `--muted-foreground`, `--brand-ring`, `--foreground`,
+  `--success-foreground` and `--destructive` against `--background` at 3:1, in both themes and with
+  every brand colour. At 1024 px the grid narrows as described and the timeline takes the rest.
 
 ## 7. Motion
 

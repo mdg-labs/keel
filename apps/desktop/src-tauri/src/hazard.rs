@@ -46,6 +46,7 @@ mod tests {
         AppState::new(Host {
             data_dir: data_dir.map(Path::to_path_buf),
             attach: Box::new(drop),
+            look_every: None,
         })
     }
 

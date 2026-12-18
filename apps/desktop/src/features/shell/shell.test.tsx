@@ -179,11 +179,16 @@ describe("a workspace that closes while the app runs", () => {
       .element(page.getByText("The items could not be loaded", { exact: true }))
       .not.toBeInTheDocument();
 
-    // Only the retry of the shell's error asks for a new start.
-    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([{ retry: false }]);
+    // Only the retry of the shell's error asks for a new start. The change that closed the
+    // workspace names no entity, so it reads the workspace info again as well, without a retry.
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: false },
+    ]);
     await retryButton().click();
     await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
     expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
       { retry: false },
       { retry: true },
     ]);
@@ -247,6 +252,7 @@ describe("a workspace that closes while the app runs", () => {
     await retryButton().click();
     await expect.element(page.getByRole("button", { name: "Task 1", exact: true })).toBeInTheDocument();
     expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
       { retry: false },
       { retry: true },
       { retry: true },
@@ -501,6 +507,46 @@ describe("the read-only banner", () => {
     await expect
       .element(page.getByText("The workspace could not be opened", { exact: true }))
       .toBeInTheDocument();
+    await expect.element(banner()).not.toBeInTheDocument();
+  });
+});
+
+describe("a workspace that another process made read-only", () => {
+  const banner = () => page.getByText("This workspace is read-only", { exact: true });
+  const newProject = () => page.getByRole("button", { name: "New project", exact: true });
+
+  it("shows the notice and disables the write controls when a change that names no entity arrives", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    await renderApp("/");
+    await expect.element(newProject()).toBeEnabled();
+    await expect.element(banner()).not.toBeInTheDocument();
+    expect(shell.callsOf("workspace_info")).toHaveLength(1);
+
+    // A newer Keel migrated the workspace: the shell announces it as a change without entities.
+    shell.state.workspaces[0].read_only = true;
+    await shell.emitChange();
+    await expect.element(banner()).toBeInTheDocument();
+    await expect.element(newProject()).toBeDisabled();
+
+    // A command is not even sent.
+    await expect(execute({ type: "rename_project", id: "p1", name: "Changed" })).rejects.toMatchObject({
+      readOnly: true,
+    });
+    expect(shell.callsOf("core_execute")).toHaveLength(0);
+  });
+
+  it("does not read the workspace info again for a change that names entities", async () => {
+    const shell = installMockCore();
+    withProjects(shell);
+    await renderApp("/");
+    await expect.element(newProject()).toBeEnabled();
+    shell.state.workspaces[0].read_only = true;
+    await shell.emitChange([{ type: "project", id: "p1" }]);
+    await expect
+      .poll(() => shell.callsOf("core_query:list_projects").length)
+      .toBeGreaterThan(1);
+    expect(shell.callsOf("workspace_info")).toHaveLength(1);
     await expect.element(banner()).not.toBeInTheDocument();
   });
 });

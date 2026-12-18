@@ -599,6 +599,56 @@ describe("a URL field", () => {
   });
 });
 
+describe("the border of a field typed in place", () => {
+  const TRANSPARENT = "rgba(0, 0, 0, 0)";
+  const fields = [
+    field("f-notes", "Notes", "text"),
+    field("f-est", "Estimate", "number"),
+    field("f-link", "Link", "url"),
+  ];
+
+  /** The border colour of the frame that draws the border around the input called `name`. */
+  function borderOf(name: string): string {
+    const input = page.getByRole("textbox", { name, exact: true }).element();
+    const frame = input.closest("[data-slot=input-control], [data-slot=number-field-group]");
+    if (!frame) throw new Error(`no frame around ${name}`);
+    return getComputedStyle(frame).borderTopColor;
+  }
+
+  it.each(["Notes", "Estimate", "Link"])("is transparent for an empty, untouched %s", async (name) => {
+    seed(fields);
+    await open();
+    await expect.element(page.getByRole("textbox", { name, exact: true })).toHaveValue("");
+    expect(borderOf(name)).toBe(TRANSPARENT);
+  });
+
+  it.each(["Notes", "Estimate", "Link"])("is transparent for a filled, untouched %s", async (name) => {
+    seed(fields, {
+      "f-notes": stored("text", "Needs review"),
+      "f-est": stored("number", 8),
+      "f-link": stored("url", "https://example.com/spec"),
+    });
+    await open();
+    await expect.element(page.getByRole("textbox", { name, exact: true })).not.toHaveValue("");
+    expect(borderOf(name)).toBe(TRANSPARENT);
+  });
+
+  it.each([
+    ["Notes", "f-notes", "Plain text"],
+    ["Estimate", "f-est", "9"],
+    ["Link", "f-link", "example.com"],
+  ])("is destructive for a %s whose value the core refused", async (name, id, typed) => {
+    const core = seed(fields);
+    core.state.refuseNext.set("set_field_value", { kind: "validation", message: `refused ${id}` });
+    await open();
+    await page.getByRole("textbox", { name, exact: true }).fill(typed);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("alert")).toHaveTextContent(`refused ${id}`);
+    await expect.element(page.getByRole("textbox", { name, exact: true })).toHaveAttribute("aria-invalid", "true");
+    await expect.poll(() => borderOf(name)).not.toBe(TRANSPARENT);
+  });
+});
+
 describe("openInBrowser", () => {
   it.each([
     "file:///C:/Windows/System32/calc.exe",

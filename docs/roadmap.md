@@ -71,11 +71,20 @@ picks up changes another local process wrote, the way ADR-0012 decides.
 Calendar view (month/week) and Gantt view with the library chosen in ADR-0010: start/due dates,
 dependencies (finish-to-start first), drag to reschedule and resize, dark mode.
 
+Done: tasks with dates show on a calendar and a Gantt chart with dependencies, editable by drag and
+drop. The calendar is Keel's own month and week grid; the Gantt chart is DHTMLX Gantt Community in a
+chunk of its own; dependencies are core commands (`AddDependency`, `RemoveDependency`), edited in
+the detail panel, on the Gantt chart and from the CLI and the MCP server. One follow-up stays open:
+the warning that [docs/design.md](design.md) 6.11 and 6.12 describe on the calendar chip and the
+Gantt row of an item that starts before the item it depends on is due (#242).
+
 ## M5 – Production readiness
 
 Backup and restore of a workspace, export (JSON, CSV), import (CSV, possibly Jira), attachments
-(content-addressed blob store and commands, included in backups; Q24), signed Windows installer,
-auto-update, crash-safe upgrades of the document schema, release process.
+(content-addressed blob store and commands, included in backups; Q24), signed Windows installer
+that ships `keel` and `keel-mcp` next to the app (until then they are installed from the
+repository, [docs/agent-access.md](agent-access.md)), auto-update, crash-safe upgrades of the
+document schema, release process.
 
 ## M6 – Personal sync
 

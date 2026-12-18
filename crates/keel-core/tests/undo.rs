@@ -245,6 +245,7 @@ mod undo {
             ChangedEntity::Field(id) => Some(id.to_string()),
             ChangedEntity::FieldOption(id) => Some(id.to_string()),
             ChangedEntity::View(id) => Some(id.to_string()),
+            ChangedEntity::Dependency(id) => Some(id.to_string()),
             _ => None,
         }
     }
@@ -320,6 +321,7 @@ mod undo {
     fn comparable(export: &Value, tolerated: &Tolerated) -> Value {
         let mut export = export.clone();
         prune_entities(&mut export, tolerated);
+        live_pairs(&mut export);
         let roots = export["tree"].as_array_mut().expect("a tree");
         roots.retain(|root| {
             if !tolerated.created.contains(&id_of(root)) {
@@ -355,6 +357,22 @@ mod undo {
 
     fn id_of(node: &Value) -> String {
         node["meta"]["id"].as_str().expect("an id").to_owned()
+    }
+
+    /// Replaces the `dependencies` map by the pairs of items that a live row names, in order. An
+    /// inverse never writes the row it undoes: a removal puts the pair back as a new row and an
+    /// addition is undone by a tombstone on its row, so two documents that hold the same live
+    /// pairs read the same (`Query::ListDependencies` lists a pair once). What the tombstones
+    /// are is checked by the tests of the dependency commands.
+    fn live_pairs(export: &mut Value) {
+        let pairs: BTreeSet<String> = export["dependencies"]
+            .as_object()
+            .into_iter()
+            .flat_map(|rows| rows.values())
+            .filter(|row| row.get("deleted_at").is_none())
+            .map(|row| format!("{} -> {}", row["from"], row["to"]))
+            .collect();
+        export["dependencies"] = Value::from(pairs.into_iter().collect::<Vec<_>>());
     }
 
     /// Removes the people, fields, field options and views the command created, which the
@@ -2194,6 +2212,95 @@ mod undo {
         assert_eq!(middle.inverse, None);
         let same = run(&mut f.core, disable(note));
         assert_eq!((same.change, same.inverse), (None, None));
+    }
+
+    /// The dependencies of the fixture's project as the pairs `(from, to)` they list, and how
+    /// many rows the document holds in all, deleted ones included.
+    fn dependencies_of(f: &Fixture) -> (Vec<(NodeId, NodeId)>, usize) {
+        let ask = |include_deleted| match f
+            .core
+            .query(&Query::ListDependencies {
+                project: f.alpha,
+                include_deleted,
+            })
+            .unwrap()
+        {
+            QueryResult::Dependencies(found) => found.dependencies,
+            other => panic!("not dependencies: {other:?}"),
+        };
+        let live = ask(false)
+            .iter()
+            .map(|row| (row.dependency.from, row.dependency.to))
+            .collect();
+        (live, ask(true).len())
+    }
+
+    #[test]
+    fn the_inverse_of_each_dependency_command_is_the_command_that_puts_back_what_it_changed() {
+        let mut f = fixture();
+        let [t1, t2, t3] = f.tasks;
+        let add = |from, to| Command::AddDependency { from, to };
+        let remove = |from, to| Command::RemoveDependency { from, to };
+
+        // AddDependency -> RemoveDependency of the pair, whose redo is AddDependency. The row the
+        // addition wrote is not removed from the document: it is deleted.
+        let (done, undone) = undo(&mut f.core, add(t1, t2));
+        assert_eq!(inverse(&done), remove(t1, t2));
+        assert_eq!(undone.inverse, Some(add(t1, t2)));
+        assert_eq!(dependencies_of(&f), (vec![], 1));
+        // The redo writes a new row, and the pair is listed again.
+        let redone = run(&mut f.core, add(t1, t2));
+        assert_eq!(inverse(&redone), remove(t1, t2));
+        assert_eq!(dependencies_of(&f), (vec![(t1, t2)], 2));
+
+        // RemoveDependency -> AddDependency of the pair, whose redo is RemoveDependency.
+        let (done, undone) = undo(&mut f.core, remove(t1, t2));
+        assert_eq!(inverse(&done), add(t1, t2));
+        assert_eq!(undone.inverse, Some(remove(t1, t2)));
+        assert_eq!(dependencies_of(&f), (vec![(t1, t2)], 3));
+
+        // A removal that changes nothing has no inverse.
+        let nothing = run(&mut f.core, remove(t2, t3));
+        assert_eq!((nothing.change, nothing.inverse), (None, None));
+
+        // A batch is undone by the inverses in the opposite order.
+        let both = batch(vec![add(t2, t3), remove(t1, t2)]);
+        let (done, _) = undo(&mut f.core, both);
+        assert_eq!(
+            inverse(&done),
+            batch(vec![add(t1, t2), remove(t2, t3)]),
+            "the inverse of the removal is read from the state the addition before it left"
+        );
+        assert_eq!(dependencies_of(&f).0, [(t1, t2)]);
+
+        // A removal has no inverse when adding the pair back would be refused in the state the
+        // removal leaves: an end that is deleted.
+        run(&mut f.core, Command::DeleteItem { id: t2 });
+        let removed = run(&mut f.core, remove(t1, t2));
+        assert!(removed.change.is_some());
+        assert_eq!(removed.inverse, None);
+    }
+
+    #[test]
+    fn a_batch_of_dependencies_is_undone_for_the_pairs_that_are_still_there_and_redone_for_those() {
+        let mut f = fixture();
+        let [t1, t2, t3] = f.tasks;
+        let add = |from, to| Command::AddDependency { from, to };
+        let done = run(
+            &mut f.core,
+            Command::Batch {
+                commands: vec![add(t1, t2), add(t2, t3)],
+            },
+        );
+        run(&mut f.core, Command::RemoveDependency { from: t1, to: t2 });
+        // The batch's inverse removes both pairs: the first has no live row any more, and
+        // removing what is not there is not an error.
+        let undone = run(&mut f.core, inverse(&done));
+        assert!(undone.change.is_some());
+        assert_eq!(dependencies_of(&f).0, []);
+        // The redo adds the pair the undo removed.
+        run(&mut f.core, inverse(&undone));
+        assert_eq!(dependencies_of(&f).0, [(t2, t3)]);
     }
 
     #[test]
@@ -4099,6 +4206,11 @@ mod undo {
                 run(&mut f.core, Command::DeleteView { id: view });
                 Command::RestoreView { id: view }
             }
+            "add_dependency" => Command::AddDependency { from: t1, to: t2 },
+            "remove_dependency" => {
+                run(&mut f.core, Command::AddDependency { from: t1, to: t2 });
+                Command::RemoveDependency { from: t1, to: t2 }
+            }
             "batch" => batch(vec![retitle(t1, "Batched"), describe(t2, "text")]),
             other => panic!("no representative command for {other}: add one to this table"),
         }
@@ -4179,7 +4291,7 @@ mod undo {
     /// extra pick. The last is `set_project_key_prefix`, which has one pick of its own: it
     /// returns no inverse, so the property only has to reach it.
     const OFTEN: [u8; 25] = [
-        31, 31, 31, 44, 44, 38, 38, 38, 13, 14, 14, 16, 16, 11, 37, 41, 41, 41, 41, 46, 46, 45, 12,
+        31, 31, 31, 44, 44, 38, 38, 38, 13, 14, 14, 16, 16, 11, 37, 41, 41, 48, 49, 46, 46, 45, 12,
         29, 47,
     ];
 
@@ -4212,7 +4324,7 @@ mod undo {
     /// The kinds that have an inverse in some states and none in others, which the property
     /// accepts a command of without one. Every other kind that has an inverse always returns one
     /// for a command that changed something.
-    const MAY_LACK: [&str; 12] = [
+    const MAY_LACK: [&str; 13] = [
         "move_item",
         "reorder_item",
         "set_field_value",
@@ -4225,6 +4337,7 @@ mod undo {
         "reorder_view",
         "set_status",
         "set_assignees",
+        "remove_dependency",
     ];
 
     /// `world` with the entities a kind of command cannot be aimed at left out, so that the
@@ -4239,6 +4352,7 @@ mod undo {
             workflows: world.workflows.clone(),
             fields: world.fields.clone(),
             views: world.views.clone(),
+            dependencies: world.dependencies.clone(),
         };
         match selector {
             1 => copy.people.retain(Person::is_live),
@@ -4561,6 +4675,19 @@ mod undo {
                 continue;
             };
             let moved = moved_item(&core, &seen, &next);
+            // A removal of a pair that has no dependency is a command that changes nothing, and
+            // the undone dependencies leave the document none for it to remove: the pair is added
+            // first (the core refuses it for a pair that has one already, and writes nothing), so
+            // that a removal is a trial of its own and not a rare accident.
+            if let Command::RemoveDependency { from, to } = &next {
+                let _ = core.execute(
+                    &author(1),
+                    Command::AddDependency {
+                        from: *from,
+                        to: *to,
+                    },
+                );
+            }
             let before = export(&core);
             let Ok(done) = core.execute(&author(1), next.clone()) else {
                 if export(&core) != before {
@@ -4710,7 +4837,7 @@ mod undo {
     /// executed, undone and compared in a run of 40 cases; the bound scales with the case count.
     /// Every kind that has an inverse is here on its own; a batch has three labels. Each bound is
     /// a third of the lowest count of three runs of the default 40 cases.
-    const KINDS: [(&str, u64); 45] = [
+    const KINDS: [(&str, u64); 47] = [
         ("rename_workspace", 15),
         ("create_person", 20),
         ("update_person", 19),
@@ -4752,6 +4879,8 @@ mod undo {
         ("reorder_view", 9),
         ("delete_view", 11),
         ("restore_view", 12),
+        ("add_dependency", 5),
+        ("remove_dependency", 2),
         ("batch", 5),
         ("batch_creating", 12),
         ("batch_mixed", 13),

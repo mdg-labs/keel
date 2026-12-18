@@ -1,0 +1,162 @@
+/*
+ * Keel's tokens on DHTMLX Gantt (docs/design.md section 6.12, ADR-0010). DHTMLX derives most of its
+ * variables on :root from its base colours, so the mapping sits on :root too (`html:root` beats its
+ * own `:root` block). `.dark` is on <html>, so the tokens these read switch with it and the chart
+ * restyles without a remount. Every value is a Keel token or a calculation of one.
+ */
+html:root {
+  --dhx-gantt-font-family: var(--font-sans);
+  --dhx-gantt-font-size: 13px;
+  --dhx-gantt-base-colors-background: var(--background);
+  --dhx-gantt-base-colors-background-alt: var(--muted);
+  --dhx-gantt-base-colors-text-base: var(--foreground);
+  --dhx-gantt-base-colors-text-light: var(--muted-foreground);
+  --dhx-gantt-base-colors-text-on-fill: var(--primary-foreground);
+  --dhx-gantt-base-colors-border: var(--border);
+  --dhx-gantt-base-colors-border-light: var(--border);
+  --dhx-gantt-base-colors-select: var(--accent);
+  --dhx-gantt-base-colors-hover-color: var(--accent);
+  --dhx-gantt-base-colors-icons: var(--muted-foreground);
+  --dhx-gantt-base-colors-neutral: var(--muted-foreground);
+  --dhx-gantt-base-colors-primary: var(--primary);
+  --dhx-gantt-base-colors-error: var(--destructive);
+  --dhx-gantt-border-radius: calc(var(--radius) * 0.6);
+  --dhx-gantt-task-border-radius: calc(var(--radius) * 0.6);
+  --dhx-gantt-task-background: var(--primary);
+  --dhx-gantt-task-color: var(--primary-foreground);
+  --dhx-gantt-link-background: var(--muted-foreground);
+  --dhx-gantt-link-background-hover: var(--foreground);
+  /* Rows are told apart by a hairline, not by stripes. */
+  --dhx-gantt-task-row-background: transparent;
+  --dhx-gantt-task-row-background--odd: transparent;
+  --dhx-gantt-task-row-border: 1px solid var(--border);
+}
+
+.keel-gantt {
+  min-height: 0;
+  flex: 1;
+}
+
+/* Bars: the colour of the status's category, never the status's own colour (6.12). */
+.gantt_container .gantt_task_line.keel-bar {
+  border: 0;
+  box-shadow: none;
+}
+.gantt_container .gantt_task_line.keel-bar-todo {
+  background: var(--muted-foreground);
+}
+.gantt_container .gantt_task_line.keel-bar-in_progress {
+  background: var(--brand-ring);
+}
+.gantt_container .gantt_task_line.keel-bar-done {
+  background: var(--success-foreground);
+}
+.gantt_container .gantt_task_line.keel-focus {
+  outline: 2px solid var(--brand-ring);
+  outline-offset: 1px;
+}
+
+/* Rows (6.3): hover, the open item and keyboard focus differ from one another. */
+.gantt_container .gantt_grid_data .gantt_row.gantt_selected,
+.gantt_container .gantt_grid_data .gantt_row.odd.gantt_selected,
+.gantt_container .gantt_task_row.gantt_selected,
+.gantt_container .gantt_task_row.odd.gantt_selected {
+  background-color: var(--brand-subtle);
+}
+.gantt_container .gantt_row:focus {
+  outline: none;
+}
+.gantt_container .gantt_row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--brand-ring);
+}
+
+/* The grid's header: a 28 px line of column names in Small, muted. */
+.gantt_container .gantt_grid_head_cell {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+}
+.gantt_container .gantt_scale_cell {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+/* The grid's cells. */
+.gantt_container .gantt_grid_data .gantt_cell {
+  font-size: 13px;
+}
+.gantt_container .gantt_cell .keel-kind {
+  display: inline-flex;
+  margin-inline-end: 6px;
+  vertical-align: middle;
+}
+.gantt_container .gantt_cell .keel-title {
+  vertical-align: middle;
+}
+.gantt_container .gantt_cell .keel-key {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.gantt_container .gantt_cell time {
+  color: var(--foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.gantt_container .gantt_cell .keel-overdue time {
+  color: var(--overdue);
+}
+.gantt_container .gantt_cell .keel-none {
+  color: var(--muted-foreground);
+}
+
+.gantt_tooltip .keel-tip-key {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/*
+ * The handles at the two ends of a bar are 12 px wide, which is more than the whole of a one-day
+ * bar on the week and month scales; capped at a third of the bar each, the middle stays a place to
+ * take the bar by and move it.
+ */
+.gantt_container .gantt_task_drag {
+  max-width: 33%;
+}
+
+/*
+ * Links (6.12): `--muted-foreground`, `--foreground` on hover (the mapping above). One whose
+ * successor starts on or before the predecessor's due day is `--destructive` and dashed, in light
+ * and dark, set by the `keel-link-violated` class of the `link_class` template and not by a
+ * variable of the mapping; the class beats the hover colour, so it stays red. The selected link
+ * (the one Delete and its menu act on) has a brand ring around its line.
+ */
+.gantt_container .gantt_task_link.keel-link-violated {
+  --dhx-gantt-link-background: var(--destructive);
+}
+.gantt_container .gantt_task_link.keel-link-violated .gantt_line_wrapper div {
+  background-color: transparent;
+}
+.gantt_container .gantt_task_link.keel-link-violated :is(.gantt_link_line_right, .gantt_link_line_left) {
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--dhx-gantt-link-background) 0 5px,
+    transparent 5px 8px
+  );
+}
+.gantt_container .gantt_task_link.keel-link-violated :is(.gantt_link_line_up, .gantt_link_line_down) {
+  background-image: repeating-linear-gradient(
+    180deg,
+    var(--dhx-gantt-link-background) 0 5px,
+    transparent 5px 8px
+  );
+}
+.gantt_container .gantt_task_link:focus {
+  outline: none;
+}
+.gantt_container .gantt_task_link.keel-link-selected .gantt_line_wrapper div,
+.gantt_container .gantt_task_link.keel-link-selected .gantt_link_corner {
+  box-shadow: 0 0 0 1px var(--brand-ring);
+}

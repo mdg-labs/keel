@@ -1,11 +1,12 @@
 /**
  * Where a binding is handled: by the shortcut layer, which runs the registered action with the
  * binding's ID (`global`); by the list, on the row that has the focus (`list`); by the board, on the card that has the focus
- * (`board`); or by something
+ * (`board`); by the calendar, on the day that has the focus (`calendar`); by the Gantt chart, on
+ * the row or the link that has the focus (`gantt`); or by something
  * else that owns the key already (`elsewhere`), which is listed here only so that no binding
  * takes it twice and so that the shortcuts dialog can name it.
  */
-export type BindingScope = "global" | "list" | "board" | "elsewhere";
+export type BindingScope = "global" | "list" | "board" | "calendar" | "gantt" | "elsewhere";
 
 /** How long the first key of a sequence waits for the next. */
 export const SEQUENCE_TIMEOUT_MS = 1500;
@@ -32,6 +33,8 @@ export const KEYMAP: readonly Binding[] = [
   { id: "go-to:search", title: "Go to Search", group: "Go to", scope: "global", keys: ["/"] },
   { id: "view:list", title: "Switch to list", group: "View", scope: "global", keys: ["g l"] },
   { id: "view:board", title: "Switch to board", group: "View", scope: "global", keys: ["g b"] },
+  { id: "view:calendar", title: "Switch to calendar", group: "View", scope: "global", keys: ["g c"] },
+  { id: "view:gantt", title: "Switch to Gantt", group: "View", scope: "global", keys: ["g t"] },
   { id: "new-item", title: "New item", group: "Create", scope: "global", keys: ["c"] },
   { id: "shortcuts", title: "Keyboard shortcuts", group: "Help", scope: "global", keys: ["?"] },
 
@@ -107,6 +110,159 @@ export const KEYMAP: readonly Binding[] = [
   },
 
   {
+    id: "calendar:previous-day",
+    title: "Previous day",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["h", "ArrowLeft"],
+  },
+  {
+    id: "calendar:next-day",
+    title: "Next day",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["l", "ArrowRight"],
+  },
+  {
+    id: "calendar:previous-week",
+    title: "The same day a week earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["k", "ArrowUp"],
+  },
+  {
+    id: "calendar:next-week",
+    title: "The same day a week later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["j", "ArrowDown"],
+  },
+  {
+    id: "calendar:week-start",
+    title: "First day of the week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["Home"],
+  },
+  {
+    id: "calendar:week-end",
+    title: "Last day of the week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["End"],
+  },
+  {
+    id: "calendar:previous-period",
+    title: "Previous month or week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["PageUp"],
+  },
+  {
+    id: "calendar:next-period",
+    title: "Next month or week",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["PageDown"],
+  },
+  {
+    id: "calendar:open-day",
+    title: "Open the day's items",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["Enter"],
+  },
+  {
+    id: "calendar:move-earlier",
+    title: "Move the item a day earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowLeft"],
+  },
+  {
+    id: "calendar:move-later",
+    title: "Move the item a day later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowRight"],
+  },
+  {
+    id: "calendar:move-week-earlier",
+    title: "Move the item a week earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowUp"],
+  },
+  {
+    id: "calendar:move-week-later",
+    title: "Move the item a week later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowDown"],
+  },
+  {
+    id: "calendar:due-earlier",
+    title: "Move the item's due date a day earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+shift+ArrowLeft"],
+  },
+  {
+    id: "calendar:due-later",
+    title: "Move the item's due date a day later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+shift+ArrowRight"],
+  },
+
+  { id: "gantt:next-row", title: "Next row", group: "Gantt", scope: "gantt", keys: ["j", "ArrowDown"] },
+  {
+    id: "gantt:previous-row",
+    title: "Previous row",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["k", "ArrowUp"],
+  },
+  { id: "gantt:first-row", title: "First row", group: "Gantt", scope: "gantt", keys: ["Home"] },
+  { id: "gantt:last-row", title: "Last row", group: "Gantt", scope: "gantt", keys: ["End"] },
+  { id: "gantt:open", title: "Open the item", group: "Gantt", scope: "gantt", keys: ["Enter"] },
+  {
+    id: "gantt:move-earlier",
+    title: "Move the bar a day earlier",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+ArrowLeft"],
+  },
+  {
+    id: "gantt:move-later",
+    title: "Move the bar a day later",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+ArrowRight"],
+  },
+  {
+    id: "gantt:due-earlier",
+    title: "Move the due date a day earlier",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+shift+ArrowLeft"],
+  },
+  {
+    id: "gantt:due-later",
+    title: "Move the due date a day later",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+shift+ArrowRight"],
+  },
+  {
+    id: "gantt:remove-link",
+    title: "Remove the selected dependency",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["Delete"],
+  },
+
+  {
     id: "panel:close",
     title: "Close the item's panel",
     group: "Item panel",
@@ -146,7 +302,8 @@ export function stepsOf(keys: string): string[] {
 export type Conflict = { keys: string; other: string; ids: [string, string] };
 
 /** Whether a binding belongs to one view, whose keys are live only while that view has the focus. */
-const inView = (scope: BindingScope) => scope === "list" || scope === "board";
+const inView = (scope: BindingScope) =>
+  scope === "list" || scope === "board" || scope === "calendar" || scope === "gantt";
 
 /**
  * The pairs of ways to press that cannot both work: identical sequences, and a sequence that is the

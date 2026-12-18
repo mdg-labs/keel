@@ -22,7 +22,7 @@ export function ProjectSwitch({ project, view }: { project: Node_Serialize; view
       <MenuTrigger
         render={
           <Button
-            className="-ms-2 max-w-full min-w-0 font-semibold text-title sm:text-title"
+            className="max-w-full min-w-0 font-semibold text-title sm:text-title"
             size="sm"
             variant="ghost"
           />
@@ -53,6 +53,10 @@ export function ProjectSwitch({ project, view }: { project: Node_Serialize; view
               render={
                 view === "board" ? (
                   <Link params={{ projectId: other.id }} to="/projects/$projectId/board" />
+                ) : view === "calendar" ? (
+                  <Link params={{ projectId: other.id }} to="/projects/$projectId/calendar" />
+                ) : view === "gantt" ? (
+                  <Link params={{ projectId: other.id }} to="/projects/$projectId/gantt" />
                 ) : (
                   <Link params={{ projectId: other.id }} to="/projects/$projectId/list" />
                 )

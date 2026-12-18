@@ -20,7 +20,7 @@ use crate::support::generator::{World, command, key};
 /// How often each generator kind (the first selector byte, as `generator::command` reads it)
 /// is drawn, with the command it makes. Every kind has a weight above 0, so every command
 /// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
-pub const KINDS: [(&str, u32); 48] = [
+pub const KINDS: [(&str, u32); 50] = [
     ("create_person", 2),
     ("update_person", 2),
     ("delete_person", 2),
@@ -69,6 +69,8 @@ pub const KINDS: [(&str, u32); 48] = [
     ("delete_view", 1),
     ("restore_view", 1),
     ("set_project_key_prefix", 3),
+    ("add_dependency", 5),
+    ("remove_dependency", 2),
 ];
 
 /// One command's selectors: `[kind, b, c, d]`.
@@ -248,6 +250,34 @@ fn prefix_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
     })
 }
 
+/// What the replicas run in a round besides their own commands, with the same selectors on every
+/// replica, so that each aims at the same two items of one project (`RACING_DEPENDENCY` takes
+/// both ends from one list, so that exchanging the selectors gives the opposite pair). Either the
+/// first replica adds a dependency from the first item to the second, the second adds the
+/// opposite one (a cycle once they meet), and the third and the fourth add the first one's pair
+/// again (duplicate rows); or every replica adds the pair and removes it again (each removes the
+/// row it wrote, and the rows of the others stay). The commands are refused when there are no two
+/// items to aim at.
+fn dependency_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..2, 1u8..6, proptest::bool::ANY).prop_map(|(shift, d, removing)| {
+        let (first, second) = (
+            [RACING_DEPENDENCY, shift, shift + 1, d],
+            [RACING_DEPENDENCY, shift + 1, shift, d],
+        );
+        if removing {
+            let undo = [49, shift, 0, d | 1];
+            [
+                vec![first, undo],
+                vec![first, undo],
+                vec![first, undo],
+                vec![first, undo],
+            ]
+        } else {
+            [vec![first], vec![second], vec![first], vec![first]]
+        }
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -277,6 +307,7 @@ pub fn case() -> impl Strategy<Value = Case> {
         1 => shared_view_op().prop_map(|op| [vec![op], vec![op], vec![op], vec![op]]),
         1 => view_restore_race(),
         2 => prefix_race(),
+        2 => dependency_race(),
     ];
     let round = (round, extra).prop_map(
         |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
@@ -302,11 +333,17 @@ pub fn case() -> impl Strategy<Value = Case> {
         })
 }
 
+/// The kind byte of the dependency the cycle race adds. The generator's `add_dependency` (kind
+/// 48) picks its first end among all the shown items and its second among those of the first's
+/// project, so exchanging two selectors does not give the opposite pair; this kind picks both
+/// ends from one list, the shown items of one project, and does.
+pub const RACING_DEPENDENCY: u8 = 50;
+
 /// The command `op` selects in `world`: the generator's, with the names that must collide made
 /// to (the key prefix of a new project, the name of a new field and of a new status come from a
 /// pool of two or three when `d` is even, so two replicas that each add one often add the same),
-/// and with the moves, reorders and restores aimed at nodes the core accepts them for. `None`
-/// when there is nothing to aim at.
+/// and with the moves, reorders, restores and the racing dependency aimed at nodes the core
+/// accepts them for. `None` when there is nothing to aim at.
 pub fn command_for(world: &World, counter: &mut u32, op: Op) -> Option<Command> {
     let [kind, b, c, d] = op;
     let aimed = match kind {
@@ -314,13 +351,14 @@ pub fn command_for(world: &World, counter: &mut u32, op: Op) -> Option<Command> 
         13 => move_item(world, b, c, d),
         14 => reorder_item(world, b, c),
         16 => restore_item(world, b),
+        RACING_DEPENDENCY => racing_dependency(world, b, c, d),
         _ => None,
     };
     if let Some(next) = aimed {
         *counter += 1;
         return Some(next);
     }
-    if matches!(kind, 7 | 13 | 14 | 16) {
+    if matches!(kind, 7 | 13 | 14 | 16 | RACING_DEPENDENCY) {
         *counter += 1;
         return None;
     }
@@ -375,6 +413,31 @@ pub fn inside(world: &World, node: NodeId, of: NodeId) -> bool {
         at = world.parent_of(current);
     }
     false
+}
+
+/// A dependency between two items of one project: the project is the `d`th of those that have
+/// two shown items, and the ends are the `b`th and the `c`th of the shown items of that project.
+/// Replicas that read the same project with the same selectors in the other order aim at the
+/// opposite pair. Both ends are one item, which the core refuses, when the selectors name the
+/// same place.
+fn racing_dependency(world: &World, b: u8, c: u8, d: u8) -> Option<Command> {
+    let projects: Vec<Vec<&Node>> = world
+        .projects
+        .iter()
+        .filter(|project| project.is_live())
+        .map(|project| {
+            live_items(world)
+                .into_iter()
+                .filter(|node| world.project_of(node.id).map(|p| p.id) == Some(project.id))
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| items.len() >= 2)
+        .collect();
+    let items = crate::support::generator::pick(&projects, d)?;
+    Some(Command::AddDependency {
+        from: crate::support::generator::pick(items, b)?.id,
+        to: crate::support::generator::pick(items, c)?.id,
+    })
 }
 
 fn move_item(world: &World, b: u8, c: u8, d: u8) -> Option<Command> {

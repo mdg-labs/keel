@@ -27,13 +27,13 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use keel_core::{
-    AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter, KeelError, NodeId,
-    Place, SeededIdSource, SeededPeerIds, SteppingClock, Timestamp, ValidationError, Version,
-    ViewKind, ViewScope,
+    AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CoreConfig, Filter,
+    KeelError, NodeId, Place, Query, QueryResult, SeededIdSource, SeededPeerIds, SteppingClock,
+    Timestamp, ValidationError, Version, ViewKind, ViewScope, WorkspaceId, WorkspaceSummary,
 };
 
 use crate::common::{TempDir, author, config_for, copy_dir, person};
@@ -138,10 +138,15 @@ pub struct Stats {
     pub cases_with_markers: u64,
     /// Cases that ended with a violation normalization tolerates, on replica 0.
     pub cases_with_tolerated: u64,
+    /// Cases that ended with a dependency on a cycle (a marker `DependencyCycle`), on replica 0.
+    pub cases_with_dependency_cycles: u64,
     /// Cases that ended with a live node whose parent is deleted (a node moved or created below
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
     pub cases_with_deleted_nodes: u64,
+    /// The commands the agent replica ran that changed its document, and the cases that held one.
+    pub agent_commands: u64,
+    pub cases_with_agent_commands: u64,
     /// Batches the core accepted that created an item and then deleted or restored the node it
     /// was created under or an ancestor of that node, so that the batch deleted or restored a
     /// node below which it had created items.
@@ -152,6 +157,17 @@ pub struct Stats {
     /// The item moves to the first place among the siblings that the accepted commands held,
     /// those inside an accepted batch included.
     pub first_moves: u64,
+    /// The imports that changed the document and left an index equal to a rebuild without
+    /// rebuilding it: a catch-up from the version it recorded.
+    pub caught_up_imports: u64,
+    /// The imports that changed the document and rebuilt the index in full: one whose changes
+    /// history cannot place, or that wrote the `peers` map while the index holds history rows of
+    /// commits without metadata, or whose catch-up failed.
+    pub rebuilt_imports: u64,
+    /// Replicas on one folder: the calls of `take_in_local_changes`, and those that took
+    /// changes in.
+    pub local_takes: u64,
+    pub local_changed: u64,
 }
 
 impl Stats {
@@ -181,10 +197,17 @@ impl Stats {
             cases_with_independent_repairs: 0,
             cases_with_markers: 0,
             cases_with_tolerated: 0,
+            cases_with_dependency_cycles: 0,
             cases_with_deleted_nodes: 0,
+            agent_commands: 0,
+            cases_with_agent_commands: 0,
             batches_creating_then_deleting: 0,
             first_creates: 0,
             first_moves: 0,
+            caught_up_imports: 0,
+            rebuilt_imports: 0,
+            local_takes: 0,
+            local_changed: 0,
         }
     }
 
@@ -217,10 +240,17 @@ impl Stats {
         self.cases_with_independent_repairs += other.cases_with_independent_repairs;
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
+        self.cases_with_dependency_cycles += other.cases_with_dependency_cycles;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
+        self.agent_commands += other.agent_commands;
+        self.cases_with_agent_commands += other.cases_with_agent_commands;
         self.batches_creating_then_deleting += other.batches_creating_then_deleting;
         self.first_creates += other.first_creates;
         self.first_moves += other.first_moves;
+        self.caught_up_imports += other.caught_up_imports;
+        self.rebuilt_imports += other.rebuilt_imports;
+        self.local_takes += other.local_takes;
+        self.local_changed += other.local_changed;
     }
 }
 
@@ -256,7 +286,37 @@ fn fail(what: &str, error: &impl std::fmt::Debug) -> String {
 }
 
 fn client_of(replica: usize) -> Client {
-    [Client::Cli, Client::App, Client::Mcp, Client::Cli][replica % 4]
+    [Client::Cli, Client::Mcp, Client::App, Client::Cli][replica % 4]
+}
+
+/// The replica that runs as an agent identity ("Claude via MCP") opened with
+/// `Core::open_as_agent`: its person is written by its first command that changes the document,
+/// in a commit of its own, and the other replicas and the checks see it like any other person.
+/// Every case has at least two replicas.
+pub const AGENT_REPLICA: usize = 1;
+
+/// The replica `at` of `case`, opened on `dir`: as the agent identity when it is the agent
+/// replica, as its own person otherwise.
+fn open_replica(
+    case: &Case,
+    at: usize,
+    dir: &Path,
+    workspace: WorkspaceId,
+) -> Result<Core, KeelError> {
+    let config = replica_config(case, at);
+    if at != AGENT_REPLICA {
+        return Core::open(dir, config);
+    }
+    let summary = WorkspaceSummary {
+        id: Some(workspace),
+        dir: dir.to_path_buf(),
+        name: None,
+        read_only: false,
+        problem: None,
+    };
+    let identity = AgentIdentity::new("Claude", client_of(at))?;
+    // The settings are the replica's own; the author is the identity's.
+    Core::open_as_agent_with(&summary, &identity, |_| config)
 }
 
 fn replica_config(case: &Case, replica: usize) -> CoreConfig {
@@ -457,6 +517,17 @@ impl Cluster {
     /// A workspace made from `case.setup`, copied to `case.replicas` folders and opened as that
     /// many replicas that have not exchanged anything.
     pub fn start(case: &Case) -> Result<Self, String> {
+        Self::start_in(case, false)
+    }
+
+    /// A workspace made from `case.setup` and opened as that many replicas on the one folder,
+    /// which stand for as many processes of a workspace: they take in each other's changes from
+    /// each other's logs (`take_in`), not from exported blobs.
+    pub fn start_shared(case: &Case) -> Result<Self, String> {
+        Self::start_in(case, true)
+    }
+
+    fn start_in(case: &Case, shared: bool) -> Result<Self, String> {
         let tmp = TempDir::new();
         let first = tmp.path("replica-0");
         let mut base = Core::create(
@@ -467,17 +538,24 @@ impl Cluster {
         )
         .map_err(|error| fail("create the workspace", &error))?;
         build_base(&mut base, &case.setup)?;
+        let workspace = match base.query(&Query::Workspace) {
+            Ok(QueryResult::Workspace(Some(row))) => row.id,
+            other => return Err(fail("read the workspace row", &other)),
+        };
         drop(base);
         let mut replicas = Vec::new();
         for at in 0..case.replicas {
-            let dir = tmp.path(&format!("replica-{at}"));
-            if at > 0 {
+            let dir = if shared {
+                first.clone()
+            } else {
+                tmp.path(&format!("replica-{at}"))
+            };
+            if at > 0 && !shared {
                 copy_dir(&first, &dir);
             }
-            let config = replica_config(case, at);
-            let by = config.peer_policy.author;
-            let core = Core::open(&dir, config)
+            let core = open_replica(case, at, &dir, workspace)
                 .map_err(|error| fail(&format!("open replica {at}"), &error))?;
+            let by = core.author();
             let exported = core
                 .version()
                 .map_err(|error| fail("read a version", &error))?;
@@ -528,6 +606,7 @@ impl Cluster {
                 match replica.core.execute(&replica.author, next) {
                     Ok(done) if done.change.is_some() => {
                         *self.stats.accepted.entry(name).or_default() += 1;
+                        self.stats.agent_commands += u64::from(at == AGENT_REPLICA);
                         self.stats.batches_creating_then_deleting += u64::from(shaped);
                         self.stats.first_creates += firsts.0;
                         self.stats.first_moves += firsts.1;
@@ -612,8 +691,17 @@ impl Cluster {
             .version()
             .map_err(|error| fail("read a version", &error))?;
         self.stats.imports += 1;
+        let rebuilds = core.index_rebuilds();
         match core.import_updates(bytes) {
             Ok(done) => {
+                checks::index_of(core, &format!("replica {to}"), "after an import")?;
+                if done.changed {
+                    if core.index_rebuilds() == rebuilds {
+                        self.stats.caught_up_imports += 1;
+                    } else {
+                        self.stats.rebuilt_imports += 1;
+                    }
+                }
                 if done.pending {
                     return Err(format!("[exchange] replica {to} holds changes that wait"));
                 }
@@ -641,6 +729,97 @@ impl Cluster {
             }
             Err(error) => Err(fail(&format!("replica {to} imports"), &error)),
         }
+    }
+
+    /// Replica `at` takes in what the others wrote to their logs in the shared folder. Whether
+    /// the document changed. A call that changed it must leave its normalization settled; one
+    /// that did not must leave the replica as it was; damage is never expected in a case.
+    pub fn take_in(&mut self, at: usize) -> Result<bool, String> {
+        let core = &mut self.replicas[at].core;
+        let before = core
+            .version()
+            .map_err(|error| fail("read a version", &error))?;
+        self.stats.local_takes += 1;
+        let done = core
+            .take_in_local_changes()
+            .map_err(|error| fail(&format!("replica {at} takes in"), &error))?;
+        if !done.damage.is_empty() {
+            return Err(format!(
+                "[exchange] replica {at} found damage in a log: {:?}",
+                done.damage
+            ));
+        }
+        let after = core
+            .version()
+            .map_err(|error| fail("read a version", &error))?;
+        if done.version != after {
+            return Err(format!(
+                "[exchange] replica {at} reported another version than it holds"
+            ));
+        }
+        if !done.changed {
+            if before != after {
+                return Err(format!(
+                    "[exchange] replica {at} reported no change but moved its version"
+                ));
+            }
+            return Ok(false);
+        }
+        self.stats.local_changed += 1;
+        self.stats.repair_commits += u64::from(done.normalized.commits);
+        if !done.normalized.settled || done.normalized.error.is_some() {
+            return Err(format!(
+                "[exchange] replica {at} took in changes and normalization did not settle: {:?}",
+                done.normalized
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Between rounds: some of the replicas, in random order, look at the others' logs.
+    pub fn take_in_some(&mut self) -> Result<(), String> {
+        let mut order: Vec<usize> = (0..self.replicas.len()).collect();
+        self.rng.shuffle(&mut order);
+        for at in order {
+            if self.rng.one_in(2) {
+                self.take_in(at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every replica looks at the others' logs, pass after pass in random order, until they all
+    /// hold one version, which takes the repairs made on the way into every replica; fails when
+    /// that takes more than `max_exchanges` passes, and when a replica that has looked again
+    /// finds anything new.
+    pub fn take_in_everything(&mut self, max_exchanges: usize) -> Result<(), String> {
+        let n = self.replicas.len();
+        for round in 1..=max_exchanges {
+            if self.same_version()? {
+                break;
+            }
+            self.stats.exchanges += 1;
+            self.stats.max_exchanges = self.stats.max_exchanges.max(u64::try_from(round).unwrap());
+            let mut order: Vec<usize> = (0..n).collect();
+            self.rng.shuffle(&mut order);
+            for at in order {
+                self.take_in(at)?;
+            }
+        }
+        if !self.same_version()? {
+            return Err(format!(
+                "[exchange] the replicas still differ after {max_exchanges} passes of looking at \
+                 each other's logs: repairs made on the way keep arriving"
+            ));
+        }
+        for at in 0..n {
+            if self.take_in(at)? {
+                return Err(format!(
+                    "[exchange] replica {at} found something new after the replicas converged"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Every replica exports what it has made or taken in since its last export, into the pool.
@@ -956,6 +1135,9 @@ pub fn run_case(
     }
     if cluster.stats.independent_repairs > 0 {
         cluster.stats.cases_with_independent_repairs = 1;
+    }
+    if cluster.stats.agent_commands > 0 {
+        cluster.stats.cases_with_agent_commands = 1;
     }
     Ok(cluster)
 }

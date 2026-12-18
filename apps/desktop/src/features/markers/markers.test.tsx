@@ -70,6 +70,8 @@ const nameBadges = () => page.getByText("Duplicate name", { exact: true });
 const hint = () => page.getByText("Duplicates could not be checked.", { exact: false });
 /** The hint on the page itself: the sidebar is in the DOM, hidden by the stylesheet, and has its own. */
 const pageHint = () => page.getByRole("main").getByText("Duplicates could not be checked.", { exact: false });
+const workflowPageHint = () =>
+  page.getByRole("main").getByText("Warnings about this workflow could not be checked.", { exact: false });
 /** The "…" menu of the To do row, where its Rename now is: the row is on the page once it shows. */
 const toDo = () => page.getByRole("button", { name: "To do actions", exact: true });
 
@@ -245,7 +247,7 @@ describe("a duplicate status name", () => {
     const failing = seed();
     failing.state.failNext.set("core_query:markers", refuse(STORAGE_ERROR));
     await renderApp("/settings/workflows/w1");
-    await expect.element(pageHint()).toBeInTheDocument();
+    await expect.element(workflowPageHint()).toBeInTheDocument();
     await expect.element(toDo()).toBeInTheDocument();
     await expect.element(nameBadges()).not.toBeInTheDocument();
     await page.getByRole("button", { name: "Try again", exact: true }).click();

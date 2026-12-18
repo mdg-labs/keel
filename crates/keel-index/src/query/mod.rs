@@ -60,6 +60,7 @@ use rusqlite::{Transaction, params_from_iter};
 use crate::error::IndexError;
 use crate::open::Index;
 use crate::read::{IndexPlace, check_kinds};
+use crate::rebuild::Expect;
 
 pub use excerpt::{Excerpt, Found, MatchRange};
 pub use fts::search_items_in_document;
@@ -299,7 +300,7 @@ pub fn query_items_in_document(
     const VERSION: &[u8] = b"document";
     query.validate()?;
     let mut index = Index::in_memory()?;
-    index.rebuild(doc, VERSION, false)?;
+    index.rebuild(doc, VERSION, false, Expect::Anything)?;
     match index.query_items(query, VERSION)? {
         ItemList::Items(rows) => Ok(rows),
         ItemList::OtherVersion => unreachable!("the index was just rebuilt at this version"),

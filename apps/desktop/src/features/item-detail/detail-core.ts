@@ -21,7 +21,7 @@ type Call = { command: string; payload: unknown };
 
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
- * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, `history` (from `state.histories`) and `update_item`,
+ * write: `get_item`, `get_project`, `items`, `list_children`, `list_*` (the dependency list always empty), `history` (from `state.histories`) and `update_item`,
  * `set_status`, `set_assignees`, `set_field_value`, `set_description` (with its inverse), `move_item` and `create_item`, which change the fixtures and send
  * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
  * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
@@ -147,6 +147,9 @@ export function installDetailCore() {
       }
       case "list_fields":
         return { type: "fields", value: state.fields };
+      // The dependencies section reads them; this core has none (the dependency tests use `installMockCore`).
+      case "list_dependencies":
+        return { type: "dependencies", value: { dependencies: [], unreadable: [] } };
       case "markers":
         return {
           type: "markers",
@@ -295,9 +298,23 @@ export function installDetailCore() {
   return {
     calls,
     state,
-    /** `core-changed` for a change the app did not make. */
-    async emitChange(entities: ChangedEntity[]) {
-      await sendChange(entities);
+    /**
+     * `core-changed` for a change the app did not make. Without `entities` it is the event of a
+     * change that is not itemised (another process's, taken in by the core): no command, no
+     * entities, which asks every view to refresh.
+     */
+    async emitChange(entities: ChangedEntity[] = []) {
+      if (entities.length > 0) {
+        await sendChange(entities);
+        return;
+      }
+      version += 1;
+      if (state.suppressEvents) return;
+      await emit("core-changed", {
+        command_id: null,
+        entities,
+        version: version.toString(16).padStart(2, "0"),
+      });
     },
     /** The description of the item is now `text`, written by someone else: `core-changed` follows, as for any change. */
     async changeDescription(id: string, text: string) {

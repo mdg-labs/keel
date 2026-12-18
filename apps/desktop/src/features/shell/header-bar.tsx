@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/breadcrumb";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 /** The page a page belongs to, as a breadcrumb link: `params` fill the parameters of `to`. */
 type Parent = { name: string; to: LinkProps["to"]; params?: Record<string, string> };
@@ -108,7 +109,11 @@ function HeaderBar({
               <BreadcrumbSeparator />
               <BreadcrumbItem className="min-w-0">
                 {page.heading ? (
-                  <h1 aria-current="page" className={PAGE_NAME}>
+                  <h1
+                    aria-current="page"
+                    // A control's button has 8 px of padding that the heading's own edge must not clip.
+                    className={cn(PAGE_NAME, page.control ? "-ms-2" : undefined)}
+                  >
                     {page.control ?? page.name}
                   </h1>
                 ) : (

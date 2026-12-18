@@ -7,6 +7,8 @@ import type {
   Command_Serialize,
   CustomOp,
   DateFilter,
+  DependencyRow_Serialize,
+  Dependency_Serialize,
   DroppedValue,
   Executed_Serialize,
   FieldDef_Serialize,
@@ -340,7 +342,9 @@ const COMMAND_FIELDS: {
     | "update_view"
     | "reorder_view"
     | "delete_view"
-    | "restore_view"]: Variant<Command_Serialize, T>;
+    | "restore_view"
+    | "add_dependency"
+    | "remove_dependency"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -428,6 +432,8 @@ const COMMAND_FIELDS: {
   reorder_view: { type: true, id: true, between: { each: true } },
   delete_view: { type: true, id: true },
   restore_view: { type: true, id: true },
+  add_dependency: { type: true, from: true, to: true },
+  remove_dependency: { type: true, from: true, to: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -446,7 +452,8 @@ const QUERY_FIELDS: {
     | "list_children"
     | "activity"
     | "list_views"
-    | "get_view"]: Variant<
+    | "get_view"
+    | "list_dependencies"]: Variant<
     Query_Serialize,
     T
   >;
@@ -477,6 +484,7 @@ const QUERY_FIELDS: {
   activity: { type: true, since: true, page: { fields: { limit: true, offset: true } } },
   list_views: { type: true, scope: true, include_deleted: true },
   get_view: { type: true, id: true },
+  list_dependencies: { type: true, project: true, include_deleted: true },
 };
 
 /** The fields the core requires of a variant (the others are optional and default). */
@@ -528,6 +536,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     reorder_view: ["id", "between"],
     delete_view: ["id"],
     restore_view: ["id"],
+    add_dependency: ["from", "to"],
+    remove_dependency: ["from", "to"],
   },
   query: {
     list_projects: [],
@@ -544,6 +554,7 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     activity: [],
     list_views: [],
     get_view: ["id"],
+    list_dependencies: ["project"],
   },
 };
 
@@ -842,6 +853,17 @@ function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
+/** What a value is after `patch`: `keep` (or no patch) leaves it, `set` and `clear` replace it. */
+function patchedValue(patch: Patch<string> | undefined, old: string | null): string | null {
+  return patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : old;
+}
+
+/** The patch that gives a value that held `old` and was set to `now` its old value back (`undo_patch` of the core), and none for one that stays. */
+function undoPatch(old: string | null, now: string | null): Patch<string> {
+  if (old === now) return { type: "keep" };
+  return old === null ? { type: "clear" } : { type: "set", value: old };
+}
+
 /** The largest number of an item key (`u32`). */
 const MAX_ITEM_NUMBER = 4_294_967_295;
 /** The most ancestors the core climbs to place a node; more than any tree holds. */
@@ -902,6 +924,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     fields: [] as FieldDef_Serialize[],
     /** The saved views `list_views` and `get_view` answer from and the view commands change. */
     views: [] as SavedView_Serialize[],
+    /** The dependencies `list_dependencies` answers from and `add_dependency` and `remove_dependency` change. */
+    dependencies: [] as Dependency_Serialize[],
     /** The values the next `change_field_type` that changes the type reports as cleared. */
     droppedValues: [] as DroppedValue[],
     /** The project `get_item` answers an item with, by item ID; the first project when not set. */
@@ -976,7 +1000,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
    * The duplicate markers of the fixtures, as the core derives them (`crates/keel-domain/src/normalize.rs`):
    * of two live projects with a prefix, the later by creation is marked; of two live statuses of a
    * workflow or two live fields whose names are equal ignoring case and surrounding spaces, the later one
-   * (by rank for statuses, by creation for fields). The earlier one is not marked.
+   * (by rank for statuses, by creation for fields). The earlier one is not marked. A live workflow with
+   * no live status of the category `todo`, or none of `done`, has a `missing_category` marker for each
+   * (`todo` first).
    */
   function duplicateMarkers(): Marker[] {
     const found: Marker[] = [];
@@ -996,6 +1022,13 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           found.push({ type: "duplicate_name", entity: { type: "status", workflow: owner.id, status: status.id } });
         }
         names.add(nameKey(status.name));
+      }
+    }
+    for (const owner of state.workflows.filter((candidate) => !candidate.tombstone)) {
+      for (const category of ["todo", "done"] as const) {
+        if (!owner.statuses.some((status) => !status.tombstone && status.category === category)) {
+          found.push({ type: "missing_category", workflow: owner.id, category });
+        }
       }
     }
     const fieldNames = new Set<string>();
@@ -1041,6 +1074,114 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
   const stampView = (target: SavedView_Serialize) => {
     target.audit = { ...target.audit, updated_at: target.audit.updated_at + 1 };
   };
+
+  /** A live item that is shown somewhere: not deleted, and not below a deleted project. */
+  const shownItem = (id: string) => {
+    const found = state.items.find((candidate) => candidate.id === id);
+    if (!found || found.tombstone) return false;
+    return !state.projects.find((candidate) => candidate.id === projectOf(id))?.tombstone;
+  };
+
+  /** One end of a dependency to add, as `end_of` of the core reads it: a project is returned, for `check_ends` to refuse. */
+  function dependencyEnd(id: string): { id: string; kind: NodeKind; project: string } {
+    if (state.projects.some((project) => project.id === id)) return { id, kind: "project", project: id };
+    const found = state.items.find((candidate) => candidate.id === id);
+    if (!found) throw { kind: "not_found", entity: "item", id, message: `item ${id} does not exist` } satisfies CommandError;
+    if (found.tombstone) throw refusal(`invalid: item ${id} is deleted`);
+    if (!shownItem(id)) {
+      throw refusal(`invalid: ${id} is hidden: its ancestor ${projectOf(id)} is deleted`);
+    }
+    return { id, kind: found.kind, project: projectOf(id) };
+  }
+
+  /** Whether the live dependencies between shown items lead from `start` to `goal`. */
+  function leadsTo(start: string, goal: string): boolean {
+    const seen = new Set([start]);
+    const pending = [start];
+    while (pending.length > 0) {
+      const at = pending.pop() as string;
+      for (const row of state.dependencies) {
+        if (row.tombstone || row.from !== at) continue;
+        if (row.to === goal) return true;
+        if (seen.has(row.to)) continue;
+        seen.add(row.to);
+        if (shownItem(row.to)) pending.push(row.to);
+      }
+    }
+    return false;
+  }
+
+  /** The rules of `AddDependency`, in the core's order and with its texts (`crates/keel-core/src/commands/dependency.rs`). */
+  function checkAddDependency(from: string, to: string): void {
+    const predecessor = dependencyEnd(from);
+    const successor = dependencyEnd(to);
+    if (from === to) throw refusal("invalid: an item cannot depend on itself");
+    for (const end of [predecessor, successor]) {
+      if (end.kind === "project") {
+        throw refusal(
+          `invalid: ${end.id} is a project; only an epic, a task or a subtask can be an end of a dependency`,
+        );
+      }
+    }
+    if (predecessor.project !== successor.project) {
+      throw refusal(`invalid: the ends are in different projects (${predecessor.project} and ${successor.project})`);
+    }
+    if (state.dependencies.some((row) => !row.tombstone && row.from === from && row.to === to)) {
+      throw refusal(`invalid: ${from} already has a dependency to ${to}`);
+    }
+    if (leadsTo(to, from)) {
+      throw refusal(`invalid: a dependency from ${from} to ${to} would close a cycle: ${to} already leads to ${from}`);
+    }
+  }
+
+  /** Whether `AddDependency` of the pair would be accepted in the state as it is now. */
+  function mayAddDependency(from: string, to: string): boolean {
+    try {
+      checkAddDependency(from, to);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The rows `ListDependencies` answers for `project`: the dependencies whose ends are in it, oldest
+   * first; a deleted one, one with an end that is not a shown item, and the later of two live rows
+   * of one pair are left out unless `includeDeleted` (the later of two live rows never is). The state
+   * is read from the dates: `kept` when the successor starts on a day after the predecessor is
+   * due, `violated` when on or before it, `unscheduled` when a date or an end is missing.
+   */
+  function dependencyRows(project: string, includeDeleted: boolean): DependencyRow_Serialize[] {
+    const itemOf = (id: string) => state.items.find((candidate) => candidate.id === id) ?? null;
+    const ordered = [...state.dependencies].sort(
+      (a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const listedPairs = new Set<string>();
+    const rows: DependencyRow_Serialize[] = [];
+    for (const dependency of ordered) {
+      const predecessor = itemOf(dependency.from);
+      const successor = itemOf(dependency.to);
+      const inProject = (id: string, found: Node_Serialize | null) =>
+        found !== null ? projectOf(id) === project : id === project;
+      if (!inProject(dependency.from, predecessor) || !inProject(dependency.to, successor)) continue;
+      const pair = `${dependency.from}>${dependency.to}`;
+      if (!dependency.tombstone) {
+        if (listedPairs.has(pair)) continue;
+        listedPairs.add(pair);
+      }
+      const hidden = dependency.tombstone !== null || !shownItem(dependency.from) || !shownItem(dependency.to);
+      if (hidden && !includeDeleted) continue;
+      const due = predecessor?.due_date ?? null;
+      const start = successor?.start_date ?? null;
+      rows.push({
+        dependency,
+        predecessor,
+        successor,
+        state: due === null || start === null ? "unscheduled" : start > due ? "kept" : "violated",
+      });
+    }
+    return rows;
+  }
 
   mockIPC(
     async (command, payload) => {
@@ -1423,6 +1564,42 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           }));
         return { type: "items", value: { rows, total: rows.length } } satisfies QueryResult_Serialize;
       }
+      case "core_query:list_dependencies": {
+        const { project, include_deleted } = tagged as unknown as { project: string; include_deleted?: boolean };
+        return {
+          type: "dependencies",
+          value: { dependencies: dependencyRows(project, include_deleted === true), unreadable: [] },
+        } satisfies QueryResult_Serialize;
+      }
+      case "core_execute:add_dependency": {
+        const { from, to } = tagged as unknown as { from: string; to: string };
+        checkAddDependency(from, to);
+        const number = state.dependencies.length + 1;
+        const dependency: Dependency_Serialize = {
+          id: `dep-${String(number).padStart(4, "0")}`,
+          from,
+          to,
+          kind: "finish_to_start",
+          created_at: number,
+          created_by: PERSON,
+          tombstone: null,
+        };
+        state.dependencies.push(dependency);
+        return await sendChange([{ type: "dependency", id: dependency.id }], { type: "remove_dependency", from, to });
+      }
+      case "core_execute:remove_dependency": {
+        // Every live row of the pair gets a tombstone; a pair with no live row changes nothing and writes no commit.
+        const { from, to } = tagged as unknown as { from: string; to: string };
+        const rows = state.dependencies.filter((row) => !row.tombstone && row.from === from && row.to === to);
+        if (rows.length === 0) {
+          version += 1;
+          return executed(version, []);
+        }
+        for (const row of rows) row.tombstone = { deleted_at: state.now, deleted_by: PERSON };
+        // The inverse adds the pair in the state the removal leaves, and there is none when that is refused.
+        const inverse: Command_Serialize | null = mayAddDependency(from, to) ? { type: "add_dependency", from, to } : null;
+        return await sendChange(rows.map((row): ChangedEntity => ({ type: "dependency", id: row.id })), inverse);
+      }
       case "core_query:list_views": {
         const { scope, include_deleted } = tagged as unknown as {
           scope?: string | null;
@@ -1674,34 +1851,49 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           priority?: Patch<string>;
         };
         const item = state.items.find((candidate) => candidate.id === id);
-        // As the core does, the inverse of a title edit is an `update_item` with the old title.
-        const oldTitle = item && title && title !== item.title ? item.title : null;
+        // As the core does: an item that is not there is not found, a deleted one refuses every
+        // edit, and a due date before the start date is refused with the core's text.
+        if (!item) throw notFound("item", id);
+        if (item.tombstone) throw refusal(`invalid: item ${id} is deleted`);
+        const after = {
+          start_date: patchedValue(patches.start_date, item.start_date),
+          due_date: patchedValue(patches.due_date, item.due_date),
+        };
+        if (after.start_date !== null && after.due_date !== null && after.due_date < after.start_date) {
+          throw refusal(
+            `invalid: the due date ${after.due_date} is before the start date ${after.start_date}`,
+          );
+        }
+        // As the core does, the inverse is an `update_item` that puts back what the edit changed:
+        // the old title, and each date that changed (a date that stays is kept).
+        const oldTitle = title && title !== item.title ? item.title : null;
+        const inverse: Command_Serialize | null =
+          oldTitle === null &&
+          after.start_date === item.start_date &&
+          after.due_date === item.due_date
+            ? null
+            : {
+                type: "update_item",
+                id,
+                title: oldTitle,
+                start_date: undoPatch(item.start_date, after.start_date),
+                due_date: undoPatch(item.due_date, after.due_date),
+                priority: { type: "keep" },
+              };
         let edited = oldTitle !== null;
-        if (item && title) item.title = title;
+        if (title) item.title = title;
         for (const field of ["start_date", "due_date", "priority"] as const) {
           const patch = patches[field];
           const value = patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : undefined;
-          if (item && value !== undefined && item[field] !== value) {
+          if (value !== undefined && item[field] !== value) {
             Object.assign(item, { [field]: value });
             edited = true;
           }
         }
         // The core stamps an edit that changes what the item holds, and a view that waits for the
         // stamp to move shows the stored values.
-        if (item && edited) stamp(item);
-        return await sendChange(
-          [{ type: "item", id }],
-          oldTitle === null
-            ? null
-            : {
-                type: "update_item",
-                id,
-                title: oldTitle,
-                start_date: { type: "keep" },
-                due_date: { type: "keep" },
-                priority: { type: "keep" },
-              },
-        );
+        if (edited) stamp(item);
+        return await sendChange([{ type: "item", id }], inverse);
       }
       case "core_execute:delete_item":
       case "core_execute:restore_item": {

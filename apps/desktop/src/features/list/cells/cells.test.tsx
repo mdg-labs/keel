@@ -184,6 +184,90 @@ describe("the status cell", () => {
   });
 });
 
+describe("the width of the status cell", () => {
+  const LONG = "A status whose name is far longer than the 136 px the column has for it";
+
+  async function openWide() {
+    const shell = seed();
+    await page.viewport(1280, 800);
+    shell.state.items.push(
+      Object.assign(node("i3", "task", "KEEL-3", "Doing row"), { status: DOING }),
+      Object.assign(node("i4", "task", "KEEL-4", "Done row"), { status: DONE }),
+    );
+    await open();
+    await expect.element(page.getByRole("button", { name: "Done row" })).toBeInTheDocument();
+    await document.fonts.ready;
+    return shell;
+  }
+
+  const nameOf = (row: string) =>
+    page
+      .getByRole("row", { name: new RegExp(row) })
+      .element()
+      .querySelector("[aria-label^='Status:'] span.truncate") as HTMLElement;
+
+  afterEach(async () => {
+    await page.viewport(640, 480);
+  });
+
+  it("shows the names of the statuses in full at 1280 px with the start date column shown", async () => {
+    await openWide();
+    for (const [row, name] of [
+      ["KEEL-1", "To do"],
+      ["KEEL-3", "In progress"],
+      ["KEEL-4", "Done"],
+    ] as const) {
+      const text = nameOf(row);
+      expect(text.textContent).toBe(name);
+      expect(text.scrollWidth, name).toBeLessThanOrEqual(text.clientWidth);
+    }
+  });
+
+  it("starts the status where the column name above it starts, inside the padding of its button", async () => {
+    await openWide();
+    const header = page.getByRole("columnheader", { name: /Status/ }).element();
+    const range = document.createRange();
+    range.selectNodeContents(header.querySelector("button") as HTMLElement);
+    const headerLeft = range.getBoundingClientRect().left;
+    const button = page
+      .getByRole("row", { name: /KEEL-1/ })
+      .element()
+      .querySelector("[aria-label^='Status:']") as HTMLElement;
+    const mark = button.querySelector("[data-slot=status-mark]") as SVGElement;
+    expect(Math.abs(mark.getBoundingClientRect().left - headerLeft)).toBeLessThanOrEqual(2);
+    expect(mark.getBoundingClientRect().left - button.getBoundingClientRect().left).toBeGreaterThanOrEqual(4);
+    const text = nameOf("KEEL-1").getBoundingClientRect();
+    expect(button.getBoundingClientRect().right - text.right).toBeGreaterThanOrEqual(4);
+  });
+
+  it("starts the due date chip at the left edge of its cell", async () => {
+    await openWide();
+    const chip = full().element().querySelector("[aria-label^='Due date:']") as HTMLElement;
+    const cell = chip.closest("[role=cell]") as HTMLElement;
+    expect(chip.getBoundingClientRect().left).toBe(cell.getBoundingClientRect().left);
+  });
+
+  it("ends a name longer than the column in an ellipsis, inside the column", async () => {
+    const shell = seed();
+    await page.viewport(1280, 800);
+    shell.state.workflows[0]!.statuses[0]!.name = LONG;
+    await open();
+    await document.fonts.ready;
+    const text = nameOf("KEEL-1");
+    expect(text.textContent).toBe(LONG);
+    expect(text.scrollWidth).toBeGreaterThan(text.clientWidth);
+    expect(getComputedStyle(text).textOverflow).toBe("ellipsis");
+    const row = page.getByRole("row", { name: /KEEL-1/ }).element();
+    const button = text.closest("button") as HTMLElement;
+    const cell = button.closest("[role=cell]") as HTMLElement;
+    const next = cell.nextElementSibling as HTMLElement;
+    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(
+      next.getBoundingClientRect().left,
+    );
+    expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+  });
+});
+
 describe("the priority cell", () => {
   it("shows the priority as a mark alone, named by its level, and a row without one as the empty mark", async () => {
     seed();

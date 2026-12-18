@@ -254,8 +254,11 @@ against a throwaway workspace, set `KEEL_DATA_DIR` to a temporary folder:
 KEEL_DATA_DIR="$(mktemp -d)" pnpm --dir apps/desktop tauri dev
 ```
 
-An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` sets its own data
-directory, `target/e2e/data` (`apps/desktop/wdio.conf.ts`), whatever the environment holds.
+An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` builds `keel` and
+`keel-mcp` next to the app and sets its own data directory, `target/e2e/data`
+(`apps/desktop/wdio.conf.ts`), whatever the environment holds. The specs that start an app of
+their own give it a new folder under `target/e2e/specs`, and the helper that runs `keel` and
+`keel-mcp` on that folder refuses any folder outside `target/e2e`.
 
 ## Workspace data
 
@@ -274,6 +277,24 @@ the reason given [above](#where-the-repository-lives).
 
 While you develop, never point a test, a spike or an agent at the folder you use for real
 projects. Tests and spikes use temporary directories only.
+
+## The CLI and the MCP server
+
+`keel` (`crates/keel-cli`) and `keel-mcp` (`crates/keel-mcp`) use the same data directory as the
+app ([Workspace data](#workspace-data)). While you develop, run them from the repository on a
+temporary one:
+
+```bash
+KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-cli -- --help
+KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-mcp -- --help
+```
+
+Neither creates a workspace: start the app once with the same `KEEL_DATA_DIR` (see
+[Everyday commands](#everyday-commands)) before you run a command that reads or writes. Their
+tests run in `cargo test --workspace`. A `keel-mcp` that runs from `target\` keeps the build from
+replacing its file on Windows, so close it before the next `cargo build`; for daily use install
+both binaries as [docs/agent-access.md](agent-access.md) describes, which also covers registering
+the server in Claude Code.
 
 ## The agent workflow
 

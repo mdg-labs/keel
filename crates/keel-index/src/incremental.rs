@@ -3,8 +3,11 @@
 //!
 //! # What is written again
 //!
-//! The caller names the entities a command changed ([`IndexChange`]); this module does not trust
-//! that list to be the whole story, because a row can depend on another entity. It re-derives
+//! The caller names the entities a command or a catch-up changed ([`IndexChange`]: from the
+//! history records of the commits, and, for a catch-up, the entities whose state differs between
+//! the two document versions, which a record does not name when a write wins against a concurrent
+//! one without changing the entity on its own); this module does not trust that list to be the
+//! whole story, because a row can depend on another entity. It re-derives
 //! each named entity completely, from the same row writers a rebuild uses, and then follows the
 //! dependencies a row has on other entities:
 //!
@@ -16,6 +19,10 @@
 //!   project or the workflow a node follows differs from what its old row said, the nodes that
 //!   derive from it (the children of a node whose project changed, the items of a project whose
 //!   workflow changed) are written again as well.
+//! * A node whose own **deletion** differs from the one its old row held (it was deleted,
+//!   restored, or deleted again with another time or person) changes what the nodes it marked
+//!   read as their tombstone: those nodes (`cascaded_from` names it) are written again, also
+//!   when the change that deleted it names none of them.
 //! * The **sibling positions** of the parent a node was under and of the one it is under now:
 //!   from the first position the change can have shifted, they are compared with the document's
 //!   order and corrected where they differ.
@@ -36,15 +43,19 @@
 //! The update starts by checking that the index records the version the caller expects it to
 //! hold, inside the write transaction. A different version means someone else wrote to the
 //! index file (another process on the same workspace), or that it was rebuilt from another
-//! state; the rows can no longer be patched, and the whole index is rebuilt from the document.
-//! The same happens for a field type change or a new field option. [`Applied`] says which of
-//! the two happened.
+//! state; the rows can no longer be patched and nothing is written ([`Applied::Stale`]): the
+//! caller reads what the file records now and decides again, because only it can tell a file
+//! that is ahead of its document, which must not be set back, from one that has to be rebuilt.
+//!
+//! A field type change or a new field option makes the whole index be rebuilt from the
+//! document, in a transaction of its own that again checks that the file still records the
+//! version the update expected ([`Applied::Rebuilt`], or [`Applied::Stale`] when it does not).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use keel_domain::{
-    FieldDef, FieldId, HistoryRecord, Node, NodeId, NodeKind, Person, PersonId, ReadError,
-    StatusId, Workflow, WorkflowId, WorkspaceRead,
+    FieldDef, FieldId, HistoryEntity, HistoryRecord, Node, NodeId, NodeKind, Person, PersonId,
+    ReadError, StatusId, Workflow, WorkflowId, WorkspaceRead,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -65,6 +76,46 @@ pub enum IndexChange {
     Field(FieldId),
     /// A project, epic, task or subtask.
     Node(NodeId),
+}
+
+impl IndexChange {
+    /// The entities the history records of some commits say they changed, and `merged`: the
+    /// entities whose state differs between the two versions the records lie between although
+    /// the records do not name them (see `keel_store::HistorySince::changed`), each once, or
+    /// `None` when they say too little to tell which rows are affected: a record or an entity
+    /// under [`HistoryEntity::Unplaced`] (something the history could not place under an entity)
+    /// or an entity this version does not know. The caller rebuilds the index then.
+    ///
+    /// The workspace row, the saved views and the dependencies have no rows in the index, so they
+    /// name nothing; a status or an option is listed under its workflow or field.
+    #[must_use]
+    pub fn from_history_since(
+        records: &[HistoryRecord],
+        merged: &[HistoryEntity],
+    ) -> Option<Vec<Self>> {
+        let mut seen = HashSet::new();
+        let mut changes = Vec::new();
+        for entity in records
+            .iter()
+            .map(|record| record.entity)
+            .chain(merged.iter().copied())
+        {
+            let change = match entity {
+                HistoryEntity::Workspace(_)
+                | HistoryEntity::View(_)
+                | HistoryEntity::Dependency(_) => continue,
+                HistoryEntity::Person(id) => Self::Person(id),
+                HistoryEntity::Workflow(id) => Self::Workflow(id),
+                HistoryEntity::Field(id) => Self::Field(id),
+                HistoryEntity::Node(id) => Self::Node(id),
+                _ => return None,
+            };
+            if seen.insert(change) {
+                changes.push(change);
+            }
+        }
+        Some(changes)
+    }
 }
 
 /// What the incremental update reads from the document: one entity at a time, next to the
@@ -114,10 +165,14 @@ pub enum Applied {
     Incremental,
     /// The whole index was rebuilt (see the module docs for when).
     Rebuilt,
+    /// The file does not record the version the update was to start from, or stopped doing so
+    /// before a rebuild it needed could write. Nothing was written.
+    Stale,
 }
 
 enum Step {
     Done,
+    Stale,
     Rebuild,
 }
 
@@ -125,6 +180,7 @@ impl Index {
     /// Brings the index from the document version `recorded` to `version`, given the entities
     /// that changed in between and the history records of the commit that changed them, and
     /// returns how. A rebuild reads the history from the document and does not use `history`.
+    /// When the file does not record `recorded`, nothing is written ([`Applied::Stale`]).
     ///
     /// Everything is written in one transaction that records `version` last, so a failure
     /// leaves the previous rows and the previous version. Unless the whole index is rebuilt,
@@ -151,10 +207,14 @@ impl Index {
                 tx.commit()?;
                 Ok(Applied::Incremental)
             }
+            Step::Stale => Ok(Applied::Stale),
             Step::Rebuild => {
                 drop(tx);
-                self.rebuild_from(source, version)?;
-                Ok(Applied::Rebuilt)
+                if self.rebuild_from_if_recorded(source, version, Some(recorded))? {
+                    Ok(Applied::Rebuilt)
+                } else {
+                    Ok(Applied::Stale)
+                }
             }
         }
     }
@@ -174,7 +234,7 @@ fn apply(
         |row| row.get(0),
     )?;
     if current.as_deref() != Some(recorded) {
-        return Ok(Step::Rebuild);
+        return Ok(Step::Stale);
     }
 
     let mut people = Vec::new();
@@ -316,6 +376,8 @@ struct OldRow {
     position: i64,
     project: Option<String>,
     workflow: Option<String>,
+    /// The time and person of the node's own deletion, if it holds one.
+    own_tombstone: Option<(i64, String)>,
 }
 
 /// The children of one parent in the document's order, and from which position on the index's
@@ -404,14 +466,22 @@ impl<'a> NodePass<'a> {
         Ok(self
             .tx
             .query_row(
-                "SELECT parent_id, position, project_id, workflow_id FROM nodes WHERE id = ?1",
+                "SELECT parent_id, position, project_id, workflow_id, deleted_at, deleted_by, \
+                 cascaded_from FROM nodes WHERE id = ?1",
                 [id.to_string()],
                 |row| {
+                    let at: Option<i64> = row.get(4)?;
+                    let by: Option<String> = row.get(5)?;
+                    let cascaded: Option<String> = row.get(6)?;
                     Ok(OldRow {
                         parent: row.get(0)?,
                         position: row.get(1)?,
                         project: row.get(2)?,
                         workflow: row.get(3)?,
+                        own_tombstone: match (at, by, cascaded) {
+                            (Some(at), Some(by), None) => Some((at, by)),
+                            _ => None,
+                        },
                     })
                 },
             )
@@ -547,6 +617,22 @@ impl<'a> NodePass<'a> {
         )?;
 
         let mut dependents = Vec::new();
+        // The nodes marked by this node's deletion read their tombstone from its row: when the
+        // node's own deletion is not the one the index held (it was deleted, restored, or
+        // deleted again by someone else), they are written again, whether or not the change
+        // names them.
+        let own_tombstone = entry
+            .node
+            .tombstone
+            .filter(|t| t.cascaded_from.is_none())
+            .map(|t| (t.deleted_at.as_millis(), t.deleted_by.to_string()));
+        if old.as_ref().and_then(|old| old.own_tombstone.clone()) != own_tombstone {
+            dependents.extend(node_ids(
+                self.tx,
+                "SELECT id FROM nodes WHERE cascaded_from = ?1",
+                &id_text,
+            )?);
+        }
         if let Some(old) = old {
             if old.project != project.map(|project| project.to_string()) {
                 dependents.extend(self.source.children(Some(id))?);

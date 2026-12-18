@@ -170,6 +170,10 @@ entity_id!(
     ViewId
 );
 entity_id!(
+    /// A dependency between two items.
+    DependencyId
+);
+entity_id!(
     /// One command execution; it names the command's commit in the document.
     CommandId
 );
@@ -249,8 +253,10 @@ const DERIVED_MILLIS: u64 = 1;
 const DERIVED_DOMAIN: &[u8] = b"keel/derived-id/1\0";
 
 /// An ID computed from the workspace and a `purpose` instead of drawn from an [`IdSource`], for
-/// the one case ADR-0005 (rule 1) allows: an entity a migration creates. Two replicas that
-/// migrate the same document concurrently derive the same ID and so write the same entity.
+/// the two cases ADR-0005 (rule 1) allows: an entity a migration creates, and the person of an
+/// agent identity ("Claude via MCP"), whose ID the process must know before it opens the
+/// workspace. Two replicas that migrate the same document concurrently, or use an agent identity
+/// for the first time at the same moment, derive the same ID and so write the same entity.
 ///
 /// The millisecond field is fixed and the 74 payload bits are the leading bits of
 /// `SHA-256(domain || workspace || purpose)`, so the result is a valid `UUIDv7` that parses like

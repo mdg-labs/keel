@@ -92,6 +92,22 @@ export const homeRoute = createRoute({
         replace: true,
       });
     }
+    if (last.view === "calendar") {
+      throw redirect({
+        to: "/projects/$projectId/calendar",
+        params: { projectId: last.projectId },
+        search: { view },
+        replace: true,
+      });
+    }
+    if (last.view === "gantt") {
+      throw redirect({
+        to: "/projects/$projectId/gantt",
+        params: { projectId: last.projectId },
+        search: { view },
+        replace: true,
+      });
+    }
     throw redirect({
       to: "/projects/$projectId/list",
       params: { projectId: last.projectId },

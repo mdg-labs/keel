@@ -17,7 +17,7 @@ import { useDetailLookups } from "./use-detail-lookups";
 import { useItemEdits } from "./use-item-edits";
 
 /** The sections later items fill, in the order the panel shows them. */
-export const ITEM_DETAIL_SLOTS = ["hierarchy", "customFields", "description", "history"] as const;
+export const ITEM_DETAIL_SLOTS = ["hierarchy", "dependencies", "customFields", "description", "history"] as const;
 export type ItemDetailSlot = (typeof ITEM_DETAIL_SLOTS)[number];
 type SlotFunction = (detail: ItemDetail_Serialize) => ReactNode;
 /**

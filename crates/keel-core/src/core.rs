@@ -6,7 +6,9 @@
 //! then hands the writes to the store as one command: the store commits them once, with the
 //! command's ID, author, client, name and timestamp as the commit's metadata, and returns only
 //! after the update is flushed to this peer's log. Only then are the subscribers told. Every
-//! failure before that point leaves the document and the logs as they were.
+//! failure before that point leaves the document and the logs as they were. The one command that
+//! is preceded by a commit of the core's own is the first that changes the document of an agent
+//! identity (see "An agent identity" below).
 //!
 //! # Who a command runs as
 //!
@@ -16,9 +18,38 @@
 //! run as any other author ([`ValidationError::ForeignAuthor`]): it would put one person in the
 //! commit's metadata under a peer the document credits to another, and history could not tell
 //! an agent's commit from a human's. To act as another identity (an agent), open the workspace
-//! with a [`CoreConfig`] for that identity; it writes as its own peer. That the author is a live
-//! person of the workspace is not checked by `execute`: the rule above is about which peer
-//! writes, and the first commit of a peer records the person behind it.
+//! with a [`CoreConfig`] for that identity, or with [`Core::open_as_agent`]; it writes as its own
+//! peer. That the author is a live person of the workspace is not checked by `execute`, except
+//! for an agent identity (below): the rule above is about which peer writes, and the first commit
+//! of a peer records the person behind it.
+//!
+//! # An agent identity
+//!
+//! [`Core::open_as_agent`] opens a workspace as an [`AgentIdentity`](crate::AgentIdentity), whose
+//! person has an ID computed from the workspace, the client and the name, so the process knows its
+//! author before it opens anything. Opening writes nothing. [`Core::execute`] looks up that person
+//! in the document before every command:
+//!
+//! * **Live** (renamed or not): the command runs as one commit, as for any core.
+//! * **Not in the document:** the command is checked first. A command that is refused, or that
+//!   would write nothing, makes no commit and no person. Otherwise `execute` makes two commits,
+//!   both as the identity: `create_person`, which writes the person row (kind `agent`, named
+//!   "<name> via CLI" or "<name> via MCP") and, as every first commit of a peer does, the peer's
+//!   row naming that person, and then the command. Subscribers get one event for each, the last
+//!   naming the version [`Core::version`] answers. The [`Executed`] it returns is the command's:
+//!   its `inverse` undoes the command, and the person is in neither `created` nor `changed`.
+//!   If the second commit fails, the person stays: the caller is told the command's error, and
+//!   the next command finds the person and makes one commit. If the process ends between the two,
+//!   the same holds.
+//! * **Deleted:** every command is refused with [`ValidationError::AgentPersonDeleted`], which
+//!   names the person and says to restore it; queries still work. A person another process
+//!   deleted that this core has not taken in yet (see "Other processes' changes") is not seen:
+//!   the command runs, and the merge leaves the person deleted.
+//!
+//! Two processes that use an identity for the first time before either has taken in the other's
+//! changes both write the same person row, which merges into one. A deletion of that row by
+//! either survives the merge, since writing a person that has no tombstone writes no operation
+//! for the tombstone.
 //!
 //! # A command that changes nothing
 //!
@@ -102,18 +133,67 @@
 //! and sends one more event for each repair commit. A repair that fails never fails the import;
 //! see [`Imported::normalized`]. [`Core::open`] normalizes the same way.
 //!
+//! # Other processes' changes
+//!
+//! The other processes of a workspace (the app, the CLI, the MCP server) write their changes to
+//! logs of their own in the workspace folder. [`Core::open`] reads every log, and
+//! [`Core::take_in_local_changes`] reads what they appended since this core last looked. The
+//! caller decides when to look (the core starts no thread). It is an entry point next to
+//! [`import_updates`](Core::import_updates) and not a use of it: a record of another process is in
+//! that process's log already, so handing it to `import_updates` would append it to this
+//! process's log too, and every running process would store every record a second time. The two
+//! share everything after the document changed: normalization, one index update for the changes
+//! and the repairs, one change event without a command ID, and one event for each repair. The
+//! changes keep the authors, clients and command names their writers recorded.
+//!
+//! A call that finds nothing new sends no event, writes nothing, opens no log segment whose length
+//! is what it was at the last call (except one that ends in a record that does not check out, which
+//! is read at every call until it is whole) and does not normalize (a normalization that did not
+//! settle is made again by the next call that takes something in, an import or an open). Its
+//! result, [`LocalChanges::changed`], says whether anything was taken in. A call that took changes
+//! in appends nothing to this process's log for them: the only writes are the repairs of
+//! normalization and, when the changes left the schema version register below the version of the
+//! document, the rewrite of the register that an import makes too (with the same handling of a
+//! rewrite that fails after its commit: the core reads the workspace again before it normalizes,
+//! indexes or announces).
+//!
+//! What a call could not read is in [`LocalChanges::damage`]. A log that does not check out is
+//! read up to the damage, reported once, and not read further (`retryable` is `false`), and the
+//! other logs are taken in all the same. A call reports what its own scan found; the damage an
+//! open found (the store stops reading such a log, so no scan meets it again) is reported once,
+//! by the next call that succeeds, and so is the damage a reopen after a failure found (the
+//! call after it reports it, even if the same damage was reported before). A log that could not
+//! be read (an I/O error) is reported with `retryable` set, by every call that meets the error,
+//! since the next call reads it again. An append another process has not finished is not
+//! damage, at an open or a call; it is read again by the next call. Changes that raise the
+//! schema version above what this build understands make the workspace read-only (queries answer, [`Core::execute`]
+//! returns [`KeelError::ReadOnly`], and the event is sent); a read-only workspace takes in
+//! changes too, and is not indexed. The `keel-store` persistence docs have the rules of the
+//! reading, including the order in which this process flushes what it took in.
+//!
 //! # The index
 //!
 //! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
 //! command that made a commit updates the index with the entities it changed before the
 //! subscribers are told, so a query issued on an event sees the change; an import and a
-//! compaction that took in changes rebuild it, because the changes they bring are not itemised
-//! (an import rebuilds once, after its repairs).
-//! [`Core::open`] brings the index current before it returns: a file that is missing, damaged,
-//! of another schema or recorded at another document version is rebuilt. The `pipeline` module
-//! docs say what a failing index does (queries use the document until the index is rebuilt,
-//! and no command fails for it, so an index that could not be built does not stop a workspace
-//! from opening) and what a workspace that is read-only or still being created has.
+//! compaction that took in changes, and a call of `take_in_local_changes` that did, catch it up
+//! once, after their repairs, from the history records of the commits the file does not hold yet,
+//! which is as much work as those commits and not as much as the workspace.
+//! [`Core::open`] brings the index current before it returns the same way: a file that is
+//! missing, damaged, of another schema, or recorded at a version the document does not hold and
+//! is not behind is rebuilt in full, one recorded at the document's own version is used as it is,
+//! one recorded at an earlier version of the document is caught up, and one recorded at a version
+//! the document is behind is left alone (the document answers until it has taken that in). The
+//! `pipeline` module docs say
+//! what a failing index does (queries use the document until the index is rebuilt, and no
+//! command fails for it, so an index that could not be built does not stop a workspace from
+//! opening), what a workspace that is read-only or still being created has, and how the
+//! processes of one workspace share the file. A workspace that becomes read-only while it is open
+//! (changes of a newer schema version taken in by a compaction, including the one a command or
+//! an import triggers, or by [`Core::take_in_local_changes`], or found by a reopen after a failed
+//! write) writes nothing new to the index file, lets go of it (SQLite then checkpoints what this
+//! process had already committed into the file, so its bytes may change, not its content or
+//! recorded version) and answers from the document, from the call that made it read-only on.
 //!
 //! [`Query::Items`], [`Query::Search`] and [`Query::ListProjects`], and [`Query::ListChildren`]
 //! without `include_deleted`, are answered by the index; every other query, and `ListChildren`
@@ -139,21 +219,25 @@
 //! process has the workspace open) or fails never fails the command that triggered it; it is
 //! tried again after the log has grown by a quarter of the record threshold. A compaction that
 //! took in the changes of processes that ended since this one loaded is followed by
-//! normalization, as an import is, before the index is brought current (one rebuild for both),
+//! normalization, as an import is, before the index is brought current (one catch-up for both),
 //! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
-    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Timestamp, WorkspaceId,
+    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
+    Timestamp, WorkspaceId,
 };
-use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
+use keel_store::{
+    CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
+};
 use serde::Serialize;
 
-use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan};
-use crate::config::{CoreConfig, SharedClock, SharedIds};
-use crate::error::{KeelError, ValidationError};
+use crate::agent::AgentIdentity;
+use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan, WorkspaceSummary};
+use crate::config::{CoreConfig, PeerPolicy, SharedClock, SharedIds};
+use crate::error::{Candidates, KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
 use crate::normalize::{self, Normalized};
 use crate::pipeline::IndexPipeline;
@@ -201,6 +285,65 @@ pub struct Imported {
     pub normalized: Normalized,
 }
 
+/// What [`Core::take_in_local_changes`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalChanges {
+    /// Whether the document holds changes it did not hold before. When it is `false` the call
+    /// sent no event and wrote nothing.
+    pub changed: bool,
+    /// How many records of other processes' logs were read. A record that waits for changes the
+    /// document does not have yet counts, though it changes nothing until they arrive.
+    pub records: usize,
+    /// The document version after the call and the repairs normalization made after it.
+    pub version: Version,
+    /// What normalization did after the changes taken in; the default when nothing was taken in.
+    pub normalized: Normalized,
+    /// What the call could not read, one entry for each; an append another process has not
+    /// finished is not one of them. A damaged log is reported by the call that finds it, and
+    /// is not read further; the other logs are taken in whatever one of them holds.
+    pub damage: Vec<LogDamage>,
+}
+
+/// A log of another process the call could not take in, and where it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogDamage {
+    /// The peer whose log it is.
+    pub peer: PeerId,
+    /// The number of the segment of that peer's log.
+    pub segment: u64,
+    /// The byte offset in the segment where the trouble starts; records before it were taken in.
+    pub offset: u64,
+    /// What is wrong, in words.
+    pub detail: String,
+    /// Whether the read failed in a way the next call reads again (the file could not be opened
+    /// or read) and the trouble may be gone by then. `false` for a log that does not check out:
+    /// it is not read further, and what it holds from `offset` on stays out of the document.
+    pub retryable: bool,
+}
+
+impl LogDamage {
+    /// The final damage the load of an open found in the logs (see [`OpenReport::damage`]); a
+    /// snapshot is not a log and is left out.
+    fn found_by_open(report: OpenReport) -> Vec<Self> {
+        report.damage.into_iter().filter_map(Self::of).collect()
+    }
+
+    /// What a store skipped in a log, as damage; `None` for a skipped snapshot.
+    fn of(skipped: Skipped) -> Option<Self> {
+        let retryable = skipped.kind == SkipKind::Unreadable;
+        match skipped.source {
+            Source::Log(at) => Some(Self {
+                peer: at.peer,
+                segment: at.segment,
+                offset: at.offset,
+                detail: skipped.detail,
+                retryable,
+            }),
+            Source::Snapshot { .. } => None,
+        }
+    }
+}
+
 /// One open workspace.
 pub struct Core {
     dir: PathBuf,
@@ -232,6 +375,22 @@ pub struct Core {
     fail_repair: Option<(usize, usize)>,
     /// The most passes an import's normalization makes.
     max_passes: u32,
+    /// The agent identity this core was opened as, which `execute` writes the person of before
+    /// the first command that changes the document; `None` for any other core.
+    agent: Option<AgentSeat>,
+    /// How many times a compaction was started since this core was opened or created.
+    compaction_attempts: u64,
+    /// The final damage the opens of this core found in the logs (the open, and the reopens
+    /// after a failure), which the store reports once and no scan reports again; the next
+    /// `take_in_local_changes` that succeeds delivers it.
+    open_damage: Vec<LogDamage>,
+}
+
+/// An agent identity and the workspace its person is derived in.
+struct AgentSeat {
+    identity: AgentIdentity,
+    workspace: WorkspaceId,
+    person: PersonId,
 }
 
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
@@ -337,14 +496,15 @@ impl Core {
             published: None,
             fail_repair: None,
             max_passes: normalize::MAX_PASSES,
+            agent: None,
+            compaction_attempts: 0,
+            open_damage: Vec::new(),
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
         core.store.as_mut().ok_or_else(closed)?.finish_create()?;
         // The folder is a workspace now, and only now gets an index file.
-        if let Some(store) = &core.store {
-            core.index.start(&store.index_path(), store.doc());
-        }
+        core.start_index();
         core.compact_if_due();
         Ok(core)
     }
@@ -408,11 +568,12 @@ impl Core {
         fail_at: Option<(usize, usize)>,
         hold: Option<&mut dyn FnMut(Option<std::fs::File>)>,
     ) -> Result<Self, KeelError> {
-        let (mut store, _report) = Store::open(dir, &config.store_policy())?;
+        let (mut store, report) = Store::open(dir, &config.store_policy())?;
+        let mut open_damage = LogDamage::found_by_open(report);
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
         }
-        // Before the index catches up, so that a repair costs no second rebuild.
+        // Before the index catches up, so that a repair costs no second index update.
         let outcome = normalize::run(&mut store, &config, fail_at, max_passes);
         if outcome.failed.is_some() {
             // The failed commit may have left writes pending in the document: it is read again
@@ -421,21 +582,24 @@ impl Core {
             // for its lock if its release is late, instead of writing as a new peer.
             let peer = store.peer_id();
             drop(store);
-            store = Store::open(dir, &config.store_policy().after_release_of(peer))?.0;
-        }
-        let mut index = IndexPipeline::off();
-        if !store.is_read_only() {
-            index.start(&store.index_path(), store.doc());
+            let (reopened, report) =
+                Store::open(dir, &config.store_policy().after_release_of(peer))?;
+            store = reopened;
+            for damage in LogDamage::found_by_open(report) {
+                if !open_damage.contains(&damage) {
+                    open_damage.push(damage);
+                }
+            }
         }
         let published = store.doc().version().ok().map(Version);
-        Ok(Self {
+        let mut core = Self {
             dir: dir.to_path_buf(),
             store: Some(store),
             config,
             subscribers: Vec::new(),
             fail_after: None,
             retry_compaction_at: 0,
-            index,
+            index: IndexPipeline::off(),
             rank_cache: None,
             after_commit: None,
             event_probe: None,
@@ -443,7 +607,92 @@ impl Core {
             published,
             fail_repair: None,
             max_passes,
-        })
+            agent: None,
+            compaction_attempts: 0,
+            open_damage,
+        };
+        core.start_index();
+        Ok(core)
+    }
+
+    /// Opens `workspace`, as [`choose_workspace`](crate::choose_workspace) or
+    /// [`list_workspaces`](crate::list_workspaces) found it, as the agent identity `identity`:
+    /// the core writes as the identity's person and client (see [`author`](Self::author)), and
+    /// the opening is otherwise [`open`](Self::open)'s, read-only workspaces included.
+    ///
+    /// The person is not written by the open. The first command that changes the document writes
+    /// it (see the module docs), so a core that only reads, or whose first command is refused or
+    /// changes nothing, leaves the people of the workspace and its version as they were.
+    ///
+    /// # Errors
+    ///
+    /// [`ValidationError::WorkspaceUnreadable`] for a workspace that has a `problem` or no ID,
+    /// and [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened.
+    pub fn open_as_agent(
+        workspace: &WorkspaceSummary,
+        identity: &AgentIdentity,
+    ) -> Result<Self, KeelError> {
+        Self::open_as_agent_with(workspace, identity, |config| config)
+    }
+
+    /// [`open_as_agent`](Self::open_as_agent) with the settings `tune` changes: it gets the
+    /// configuration of the identity and returns the one the core is opened with, for another
+    /// clock, ID source, device label or compaction policy (a process that runs once and ends
+    /// takes [`CompactionPolicy::never`](crate::CompactionPolicy::never)). What it does to the
+    /// config's peer policy is undone: the core writes as the identity.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`open_as_agent`](Self::open_as_agent).
+    pub fn open_as_agent_with(
+        workspace: &WorkspaceSummary,
+        identity: &AgentIdentity,
+        tune: impl FnOnce(CoreConfig) -> CoreConfig,
+    ) -> Result<Self, KeelError> {
+        let unreadable = |problem: &str| {
+            KeelError::from(ValidationError::WorkspaceUnreadable {
+                workspace: workspace
+                    .id
+                    .map_or_else(|| workspace.dir.display().to_string(), |id| id.to_string()),
+                problem: problem.to_owned(),
+                available: Candidates {
+                    shown: Vec::new(),
+                    total: 0,
+                },
+            })
+        };
+        if let Some(problem) = &workspace.problem {
+            return Err(unreadable(problem));
+        }
+        let Some(id) = workspace.id else {
+            return Err(unreadable("its ID is not known"));
+        };
+        let author = identity.author(id);
+        let mut config = tune(CoreConfig::new(author));
+        config.peer_policy = PeerPolicy::new(author);
+        let mut core = Self::open_inner(&workspace.dir, config, normalize::MAX_PASSES, None, None)?;
+        // The person is derived from the ID the caller was told; the folder has to hold that
+        // workspace.
+        let held = core.store()?.doc().workspace_id()?;
+        if held != id {
+            return Err(KeelError::Storage(format!(
+                "the folder {} holds workspace {held}, not {id}",
+                workspace.dir.display()
+            )));
+        }
+        core.agent = Some(AgentSeat {
+            identity: identity.clone(),
+            workspace: id,
+            person: author.person,
+        });
+        Ok(core)
+    }
+
+    /// The author this core writes as, and the only one [`execute`](Self::execute) accepts: for
+    /// a core opened as an agent identity, the identity's person and client.
+    #[must_use]
+    pub const fn author(&self) -> AuthorContext {
+        self.config.peer_policy.author
     }
 
     fn store(&self) -> Result<&Store, KeelError> {
@@ -506,7 +755,12 @@ impl Core {
     ///
     /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
-        query::run(self.store()?.doc(), self.index.reader(), query)
+        let reader = if self.is_read_only() {
+            None
+        } else {
+            self.index.reader()
+        };
+        query::run(self.store()?.doc(), reader, query)
     }
 
     /// Subscribes to the changes of the document: one event per command that changed it, and one
@@ -518,11 +772,15 @@ impl Core {
     }
 
     /// Runs `command` as `author`: checks it, makes one commit, flushes it and tells the
-    /// subscribers. See the module docs for what happens when it changes nothing or fails.
+    /// subscribers. See the module docs for what happens when it changes nothing or fails, and
+    /// for the second commit that comes first when the core is an agent identity's and its person
+    /// is not in the document yet.
     ///
     /// # Errors
     ///
-    /// [`KeelError::Validation`] when the command breaks a rule (nothing is written),
+    /// [`KeelError::Validation`] when the command breaks a rule (nothing is written), and
+    /// [`ValidationError::AgentPersonDeleted`] for every command of an agent identity whose
+    /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
     /// [`KeelError::Storage`] when writing fails; the workspace is then opened again, so the
     /// failed command left nothing behind.
@@ -547,6 +805,8 @@ impl Core {
             .into());
         }
         let at = self.config.clock.now();
+        let missing = self.agent_person_to_create(at)?;
+        let store = self.store.as_ref().ok_or_else(closed)?;
         let ids = SharedIds(self.config.ids.clone());
         let env = Env {
             at,
@@ -555,7 +815,26 @@ impl Core {
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         let (plan, ranks_after) = commands::plan(command, store.doc(), &env, known)?;
+        // The command is judged before the person is written: one that is refused (above) or
+        // changes nothing leaves the document as it is.
+        let person_missing = missing.is_some();
+        let creating = match missing {
+            Some(person) if plan.writes(store.doc(), at, author.person)? => Some(person),
+            _ => None,
+        };
+        let creates_person = creating.is_some();
+        if let Some(person) = creating {
+            // The hook that fails the next command's writes is for the command, not the person.
+            let hook = self.fail_after.take();
+            let created = self.commit_plan(author, &Plan::create_person(person), at);
+            self.fail_after = hook;
+            created?;
+        }
         let executed = self.commit_plan(author, &plan, at)?;
+        debug_assert!(
+            !person_missing || creates_person == executed.change.is_some(),
+            "the judgement of whether the first command of an identity writes was wrong"
+        );
         if executed.change.is_some() {
             self.rank_cache = ranks_after.map(|ranks| RankCache {
                 version: executed.version.0.clone(),
@@ -564,6 +843,30 @@ impl Core {
         }
         self.compact_if_due();
         Ok(executed)
+    }
+
+    /// The row the core writes before its next command that changes the document: the person of
+    /// the agent identity this core was opened as, when the document does not hold it. `None`
+    /// for a core that is not an agent's and for a person that is in the document.
+    ///
+    /// # Errors
+    ///
+    /// [`ValidationError::AgentPersonDeleted`] when the person is deleted.
+    fn agent_person_to_create(&self, at: Timestamp) -> Result<Option<Person>, KeelError> {
+        let Some(seat) = &self.agent else {
+            return Ok(None);
+        };
+        Ok(match self.store()?.doc().get_person(seat.person)? {
+            Some(person) if person.is_live() => None,
+            Some(person) => {
+                return Err(ValidationError::AgentPersonDeleted {
+                    person: person.id,
+                    name: person.display_name,
+                }
+                .into());
+            }
+            None => Some(seat.identity.person(seat.workspace, at)),
+        })
     }
 
     /// The cached item ranks when they were computed for exactly the version `doc` is at.
@@ -622,10 +925,7 @@ impl Core {
             if let Some(hook) = &self.after_commit {
                 hook();
             }
-            if let Some(store) = &self.store {
-                self.index
-                    .after_command(&store.index_path(), store.doc(), &changed, change);
-            }
+            self.with_index(|index, path, doc| index.after_command(path, doc, &changed, change));
             self.emit(&ChangeEvent {
                 command_id: Some(command_id),
                 entities: changed.clone(),
@@ -664,9 +964,14 @@ impl Core {
     /// Takes in changes another replica exported, and makes them durable before returning.
     /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
     /// document lacks is refused, and `export_updates_since` of this document's version always
-    /// applies. A change event without a command ID is sent when the document changed. An import
+    /// applies. A change event without a command ID is sent when the document changed, and another
+    /// after the events of the repairs when a failed repair made the core read the workspace again
+    /// and it holds a version the subscribers were not told of. An import
     /// that took in nothing normalizes the document again when the last normalization did not
-    /// settle.
+    /// settle. When the rewrite of the schema version register that follows the import fails after
+    /// its commit, the workspace is read again before the document is normalized, indexed or
+    /// announced, and the import still succeeds; if that reading fails too, the core is closed and
+    /// the call returns the error of a closed core.
     ///
     /// # Errors
     ///
@@ -685,20 +990,50 @@ impl Core {
                 return Err(error);
             }
         };
+        let (version, normalized) = self.after_taking_in(report.changed, true)?;
+        Ok(Imported {
+            changed: report.changed,
+            pending: report.pending,
+            version,
+            normalized,
+        })
+    }
+
+    /// Everything that follows the document taking in changes, whether a blob was imported or
+    /// the logs of other processes were read: the workspace is read again when the rewrite of
+    /// the schema version register failed after its commit, the document is normalized, the index
+    /// is brought current once for the changes and their repairs, one event without a command ID
+    /// is sent for the changes and one for each repair, and a compaction is made if one is due.
+    /// Returns the document version after the repairs and what normalization did.
+    ///
+    /// A call that took in nothing normalizes only when `retry_unsettled` and the last
+    /// normalization did not settle, or when the workspace was read again.
+    fn after_taking_in(
+        &mut self,
+        changed: bool,
+        retry_unsettled: bool,
+    ) -> Result<(Version, Normalized), KeelError> {
+        // A rewrite of the schema version register that failed after its commit left the document
+        // in memory ahead of the log: the workspace is read again before anything is read from
+        // the document, indexed or announced.
+        let mut reopened = self.reopen_if_unusable();
         let imported = self.version()?;
         let mut normalized = Normalized::default();
         let mut repairs = Vec::new();
-        // An import that took in nothing still carries on a normalization that stopped short.
-        let recheck = report.changed || !self.normalized.settled;
+        // An import that took in nothing still carries on a normalization that stopped short,
+        // and a workspace read again may hold what the last normalization did not see.
+        let recheck = changed || (retry_unsettled && !self.normalized.settled) || reopened;
         if recheck {
-            // The import is durable. Whatever normalization does from here, the import
+            // What was taken in is durable. Whatever normalization does from here, the call
             // succeeded: a failure is in `normalized`, and the next open or import repairs.
-            (normalized, repairs) = self.normalize_after_taking_in();
+            let failed;
+            (normalized, repairs, failed) = self.normalize_after_taking_in();
+            reopened |= failed;
         }
-        // One index update for the import and its repairs.
+        // One index update for the changes and their repairs.
         self.sync_index();
         let version = self.version().unwrap_or_else(|_| imported.clone());
-        if report.changed {
+        if changed {
             self.emit(&ChangeEvent {
                 command_id: None,
                 entities: Vec::new(),
@@ -712,16 +1047,91 @@ impl Core {
                 version: repair.version,
             });
         }
+        if reopened {
+            // The workspace was read again after the failed repair: what it holds now may be
+            // newer than the last event, after it.
+            self.announce_recovered();
+        }
         if recheck {
             self.normalized = normalized.clone();
         }
         self.compact_if_due();
-        Ok(Imported {
-            changed: report.changed,
-            pending: report.pending,
+        Ok((version, normalized))
+    }
+
+    /// Takes in what the other processes of this workspace appended to their logs since this
+    /// core last looked (see "Other processes' changes" in the module docs): the same steps as
+    /// [`import_updates`](Self::import_updates) after the document changed (normalization, one
+    /// index update, one change event without a command ID and one event per repair), without
+    /// writing the records again, since they are in the logs they came from. The caller decides
+    /// when to look; the core starts no thread.
+    ///
+    /// A call that finds nothing new sends no event, writes nothing and opens no log segment whose
+    /// length is what it was at the last call (except one that ends in a record that does not check
+    /// out, which is read at every call until it is whole). A call that took in changes writes only
+    /// what an import writes after them: the repairs of normalization and, when concurrent
+    /// migrations left the schema version register below the version of the document, its rewrite;
+    /// records that need none of these add nothing to this process's own log. When the rewrite
+    /// fails after its commit the workspace is read again before the document is normalized,
+    /// indexed or announced, and the call still succeeds; if that reading fails too, the core is
+    /// closed and the call returns the error of a closed core.
+    ///
+    /// Changes that raise the document's schema version above what this build understands make
+    /// the workspace read-only, as a compaction that meets them does: queries answer, commands
+    /// return [`KeelError::ReadOnly`], and the event is sent. A read-only workspace takes in
+    /// changes too.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed, the logs of the other processes cannot be
+    /// listed (nothing was taken in), or a write after the changes fails; the workspace is then
+    /// opened again, and what was taken in is read again with it.
+    pub fn take_in_local_changes(&mut self) -> Result<LocalChanges, KeelError> {
+        let store = self.store.as_mut().ok_or_else(closed)?;
+        let taken = match store.take_in_local_changes() {
+            Ok(taken) => taken,
+            Err(err) => {
+                let error = self.failed(err);
+                self.announce_recovered();
+                return Err(error);
+            }
+        };
+        let found: Vec<LogDamage> = taken
+            .skipped
+            .into_iter()
+            .filter_map(LogDamage::of)
+            .collect();
+        if !taken.changed {
+            let version = self.version()?;
+            return Ok(LocalChanges {
+                changed: false,
+                records: taken.records,
+                version,
+                normalized: Normalized::default(),
+                damage: self.deliver_damage(found),
+            });
+        }
+        let (version, normalized) = self.after_taking_in(true, false)?;
+        Ok(LocalChanges {
+            changed: true,
+            records: taken.records,
             version,
             normalized,
+            damage: self.deliver_damage(found),
         })
+    }
+
+    /// The damage a call reports: what the opens found and no call has delivered yet, then what
+    /// the call's own scan found and the opens did not. It is taken from `open_damage` only
+    /// here, after the call's fallible steps, so a call that fails leaves it for the next one.
+    fn deliver_damage(&mut self, found: Vec<LogDamage>) -> Vec<LogDamage> {
+        let mut damage = std::mem::take(&mut self.open_damage);
+        for entry in found {
+            if !damage.contains(&entry) {
+                damage.push(entry);
+            }
+        }
+        damage
     }
 
     /// Maps a store failure to the caller's error. A refusal that happened before anything was
@@ -735,7 +1145,22 @@ impl Core {
         ) {
             self.reopen();
         }
+        self.bar_index_if_read_only();
         err.into()
+    }
+
+    /// Opens the workspace again when the store reports itself unusable after a call that
+    /// succeeded (the rewrite of the schema version register that follows an import or a
+    /// compaction can fail after its commit, which leaves a commit in memory that no log
+    /// holds). Returns whether it did. Nothing is read, indexed or announced from the old
+    /// document.
+    fn reopen_if_unusable(&mut self) -> bool {
+        if self.store.as_ref().is_none_or(Store::is_usable) {
+            return false;
+        }
+        self.rank_cache = None;
+        self.reopen();
+        true
     }
 
     fn reopen(&mut self) {
@@ -747,9 +1172,17 @@ impl Core {
             Some(peer) => self.config.store_policy().after_release_of(peer),
             None => self.config.store_policy(),
         };
-        self.store = Store::open(&self.dir, &policy)
-            .ok()
-            .map(|(store, _report)| store);
+        self.store = match Store::open(&self.dir, &policy) {
+            Ok((store, report)) => {
+                for damage in LogDamage::found_by_open(report) {
+                    if !self.open_damage.contains(&damage) {
+                        self.open_damage.push(damage);
+                    }
+                }
+                Some(store)
+            }
+            Err(_) => None,
+        };
         // What is on disk may hold a record the failed command did append: the index is
         // checked against it.
         self.sync_index();
@@ -780,9 +1213,41 @@ impl Core {
     /// Brings the index current with the document when something other than a command may have
     /// changed it. Never fails (see the `pipeline` module docs).
     fn sync_index(&mut self) {
-        if let Some(store) = &self.store {
-            self.index.sync(&store.index_path(), store.doc());
+        self.with_index(IndexPipeline::sync);
+    }
+
+    /// Turns the index on for a workspace that has just been opened or created.
+    fn start_index(&mut self) {
+        self.with_index(IndexPipeline::start);
+    }
+
+    /// Runs `step`, which may write the index file, on the index, the path of its file and the
+    /// document, unless the workspace is read-only (then it does not run, and `None` is
+    /// returned). Every write to the index file from the core goes through here, so that no way
+    /// into read-only (an open, a reopen, a compaction, taking in changes) can miss the rule of
+    /// the `pipeline` module docs: a read-only workspace has no index.
+    fn with_index<R>(
+        &mut self,
+        step: impl FnOnce(&mut IndexPipeline, &Path, &keel_store::WorkspaceDoc) -> R,
+    ) -> Option<R> {
+        if self.bar_index_if_read_only() {
+            return None;
         }
+        let store = self.store.as_ref()?;
+        Some(step(&mut self.index, &store.index_path(), store.doc()))
+    }
+
+    /// When the workspace is read-only, lets go of the index and its file (a handle kept open
+    /// would stop a newer Keel from replacing the file on Windows) and returns `true`. A workspace
+    /// can become read-only while it is open when a compaction, `take_in_local_changes` or a
+    /// reopen takes in changes of a newer schema version; a call that may have done that makes
+    /// this check before it goes on.
+    fn bar_index_if_read_only(&mut self) -> bool {
+        let read_only = self.is_read_only();
+        if read_only {
+            self.index.turn_off();
+        }
+        read_only
     }
 
     fn emit(&mut self, event: &ChangeEvent) {
@@ -807,21 +1272,29 @@ impl Core {
             return;
         }
         let before = store.doc().version().ok();
+        self.compaction_attempts += 1;
         let outcome = store.compact();
-        let mut reopen = false;
-        match outcome {
-            Ok(_) => self.retry_compaction_at = 0,
+        let reopen = match outcome {
+            Ok(_) => {
+                self.retry_compaction_at = 0;
+                // The rewrite of the schema version register that follows a compaction can fail
+                // after its commit, which the call that took the compaction in does not report.
+                !store.is_usable()
+            }
             Err(err) => {
                 self.retry_compaction_at = stats.records + (limits.max_records / 4).max(1);
-                reopen = !matches!(
+                !matches!(
                     err,
                     StoreError::CompactionBusy | StoreError::ReadOnly { .. }
-                );
+                )
             }
-        }
+        };
         if reopen {
             self.reopen();
         }
+        // A compaction that meets a newer schema version makes the workspace read-only, whether
+        // or not it took anything in.
+        self.bar_index_if_read_only();
         // A compaction takes in what processes that ended since this one loaded wrote.
         let after = self
             .store
@@ -833,7 +1306,7 @@ impl Core {
             // What the compaction took in is normalized as an import is, and the index is
             // brought current once for both. A repair that fails does not fail the command that
             // triggered the compaction: the reason is in `normalization`.
-            let (normalized, repairs) = self.normalize_after_taking_in();
+            let (normalized, repairs, reopened) = self.normalize_after_taking_in();
             self.normalized = normalized;
             self.sync_index();
             self.emit(&ChangeEvent {
@@ -848,6 +1321,9 @@ impl Core {
                     version: repair.version,
                 });
             }
+            if reopened {
+                self.announce_recovered();
+            }
         }
     }
 
@@ -856,16 +1332,36 @@ impl Core {
     /// report and never an error: what was taken in is durable, the half-written commit is
     /// dropped by opening the store again, and the next open, import or compaction that takes in
     /// changes recomputes the repair. The index is not touched: the caller brings it current once.
-    fn normalize_after_taking_in(&mut self) -> (Normalized, Vec<normalize::Committed>) {
+    /// The last value is whether a failed repair made the core open the workspace again: the
+    /// caller then announces what it reads, after the events of what committed before.
+    fn normalize_after_taking_in(&mut self) -> (Normalized, Vec<normalize::Committed>, bool) {
         let fail_at = self.fail_repair.take();
         let Some(store) = self.store.as_mut() else {
-            return (Normalized::default(), Vec::new());
+            return (Normalized::default(), Vec::new(), false);
         };
         let outcome = normalize::run(store, &self.config, fail_at, self.max_passes);
+        let failed = outcome.failed.is_some();
         if let Some(err) = outcome.failed {
             drop(self.failed(err));
         }
-        (outcome.report, outcome.committed)
+        (outcome.report, outcome.committed, failed)
+    }
+
+    /// How many log segments of other processes the calls of
+    /// [`take_in_local_changes`](Self::take_in_local_changes) opened for reading since this core
+    /// last opened the workspace. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn segments_opened(&self) -> u64 {
+        self.store.as_ref().map_or(0, Store::segments_opened)
+    }
+
+    /// How many times a compaction was started since this core was opened or created. Not part of
+    /// the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn compaction_attempts(&self) -> u64 {
+        self.compaction_attempts
     }
 
     /// A test hook: the next command fails once `steps` of its steps are written, as the
@@ -899,11 +1395,28 @@ impl Core {
         self.max_passes = max_passes;
     }
 
+    /// A test hook: the log cannot be appended to when the next import or compaction rewrites
+    /// the schema version register, so that the rewrite fails after its commit. Not part of
+    /// the API.
+    #[doc(hidden)]
+    pub fn fail_next_register_rewrite(&mut self) {
+        if let Some(store) = self.store.as_mut() {
+            store.fail_next_register_rewrite();
+        }
+    }
+
     /// A test hook: `hook` runs after every command's commit is durable and before the index
     /// is updated for it, so that a test can stop the process between the two.
     #[doc(hidden)]
     pub fn set_after_commit_hook(&mut self, hook: impl Fn() + Send + 'static) {
         self.after_commit = Some(Box::new(hook));
+    }
+
+    /// A test hook: `hook` runs after the core has decided how to write to the index file and
+    /// before it writes, so that a test can have another process write to the file in between.
+    #[doc(hidden)]
+    pub fn set_index_before_write_hook(&mut self, hook: impl FnMut() + Send + 'static) {
+        self.index.set_before_write(Box::new(hook));
     }
 
     /// A test hook: `probe` runs right before each change event is sent, with the core as a
@@ -941,6 +1454,22 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_index_update(&mut self) {
         self.index.fail_next_update();
+    }
+
+    /// How many times the whole index was rebuilt from the document since this core was opened
+    /// or created. Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn index_rebuilds(&self) -> u64 {
+        self.index.rebuilds()
+    }
+
+    /// How long the last index sync (the catch-up of an import, a compaction or an open) took.
+    /// Not part of the API.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn last_index_sync(&self) -> std::time::Duration {
+        self.index.last_sync()
     }
 
     /// Whether the index is usable and the file records the version of this document right now.

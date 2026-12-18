@@ -9,6 +9,7 @@ import { installMatchMedia } from "@/test/match-media";
 import {
   canMatchScreenshots,
   fontsReady,
+  releasePointer,
   SCREENSHOT_SKIP_REASON,
 } from "@/test/screenshot";
 
@@ -27,6 +28,7 @@ async function renderSwitch(theme: "light" | "dark") {
     </ThemeProvider>,
   );
   await fontsReady();
+  await releasePointer();
   return page.getByTestId("theme-switch-shot");
 }
 

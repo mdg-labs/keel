@@ -30,12 +30,12 @@ import type {
 } from "@/lib/bindings.gen";
 
 /**
- * The search parameters of the list and board routes with the saved view that is open: the `view`
+ * The search parameters of the list, board, calendar and Gantt routes with the saved view that is open: the `view`
  * parameter is the ID of the view, whose state the other parameters then start from.
  */
 export type ViewSearch = ListSearch & { view?: string };
 
-/** Reads the search parameters of a project's list or board; `view` is dropped unless it is a non-empty string. */
+/** Reads the search parameters of a project's list or board (the calendar adds its own); `view` is dropped unless it is a non-empty string. */
 export function parseViewSearch(search: Record<string, unknown>): ViewSearch {
   return {
     ...parseListSearch(search),
@@ -51,12 +51,12 @@ export type ViewState = {
 };
 
 /**
- * Whether a view of `kind` keeps the sort and the grouping. The board shows and edits only the
- * filter: the list's sort and grouping stay in the URL for the list, and a board view neither
- * saves them, compares them nor writes them back. Every other kind keeps all three.
+ * Whether a view of `kind` keeps the sort and the grouping. The board, the calendar and the Gantt
+ * chart show and edit only the filter: the list's sort and grouping stay in the URL for the list,
+ * and a board, calendar or Gantt view neither saves them, compares them nor writes them back.
  */
 function keepsLayout(kind: ViewKind): boolean {
-  return kind !== "board";
+  return kind !== "board" && kind !== "calendar" && kind !== "gantt";
 }
 
 /** The state the URL carries, as a view of `kind` keeps it. */
@@ -71,7 +71,7 @@ export function stateOfSearch(search: ListSearch, kind: ViewKind): ViewState {
 
 /**
  * The search parameters of a state of a view of `kind`. For the list the ones the state does not
- * use are `undefined`, so that applying it clears them; for the board only the filter is named, so
+ * use are `undefined`, so that applying it clears them; for the other pages only the filter is named, so
  * that a change of the open page's URL leaves the list's sort and grouping in it as they are. The
  * sidebar's link to a view starts a new URL instead, of these and the view's ID.
  */
@@ -182,8 +182,8 @@ function stored(state: ViewState): string {
 }
 
 /**
- * The fields of an `update_view` that put the state on screen into a view of `kind`. The board
- * neither shows nor edits the sort and the grouping, so it leaves the stored ones alone.
+ * The fields of an `update_view` that put the state on screen into a view of `kind`. The board,
+ * the calendar and the Gantt chart neither show nor edit the sort and the grouping, so they leave the stored ones alone.
  */
 export function viewUpdate(
   state: ViewState,

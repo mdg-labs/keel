@@ -23,8 +23,16 @@ full-text search, and views over thousands of tasks.
    filters, sorting and full-text search.
 3. The index records which document version it reflects (a version vector of the document, stored
    as bytes and compared byte for byte). On open, an index that is missing, corrupt, of another
-   index schema version, or recorded at another document version than the document's is rebuilt
-   before it answers queries.
+   index schema version, or recorded at a version the document does not hold and is not behind is
+   rebuilt before it answers queries; one recorded at an earlier version of the document is caught
+   up from the changes since that version, and one recorded at a version the document is behind
+   is left alone until the document has taken that in (note of 2026-12-16). The rows a catch-up
+   writes again are those of the entities the history records of the commits since then name and of
+   those whose state differs between the two versions as the merged document reads it, because a
+   write that wins against a concurrent one changes an entity that no record of its own commit
+   names; a catch-up that cannot tell (a container the recorded version held is gone from the
+   document, a tree node it held has another `id` now or is back in the tree, or a commit cannot
+   be placed) rebuilds (note of 2026-12-17).
 4. Nothing reads business data from SQLite to decide a write. Commands validate against the
    document state (see [ADR-0004](0004-single-write-path.md)).
 
@@ -34,8 +42,8 @@ full-text search, and views over thousands of tasks.
 - Every query result is reproducible from the document alone, which the convergence tests use:
   two converged replicas must also produce equal query results ([ADR-0006](0006-convergence-tests.md)).
 - Writes have two steps (document commit, then index update). A crash between them is harmless,
-  because the next open finds the recorded version differs from the document's and rebuilds the
-  index.
+  because the next open finds the recorded version is an earlier one of the document's and
+  catches the index up from it.
 - Memory and load time of the document at ~10,000 tasks must be acceptable; the CRDT spike measures
   it.
 - Index rebuild time is a user-visible cost (first start, after an upgrade). It is measured in M1.
@@ -45,14 +53,29 @@ full-text search, and views over thousands of tasks.
 - **2026-12-11:** rule 3 and the consequence on a crash between the two write steps state the
   recorded version as the code keeps it. It is a version vector of the document (for each peer
   that has written, how much of its history the document holds), not Loro's frontiers, and the
-  index does not interpret it (`keel_store::Version::to_bytes`, `keel_index::Index::open`). An
-  index recorded at another version is rebuilt in full, after a crash between the commit and the
-  index update as after an import or a compaction that took in changes; an incremental catch-up
-  from the changes since the recorded version is not implemented (#54). The recorded version need
-  not be an ancestor of the document's (the index of another history), and the library's diff
-  between two versions is not part of the store's API. Until the index is current, queries are
-  answered from the document, through a temporary index built in memory where the query needs one,
-  so every answer is the document's (`keel-core`, module docs of `pipeline` and `query`).
+  index does not interpret it (`keel_store::Version::to_bytes`, `keel_index::Index::open`). The
+  recorded version need not be an ancestor of the document's (the index of another history).
+  Until the index is current, queries are answered from the document, through a temporary index
+  built in memory where the query needs one, so every answer is the document's (`keel-core`,
+  module docs of `pipeline` and `query`).
+- **2026-12-16:** the index is caught up from the version it records, not rebuilt, when that
+  version is an earlier one of the document (#54). After a crash between the commit and the index
+  update, an import, a compaction that took in changes and an open, the core asks the file which
+  version it records. `keel_store::Version::from_bytes` turns the bytes back into a version and
+  `Version::compare` says whether the document holds it and has gone past it. Then
+  `WorkspaceDoc::history_since` derives the history records of the commits the file lacks (the
+  store's API still has no diff between two versions, only the records of those commits), and
+  `keel_index::Index::apply_changes` writes the entities they name and the records themselves in
+  one transaction that records the document's version last. The index crate still does not
+  interpret the version: the core compares it. The index is rebuilt in full instead when the
+  recorded version is not one the document holds or lies behind, when a change history cannot
+  place or a commit that began before the recorded version is cut across it, when a commit wrote
+  the `peers` map while the index holds history rows of commits without metadata, and when a step
+  fails. A file that already records the document's version is used as it is, also by a process
+  that holds a handle on it from before, and a file that records a version the document is behind
+  is left alone, so the local processes share one file (ADR-0012, note of 2026-12-16). Each write
+  checks inside its own transaction that the file still records the version the decision was made
+  on; otherwise it writes nothing and the core decides again from what the file records now.
 
 ## Alternatives considered
 

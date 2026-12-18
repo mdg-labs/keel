@@ -102,7 +102,11 @@ describe("a workspace that closes while the app and the detail panel are mounted
     await expect
       .element(alert.getByText("The workspace could not be opened", { exact: true }))
       .toBeInTheDocument();
-    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([{ retry: false }]);
+    // The change that closed the workspace names no entity, so it reads the info again, without a retry.
+    expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
+      { retry: false },
+    ]);
 
     shell.state.items[0].title = "Task 1, renamed";
     await page.getByRole("button", { name: "Try again", exact: true }).click();
@@ -110,6 +114,7 @@ describe("a workspace that closes while the app and the detail panel are mounted
       .element(page.getByRole("button", { name: "Task 1, renamed", exact: true }))
       .toBeInTheDocument();
     expect(shell.callsOf("workspace_info").map((call) => call.payload)).toEqual([
+      { retry: false },
       { retry: false },
       { retry: true },
     ]);

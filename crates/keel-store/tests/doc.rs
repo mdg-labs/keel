@@ -299,10 +299,16 @@ mod doc {
     fn schema_version() {
         let doc = new_doc(1);
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+        assert_eq!(doc.schema_register().unwrap(), CURRENT_SCHEMA_VERSION);
         assert_eq!(doc.workspace_id().unwrap(), id(1));
         let export = doc.canonical_export();
-        assert_eq!(export["meta"]["schema_version"], serde_json::json!(3));
+        assert_eq!(export["meta"]["schema_version"], serde_json::json!(5));
+        assert_eq!(
+            export["meta"]["schema_versions"],
+            serde_json::json!({ "5": true }),
+            "a new document records the version it was created at"
+        );
         assert_eq!(
             export["meta"]["workspace_id"],
             serde_json::json!(id::<keel_domain::WorkspaceId>(1).to_string())
@@ -312,6 +318,85 @@ mod doc {
             None,
             "no name has been written yet"
         );
+    }
+
+    /// A snapshot of a document whose `meta` holds `register` and, if given, the set `members`
+    /// (each entry a key and its value).
+    fn snapshot_with_versions(
+        register: i64,
+        members: Option<&[(&str, loro::LoroValue)]>,
+    ) -> Vec<u8> {
+        let raw = loro::LoroDoc::new();
+        let meta = raw.get_map("meta");
+        meta.insert("schema_version", register).unwrap();
+        meta.insert(
+            "workspace_id",
+            id::<keel_domain::WorkspaceId>(1).to_string(),
+        )
+        .unwrap();
+        if let Some(members) = members {
+            let set = meta
+                .insert_container("schema_versions", loro::LoroMap::new())
+                .unwrap();
+            for (key, value) in members {
+                set.insert(key, value.clone()).unwrap();
+            }
+        }
+        raw.get_tree("tree").enable_fractional_index(0);
+        raw.commit();
+        raw.export(loro::ExportMode::Snapshot).unwrap()
+    }
+
+    #[test]
+    fn the_version_is_the_highest_of_the_register_and_the_set() {
+        let yes = loro::LoroValue::from(true);
+        let version_of = |register, members: Option<&[(&str, loro::LoroValue)]>| {
+            let doc =
+                WorkspaceDoc::from_snapshot(&snapshot_with_versions(register, members)).unwrap();
+            assert_eq!(
+                doc.schema_register().unwrap(),
+                u32::try_from(register).unwrap()
+            );
+            doc.schema_version().unwrap()
+        };
+        // A document written before the set existed: the register is the version.
+        assert_eq!(version_of(3, None), 3);
+        assert_eq!(version_of(3, Some(&[])), 3);
+        // The set is ahead of the register: a merge left the register at the lower value.
+        assert_eq!(
+            version_of(2, Some(&[("2", yes.clone()), ("3", yes.clone())])),
+            3
+        );
+        // The register is ahead of the set, or the set lacks the register's version: neither
+        // lowers the version.
+        assert_eq!(version_of(3, Some(&[("2", yes.clone())])), 3);
+        assert_eq!(version_of(2, Some(&[("1", yes.clone())])), 2);
+        // A set that lacks lower versions still reads as its highest member.
+        assert_eq!(version_of(3, Some(&[("4", yes)])), 4);
+    }
+
+    #[test]
+    fn a_set_entry_that_is_not_a_version_is_refused() {
+        use loro::LoroValue;
+        let yes = || LoroValue::from(true);
+        let cases: [(&str, (&str, LoroValue)); 7] = [
+            ("not a number", ("four", yes())),
+            ("zero", ("0", yes())),
+            ("not canonical", ("04", yes())),
+            ("negative", ("-1", yes())),
+            ("above the range", ("4294967296", yes())),
+            ("false", ("4", LoroValue::from(false))),
+            ("text", ("4", LoroValue::from("true"))),
+        ];
+        for (label, entry) in cases {
+            // A load reads the version, so a document that cannot be read is no workspace.
+            let refused = WorkspaceDoc::from_snapshot(&snapshot_with_versions(3, Some(&[entry])));
+            assert!(
+                matches!(refused, Err(StoreError::InvalidBlob(_))),
+                "{label}: {:?}",
+                refused.err()
+            );
+        }
     }
 
     #[test]

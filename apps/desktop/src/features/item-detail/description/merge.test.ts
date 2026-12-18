@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Edit, LCS_CELLS, remoteEdits } from "./merge";
+import { changedLines, type Edit, LCS_CELLS, remoteEdits } from "./merge";
 import { isCrlfOnly, normalizeBreaks } from "./text";
 
 /** What `local` becomes when the edits are applied, the way an editor applies them (all at once, offsets of `local`). */
@@ -376,5 +376,19 @@ describe("line endings", () => {
 
   it("writes every break as LF", () => {
     expect(normalizeBreaks("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
+  });
+});
+
+describe("changedLines", () => {
+  it("counts the larger side of each change, and nothing for equal text", () => {
+    expect(changedLines("a\nb", "a\nb")).toBe(0);
+    expect(changedLines("a", "a\nX\nY")).toBe(2);
+    expect(changedLines("a\nX", "a\nX\nY")).toBe(1);
+    expect(changedLines("a\nb\nc", "a\nB\nc")).toBe(1);
+    expect(changedLines("a\nb\nc", "a")).toBe(2);
+  });
+
+  it("reads \r\n and \n as the same break", () => {
+    expect(changedLines("a\r\nb", "a\nb")).toBe(0);
   });
 });
