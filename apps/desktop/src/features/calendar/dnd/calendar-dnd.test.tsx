@@ -49,10 +49,13 @@ function task(shell: Shell, id: string, title: string, dates: { start?: string; 
 
 const cell = (day: string) => document.querySelector<HTMLElement>(`[data-day="${day}"]`) as HTMLElement;
 
+/** The accessible name of a chip is its title, then its status and "overdue", joined by commas. */
+const named = (title: string) => new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`);
+
 /** The chips of an item: more than one for a bar that breaks over weeks. */
 const chipsOf = (title: string) =>
   [...document.querySelectorAll<HTMLElement>("[data-slot=calendar-chip]")].filter(
-    (chip) => chip.getAttribute("aria-label") === title,
+    (chip) => chip.getAttribute("aria-label")?.split(", ")[0] === title,
   );
 const chip = (title: string) => chipsOf(title)[0] as HTMLElement;
 const dayOf = (element: Element | undefined) =>
@@ -182,7 +185,7 @@ const altShift = (key: string) => `{Alt>}{Shift>}{${key}}{/Shift}{/Alt}`;
 
 async function ready(path = "/projects/p1/calendar") {
   const rendered = await renderApp(path);
-  await expect.element(page.getByRole("button", { name: "Due only", exact: true })).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: named("Due only") })).toBeInTheDocument();
   await vi.waitFor(() => expect(chipsOf("Span")).toHaveLength(1));
   return rendered;
 }
@@ -296,7 +299,7 @@ describe("a calendar that scrolls during a drag", () => {
     const shell = seed();
     // A week of the month layout is 96 px high at least, so the chips of the busiest week do not all fit: these two do.
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Start only", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Start only") })).toBeInTheDocument();
     await vi.waitFor(() => expect(chipsOf("Span")).toHaveLength(1));
     const grid = document.querySelector<HTMLElement>("[role=grid]") as HTMLElement;
     expect(grid.scrollHeight - grid.clientHeight).toBeGreaterThan(SCROLL);
@@ -412,7 +415,7 @@ describe("resizing a span", () => {
     await userEvent.tab({ shift: true });
     const focused = document.activeElement as HTMLElement;
     expect(focused.matches("[data-slot=calendar-chip]")).toBe(true);
-    expect(focused.getAttribute("aria-label")).toBe("Across weeks");
+    expect(focused.getAttribute("aria-label")).toBe("Across weeks, To do");
     const own = handle("Across weeks", "due", focused);
     await vi.waitFor(() => expect(getComputedStyle(own).opacity).toBe("1"));
   });

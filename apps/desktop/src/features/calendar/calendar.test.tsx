@@ -79,9 +79,12 @@ function seedItems(shell: Shell) {
 const dialog = () => page.getByRole("dialog");
 const grid = () => page.getByRole("grid", { name: "Calendar" });
 const cell = (day: string) => document.querySelector<HTMLElement>(`[data-day="${day}"]`) as HTMLElement;
+/** The accessible name of a chip is its title, then its status and "overdue", joined by commas. */
+const named = (title: string) => new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(,|$)`);
+const titleOf = (label: string | null) => (label ?? "").split(", ")[0];
 const chipsIn = (day: string) => [...cell(day).querySelectorAll<HTMLElement>("[data-slot=calendar-chip]")];
 const chipTitles = () =>
-  [...document.querySelectorAll<HTMLElement>("[data-slot=calendar-chip]")].map((chip) => chip.getAttribute("aria-label"));
+  [...document.querySelectorAll<HTMLElement>("[data-slot=calendar-chip]")].map((chip) => titleOf(chip.getAttribute("aria-label")));
 /** The computed colour a token resolves to, read off a probe so that colour spaces compare equal. */
 function tokenColor(token: string): string {
   const probe = document.createElement("div");
@@ -204,10 +207,10 @@ describe("the month layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Due on the tenth", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Due on the tenth") })).toBeInTheDocument();
 
-    expect(chipsIn("2026-12-10").map((chip) => chip.getAttribute("aria-label"))).toEqual(["Due on the tenth"]);
-    expect(chipsIn("2026-12-03").map((chip) => chip.getAttribute("aria-label"))).toEqual(["Starts on the third"]);
+    expect(chipsIn("2026-12-10").map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Due on the tenth"]);
+    expect(chipsIn("2026-12-03").map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Starts on the third"]);
     expect(chipTitles()).not.toContain("Undated");
     expect(chipTitles()).not.toContain("In the spring");
     // Six items are on the days drawn: the two one-date items, the late and the finished one, and the two bars.
@@ -218,11 +221,11 @@ describe("the month layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Across a week" }).first()).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") }).first()).toBeInTheDocument();
 
     const nextWeek = weekStart("2026-12-13", FIRST) > "2026-12-13" ? weekStart("2026-12-13", FIRST) : weekStart("2026-12-16", FIRST);
-    expect(chipsIn("2026-12-09").map((chip) => chip.getAttribute("aria-label"))).toEqual(["Across a week"]);
-    expect(chipsIn(nextWeek).map((chip) => chip.getAttribute("aria-label"))).toEqual(["Across a week"]);
+    expect(chipsIn("2026-12-09").map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Across a week"]);
+    expect(chipsIn(nextWeek).map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Across a week"]);
     expect(chipTitles().filter((title) => title === "Across a week")).toHaveLength(2);
 
     const unit = cell("2026-12-09").getBoundingClientRect().width;
@@ -245,7 +248,7 @@ describe("the month layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Across the year end" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across the year end") })).toBeInTheDocument();
     const rangeEnd = rangeOf("month", "2026-12-16", FIRST).to;
     expect(chipsIn("2026-12-28")).toHaveLength(1);
     const bar = chipsIn("2026-12-28")[0] as HTMLElement;
@@ -257,7 +260,7 @@ describe("the month layout", () => {
     await vi.waitFor(() => expect(chipTitles()).toContain("Across the year end"));
     const first = rangeOf("month", "2027-01-16", FIRST).from;
     const startCell = first > "2026-12-28" ? first : "2026-12-28";
-    expect(chipsIn(startCell).map((chip) => chip.getAttribute("aria-label"))).toEqual(["Across the year end"]);
+    expect(chipsIn(startCell).map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Across the year end"]);
     const ends = chipsIn("2027-01-05")[0];
     // The bar ends on 5 January, so no chip starts there: it is the same bar as the one that started the week.
     expect(ends).toBeUndefined();
@@ -267,7 +270,7 @@ describe("the month layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Late", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Late") })).toBeInTheDocument();
     expect(chipsIn("2026-12-01")[0]?.querySelector("[aria-label=Overdue]")).not.toBeNull();
     expect(chipsIn("2026-12-02")[0]?.querySelector("[aria-label=Overdue]")).toBeNull();
     expect(chipsIn("2026-12-10")[0]?.querySelector("[aria-label=Overdue]")).not.toBeNull();
@@ -278,7 +281,7 @@ describe("the month layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar");
-    const chip = page.getByRole("button", { name: "Across a week" }).first();
+    const chip = page.getByRole("button", { name: named("Across a week") }).first();
     await expect.element(chip).toBeInTheDocument();
     const element = chipsIn("2026-12-09")[0] as HTMLElement;
     expect(element.querySelector("[data-slot=status-mark]")?.getAttribute("data-category")).toBe("in_progress");
@@ -335,11 +338,24 @@ describe("the month layout", () => {
     expect(last.getBoundingClientRect().top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 1);
   });
 
+  it("names a chip for its title, its status and whether it is overdue", async () => {
+    const shell = seed();
+    seedItems(shell);
+    await renderApp("/projects/p1/calendar");
+    await expect.element(page.getByRole("button", { name: named("Late") })).toBeInTheDocument();
+    const label = (day: string) => chipsIn(day)[0]?.getAttribute("aria-label");
+    expect(label("2026-12-01")).toBe("Late, To do, overdue");
+    expect(label("2026-12-02")).toBe("Finished, Done");
+    expect(label("2026-12-03")).toBe("Starts on the third, To do");
+    expect(label("2026-12-09")).toBe("Across a week, In progress");
+    expect(page.getByRole("button", { name: "Late, To do, overdue", exact: true }).elements()).toHaveLength(1);
+  });
+
   it("opens the item's panel from a chip and marks the chip selected, and redraws when the item changes elsewhere", async () => {
     const shell = seed();
     const item = task(shell, "Move me", { due: "2026-12-10" }, TODO, "move");
     const { router } = await renderApp("/projects/p1/calendar");
-    await page.getByRole("button", { name: "Move me", exact: true }).click();
+    await page.getByRole("button", { name: named("Move me") }).click();
     await vi.waitFor(() => expect(router.state.location.search).toMatchObject({ item: "move" }));
     await vi.waitFor(() => expect(chipsIn("2026-12-10")[0]?.getAttribute("data-selected")).toBe("true"));
 
@@ -353,7 +369,7 @@ describe("the month layout", () => {
     const shell = seed();
     task(shell, "Keyed", { due: "2026-12-10" }, TODO, "keyed");
     const { router } = await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Keyed", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Keyed") })).toBeInTheDocument();
     chipsIn("2026-12-10")[0]?.focus();
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(router.state.location.search).toMatchObject({ item: "keyed" }));
@@ -365,7 +381,7 @@ describe("the week layout", () => {
     const shell = seed();
     seedItems(shell);
     const { router } = await renderApp("/projects/p1/calendar?layout=week&date=2026-12-16");
-    await expect.element(page.getByRole("button", { name: "Across a week" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") })).toBeInTheDocument();
 
     const start = weekStart("2026-12-16", FIRST);
     const days = [...document.querySelectorAll<HTMLElement>("[data-slot=calendar-day]")].map((day) => day.dataset.day);
@@ -383,7 +399,7 @@ describe("the week layout", () => {
     const shell = seed();
     for (let index = 1; index <= 12; index += 1) task(shell, `Busy ${index}`, { due: "2026-12-16" });
     await renderApp("/projects/p1/calendar?layout=week");
-    await expect.element(page.getByRole("button", { name: "Busy 12", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Busy 12") })).toBeInTheDocument();
     expect(chipsIn("2026-12-16")).toHaveLength(12);
     expect(page.getByRole("button", { name: /more$/ }).elements()).toEqual([]);
   });
@@ -392,7 +408,7 @@ describe("the week layout", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp("/projects/p1/calendar?layout=week&date=2026-12-10");
-    await expect.element(page.getByRole("button", { name: "Across a week" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") })).toBeInTheDocument();
     const end = weekEnd("2026-12-10", FIRST);
     const bar = chipsIn("2026-12-09")[0] as HTMLElement;
     expect(bar).toBeDefined();
@@ -517,7 +533,7 @@ describe("the navigation row", () => {
     seedItems(shell);
     await renderApp("/projects/p1/calendar?date=2026-04-20");
     await expect.element(page.getByRole("heading", { name: "April 2026" })).toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "In the spring" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("In the spring") })).toBeInTheDocument();
     expect(count()).toBe("1 item");
   });
 
@@ -542,7 +558,7 @@ describe("the filter", () => {
     const shell = seed();
     seedItems(shell);
     await renderApp(`/projects/p1/calendar?filter=${filter}`);
-    await expect.element(page.getByRole("button", { name: "Across a week" }).first()).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") }).first()).toBeInTheDocument();
     expect(chipTitles().filter((title) => title !== "Across a week")).toEqual([]);
     expect(count()).toBe("1 item");
 
@@ -582,11 +598,11 @@ describe("the filter", () => {
     const shell = seed();
     task(shell, "Backwards", { start: "2027-02-10", due: "2026-10-05" });
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Backwards" }).first()).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Backwards") }).first()).toBeInTheDocument();
     const range = rangeOf("month", "2026-12-16", FIRST);
     // A bar that goes on past a week is drawn again at the start of the next one.
     for (const week of range.weeks) {
-      expect(chipsIn(week[0] as string).map((chip) => chip.getAttribute("aria-label"))).toEqual(["Backwards"]);
+      expect(chipsIn(week[0] as string).map((chip) => titleOf(chip.getAttribute("aria-label")))).toEqual(["Backwards"]);
     }
     expect(count()).toBe("1 item");
   });
@@ -617,7 +633,7 @@ describe("the filter", () => {
     await expect.element(page.getByRole("button", { name: "Today", exact: true })).toBeInTheDocument();
     await page.getByRole("button", { name: "Clear filters", exact: true }).first().click();
     await vi.waitFor(() => expect(router.state.location.search.filter).toBeUndefined());
-    await expect.element(page.getByRole("button", { name: "Across a week" }).first()).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") }).first()).toBeInTheDocument();
   });
 });
 
@@ -647,7 +663,7 @@ describe("the states", () => {
     await expect.element(page.getByRole("button", { name: "Today", exact: true })).toBeInTheDocument();
 
     release();
-    await expect.element(page.getByRole("button", { name: "Due on the tenth" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Due on the tenth") })).toBeInTheDocument();
     expect(document.querySelector("[data-slot=calendar-day] [data-slot=skeleton]")).toBeNull();
   });
 
@@ -680,7 +696,7 @@ describe("the states", () => {
     const shell = seed();
     const item = task(shell, "Stays", { due: "2026-12-10" });
     await renderApp("/projects/p1/calendar");
-    await expect.element(page.getByRole("button", { name: "Stays", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Stays") })).toBeInTheDocument();
 
     item.due_date = "2026-12-11";
     shell.state.failNext.set(
@@ -690,7 +706,7 @@ describe("the states", () => {
     await shell.emitChange([{ type: "item", id: item.id }]);
     await expect.element(page.getByText("The calendar could not be refreshed", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByText("storage: the index is busy")).toBeInTheDocument();
-    expect(page.getByRole("button", { name: "Stays", exact: true }).elements()).toHaveLength(1);
+    expect(page.getByRole("button", { name: named("Stays") }).elements()).toHaveLength(1);
 
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect.element(page.getByText("The calendar could not be refreshed")).not.toBeInTheDocument();
@@ -708,13 +724,13 @@ describe("the states", () => {
     counts.fail();
     await shell.emitChange([{ type: "item", id: item.id }]);
     await expect.element(page.getByText("The calendar could not be refreshed", { exact: true })).toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "Dated since", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Dated since") })).toBeInTheDocument();
     expect(page.getByText("No dated items").elements()).toEqual([]);
 
     counts.recover();
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect.element(page.getByText("The calendar could not be refreshed")).not.toBeInTheDocument();
-    await expect.element(page.getByRole("button", { name: "Dated since", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Dated since") })).toBeInTheDocument();
   });
 
   it("keeps the refresh error beside the empty state when the count that says it is empty was refreshed", async () => {
@@ -750,7 +766,7 @@ describe("the states", () => {
     await expect.element(page.getByRole("button", { name: "Next month" })).toBeInTheDocument();
 
     await page.getByRole("button", { name: "Try again", exact: true }).click();
-    await expect.element(page.getByRole("button", { name: "Due on the tenth" })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Due on the tenth") })).toBeInTheDocument();
     expect(page.getByText("The calendar could not be loaded").elements()).toEqual([]);
   });
 });
@@ -758,7 +774,7 @@ describe("the states", () => {
 describe("the keyboard", () => {
   async function ready(path = "/projects/p1/calendar") {
     const rendered = await renderApp(path);
-    await expect.element(page.getByRole("button", { name: "Due on the tenth", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Due on the tenth") })).toBeInTheDocument();
     return rendered;
   }
 
@@ -882,9 +898,9 @@ describe("the keyboard", () => {
     await ready();
     cell("2026-12-02").focus();
     await userEvent.tab();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Finished");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Finished, Done");
     await userEvent.tab();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Starts on the third");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Starts on the third, To do");
     expect(getComputedStyle(document.activeElement as Element).boxShadow).not.toBe("none");
   });
 
@@ -929,7 +945,7 @@ describe("the keyboard", () => {
     const shell = seed();
     seedItems(shell);
     const { router } = await renderApp("/projects/p1/list");
-    await expect.element(page.getByRole("button", { name: "Due on the tenth", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Due on the tenth") })).toBeInTheDocument();
     await userEvent.keyboard("g");
     await userEvent.keyboard("c");
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/calendar"));
@@ -985,7 +1001,7 @@ describe("saved views", () => {
     await page.getByRole("link", { name: "Planned", exact: true }).click();
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/calendar"));
     expect(router.state.location.search).toMatchObject({ view: "v1" });
-    await expect.element(page.getByRole("button", { name: "Across a week" }).first()).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: named("Across a week") }).first()).toBeInTheDocument();
     expect(chipTitles().filter((title) => title !== "Across a week")).toEqual([]);
     expect(page.getByText("Modified").elements()).toEqual([]);
   });

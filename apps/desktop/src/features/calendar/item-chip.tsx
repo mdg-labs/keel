@@ -10,7 +10,8 @@ import { isOverdue } from "./calendar-days";
  * An item on the calendar (docs/design.md section 6.11): the card of 6.4 as a 22 px chip with its
  * status mark, its title and its key at the right. The title truncates; the key is the first thing
  * to go when the chip is too narrow, since it wraps below the line and the chip clips it. The full
- * line is in the tooltip. A done item has a muted title and an item past its due day that is not
+ * line is in the tooltip, and the button's name is the title, the status and "overdue", joined by
+ * commas. A done item has a muted title and an item past its due day that is not
  * done carries a clock in `--overdue` before its key. `selected` is an item whose panel is open;
  * `continuesBefore` and `continuesAfter` are the ends of a bar that goes on in the week before or
  * after, drawn square. The chip is the button that opens the item: the rest of `props` and its
@@ -45,12 +46,14 @@ export function ItemChip({
   const { node } = row;
   const done = status?.category === "done";
   const overdue = isOverdue(node, status?.category, today);
+  // The button is named for what its marks say too, since they are not read as its content.
+  const label = [node.title, status?.name, overdue ? "overdue" : undefined].filter(Boolean).join(", ");
   return (
     <Tooltip disabled={dragging || lifted}>
       <TooltipTrigger
         render={
           <button
-            aria-label={node.title}
+            aria-label={label}
             className={cn(
               "group/chip relative z-10 flex h-5.5 min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden rounded-control border border-card-border bg-card px-1.5 text-left text-card-foreground text-ui leading-5 outline-none transition-colors duration-(--motion-fast) hover:border-card-border-hover focus-visible:ring-2 focus-visible:ring-ring",
               selected && "bg-brand-subtle",

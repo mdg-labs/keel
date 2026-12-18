@@ -20,7 +20,7 @@ describe("the calendar screenshots", () => {
       it(`matches the baseline of the ${layout} layout in the ${theme} theme`, async () => {
         const { client } = await openForScreenshot(`/projects/${KEEL}/calendar${query}`, theme);
         await expect
-          .element(page.getByRole("button", { name: "Launch the first release", exact: true }).first())
+          .element(page.getByRole("button", { name: /^Launch the first release(,|$)/ }).first())
           .toBeInTheDocument();
         await vi.waitFor(() =>
           expect(document.querySelectorAll("[data-slot=calendar-chip]").length).toBeGreaterThan(0),
