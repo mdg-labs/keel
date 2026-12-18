@@ -1,5 +1,5 @@
 import { type UseQueryResult, useQueries } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { type Condition, itemsFilter } from "@/features/filters/ast";
 import { datedFilter } from "@/features/calendar/use-calendar-items";
 import { useItemPages } from "@/features/list/use-item-pages";
@@ -119,6 +119,13 @@ export function useGanttItems(
   );
 
   const reads = [all, dated, ...(filtered ? [datedMatching] : []), project, workflows] as const;
+  // The first drawing waits for the reads of the children too, so that the chart is drawn once, in
+  // the order the core gave, and not again for each read that arrives after it. Once drawn it
+  // stays: the reads of parents that a later page brings in do not take the chart away again.
+  const [ordered, setOrdered] = useState(false);
+  const orderRead = siblings.reads.every((read) => !read.isPending);
+  const allRead = reads.every((read) => read.data !== undefined);
+  if (allRead && orderRead && !ordered) setOrdered(true);
   const failed = reads.find((read) => read.isError && read.data === undefined);
   if (failed) {
     const error = failed.error as CoreError;
@@ -130,7 +137,7 @@ export function useGanttItems(
       },
     };
   }
-  if (reads.some((read) => read.data === undefined)) return { state: "pending" };
+  if (!allRead || !(ordered || orderRead)) return { state: "pending" };
 
   const stale = [...reads, ...siblings.reads].find((read) => read.isError);
   let empty: "none" | "filtered" | null = null;

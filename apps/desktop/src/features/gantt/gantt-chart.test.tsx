@@ -168,12 +168,23 @@ describe("the theme", () => {
   it("restyles the chart when .dark is set, without drawing it again", async () => {
     const shell = seed();
     seedOutline(shell);
+    // The chart is drawn once the order of the children has been read, however long that takes:
+    // the read is held back until it is clear that nothing is drawn before it.
+    let release = () => {};
+    shell.state.gates.set(
+      "core_query:list_children",
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
     await renderApp("/projects/p1/gantt");
+    await vi.waitFor(() => expect(shell.callsOf("core_query:list_children")).not.toHaveLength(0));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(document.querySelector(".gantt_container")).toBeNull();
+    release();
     await vi.waitFor(() => expect(barIds()).toHaveLength(5));
-    const container = document.querySelector(".gantt_container") as HTMLElement;
-    const row = document.querySelector(".gantt_grid_data .gantt_row") as HTMLElement;
-    const bars = { todo: barOf("t2"), in_progress: barOf("t1"), done: barOf("s1") };
-    // The chart scrolls to its first date after it is drawn: wait until nothing of it moves any more.
+    // The chart lays itself out and scrolls to its first date after it is drawn: wait until nothing of it moves
+    // any more. What it draws is final by then, as it was not drawn before the read of the order was answered.
     let last = "";
     await vi.waitFor(async () => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -182,9 +193,11 @@ describe("the theme", () => {
       last = now;
       expect(now).toBe(was);
     });
+    const container = document.querySelector(".gantt_container") as HTMLElement;
+    const row = document.querySelector(".gantt_grid_data .gantt_row") as HTMLElement;
+    const bars = { todo: barOf("t2"), in_progress: barOf("t1"), done: barOf("s1") };
     const mutated = vi.fn();
-    const records: string[] = [];
-    const watcher = new MutationObserver((list) => { mutated(); for (const r of list) records.push(`${r.type} ${(r.target as HTMLElement).className} +${r.addedNodes.length} -${r.removedNodes.length} ${r.attributeName}`); });
+    const watcher = new MutationObserver(mutated);
     watcher.observe(container, { childList: true, subtree: true });
 
     const draw = () => ({
@@ -210,9 +223,34 @@ describe("the theme", () => {
     expect(dark.done).not.toBe(light.done);
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     watcher.disconnect();
-    expect(records).toEqual([]);
+    expect(mutated).not.toHaveBeenCalled();
     expect(document.querySelector(".gantt_container")).toBe(container);
     expect(document.querySelector(".gantt_grid_data .gantt_row")).toBe(row);
+  });
+});
+
+describe("drawing the items", () => {
+  it("draws the items once after they and the order of their children are read", async () => {
+    const shell = seed();
+    seedOutline(shell);
+    const original = Gantt.getGanttInstance.bind(Gantt);
+    let drawn = 0;
+    vi.spyOn(Gantt, "getGanttInstance").mockImplementation((...args) => {
+      const instance = original(...args);
+      const batch = instance.batchUpdate.bind(instance);
+      // The chart takes the items it is given in one batch.
+      vi.spyOn(instance, "batchUpdate").mockImplementation((work) => {
+        drawn += 1;
+        batch(work);
+      });
+      return instance;
+    });
+    await renderApp("/projects/p1/gantt");
+    await vi.waitFor(() => expect(barIds()).toHaveLength(5));
+    // The order of the children of "e1" was read, and a read that arrived late would draw again.
+    expect(shell.callsOf("core_query:list_children")).not.toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(drawn).toBe(1);
   });
 });
 
