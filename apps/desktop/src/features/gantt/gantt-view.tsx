@@ -8,6 +8,7 @@ import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
 import { GanttLoading } from "./gantt-skeleton";
 import { type GanttHandle, mountGantt } from "./mount";
+import { useGanttCommands } from "./use-gantt-commands";
 import { useGanttItems } from "./use-gantt-items";
 
 const NO_CONDITIONS: readonly Condition[] = [];
@@ -39,6 +40,7 @@ const RESTORE_FRAMES = 60;
  * rows that are open. A mount that throws is the error boundary's: this component does not catch it.
  */
 function GanttChart({
+  projectId,
   items,
   scale,
   today,
@@ -47,6 +49,7 @@ function GanttChart({
   todayRequest,
   onChart,
 }: {
+  projectId: NodeId;
   items: readonly GanttItem[];
   scale: GanttScale;
   today: LocalDate;
@@ -57,6 +60,12 @@ function GanttChart({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [handle, setHandle] = useState<GanttHandle | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const { shown, edits, readOnly } = useGanttCommands({
+    projectId,
+    items,
+    announce: setAnnouncement,
+  });
   // What the mount reads when it happens, and what a click calls: the latest the view was given.
   const latest = useRef({ onOpenItem, scale });
   useEffect(() => {
@@ -70,6 +79,7 @@ function GanttChart({
       paneWidth: element.clientWidth,
       scale: latest.current.scale,
       onOpen: (id) => latest.current.onOpenItem(id),
+      edits,
     });
     const observer = new ResizeObserver(() => mounted.resize(element.clientWidth));
     observer.observe(element);
@@ -79,7 +89,9 @@ function GanttChart({
       mounted.destroy();
       setHandle(null);
     };
-  }, []);
+  }, [edits]);
+
+  useEffect(() => handle?.setEditable(!readOnly), [handle, readOnly]);
 
   useEffect(() => {
     if (!handle) return;
@@ -87,7 +99,7 @@ function GanttChart({
     return () => onChart?.(false);
   }, [handle, onChart]);
 
-  useEffect(() => handle?.sync(items, today), [handle, items, today]);
+  useEffect(() => handle?.sync(shown, today), [handle, shown, today]);
   useEffect(() => handle?.setScale(scale), [handle, scale]);
   useEffect(() => handle?.select(openItem ?? null), [handle, openItem]);
 
@@ -98,8 +110,9 @@ function GanttChart({
     handle.scrollToToday(today);
   }, [handle, todayRequest, today]);
 
-  // The panel gives the focus back to what had it before it opened, which is nothing when a click
-  // on the row opened it, and the focus is then lost with the panel: put it on that item's row.
+  // The panel gives the focus back to what had it before it opened: nothing when a click on the row
+  // opened it, and a part of the chart that is not a row (the area the bars are drawn on) when a
+  // click on a bar did. The focus is then not on a row: put it on that item's row.
   const opened = useRef(openItem);
   useEffect(() => {
     const closed = opened.current;
@@ -109,8 +122,11 @@ function GanttChart({
     let frames = 0;
     const restore = () => {
       const active = document.activeElement;
-      if (active && active !== document.body && !active.closest("[role=dialog]")) return;
-      if (active === document.body && handle.focusRow(closed)) return;
+      const inPanel = active?.closest("[role=dialog]") != null;
+      const onRow = active?.closest("[role=row]") != null;
+      const inChart = active != null && (root.current?.contains(active) ?? false);
+      if (active && active !== document.body && !inPanel && (onRow || !inChart)) return;
+      if (!inPanel && handle.focusRow(closed)) return;
       if ((frames += 1) < RESTORE_FRAMES) frame = requestAnimationFrame(restore);
     };
     frame = requestAnimationFrame(restore);
@@ -125,6 +141,9 @@ function GanttChart({
       role="region"
     >
       <div className="min-h-0 flex-1" ref={root} />
+      <div aria-atomic="true" aria-live="polite" className="sr-only" data-testid="gantt-announcer">
+        {announcement}
+      </div>
     </div>
   );
 }
@@ -204,6 +223,7 @@ export default function GanttView({
         onChart={onChart}
         onOpenItem={onOpenItem}
         openItem={openItem}
+        projectId={projectId}
         scale={scale}
         today={todayDay}
         todayRequest={todayRequest}

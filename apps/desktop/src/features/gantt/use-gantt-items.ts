@@ -1,16 +1,28 @@
+import { type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 import { type Condition, itemsFilter } from "@/features/filters/ast";
 import { datedFilter } from "@/features/calendar/use-calendar-items";
 import { useItemPages } from "@/features/list/use-item-pages";
-import type { LocalDate, NodeId, SortSpec_Deserialize } from "@/lib/bindings.gen";
-import type { CoreError } from "@/lib/core";
+import type {
+  ItemPage_Serialize,
+  ItemRow_Serialize,
+  LocalDate,
+  NodeId,
+  SortSpec_Deserialize,
+} from "@/lib/bindings.gen";
+import { ask, type CoreError } from "@/lib/core";
+import { coreQueryKey } from "@/lib/query-client";
 import { useCoreQuery } from "@/lib/use-core";
-import { buildItems, type GanttItem } from "./data";
+import { buildItems, type GanttItem, type SiblingOrder } from "./data";
 
 /** The most rows one page of the core holds (`MAX_PAGE_LIMIT`). */
 const PAGE_LIMIT = 1000;
 
-/** The order of the outline: the tree's sibling order, which is the order of the ranks. */
+/**
+ * The order the items are listed in, which is the order of their ranks: the order of the flat
+ * views, and the sibling order of items that were only ever created. The outline follows the
+ * tree's sibling order (`useSiblingOrder`), which a move changes and the rank does not.
+ */
 const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: "ascending" }];
 
 /** What the chart is drawn from, and which of the states of docs/design.md section 6.9 it is in. */
@@ -28,6 +40,26 @@ export type GanttItems =
       /** Pages are still to be read: the items are those so far. */
       loading: boolean;
     };
+
+/** The parents that have more than one of `rows` under them: the ones whose children can be in another order than their ranks. */
+function parentsToOrder(rows: readonly ItemRow_Serialize[]): string[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (row.shown_parent) counts.set(row.shown_parent, (counts.get(row.shown_parent) ?? 0) + 1);
+  }
+  return [...counts].filter(([, count]) => count > 1).map(([parent]) => parent).sort();
+}
+
+/** What the reads of the children of the parents give: their order, and the reads themselves. */
+function combineOrders(results: UseQueryResult<ItemPage_Serialize>[]) {
+  const order = new Map<string, Map<string, number>>();
+  for (const { data } of results) {
+    const parent = data?.rows[0]?.shown_parent;
+    if (!parent) continue;
+    order.set(parent, new Map(data.rows.map((row, at) => [row.node.id, at])));
+  }
+  return { order: order as SiblingOrder, reads: results };
+}
 
 /**
  * Reads what the Gantt chart shows: the items of the project that match `conditions`, a page of at
@@ -65,7 +97,23 @@ export function useGanttItems(
     const workflow = workflows.data?.find((candidate) => candidate.id === project.data?.workflow);
     return new Map((workflow?.statuses ?? []).map((status) => [status.id, status]));
   }, [workflows.data, project.data]);
-  const items = useMemo(() => buildItems(all.rows, statuses, today), [all.rows, statuses, today]);
+  // The outline is in the tree's sibling order, which each parent's children list gives. Until
+  // a list is read, or when it cannot be, its children stand in the order of their ranks.
+  const siblings = useQueries({
+    queries: useMemo(
+      () =>
+        parentsToOrder(all.rows).map((parent) => {
+          const question = { type: "list_children", parent } as const;
+          return { queryKey: coreQueryKey(question), queryFn: () => ask(question, "items") };
+        }),
+      [all.rows],
+    ),
+    combine: combineOrders,
+  });
+  const items = useMemo(
+    () => buildItems(all.rows, statuses, today, siblings.order),
+    [all.rows, statuses, today, siblings.order],
+  );
 
   const reads = [all, dated, ...(filtered ? [datedMatching] : []), project, workflows] as const;
   const failed = reads.find((read) => read.isError && read.data === undefined);
@@ -81,7 +129,7 @@ export function useGanttItems(
   }
   if (reads.some((read) => read.data === undefined)) return { state: "pending" };
 
-  const stale = reads.find((read) => read.isError);
+  const stale = [...reads, ...siblings.reads].find((read) => read.isError);
   let empty: "none" | "filtered" | null = null;
   if (dated.total === 0) empty = "none";
   else if (filtered && datedMatching.total === 0) empty = "filtered";

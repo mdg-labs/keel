@@ -226,6 +226,34 @@ export const KEYMAP: readonly Binding[] = [
   { id: "gantt:first-row", title: "First row", group: "Gantt", scope: "gantt", keys: ["Home"] },
   { id: "gantt:last-row", title: "Last row", group: "Gantt", scope: "gantt", keys: ["End"] },
   { id: "gantt:open", title: "Open the item", group: "Gantt", scope: "gantt", keys: ["Enter"] },
+  {
+    id: "gantt:move-earlier",
+    title: "Move the bar a day earlier",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+ArrowLeft"],
+  },
+  {
+    id: "gantt:move-later",
+    title: "Move the bar a day later",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+ArrowRight"],
+  },
+  {
+    id: "gantt:due-earlier",
+    title: "Move the due date a day earlier",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+shift+ArrowLeft"],
+  },
+  {
+    id: "gantt:due-later",
+    title: "Move the due date a day later",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["alt+shift+ArrowRight"],
+  },
 
   {
     id: "panel:close",

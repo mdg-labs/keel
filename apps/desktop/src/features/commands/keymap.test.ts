@@ -79,6 +79,10 @@ describe("the keymap", () => {
       "gantt:first-row",
       "gantt:last-row",
       "gantt:open",
+      "gantt:move-earlier",
+      "gantt:move-later",
+      "gantt:due-earlier",
+      "gantt:due-later",
     ]);
     expect(KEYMAP.find((entry) => entry.id === "view:gantt")?.keys).toEqual(["g t"]);
     expect(findConflicts(KEYMAP)).toEqual([]);

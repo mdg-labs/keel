@@ -113,7 +113,7 @@ describe("the outline", () => {
     expect(router.state.location.search.item).toBeUndefined();
   });
 
-  it("puts an item whose parent the filter hides at the top, in the order of the ranks", async () => {
+  it("puts an item whose parent the filter hides at the top, in the order of the tree", async () => {
     const shell = seed();
     seedOutline(shell);
     const only = encodeURIComponent(JSON.stringify({ v: 1, all: [{ field: "status", is: ["s-doing", "s-done"] }] }));
@@ -246,7 +246,8 @@ describe("a change made elsewhere", () => {
     shell.state.items = shell.state.items.filter((candidate) => candidate.id !== "t3");
     addItem(shell, { id: "t4", title: "Brand new", start: "2026-12-14", due: "2026-12-15", parent: "e1", rank: "2.5" });
     await shell.emitChange([{ type: "item", id: "t2" }]);
-    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "t2", "e1", "t4", "t1", "s1"]));
+    // A new item is the last of its parent's children, whatever its rank says.
+    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "t2", "e1", "t1", "s1", "t4"]));
     expect(barOf("t4")).not.toBeNull();
     expect(count()).toBe("6 items");
   });
