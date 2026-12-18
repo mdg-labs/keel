@@ -156,7 +156,12 @@ function hold(shell: Shell, key: string) {
   return () => release();
 }
 
-/** Writes down what `read` gives after every change of the page and at every frame, so that a frame that shows something for a moment is in the list. */
+/**
+ * Writes down what `read` gives after every change of the page and at every frame, so that a frame
+ * that shows something for a moment is in the list. `dropped` is the place in `seen` of what was
+ * shown when the pointer came up, before anything that came of the drop: `seen.slice(dropped)`
+ * is that and everything shown after it.
+ */
 function watch(read: () => string) {
   const seen: string[] = [];
   const look = () => {
@@ -166,6 +171,12 @@ function watch(read: () => string) {
   look();
   const observer = new MutationObserver(look);
   observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+  let dropped = -1;
+  const lift = () => {
+    look();
+    if (dropped < 0) dropped = seen.length - 1;
+  };
+  window.addEventListener("pointerup", lift, true);
   let frame = 0;
   const loop = () => {
     look();
@@ -174,8 +185,12 @@ function watch(read: () => string) {
   loop();
   return {
     seen,
+    get dropped() {
+      return dropped;
+    },
     stop: () => {
       observer.disconnect();
+      window.removeEventListener("pointerup", lift, true);
       cancelAnimationFrame(frame);
     },
   };
@@ -236,15 +251,14 @@ describe("a bar moved by dragging", () => {
     const watched = watch(() => daysOf("t1") ?? "none");
     await dragBar("t1", 3);
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
-    const dropped = watched.seen.indexOf("2026-12-06..2026-12-13");
-    expect(dropped).toBeGreaterThan(-1);
+    expect(watched.dropped).toBeGreaterThan(-1);
     // From the drop to the answer the chart never shows the days it was lifted from.
     await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(watched.seen.slice(dropped)).toEqual(["2026-12-06..2026-12-13"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["2026-12-06..2026-12-13"]);
     release();
     await expect.element(toast("Rescheduled KEEL-3")).toBeInTheDocument();
     watched.stop();
-    expect(watched.seen.slice(dropped)).toEqual(["2026-12-06..2026-12-13"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["2026-12-06..2026-12-13"]);
   });
 
   it("shows the dropped days until the items are read again, also when the views are told late", async () => {
@@ -256,7 +270,7 @@ describe("a bar moved by dragging", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     watched.stop();
     expect(stored(shell, "t1")).toBe("2026-12-06..2026-12-13");
-    expect(watched.seen.slice(watched.seen.indexOf("2026-12-06..2026-12-13"))).toEqual(["2026-12-06..2026-12-13"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["2026-12-06..2026-12-13"]);
     expect(daysOf("t1")).toBe("2026-12-06..2026-12-13");
   });
 
@@ -272,7 +286,7 @@ describe("a bar moved by dragging", () => {
     await expect.element(toast("Could not reschedule KEEL-3")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 300));
     watched.stop();
-    expect(watched.seen.slice(watched.seen.indexOf("2026-12-06..2026-12-13"))).toEqual([
+    expect(watched.seen.slice(watched.dropped)).toEqual([
       "2026-12-06..2026-12-13",
       "2026-12-03..2026-12-10",
     ]);
@@ -327,17 +341,16 @@ describe("a bar moved by dragging", () => {
     const watched = watch(() => daysOf("t1") ?? "none");
     await dragBar("t1", 3);
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
-    const dropped = watched.seen.indexOf("2026-12-06..2026-12-13");
-    expect(dropped).toBeGreaterThan(-1);
+    expect(watched.dropped).toBeGreaterThan(-1);
     await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(watched.seen.slice(dropped)).toEqual(["2026-12-06..2026-12-13"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["2026-12-06..2026-12-13"]);
     release();
     await expect.element(page.getByText("invalid: the due date is not a date", { exact: false })).toBeInTheDocument();
     await expect.element(toast("Could not reschedule KEEL-3")).toBeInTheDocument();
     watched.stop();
     expect(daysOf("t1")).toBe("2026-12-03..2026-12-10");
     // After the answer it went back once and never to the dropped days again.
-    expect(watched.seen.slice(dropped)).toEqual(["2026-12-06..2026-12-13", "2026-12-03..2026-12-10"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["2026-12-06..2026-12-13", "2026-12-03..2026-12-10"]);
     expect(stored(shell, "t1")).toBe("2026-12-03..2026-12-10");
     expect(undo().elements()).toHaveLength(0);
   });
@@ -473,10 +486,9 @@ describe("a row dropped", () => {
     // The subtask goes to the top of the outline, under the project.
     await dragRow("s1", "t3", 0.8);
     await vi.waitFor(() => expect(moves(shell)).toHaveLength(1));
-    const dropped = watched.seen.indexOf("e2 e1 t1 t2 t3 s1");
-    expect(dropped).toBeGreaterThan(-1);
+    expect(watched.dropped).toBeGreaterThan(-1);
     await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(watched.seen.slice(dropped)).toEqual(["e2 e1 t1 t2 t3 s1"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["e2 e1 t1 s1 t2 t3", "e2 e1 t1 t2 t3 s1"]);
     release();
     await expect
       .element(page.getByText("invalid: a Subtask cannot be placed under a Project", { exact: false }))
@@ -484,7 +496,7 @@ describe("a row dropped", () => {
     await expect.element(toast("Could not move KEEL-4")).toBeInTheDocument();
     watched.stop();
     expect(rowIds()).toEqual(["e2", "e1", "t1", "s1", "t2", "t3"]);
-    expect(watched.seen.slice(dropped)).toEqual(["e2 e1 t1 t2 t3 s1", "e2 e1 t1 s1 t2 t3"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["e2 e1 t1 s1 t2 t3", "e2 e1 t1 t2 t3 s1", "e2 e1 t1 s1 t2 t3"]);
     expect(undo().elements()).toHaveLength(0);
   });
 
@@ -497,7 +509,7 @@ describe("a row dropped", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     watched.stop();
     expect(moves(shell)).toHaveLength(1);
-    expect(watched.seen.slice(watched.seen.indexOf("e2 t3 e1 t1 s1 t2"))).toEqual(["e2 t3 e1 t1 s1 t2"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["e2 e1 t1 s1 t2 t3", "e2 t3 e1 t1 s1 t2"]);
     expect(rowIds()).toEqual(["e2", "t3", "e1", "t1", "s1", "t2"]);
   });
 
@@ -518,7 +530,7 @@ describe("a row dropped", () => {
     expect(moves(shell)).toEqual([
       { type: "move_item", id: "t3", new_parent: "e2", place: { type: "after", value: "t4" } },
     ]);
-    expect(watched.seen.slice(watched.seen.indexOf("e2 t4 t3 e1 t1 s1 t2"))).toEqual(["e2 t4 t3 e1 t1 s1 t2"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["e2 t4 e1 t1 s1 t2 t3", "e2 t4 t3 e1 t1 s1 t2"]);
     expect(rowIds()).toEqual(["e2", "t4", "t3", "e1", "t1", "s1", "t2"]);
   });
 
@@ -540,7 +552,7 @@ describe("a row dropped", () => {
     expect(moves(shell)).toEqual([
       { type: "move_item", id: "t5", new_parent: "p1", place: { type: "first" } },
     ]);
-    expect(watched.seen.slice(watched.seen.indexOf("t5 e1 t6"))).toEqual(["t5 e1 t6"]);
+    expect(watched.seen.slice(watched.dropped)).toEqual(["e1 t5 t6", "t5 e1 t6"]);
     expect(rowIds()).toEqual(["t5", "e1", "t6"]);
   });
 
@@ -556,7 +568,8 @@ describe("a row dropped", () => {
     await expect.element(toast("Could not move KEEL-4")).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 300));
     watched.stop();
-    expect(watched.seen.slice(watched.seen.indexOf("e2 e1 t1 t2 t3 s1"))).toEqual([
+    expect(watched.seen.slice(watched.dropped)).toEqual([
+      "e2 e1 t1 s1 t2 t3",
       "e2 e1 t1 t2 t3 s1",
       "e2 e1 t1 s1 t2 t3",
     ]);
