@@ -198,7 +198,9 @@ export function withMove(items: readonly GanttItem[], move: RowMove, parent: str
  * What the chart asks of the view for an edit. A drag or a key is sent to the core as one command;
  * the chart is left showing the core's answer, and, until it comes, the position the item was
  * dropped on (`dates` and `move` answer with the items as they are shown from then on, or with
- * `null` when nothing was sent).
+ * `null` when nothing was sent). A link added or removed is shown only once the core has answered
+ * and the dependencies have been read again, so those two have no answer to draw meanwhile: they
+ * wait for the turn of the edit that is on its way, and the view says what came of them.
  */
 export type GanttEdits = {
   /** Whether an edit may start now: the workspace can be written to and no other edit is on its way. */
@@ -206,4 +208,8 @@ export type GanttEdits = {
   dates: (id: string, drag: DateDrag) => readonly GanttItem[] | null;
   move: (id: string, drop: RowDrop) => readonly GanttItem[] | null;
   key: (key: DateKey, id: string) => void;
+  /** A link was dragged from the end of the bar of `from` to the start of the bar of `to`: add that dependency. */
+  addLink: (from: string, to: string) => void;
+  /** The link `id` (the dependency's ID) was asked to go: remove that dependency. */
+  removeLink: (id: string) => void;
 };

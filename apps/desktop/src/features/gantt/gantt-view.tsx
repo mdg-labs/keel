@@ -7,10 +7,13 @@ import type { LocalDate, NodeId } from "@/lib/bindings.gen";
 import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
 import { GanttLoading } from "./gantt-skeleton";
+import { type LinkMenuTarget, LinkMenu } from "./link-menu";
+import type { GanttLink } from "./links";
 import { type GanttHandle, mountGantt } from "./mount";
 import { type GanttEdits } from "./edits";
 import { useGanttCommands } from "./use-gantt-commands";
 import { useGanttItems } from "./use-gantt-items";
+import { useGanttLinks } from "./use-gantt-links";
 
 const NO_CONDITIONS: readonly Condition[] = [];
 const NO_ITEMS: readonly GanttItem[] = [];
@@ -43,6 +46,7 @@ const RESTORE_FRAMES = 60;
  */
 function GanttChart({
   shown,
+  links,
   edits,
   readOnly,
   announcement,
@@ -55,6 +59,8 @@ function GanttChart({
 }: {
   /** The items to draw: those read from the core, with the edit that is on its way applied. */
   shown: readonly GanttItem[];
+  /** The links to draw between their bars: those of the project's dependencies. */
+  links: readonly GanttLink[];
   edits: GanttEdits;
   readOnly: boolean;
   announcement: string;
@@ -67,6 +73,7 @@ function GanttChart({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [handle, setHandle] = useState<GanttHandle | null>(null);
+  const [menu, setMenu] = useState<LinkMenuTarget | null>(null);
   // What the mount reads when it happens, and what a click calls: the latest the view was given.
   const latest = useRef({ onOpenItem, scale });
   useEffect(() => {
@@ -80,6 +87,7 @@ function GanttChart({
       paneWidth: element.clientWidth,
       scale: latest.current.scale,
       onOpen: (id) => latest.current.onOpenItem(id),
+      onLinkMenu: (id, at) => setMenu({ id, ...at }),
       edits,
     });
     const observer = new ResizeObserver(() => mounted.resize(element.clientWidth));
@@ -89,6 +97,7 @@ function GanttChart({
       observer.disconnect();
       mounted.destroy();
       setHandle(null);
+      setMenu(null);
     };
   }, [edits]);
 
@@ -100,7 +109,8 @@ function GanttChart({
     return () => onChart?.(false);
   }, [handle, onChart]);
 
-  useEffect(() => handle?.sync(shown, today), [handle, shown, today]);
+  // The items and the links are drawn together, so that the first drawing is one drawing.
+  useEffect(() => handle?.sync(shown, today, links), [handle, shown, today, links]);
   useEffect(() => handle?.setScale(scale), [handle, scale]);
   useEffect(() => handle?.select(openItem ?? null), [handle, openItem]);
 
@@ -145,6 +155,7 @@ function GanttChart({
       <div aria-atomic="true" aria-live="polite" className="sr-only" data-testid="gantt-announcer">
         {announcement}
       </div>
+      <LinkMenu onClose={() => setMenu(null)} onRemove={(id) => edits.removeLink(id)} target={menu} />
     </div>
   );
 }
@@ -173,11 +184,18 @@ export default function GanttView({
   const [announcement, setAnnouncement] = useState("");
   // The edits live here, where the items are read, so that the edit that is on its way is dropped
   // in the render that reads the items again and the chart never draws the old place in between.
+  const dependencies = useGanttLinks(projectId);
   const { shown, edits, readOnly } = useGanttCommands({
     projectId,
     items: data.state === "ready" ? data.items : NO_ITEMS,
+    links: dependencies.links,
     announce: setAnnouncement,
   });
+  // The first drawing waits for the dependencies too, so that the chart is drawn once, with its
+  // links, and not again when they arrive. Once they have been read (or have failed to be) the chart
+  // never waits for them again: a refresh of them is drawn as a change.
+  const [linksRead, setLinksRead] = useState<NodeId | null>(null);
+  if (dependencies.settled && linksRead !== projectId) setLinksRead(projectId);
 
   const count = data.state === "ready" && !data.loading ? data.items.length : null;
   useEffect(() => onTotal?.(count), [count, onTotal]);
@@ -216,6 +234,7 @@ export default function GanttView({
       />
     );
   }
+  if (!dependencies.settled && linksRead !== projectId) return <GanttLoading />;
   return (
     <>
       {data.stale ? (
@@ -227,9 +246,19 @@ export default function GanttView({
           />
         </div>
       ) : null}
+      {dependencies.failed ? (
+        <div className="shrink-0 border-b px-3">
+          <ErrorState
+            error={dependencies.failed.error}
+            onRetry={dependencies.failed.retry}
+            title="The dependencies could not be loaded"
+          />
+        </div>
+      ) : null}
       <GanttChart
         announcement={announcement}
         edits={edits}
+        links={dependencies.links}
         onChart={onChart}
         onOpenItem={onOpenItem}
         openItem={openItem}

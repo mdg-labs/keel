@@ -5,6 +5,7 @@ import type { GridColumn, GanttStatic } from "dhtmlx-gantt";
 import type { LocalDate } from "@/lib/bindings.gen";
 import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
+import type { GanttLink } from "./links";
 
 /** The sizes of docs/design.md section 6.12, in pixels. */
 export const ROW_HEIGHT = 32;
@@ -17,6 +18,9 @@ export const START_COLUMN_MIN_PANE = 820;
 
 /** What the chart's own tasks carry besides what DHTMLX reads. */
 export type KeelFields = { keel: GanttItem };
+
+/** What the chart's own links carry besides what DHTMLX reads. */
+export type KeelLinkFields = { keel: GanttLink };
 
 const escapes: Record<string, string> = {
   "&": "&amp;",
@@ -133,10 +137,11 @@ export function applyScale(g: GanttStatic, scale: GanttScale): void {
 
 /**
  * Everything of the chart that does not depend on the data: sizes, the tree, the templates and
- * the edit paths (docs/design.md section 6.12, ADR-0010). A bar can be moved and resized and a row
- * dropped, once the mount makes the chart editable (it starts read-only, as a read-only workspace
- * stays); a bar's progress, links, the lightbox and inline editors are closed outright. The events
- * that route or veto an edit are attached by the mount.
+ * the edit paths (docs/design.md section 6.12, ADR-0010). A bar can be moved and resized, a row
+ * dropped and a link dragged from the end of a bar to the start of another, once the mount makes
+ * the chart editable (it starts read-only, as a read-only workspace stays); a bar's progress, the
+ * lightbox and inline editors are closed outright. The events that route or veto an edit are
+ * attached by the mount.
  */
 export function configure(g: GanttStatic, paneWidth: number): void {
   const { config, templates } = g;
@@ -146,12 +151,12 @@ export function configure(g: GanttStatic, paneWidth: number): void {
   config.drag_move = true;
   config.drag_resize = true;
   config.drag_progress = false;
-  config.drag_links = false;
+  config.drag_links = true;
   // Rows are dragged to any place of the tree, with a marker: nothing moves until the core has said so.
   config.order_branch = "marker";
   config.order_branch_free = true;
   config.show_progress = false;
-  config.show_links = false;
+  config.show_links = true;
   config.show_errors = false;
   config.show_unscheduled = true;
   config.open_tree_initially = true;
@@ -166,6 +171,17 @@ export function configure(g: GanttStatic, paneWidth: number): void {
   templates.task_class = (_start: Date, _end: Date, task: unknown) => {
     const { category } = itemOf(task);
     return `keel-bar keel-bar-${category ?? "todo"}`;
+  };
+  // A link is a finish-to-start dependency; one that is kept is `keel-link`, one that is violated
+  // (the successor starts on or before the predecessor's due day) also `keel-link-violated`.
+  templates.link_class = (link: unknown) =>
+    (link as KeelLinkFields).keel?.violated ? "keel-link keel-link-violated" : "keel-link";
+  // What the box that follows the pointer says while a link is dragged. The library's own text
+  // puts the titles of the items into the page unescaped.
+  templates.drag_link = (from: string | number, fromStart: boolean, to: string | number, toStart: boolean) => {
+    const end = (id: string | number, start: boolean) =>
+      g.isTaskExists(id) ? `${escapeHtml(itemOf(g.getTask(id)).key)} ${start ? "starts" : "finishes"}` : "";
+    return to === null || to === undefined ? end(from, fromStart) : `${end(from, fromStart)}, then ${end(to, toStart)}`;
   };
   templates.tooltip_text = (_start: Date, _end: Date, task: unknown) => {
     const item = itemOf(task);

@@ -1,6 +1,7 @@
 // Support for the Gantt chart's tests: a mock shell with one project, its workflow and a way to add
 // items with dates and a parent, and what the tests look at in the chart's DOM.
 import { emulateDatePredicates } from "@/features/calendar/test-core";
+import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { installMockCore, node, person, workflow } from "@/test/mock-core";
 
 export type Shell = ReturnType<typeof installMockCore>;
@@ -76,6 +77,28 @@ export function seedOutline(shell: Shell) {
   addItem(shell, { id: "t2", title: "Review <b>docs</b>", due: "2026-12-12", parent: "e1" });
   addItem(shell, { id: "t3", title: "Undated" });
 }
+
+/**
+ * Items for the tests of the links: `a` (KEEL-1, 1 to 5 December), `b` (KEEL-2, 8 to 12 December),
+ * `c` (KEEL-3, 4 to 9 December), `d` (KEEL-4, 14 to 18 December) and `u` (KEEL-5, no dates), and
+ * two dependencies: `a` before `b` (kept: `b` starts after `a` is due) and `a` before `c`
+ * (violated: `c` starts before `a` is due).
+ */
+export function seedLinks(shell: Shell) {
+  addItem(shell, { id: "a", title: "Design", start: "2026-12-01", due: "2026-12-05" });
+  addItem(shell, { id: "b", title: "Build", start: "2026-12-08", due: "2026-12-12" });
+  addItem(shell, { id: "c", title: "Review", start: "2026-12-04", due: "2026-12-09" });
+  addItem(shell, { id: "d", title: "Docs", start: "2026-12-14", due: "2026-12-18" });
+  addItem(shell, { id: "u", title: "Undated" });
+  shell.state.dependencies.push(dependency("dep1", "a", "b"), dependency("dep2", "a", "c"));
+}
+
+/** The drawing of the link of the dependency `id` (the element that holds its lines), if it is drawn. */
+export const linkOf = (id: string) => document.querySelector<HTMLElement>(`.gantt_task_link[data-link-id="${id}"]`);
+
+/** The IDs of the links that are drawn, in the order of their dependencies. */
+export const linkIds = () =>
+  [...document.querySelectorAll<HTMLElement>(".gantt_task_link")].map((link) => link.dataset.linkId).sort();
 
 /** The IDs of the rows the grid draws, top to bottom. */
 export const rowIds = () =>

@@ -8,6 +8,7 @@ import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import type { GanttItem } from "./data";
 import type { GanttEdits } from "./edits";
+import type { GanttLink } from "./links";
 import {
   type GanttHandle,
   mountGantt,
@@ -107,13 +108,13 @@ describe("the edit paths of DHTMLX Gantt 10.1.1", () => {
     expect(g.config.columns?.filter((column) => "editor" in column)).toEqual([]);
     expect(g.config).toMatchObject({
       drag_progress: false,
-      drag_links: false,
+      drag_links: true,
       details_on_dblclick: false,
       details_on_create: false,
       order_branch: "marker",
       order_branch_free: true,
       show_progress: false,
-      show_links: false,
+      show_links: true,
     });
     mounted.box.remove();
   });
@@ -264,15 +265,16 @@ describe("the events that veto an edit, alone", () => {
 });
 
 describe("the chart as shipped, driven with the mouse and the keyboard", () => {
-  it("has no progress knob and no link handle on a bar, and is unchanged by double clicks, Delete and Enter", async () => {
+  it("has no progress knob on a bar, and is unchanged by double clicks, Delete and Enter", async () => {
     const shell = seed();
     seedOutline(shell);
     const { router } = await renderApp("/projects/p1/gantt");
     await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
     const before = chartState();
-    // The handles of a move and a resize are drawn; the knob of the progress and the ends links are made from are not.
+    // The handles of a move and a resize and the ends links are made from are drawn; the knob of the progress is not.
     expect(document.querySelectorAll(".gantt_task_drag").length).toBeGreaterThan(0);
-    expect(document.querySelectorAll(".gantt_task_progress_drag, .gantt_link_control, .gantt_link_point")).toHaveLength(0);
+    expect(document.querySelectorAll(".gantt_link_point").length).toBeGreaterThan(0);
+    expect(document.querySelectorAll(".gantt_task_progress_drag")).toHaveLength(0);
 
     rowOf("t1")?.focus();
     await userEvent.keyboard("{Delete}");
@@ -311,6 +313,12 @@ function stubEdits(options: { allowed?: boolean; preview?: readonly GanttItem[] 
     },
     key: (key, id) => {
       asked.push(["key", key, id]);
+    },
+    addLink: (from, to) => {
+      asked.push(["add-link", from, to]);
+    },
+    removeLink: (id) => {
+      asked.push(["remove-link", id]);
     },
   };
   return { edits, asked };
@@ -457,6 +465,136 @@ describe("the events that route an edit", () => {
     // The drag is over: what is read from the core now is drawn at once.
     handle.sync(items, "2026-12-16");
     expect(g.getTask("b").start_date).toEqual(new Date(2026, 11, 18));
+  });
+
+  /** A link of the chart, from `a` to `b` unless said otherwise. */
+  const link = (id: string, over: Partial<GanttLink> = {}): GanttLink => ({
+    id,
+    from: "a",
+    to: "b",
+    fromKey: "KEEL-a",
+    toKey: "KEEL-b",
+    violated: false,
+    ...over,
+  });
+  const linkIdsOf = (g: GanttStatic) => g.getLinks().map((entry) => String(entry.id));
+
+  it("send a link dragged from one bar to another as a dependency of those two items, only for finish-to-start, and always veto the library's own link", () => {
+    const stub = stubEdits();
+    mounted = mount(stub.edits);
+    const { g, handle } = mounted;
+    handle.setEditable(true);
+    const add = (type: string, source = "a", target = "b") =>
+      g.callEvent("onBeforeLinkAdd", ["new", { id: "new", source, target, type }]);
+    expect(add("0")).toBe(false);
+    expect(add("0", "b", "a")).toBe(false);
+    // Start-to-start, finish-to-finish and start-to-finish are not Keel's: vetoed, nothing asked.
+    expect(add("1")).toBe(false);
+    expect(add("2")).toBe(false);
+    expect(add("3")).toBe(false);
+    expect(stub.asked).toEqual([
+      ["add-link", "a", "b"],
+      ["add-link", "b", "a"],
+    ]);
+    expect(g.getLinks()).toEqual([]);
+    // The library's own write of a link outside the view is vetoed too, and asks nothing.
+    expect(g.addLink({ id: "own", source: "a", target: "b", type: "0" })).not.toBe("own");
+    expect(g.getLinks()).toEqual([]);
+    expect(stub.asked).toHaveLength(3);
+  });
+
+  it("veto every link event, and ask for nothing, when the chart was given no edits", () => {
+    mounted = mount();
+    const { g, handle } = mounted;
+    handle.setEditable(true);
+    handle.sync(mounted.items, "2026-12-16", [link("d1")]);
+    expect(g.callEvent("onBeforeLinkAdd", ["new", { id: "new", source: "a", target: "b", type: "0" }])).toBe(false);
+    expect(g.callEvent("onBeforeLinkDelete", ["d1", g.getLink("d1")])).toBe(false);
+    expect(g.callEvent("onBeforeLinkUpdate", ["d1", g.getLink("d1")])).toBe(false);
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+  });
+
+  it("send the removal of a link that is drawn as the dependency's ID, and always veto the library's own removal", () => {
+    const stub = stubEdits();
+    mounted = mount(stub.edits);
+    const { g, handle, items } = mounted;
+    handle.setEditable(true);
+    handle.sync(items, "2026-12-16", [link("d1")]);
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+    expect(g.callEvent("onBeforeLinkDelete", ["d1", g.getLink("d1")])).toBe(false);
+    // Deleting through the library's method is the same event, vetoed and sent.
+    g.deleteLink("d1");
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+    // A link that is not on the chart asks for nothing.
+    expect(g.callEvent("onBeforeLinkDelete", ["gone", {}])).toBe(false);
+    expect(stub.asked).toEqual([
+      ["remove-link", "d1"],
+      ["remove-link", "d1"],
+    ]);
+  });
+
+  it("let the view write the links the core answered, and no other write of a link", () => {
+    const stub = stubEdits();
+    mounted = mount(stub.edits);
+    const { g, handle, items } = mounted;
+    handle.setEditable(true);
+    handle.sync(items, "2026-12-16", [link("d1"), link("d2", { from: "b", to: "a" })]);
+    expect(linkIdsOf(g).sort()).toEqual(["d1", "d2"]);
+    expect(g.getLink("d1")).toMatchObject({ source: "a", target: "b", type: g.config.links.finish_to_start });
+    // A change of the state of a link is written as an update of it.
+    handle.sync(items, "2026-12-16", [link("d1", { violated: true }), link("d2", { from: "b", to: "a" })]);
+    expect((g.getLink("d1") as unknown as { keel: GanttLink }).keel.violated).toBe(true);
+    expect(g.callEvent("onBeforeLinkUpdate", ["d1", g.getLink("d1")])).toBe(false);
+    // A link that the answer leaves out is taken off the chart.
+    handle.sync(items, "2026-12-16", [link("d1", { violated: true })]);
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+    handle.sync(items, "2026-12-16");
+    expect(linkIdsOf(g)).toEqual([]);
+    // None of this asked the view for an edit.
+    expect(stub.asked).toEqual([]);
+  });
+
+  it("keep a link whose end is not on the chart out of it, and draw it once the end is", () => {
+    mounted = mount(stubEdits().edits);
+    const { g, handle, items } = mounted;
+    const wanted = [link("d1", { to: "z" })];
+    handle.sync(items, "2026-12-16", wanted);
+    expect(linkIdsOf(g)).toEqual([]);
+    const withZ = [...items, { ...(items[1] as GanttItem), id: "z", key: "KEEL-z", start: "2026-12-24", due: "2026-12-26" }];
+    handle.sync(withZ, "2026-12-16", wanted);
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+    // The end goes again (a filter hides it, or it is deleted): the link goes with it, and the stale one is not kept.
+    handle.sync(items, "2026-12-16", wanted);
+    expect(linkIdsOf(g)).toEqual([]);
+  });
+
+  it("keep what is read from the core while a link is dragged until the drag is over, and show it then", async () => {
+    const stub = stubEdits();
+    mounted = mount(stub.edits);
+    const { g, handle, items } = mounted;
+    handle.setEditable(true);
+    g.callEvent("onLinkDragStart", ["a", false]);
+    handle.sync(items, "2026-12-16", [link("d1")]);
+    // A drag is not drawn over: the chart waits.
+    expect(linkIdsOf(g)).toEqual([]);
+    g.callEvent("onLinkDragEnd", [{}]);
+    await microtask();
+    expect(linkIdsOf(g)).toEqual(["d1"]);
+  });
+
+  it("keep a row's Delete key to the link: a row that has the focus asks for nothing with it", async () => {
+    const stub = stubEdits();
+    mounted = mount(stub.edits);
+    const { handle, items } = mounted;
+    handle.setEditable(true);
+    handle.sync(items, "2026-12-16", [link("d1")]);
+    await vi.waitFor(() => expect(rowOf("a")).not.toBeNull());
+    const row = rowOf("a") as HTMLElement;
+    row.focus();
+    const key = new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true });
+    row.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+    expect(stub.asked).toEqual([]);
   });
 
   it("keep what is read from the core while a row is dragged until the drop, and show it then", async () => {

@@ -125,3 +125,38 @@ html:root {
 .gantt_container .gantt_task_drag {
   max-width: 33%;
 }
+
+/*
+ * Links (6.12): `--muted-foreground`, `--foreground` on hover (the mapping above). One whose
+ * successor starts on or before the predecessor's due day is `--destructive` and dashed, in light
+ * and dark, set by the `keel-link-violated` class of the `link_class` template and not by a
+ * variable of the mapping; the class beats the hover colour, so it stays red. The selected link
+ * (the one Delete and its menu act on) has a brand ring around its line.
+ */
+.gantt_container .gantt_task_link.keel-link-violated {
+  --dhx-gantt-link-background: var(--destructive);
+}
+.gantt_container .gantt_task_link.keel-link-violated .gantt_line_wrapper div {
+  background-color: transparent;
+}
+.gantt_container .gantt_task_link.keel-link-violated :is(.gantt_link_line_right, .gantt_link_line_left) {
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--dhx-gantt-link-background) 0 5px,
+    transparent 5px 8px
+  );
+}
+.gantt_container .gantt_task_link.keel-link-violated :is(.gantt_link_line_up, .gantt_link_line_down) {
+  background-image: repeating-linear-gradient(
+    180deg,
+    var(--dhx-gantt-link-background) 0 5px,
+    transparent 5px 8px
+  );
+}
+.gantt_container .gantt_task_link:focus {
+  outline: none;
+}
+.gantt_container .gantt_task_link.keel-link-selected .gantt_line_wrapper div,
+.gantt_container .gantt_task_link.keel-link-selected .gantt_link_corner {
+  box-shadow: 0 0 0 1px var(--brand-ring);
+}
