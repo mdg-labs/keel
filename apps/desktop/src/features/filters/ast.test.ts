@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { datedFilter, overlapFilter } from "@/features/calendar/use-calendar-items";
+import type { Filter_Deserialize } from "@/lib/bindings.gen";
+import {
+  CALENDAR_RESERVE,
+  datedFilter,
+  overlapFilter,
+} from "@/features/calendar/use-calendar-items";
 import {
   addDays,
   canAdd,
@@ -215,20 +220,38 @@ describe("the limits of the core", () => {
     expect(depthOf(merged)).toBeLessThanOrEqual(MAX_FILTER_DEPTH);
   });
 
-  it("leaves room for what the calendar adds, at the limit of the node count", () => {
+  it("leaves room for what every view but the calendar adds, at the limit of the node count", () => {
     const fits = withinLimits(Array.from({ length: 400 }, (_, index) => title(index)));
-    const calendarExtras = [
-      [overlapFilter("2026-12-01", "2026-12-31")],
+    const extras: Filter_Deserialize[][] = [
       [datedFilter()],
+      [{ type: "not", value: { type: "predicate", value: { type: "unassigned" } } }],
     ];
-    for (const extras of calendarExtras) {
-      const merged = itemsFilter("p1", fits, TODAY, extras);
+    for (const added of extras) {
+      const merged = itemsFilter("p1", fits, TODAY, added);
       expect(countNodes(merged)).toBeLessThanOrEqual(MAX_FILTER_NODES);
       expect(depthOf(merged)).toBeLessThanOrEqual(MAX_FILTER_DEPTH);
     }
-    // The conditions that fit are the most there is room for: with the range's overlap added, the
-    // merged filter has exactly as many nodes as the core allows.
-    expect(countNodes(itemsFilter("p1", fits, TODAY, calendarExtras[0]))).toBe(MAX_FILTER_NODES);
+    // The conditions that fit are the most there is room for: with the Gantt chart's dated filter
+    // added, the merged filter has exactly as many nodes as the core allows.
+    expect(countNodes(itemsFilter("p1", fits, TODAY, [datedFilter()]))).toBe(MAX_FILTER_NODES);
     expect(fitsLimits([...fits, title(fits.length)])).toBe(false);
+  });
+
+  it("keeps more conditions than the calendar has room for, and reserves the calendar's overlap only on request", () => {
+    const many = Array.from({ length: 400 }, (_, index) => title(index));
+    const forViews = withinLimits(many);
+    const forCalendar = withinLimits(many, CALENDAR_RESERVE);
+    expect(forCalendar.length).toBeLessThan(forViews.length);
+    expect(fitsLimits(forViews, CALENDAR_RESERVE)).toBe(false);
+    expect(fitsLimits(forCalendar, CALENDAR_RESERVE)).toBe(true);
+    expect(canAdd(forCalendar.slice(0, -10), CALENDAR_RESERVE)).toBe(true);
+    expect(canAdd(forCalendar, CALENDAR_RESERVE)).toBe(false);
+    // The calendar's reserve is as big as the overlap of any range, and leaves exactly the core's limit.
+    expect(countNodes(itemsFilter("p1", forCalendar, TODAY, [overlapFilter("2026-12-01", "2026-12-31")]))).toBe(
+      MAX_FILTER_NODES,
+    );
+    expect(countNodes(itemsFilter("p1", [], TODAY, CALENDAR_RESERVE))).toBe(
+      countNodes(itemsFilter("p1", [], TODAY, [overlapFilter("2026-12-01", "2026-12-31")])),
+    );
   });
 });

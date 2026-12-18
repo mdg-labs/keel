@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Filter_Serialize } from "@/lib/bindings.gen";
 import type { Condition } from "./ast";
-import { MAX_FILTER_NODES } from "./ast";
+import { CALENDAR_RESERVE, datedFilter } from "@/features/calendar/use-calendar-items";
+import { countNodes, itemsFilter, MAX_FILTER_NODES, withinLimits } from "./ast";
 import {
   conditionsFilter,
   conditionsOf,
@@ -160,6 +161,25 @@ describe("the filter parameter", () => {
     expect(kept.length).toBeGreaterThan(0);
     expect(kept.length).toBeLessThan(MAX_FILTER_NODES);
     expect(kept[0]).toEqual({ field: "title", contains: "t0" });
+  });
+});
+
+describe("a filter that is longer than the calendar has room for", () => {
+  const many = Array.from({ length: 400 }, (_, index) => ({ field: "title", contains: `t${index}` }));
+
+  it("is read with every condition the list, the board and the Gantt chart accept", () => {
+    const kept = conditionsOf(parseFilterParam({ v: 1, all: many }));
+    expect(kept).toEqual(withinLimits(many as Condition[]));
+    expect(kept.length).toBeGreaterThan(withinLimits(many as Condition[], CALENDAR_RESERVE).length);
+    for (const extras of [[], [datedFilter()]]) {
+      expect(countNodes(itemsFilter("p1", kept, "2026-12-13", extras))).toBeLessThanOrEqual(MAX_FILTER_NODES);
+    }
+  });
+
+  it("is read the same from a saved view", () => {
+    const written = conditionsFilter(many as Condition[], "2026-12-13");
+    const fromView = conditionsOfFilter(through(written));
+    expect(fromView.conditions).toEqual(conditionsOf(parseFilterParam({ v: 1, all: many })));
   });
 });
 

@@ -29,7 +29,7 @@ import {
 } from "@/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import type { FieldDef_Serialize, FieldType, NodeId } from "@/lib/bindings.gen";
+import type { FieldDef_Serialize, FieldType, Filter_Deserialize, NodeId } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import {
   canAdd,
@@ -181,16 +181,19 @@ export function FilterControl({
   projectId,
   conditions,
   onChange,
+  extras,
 }: {
   projectId: NodeId;
   conditions: readonly Condition[];
   onChange: (conditions: Condition[]) => void;
+  /** What the view adds to the filter, as room in the core's limits; the default fits every view but the calendar. */
+  extras?: readonly Filter_Deserialize[];
 }) {
   const lookups = useFilterLookups(projectId);
   const { customFields } = lookups;
   const [target, setTarget] = useState<Target | null>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const disabled = lookups.isPending || lookups.error !== null || !canAdd(conditions);
+  const disabled = lookups.isPending || lookups.error !== null || !canAdd(conditions, extras);
   const active = conditions.length > 0;
   return (
     <>
@@ -295,10 +298,13 @@ export function ActiveFilters({
   projectId,
   conditions,
   onChange,
+  extras,
 }: {
   projectId: NodeId;
   conditions: readonly Condition[];
   onChange: (conditions: Condition[]) => void;
+  /** What the view adds to the filter, as room in the core's limits; the default fits every view but the calendar. */
+  extras?: readonly Filter_Deserialize[];
 }) {
   const lookups = useFilterLookups(projectId);
   if (conditions.length === 0) return null;
@@ -324,7 +330,7 @@ export function ActiveFilters({
                 lookups={lookups}
                 onChange={(next) => {
                   const edited = conditions.map((candidate, at) => (at === index ? next : candidate));
-                  if (!fitsLimits(edited)) return false;
+                  if (!fitsLimits(edited, extras)) return false;
                   onChange(edited);
                   return true;
                 }}
@@ -342,7 +348,7 @@ export function ActiveFilters({
           </Button>
         </>
       )}
-      {canAdd(conditions) ? null : (
+      {canAdd(conditions, extras) ? null : (
         <p className="basis-full text-muted-foreground text-ui" role="status">
           No more conditions fit: the query would be larger than the core accepts.
         </p>

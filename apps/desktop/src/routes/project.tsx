@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { Board, SkeletonLanes } from "@/features/board/board";
 import { Calendar } from "@/features/calendar/calendar";
+import { CALENDAR_RESERVE } from "@/features/calendar/use-calendar-items";
 import {
   type CalendarSearch,
   calendarState,
@@ -475,7 +476,12 @@ function ProjectCalendar({
   const { layout, date } = calendarState(search, localToday());
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ActiveFilters conditions={conditions} onChange={setConditions} projectId={project.id} />
+      <ActiveFilters
+        conditions={conditions}
+        extras={CALENDAR_RESERVE}
+        onChange={setConditions}
+        projectId={project.id}
+      />
       <Calendar
         conditions={conditions}
         date={date}
@@ -509,7 +515,12 @@ function ProjectCalendarPage() {
   return (
     <ProjectPage
       controls={(project) => (
-        <FilterControl conditions={conditions} onChange={setConditions} projectId={project.id} />
+        <FilterControl
+          conditions={conditions}
+          extras={CALENDAR_RESERVE}
+          onChange={setConditions}
+          projectId={project.id}
+        />
       )}
       onSearch={update}
       search={search}

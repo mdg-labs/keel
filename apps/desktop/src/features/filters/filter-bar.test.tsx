@@ -94,8 +94,8 @@ afterEach(async () => {
 describe("the filter bar on the list and the board", () => {
   it("refuses an edit that would make the query larger than the core accepts, and applies one that fits", async () => {
     const shell = seed();
-    // 247 title conditions are the most that fit next to the project, the kinds and what the costliest view adds.
-    const many: Condition[] = Array.from({ length: 247 }, (_, index) => ({
+    // 248 title conditions are the most that fit next to the project, the kinds and what the costliest view adds.
+    const many: Condition[] = Array.from({ length: 248 }, (_, index) => ({
       field: "title",
       contains: `t${index}`,
     }));
@@ -112,7 +112,7 @@ describe("the filter bar on the list and the board", () => {
       .toBeInTheDocument();
     await expect.element(popup().getByLabelText("Title contains")).toBeInTheDocument();
     await expect.element(chip).toBeInTheDocument();
-    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(247);
+    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(248);
     expect(queries(shell)).toHaveLength(asked);
 
     await popup().getByRole("checkbox", { name: "Negate this condition" }).click();
@@ -121,7 +121,7 @@ describe("the filter bar on the list and the board", () => {
     await expect
       .element(page.getByRole("button", { name: "Title contains “changed”", exact: true }))
       .toBeInTheDocument();
-    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(247);
+    expect(page.getByRole("list", { name: "Active filters" }).getByRole("listitem").elements()).toHaveLength(248);
     await expect.element(popup()).not.toBeInTheDocument();
   });
 

@@ -2,6 +2,8 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { fitsLimits } from "@/features/filters/ast";
+import { conditionsOf, parseFilterParam } from "@/features/filters/url";
 import { readLastOpen } from "@/features/shell/device-state";
 import { renderApp } from "@/features/shell/render-app";
 import type { Filter_Serialize } from "@/lib/bindings.gen";
@@ -17,6 +19,7 @@ import {
 import { setViewport } from "@/test/viewport";
 import { firstDayOfWeek, rangeOf, weekdayOf, weekendDays, weekEnd, weekStart } from "./calendar-days";
 import { emulateDatePredicates } from "./test-core";
+import { CALENDAR_RESERVE } from "./use-calendar-items";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -493,7 +496,7 @@ describe("the filter", () => {
     const asked = shell
       .callsOf("core_query:items")
       .map((call) => (call.payload as { query: { filter: { value: Filter_Serialize[] } } }).query.filter.value);
-    const ranged = asked.find((parts) => parts.some((part) => part.type === "or" && part.value.length === 3));
+    const ranged = asked.find((parts) => parts.some((part) => part.type === "or" && part.value.length === 4));
     expect(ranged).toBeDefined();
     expect(ranged).toContainEqual({ type: "predicate", value: { type: "status", statuses: [DOING] } });
     expect(ranged).toContainEqual({ type: "predicate", value: { type: "project", projects: ["p1"] } });
@@ -511,8 +514,44 @@ describe("the filter", () => {
             { type: "predicate", value: { type: "due_date", date: { type: "after", date: range.to } } },
           ],
         },
+        {
+          type: "and",
+          value: [
+            { type: "predicate", value: { type: "due_date", date: { type: "before", date: range.from } } },
+            { type: "predicate", value: { type: "start_date", date: { type: "after", date: range.to } } },
+          ],
+        },
       ],
     });
+  });
+
+  it("reads an item whose start is after its due date, and draws it on every day between them", async () => {
+    const shell = seed();
+    task(shell, "Backwards", { start: "2027-02-10", due: "2026-10-05" });
+    await renderApp("/projects/p1/calendar");
+    await expect.element(page.getByRole("button", { name: "Backwards" }).first()).toBeInTheDocument();
+    const range = rangeOf("month", "2026-12-16", FIRST);
+    // A bar that goes on past a week is drawn again at the start of the next one.
+    for (const week of range.weeks) {
+      expect(chipsIn(week[0] as string).map((chip) => chip.getAttribute("aria-label"))).toEqual(["Backwards"]);
+    }
+    expect(count()).toBe("1 item");
+  });
+
+  it("says there are too many conditions for the calendar instead of dropping one", async () => {
+    const shell = seed();
+    seedItems(shell);
+    const all = Array.from({ length: 400 }, (_, index) => ({ field: "title", contains: `t${index}` }));
+    const read = conditionsOf(parseFilterParam({ v: 1, all }));
+    expect(fitsLimits(read, CALENDAR_RESERVE)).toBe(false);
+    const param = encodeURIComponent(JSON.stringify({ v: 1, all }));
+    const { router } = await renderApp(`/projects/p1/calendar?filter=${param}`);
+    await expect.element(page.getByText("The calendar could not be loaded")).toBeInTheDocument();
+    await expect.element(page.getByText(/too many conditions for the calendar/)).toBeInTheDocument();
+    expect(page.getByRole("button", { name: "Try again" }).elements()).toEqual([]);
+    expect(shell.asked.filter((asked) => asked.limit === 1000)).toEqual([]);
+    expect(router.state.location.search.filter?.all).toHaveLength(read.length);
+    await expect.element(page.getByRole("button", { name: "Today", exact: true })).toBeInTheDocument();
   });
 
   it("says that nothing matches, not that nothing is dated, and clears the filter", async () => {

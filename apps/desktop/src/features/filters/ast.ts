@@ -318,46 +318,50 @@ export function depthOf(filter: Filter_Deserialize): number {
 }
 
 /**
- * What a view adds to the merged filter, as room in the limits: the costliest extra of any view,
- * which is the calendar's overlap of a range (an `or` of two predicates and an `and` of two more,
- * six nodes and three levels). A list group or a board column adds one predicate and the calendar's
- * dated filter five nodes, so all of them fit in it.
+ * What the views other than the calendar add to the merged filter, as room in the limits: the
+ * costliest extra of any of them, which is the dated filter of the Gantt chart and the calendar's
+ * counts (an `or` of two `not` predicates, five nodes and three levels). A list group, a board
+ * column and the hidden-item check add at most two nodes, so all of them fit in it.
  */
-const RESERVED_EXTRAS: Filter_Deserialize[] = [
-  {
-    type: "or",
-    value: [
-      predicate({ type: "unassigned" }),
-      predicate({ type: "unassigned" }),
-      {
-        type: "and",
-        value: [predicate({ type: "unassigned" }), predicate({ type: "unassigned" })],
-      },
-    ],
-  },
+const VIEW_EXTRAS: readonly Filter_Deserialize[] = [
+  { type: "or", value: [not(predicate({ type: "unassigned" })), not(predicate({ type: "unassigned" }))] },
 ];
 
 /**
- * Whether the conditions, merged with the project, the kinds and what a view adds, stay within the
- * core's limits on a filter.
+ * Whether the conditions, merged with the project, the kinds and `extras` (what a view adds,
+ * `VIEW_EXTRAS` by default), stay within the core's limits on a filter. The calendar passes its
+ * range's overlap, which is costlier than what the other views add.
  */
-export function fitsLimits(conditions: readonly Condition[]): boolean {
-  const merged = itemsFilter("project", conditions, "2000-01-01", RESERVED_EXTRAS);
+export function fitsLimits(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): boolean {
+  const merged = itemsFilter("project", conditions, "2000-01-01", extras);
   return countNodes(merged) <= MAX_FILTER_NODES && depthOf(merged) <= MAX_FILTER_DEPTH;
 }
 
 /** Whether another condition of this shape can be offered without the merged filter outgrowing the limits. */
-export function canAdd(conditions: readonly Condition[]): boolean {
+export function canAdd(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): boolean {
   // The costliest condition is the overdue preset under a `not`: and, not, and, predicate, not, predicate.
   const worst: Condition = { field: "due", not: true, date: { op: "overdue" } };
-  return fitsLimits([...conditions, worst]);
+  return fitsLimits([...conditions, worst], extras);
 }
 
-/** The conditions that fit the limits: the first ones, in order, up to the one that would not. */
-export function withinLimits(conditions: readonly Condition[]): Condition[] {
+/**
+ * The conditions that fit the limits: the first ones, in order, up to the one that would not. What
+ * is read from a URL or a saved view is cut with the default `extras`, so every condition the
+ * list, the board and the Gantt chart accept is kept.
+ */
+export function withinLimits(
+  conditions: readonly Condition[],
+  extras: readonly Filter_Deserialize[] = VIEW_EXTRAS,
+): Condition[] {
   const kept: Condition[] = [];
   for (const condition of conditions) {
-    if (!fitsLimits([...kept, condition])) break;
+    if (!fitsLimits([...kept, condition], extras)) break;
     kept.push(condition);
   }
   return kept;

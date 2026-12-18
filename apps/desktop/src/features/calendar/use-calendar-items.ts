@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { type Condition, itemsFilter } from "@/features/filters/ast";
+import { type Condition, fitsLimits, itemsFilter } from "@/features/filters/ast";
 import { useItemPages } from "@/features/list/use-item-pages";
 import type {
   Filter_Deserialize,
@@ -10,7 +10,7 @@ import type {
   SortSpec_Deserialize,
   Status_Serialize,
 } from "@/lib/bindings.gen";
-import type { CoreError } from "@/lib/core";
+import { CoreError } from "@/lib/core";
 import { useCoreQuery } from "@/lib/use-core";
 
 /** The most rows one page of the core holds (`MAX_PAGE_LIMIT`). */
@@ -20,7 +20,11 @@ const RANK_ORDER: SortSpec_Deserialize[] = [{ key: { type: "rank" }, direction: 
 
 const predicate = (value: Predicate_Deserialize): Filter_Deserialize => ({ type: "predicate", value });
 
-/** The items that are on at least one day of `from` to `to`: a date in it, or a start before it and a due date after it. */
+/**
+ * The items that are on at least one day of `from` to `to`: a date in it, or the days from one
+ * date to the other around it. The core accepts a start after the due date, and such an item is on
+ * the days between the two, so the spanning case is there for both orders.
+ */
 export function overlapFilter(from: LocalDate, to: LocalDate): Filter_Deserialize {
   return {
     type: "or",
@@ -34,9 +38,23 @@ export function overlapFilter(from: LocalDate, to: LocalDate): Filter_Deserializ
           predicate({ type: "due_date", date: { type: "after", date: to } }),
         ],
       },
+      {
+        type: "and",
+        value: [
+          predicate({ type: "due_date", date: { type: "before", date: from } }),
+          predicate({ type: "start_date", date: { type: "after", date: to } }),
+        ],
+      },
     ],
   };
 }
+
+/**
+ * What the calendar adds to the filter bar's conditions, as the room they must leave in the core's
+ * limits (the size of `overlapFilter` does not depend on the days): the filter bar of the calendar
+ * offers conditions up to it.
+ */
+export const CALENDAR_RESERVE: readonly Filter_Deserialize[] = [overlapFilter("2000-01-01", "2000-01-01")];
 
 /** The items that have a start date or a due date. */
 export function datedFilter(): Filter_Deserialize {
@@ -52,7 +70,7 @@ export function datedFilter(): Filter_Deserialize {
 /** What the calendar is drawn from, and which of the states of docs/design.md section 6.9 it is in. */
 export type CalendarItems =
   | { state: "pending" }
-  | { state: "error"; error: CoreError; retry: () => void }
+  | { state: "error"; error: CoreError; retry?: () => void }
   | {
       state: "ready";
       /** The items on at least one day of the range, in rank order; every page of them is loaded. */
@@ -71,7 +89,9 @@ export type CalendarItems =
  * least one day of `from` to `to`, a page of at most 1,000 at a time until the total is read;
  * whether the project has dated items at all, and whether the conditions leave any, which tell an
  * empty project from a filter that hides everything; and the project's statuses, which the
- * chips' marks are drawn from. A request that fails is an `error`, never an empty calendar.
+ * chips' marks are drawn from. A request that fails is an `error`, never an empty calendar, and so
+ * are conditions that leave no room for the range's overlap in the core's limits: nothing is asked
+ * for them, and none is dropped; removing conditions from the filter bar clears it.
  */
 export function useCalendarItems(
   projectId: NodeId,
@@ -81,17 +101,19 @@ export function useCalendarItems(
   to: LocalDate,
 ): CalendarItems {
   const filtered = conditions.length > 0;
+  const fits = useMemo(() => fitsLimits(conditions, CALENDAR_RESERVE), [conditions]);
   const range = useItemPages(
     itemsFilter(projectId, conditions, today, [overlapFilter(from, to)]),
     RANK_ORDER,
     PAGE_LIMIT,
+    fits,
   );
   const dated = useItemPages(itemsFilter(projectId, [], today, [datedFilter()]), RANK_ORDER, 1);
   const datedMatching = useItemPages(
     itemsFilter(projectId, conditions, today, [datedFilter()]),
     RANK_ORDER,
     1,
-    filtered,
+    filtered && fits,
   );
   const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
   const workflows = useCoreQuery({ type: "list_workflows", include_deleted: true }, "workflows");
@@ -108,6 +130,14 @@ export function useCalendarItems(
     return new Map((workflow?.statuses ?? []).map((status) => [status.id, status]));
   }, [workflows.data, project.data]);
 
+  if (!fits) {
+    return {
+      state: "error",
+      error: CoreError.framework(
+        "There are too many conditions for the calendar to ask for the days it shows. Remove some to see it.",
+      ),
+    };
+  }
   const reads = [
     range,
     dated,
