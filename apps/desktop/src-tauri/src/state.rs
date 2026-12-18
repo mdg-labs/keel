@@ -23,7 +23,7 @@
 //! ([`Session::look`], ADR-0012), every [`Host::look_every`]; the core announces what it took in
 //! to the subscription like any other change. See [`look_for_changes`] for when the thread ends.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -243,7 +243,23 @@ enum Look {
 #[derive(Default)]
 struct Reported {
     failure: Option<String>,
-    damage: HashSet<String>,
+    /// The logs that were said to be damaged, which stay damaged: said once for good.
+    damage: BTreeSet<DamageKey>,
+    /// The logs the last look could not read: said when it happens, so a look that still meets
+    /// the error does not say it again, and one that reads the log forgets it.
+    unreadable: BTreeSet<DamageKey>,
+}
+
+/// Which trouble in which log: the peer, the segment, the offset and the words for it.
+type DamageKey = (u64, u64, u64, String);
+
+fn key_of(damage: &LogDamage) -> DamageKey {
+    (
+        damage.peer.get(),
+        damage.segment,
+        damage.offset,
+        damage.detail.clone(),
+    )
 }
 
 impl Reported {
@@ -253,17 +269,43 @@ impl Reported {
             Look::Busy => Vec::new(),
             Look::Taken { damage } => {
                 self.failure = None;
-                damage
+                let unreadable: BTreeSet<DamageKey> = damage
                     .iter()
-                    .filter(|damage| self.damage.insert(format!("{damage:?}")))
-                    .map(|damage| {
-                        format!(
-                            "keel: a log of another process is damaged and is read up to the \
-                             damage only (peer {}, segment {}, offset {}): {}",
-                            damage.peer, damage.segment, damage.offset, damage.detail
-                        )
+                    .filter(|damage| damage.retryable)
+                    .map(key_of)
+                    .collect();
+                let news = damage
+                    .iter()
+                    .filter(|damage| {
+                        let key = key_of(damage);
+                        if damage.retryable {
+                            !self.unreadable.contains(&key)
+                        } else {
+                            self.damage.insert(key)
+                        }
                     })
-                    .collect()
+                    .map(|damage| {
+                        let place = format!(
+                            "peer {}, segment {}, offset {}",
+                            damage.peer, damage.segment, damage.offset
+                        );
+                        if damage.retryable {
+                            format!(
+                                "keel: a log of another process could not be read and is tried \
+                                 again at the next look ({place}): {}",
+                                damage.detail
+                            )
+                        } else {
+                            format!(
+                                "keel: a log of another process is damaged and is read up to \
+                                 the damage only ({place}): {}",
+                                damage.detail
+                            )
+                        }
+                    })
+                    .collect();
+                self.unreadable = unreadable;
+                news
             }
             Look::Failed(error) => {
                 let message = error.to_string();
@@ -2191,6 +2233,55 @@ mod tests {
 
     fn no_lines() -> Vec<String> {
         Vec::new()
+    }
+
+    fn damage_of(peer: u64, offset: u64, retryable: bool) -> LogDamage {
+        LogDamage {
+            peer: keel_core::PeerId::new(peer),
+            segment: 0,
+            offset,
+            detail: "the detail".to_owned(),
+            retryable,
+        }
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_read_is_worded_as_tried_again_and_said_when_it_happens() {
+        let stopped = || Look::Taken {
+            damage: vec![damage_of(7, 120, false)],
+        };
+        let unreadable = || Look::Taken {
+            damage: vec![damage_of(8, 0, true)],
+        };
+        let none = || Look::Taken { damage: Vec::new() };
+        let mut reported = Reported::default();
+
+        // A stopped log is damage: read up to the damage only, and said once for good.
+        let said = reported.news(&stopped());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("damaged"), "{said:?}");
+        assert!(said[0].contains("read up to the damage only"), "{said:?}");
+        assert_eq!(reported.news(&stopped()), no_lines());
+        assert_eq!(reported.news(&none()), no_lines());
+        assert_eq!(reported.news(&stopped()), no_lines());
+
+        // A log that could not be read is tried again by the next look, and is not called
+        // damaged: it is said when it happens, not at every look while it lasts.
+        let said = reported.news(&unreadable());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("could not be read"), "{said:?}");
+        assert!(said[0].contains("tried again"), "{said:?}");
+        assert!(
+            !said[0].contains("damaged") && !said[0].contains("read up to the damage only"),
+            "{said:?}"
+        );
+        assert_eq!(reported.news(&unreadable()), no_lines());
+        assert_eq!(reported.news(&Look::Busy), no_lines());
+        assert_eq!(reported.news(&unreadable()), no_lines());
+
+        // Once a look reads it, a later error is a new event and is said again.
+        assert_eq!(reported.news(&none()), no_lines());
+        assert_eq!(reported.news(&unreadable()).len(), 1);
     }
 
     #[test]
