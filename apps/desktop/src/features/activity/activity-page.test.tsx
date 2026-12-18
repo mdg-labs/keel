@@ -238,7 +238,7 @@ describe("a dependency entry", () => {
     await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
     await expect
       .poll(() => lines())
-      .toEqual(["remove_dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2", "add_dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2"]);
+      .toEqual(["Removed a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2", "Added a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2"]);
     // The raw changes, which hold the IDs of the two items, are not shown.
     const shown = document.body.textContent ?? "";
     expect(shown).not.toContain("From:");
@@ -250,14 +250,14 @@ describe("a dependency entry", () => {
     const core = seed();
     core.state.activity.push(removed(new Date(2026, 2, 11, 10, 0), "d9"));
     await renderApp("/activity");
-    await expect.poll(() => lines()).toEqual(["remove_dependency \u00b7 a dependency"]);
+    await expect.poll(() => lines()).toEqual(["Removed a dependency \u00b7 a dependency"]);
   });
 
   it("says an end is unknown when no item has its ID", async () => {
     const core = seed();
     core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)));
     await renderApp("/activity");
-    await expect.poll(() => lines()).toEqual(["add_dependency \u00b7 dependency KEEL-1 \u2192 unknown item"]);
+    await expect.poll(() => lines()).toEqual(["Added a dependency \u00b7 dependency KEEL-1 \u2192 unknown item"]);
   });
 });
 

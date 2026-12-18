@@ -21,7 +21,7 @@ type Call = { command: string; payload: unknown };
 
 /**
  * An in-memory stand-in for the shell that answers what the item panel and the list read and
- * write: `get_item`, `get_project`, `items`, `list_children`, `list_*`, `history` (from `state.histories`) and `update_item`,
+ * write: `get_item`, `get_project`, `items`, `list_children`, `list_*` (the dependency list always empty), `history` (from `state.histories`) and `update_item`,
  * `set_status`, `set_assignees`, `set_field_value`, `set_description` (with its inverse), `move_item` and `create_item`, which change the fixtures and send
  * `core-changed` as the shell does. The order of `items` is the order of the siblings; an item is
  * under `state.parents` of its ID, or under the project `p1`. Install it after `clearMocks()` of
@@ -147,6 +147,9 @@ export function installDetailCore() {
       }
       case "list_fields":
         return { type: "fields", value: state.fields };
+      // The dependencies section reads them; this core has none (the dependency tests use `installMockCore`).
+      case "list_dependencies":
+        return { type: "dependencies", value: { dependencies: [], unreadable: [] } };
       case "markers":
         return {
           type: "markers",
