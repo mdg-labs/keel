@@ -272,7 +272,10 @@ sequenceDiagram
   A file that ends inside a record is an append that is not finished, whatever its size: nothing is
   imported from it and nothing is reported until it is whole. A read-only process holds no peer
   slot, so it reads the segments of its own peer as well. Damage stops the reading of that log only
-  and is in the call's result; a call that finds nothing new sends no event and writes nothing.
+  and is in the call's result; the reload of the logs that a compaction makes reports the damage it
+  is the first to meet in the same way, through the next call that succeeds, also when the
+  compaction then fails, and never repeats what an open, a scan or an earlier compaction reported.
+  A call that finds nothing new sends no event and writes nothing.
   Records of a newer schema make the workspace read-only.
 - The desktop shell looks about every 100 ms while a workspace is open (`look_for_changes` in
   `apps/desktop/src-tauri/src/state.rs`, started when a session opens and wired in

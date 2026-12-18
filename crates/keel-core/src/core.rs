@@ -163,9 +163,12 @@
 //! other logs are taken in all the same. A call reports what its own scan found; the damage an
 //! open found (the store stops reading such a log, so no scan meets it again) is reported once,
 //! by the next call that succeeds, and so is the damage a reopen after a failure found (the
-//! call after it reports it, even if the same damage was reported before). A log that could not
-//! be read (an I/O error) is reported with `retryable` set, by every call that meets the error,
-//! since the next call reads it again. An append another process has not finished is not
+//! call after it reports it, even if the same damage was reported before). The damage the reload
+//! of a compaction is the first to meet in a log another process wrote (also when the compaction
+//! then fails) is reported the same way, once; a compaction does not report again what an open,
+//! a scan or an earlier compaction did. A log that could not be read (an I/O error) is reported
+//! with `retryable` set, by every call that meets the error, since the next call reads it again.
+//! An append another process has not finished is not
 //! damage, at an open or a call; it is read again by the next call. Changes that raise the
 //! schema version above what this build understands make the workspace read-only (queries answer, [`Core::execute`]
 //! returns [`KeelError::ReadOnly`], and the event is sent); a read-only workspace takes in
@@ -386,10 +389,10 @@ pub struct Core {
     closed_by: Option<String>,
     /// How many times a compaction was started since this core was opened or created.
     compaction_attempts: u64,
-    /// The final damage the opens of this core found in the logs (the open, and the reopens
-    /// after a failure), which the store reports once and no scan reports again; the next
-    /// `take_in_local_changes` that succeeds delivers it.
-    open_damage: Vec<LogDamage>,
+    /// The final damage this core found in the logs by reading all of them (the open, the
+    /// reopens after a failure, and the reload of a compaction), which the store reports once
+    /// and no scan reports again; the next `take_in_local_changes` that succeeds delivers it.
+    pending_damage: Vec<LogDamage>,
 }
 
 /// An agent identity and the workspace its person is derived in.
@@ -509,7 +512,7 @@ impl Core {
             workspace: workspace_id,
             closed_by: None,
             compaction_attempts: 0,
-            open_damage: Vec::new(),
+            pending_damage: Vec::new(),
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
@@ -588,7 +591,7 @@ impl Core {
             None => Store::open(dir, &config.store_policy())?,
         };
         let workspace = store.workspace_id();
-        let mut open_damage = LogDamage::found_by_open(report);
+        let mut pending_damage = LogDamage::found_by_open(report);
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
         }
@@ -607,11 +610,7 @@ impl Core {
                 workspace,
             )?;
             store = reopened;
-            for damage in LogDamage::found_by_open(report) {
-                if !open_damage.contains(&damage) {
-                    open_damage.push(damage);
-                }
-            }
+            Self::add_pending_damage(&mut pending_damage, LogDamage::found_by_open(report));
         }
         let published = store.doc().version().ok().map(Version);
         let mut core = Self {
@@ -633,7 +632,7 @@ impl Core {
             workspace,
             closed_by: None,
             compaction_attempts: 0,
-            open_damage,
+            pending_damage,
         };
         core.start_index();
         Ok(core)
@@ -1165,17 +1164,26 @@ impl Core {
         })
     }
 
-    /// The damage a call reports: what the opens found and no call has delivered yet, then what
-    /// the call's own scan found and the opens did not. It is taken from `open_damage` only
-    /// here, after the call's fallible steps, so a call that fails leaves it for the next one.
+    /// The damage a call reports: what the opens and the compactions found and no call has
+    /// delivered yet, then what the call's own scan found and they did not. It is taken from
+    /// `pending_damage` only here, after the call's fallible steps, so a call that fails leaves
+    /// it for the next one.
     fn deliver_damage(&mut self, found: Vec<LogDamage>) -> Vec<LogDamage> {
-        let mut damage = std::mem::take(&mut self.open_damage);
-        for entry in found {
-            if !damage.contains(&entry) {
-                damage.push(entry);
+        let mut damage = std::mem::take(&mut self.pending_damage);
+        Self::add_pending_damage(&mut damage, found);
+        damage
+    }
+
+    /// Adds `found` to the damage waiting to be delivered, leaving out what is there already.
+    fn add_pending_damage(
+        pending: &mut Vec<LogDamage>,
+        found: impl IntoIterator<Item = LogDamage>,
+    ) {
+        for damage in found {
+            if !pending.contains(&damage) {
+                pending.push(damage);
             }
         }
-        damage
     }
 
     /// Maps a store failure to the caller's error. A refusal that happened before anything was
@@ -1220,11 +1228,10 @@ impl Core {
         };
         self.store = match Store::open_expecting(&self.dir, &policy, self.workspace) {
             Ok((store, report)) => {
-                for damage in LogDamage::found_by_open(report) {
-                    if !self.open_damage.contains(&damage) {
-                        self.open_damage.push(damage);
-                    }
-                }
+                Self::add_pending_damage(
+                    &mut self.pending_damage,
+                    LogDamage::found_by_open(report),
+                );
                 self.closed_by = None;
                 Some(store)
             }
@@ -1324,6 +1331,15 @@ impl Core {
         let before = store.doc().version().ok();
         self.compaction_attempts += 1;
         let outcome = store.compact();
+        // Damage the reload of the logs met, taken whatever the outcome and before a reopen
+        // drops the store.
+        Self::add_pending_damage(
+            &mut self.pending_damage,
+            store
+                .take_compaction_damage()
+                .into_iter()
+                .filter_map(LogDamage::of),
+        );
         let reopen = match outcome {
             Ok(_) => {
                 self.retry_compaction_at = 0;

@@ -97,6 +97,13 @@ pub(super) type SegmentKey = (PeerId, u64);
 /// snapshot was the newest when the folder was last looked at, and how many segments scans opened.
 pub(super) struct Follow {
     reads: BTreeMap<SegmentKey, SegmentRead>,
+    /// Where final damage was reported to a caller already (by an open, a scan or a compaction),
+    /// so that a later reload of the logs, which reads a damaged segment from its start again,
+    /// does not report it a second time.
+    reported: BTreeSet<LogPosition>,
+    /// The final damage that compactions found and no open or scan had reported, until
+    /// [`take_kept_damage`](Self::take_kept_damage) hands it out.
+    kept: Vec<Skipped>,
     /// The number of the newest snapshot file there was when the folder was last looked at; a
     /// newer one means another process compacted meanwhile.
     pub(super) snapshots_seen: u64,
@@ -136,20 +143,77 @@ struct Scan<'a> {
     own: PeerId,
     skipped: &'a mut Vec<Skipped>,
     followed: Followed,
+    /// Where the final damage this scan reported is.
+    reported: Vec<LogPosition>,
+}
+
+impl Scan<'_> {
+    /// Reports `entry` as damage that is final: no later scan reports it again.
+    fn report_final(&mut self, entry: Skipped) {
+        if let Source::Log(at) = entry.source {
+            self.reported.push(at);
+        }
+        self.skipped.push(entry);
+    }
 }
 
 impl Follow {
-    pub(super) const fn new(reads: BTreeMap<SegmentKey, SegmentRead>, snapshots_seen: u64) -> Self {
-        Self {
+    /// What a load of all logs left, with the final damage it reported (see
+    /// [`OpenReport::damage`](super::OpenReport::damage)).
+    pub(super) fn new(
+        reads: BTreeMap<SegmentKey, SegmentRead>,
+        snapshots_seen: u64,
+        damage: &[Skipped],
+    ) -> Self {
+        let mut follow = Self {
             reads,
+            reported: BTreeSet::new(),
+            kept: Vec::new(),
             snapshots_seen,
             opened: 0,
-        }
+        };
+        follow.note_reported(damage);
+        follow
+    }
+
+    fn note_reported(&mut self, damage: &[Skipped]) {
+        self.reported
+            .extend(damage.iter().filter_map(|entry| match entry.source {
+                Source::Log(at) => Some(at),
+                Source::Snapshot { .. } => None,
+            }));
+    }
+
+    /// Keeps the entries of `damage`, the final damage a load of all logs found, that no open,
+    /// scan or compaction reported before. They count as reported from here on.
+    pub(super) fn keep_unreported(&mut self, damage: &[Skipped]) {
+        let fresh: Vec<Skipped> = damage
+            .iter()
+            .filter(|entry| match entry.source {
+                Source::Log(at) => {
+                    !self.reported.contains(&at)
+                        && !self
+                            .reads
+                            .get(&(at.peer, at.segment))
+                            .is_some_and(SegmentRead::is_stopped)
+                }
+                Source::Snapshot { .. } => false,
+            })
+            .cloned()
+            .collect();
+        self.note_reported(&fresh);
+        self.kept.extend(fresh);
+    }
+
+    /// What [`keep_unreported`](Self::keep_unreported) kept since the last call.
+    pub(super) fn take_kept_damage(&mut self) -> Vec<Skipped> {
+        std::mem::take(&mut self.kept)
     }
 
     /// Every log is read again by the next scan, from its start.
     pub(super) fn forget_reads(&mut self) {
         self.reads.clear();
+        self.reported.clear();
     }
 
     /// Replaces what is known of the logs by what a load of all of them left.
@@ -160,6 +224,7 @@ impl Follow {
     /// The segment was removed; a segment of that name can be created again.
     pub(super) fn forget_segment(&mut self, key: SegmentKey) {
         self.reads.remove(&key);
+        self.reported.retain(|at| (at.peer, at.segment) != key);
     }
 
     /// How many segments scans opened for reading.
@@ -190,6 +255,7 @@ impl Follow {
             own,
             skipped,
             followed: Followed::default(),
+            reported: Vec::new(),
         };
         let peers = layout.peers()?;
         // The segments (and the peers whose list could not be read) that are still there.
@@ -224,6 +290,9 @@ impl Follow {
         self.reads.retain(|key, _| {
             (writing && key.0 == own) || present.contains(key) || unlisted.contains(&key.0)
         });
+        self.reported.extend(scan.reported.iter().copied());
+        self.reported
+            .retain(|at| self.reads.contains_key(&(at.peer, at.segment)));
         if doc.doc.oplog_vv() != before {
             doc.rescan();
         }
@@ -258,7 +327,7 @@ impl Follow {
                 return true;
             }
             if len < read.offset {
-                scan.skipped.push(Skipped {
+                scan.report_final(Skipped {
                     source: Source::Log(at(read.offset)),
                     kind: SkipKind::Damaged,
                     detail: format!(
@@ -340,7 +409,7 @@ fn import_from(
                     scan.followed.bytes += record.blob.len() as u64;
                 }
             }
-            Err(detail) => scan.skipped.push(Skipped {
+            Err(detail) => scan.report_final(Skipped {
                 source: Source::Log(at(record.offset)),
                 kind: SkipKind::Unimportable,
                 detail,
@@ -356,7 +425,7 @@ fn import_from(
             &at,
         )
     {
-        scan.skipped.push(entry);
+        scan.report_final(entry);
     }
     if brings_new {
         scan.followed.foreign_to_flush.push(path);

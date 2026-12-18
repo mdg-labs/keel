@@ -67,7 +67,10 @@
 //!   [`Store::take_in_local_changes`] reads it again. The entries that are final (the log is
 //!   stopped for good, the segment belongs to another workspace, the library refused a record)
 //!   are also in [`OpenReport::damage`], which a caller that has to tell the user keeps, since
-//!   no later scan reports a stopped log again.
+//!   no later scan reports a stopped log again. The reload of the logs that [`Store::compact`]
+//!   makes meets the same damage in a log another process wrote since the last look; what no
+//!   open, scan or earlier compaction reported is kept for [`Store::take_compaction_damage`],
+//!   also when the compaction then fails.
 //! * A segment or snapshot that belongs to another workspace is never merged into the document
 //!   (the library cannot undo an import, and `meta.workspace_id` would resolve to either
 //!   workspace's value); it is [`SkipKind::WrongWorkspace`].
@@ -426,7 +429,9 @@ pub struct OpenReport {
     /// stopped segment is not read again. An append that may still be landing is in `skipped`
     /// (as [`SkipKind::IncompleteTail`], or [`SkipKind::Damaged`] when the search inside its tail
     /// ran out of budget or a record that does not check out reaches the end of the file) and
-    /// not here: a later scan takes the record in when it is whole.
+    /// not here: a later scan takes the record in when it is whole. A compaction's reload of the
+    /// logs reports the damage it is the first to meet through
+    /// [`Store::take_compaction_damage`] in the same way.
     pub damage: Vec<Skipped>,
     /// Records whose predecessors are in no log: they are not part of the document.
     pub orphaned: Vec<LogPosition>,
@@ -897,7 +902,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
-            follow: Follow::new(loaded.reads, snapshots_seen),
+            follow: Follow::new(loaded.reads, snapshots_seen, &loaded.damage),
             creating,
         };
         let migrated = migrate::run_pending(&mut store, registry, clock)?;
@@ -984,7 +989,7 @@ impl Store {
                 records: loaded.records,
                 bytes: loaded.bytes,
             },
-            follow: Follow::new(loaded.reads, snapshots_seen),
+            follow: Follow::new(loaded.reads, snapshots_seen, &loaded.damage),
             creating: false,
         };
         Ok((store, report))
@@ -1518,6 +1523,14 @@ impl Store {
         outcome
     }
 
+    /// The final damage (see [`OpenReport::damage`]) that the reload of the logs in
+    /// [`compact`](Self::compact) met and that no open, scan or earlier compaction reported,
+    /// kept also when the compaction failed after the reload. Each call hands out what was found
+    /// since the last one.
+    pub fn take_compaction_damage(&mut self) -> Vec<Skipped> {
+        self.follow.take_kept_damage()
+    }
+
     /// Takes the shared lock back, waiting up to [`RETAKE_WAIT`](peer_lock::RETAKE_WAIT) for
     /// another process's compaction or creation to be over.
     fn retake_shared(&mut self) -> Result<()> {
@@ -1611,6 +1624,10 @@ impl Store {
         // of each was checked when it was loaded, so the import cannot merge another document.
         let mut merged = Vec::new();
         let (mut loaded, doc_version) = self.merge_from_disk(&mut merged)?;
+        // The reload may be the first to meet damage in a log another process wrote; it is kept
+        // for the caller whatever the compaction does next, since no scan reads a stopped
+        // segment again.
+        self.follow.keep_unreported(&loaded.damage);
         // Every log was read just now, whatever the compaction does next.
         self.follow.replace_reads(std::mem::take(&mut loaded.reads));
         // What was just imported may be a newer schema than this process understands: a newer
@@ -2196,6 +2213,75 @@ mod tests {
         assert!(later.skipped.is_empty() && later.records == 0, "{later:?}");
         drop(writer);
         drop(reader);
+    }
+
+    /// A segment of a peer that is not this store's, holding a record that checks out as bytes
+    /// and that the library refuses (a snapshot where an update belongs).
+    fn refused_record_segment(store: &mut Store, peer: u64) -> PathBuf {
+        let peer = PeerId::new(peer);
+        let dir = store.layout.peer_dir(peer);
+        fs::create_dir_all(&dir).unwrap();
+        let path = store.layout.segment(peer, 0);
+        let mut writer = LogWriter::create(&path, store.workspace, peer).unwrap();
+        writer
+            .append(&store.doc.export_snapshot().unwrap())
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn a_compaction_keeps_the_final_damage_it_is_the_first_to_meet_and_reports_it_once() {
+        let scratch = ScratchDir::new("compaction-damage");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(14);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::Cli);
+        let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert!(report.damage.is_empty(), "{:?}", report.damage);
+
+        // A refused record that a scan reports is not reported again by a compaction.
+        let first = refused_record_segment(&mut store, 11);
+        let taken = store.take_in_local_changes().unwrap();
+        assert_eq!(taken.skipped.len(), 1, "{taken:?}");
+        assert_eq!(taken.skipped[0].kind, SkipKind::Unimportable);
+        store.compact().unwrap();
+        let none = store.take_compaction_damage();
+        assert!(none.is_empty(), "{none:?}");
+        assert!(first.is_file(), "a segment with a refused record stays");
+
+        // One that the compaction meets first is kept, once, and then is no news.
+        let second = refused_record_segment(&mut store, 12);
+        store.compact().unwrap();
+        let found = store.take_compaction_damage();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, SkipKind::Unimportable);
+        assert_eq!(
+            found[0].source,
+            Source::Log(LogPosition {
+                peer: PeerId::new(12),
+                segment: 0,
+                offset: u64::try_from(log::HEADER_LEN).unwrap(),
+            })
+        );
+        let none = store.take_compaction_damage();
+        assert!(none.is_empty(), "{none:?}");
+        store.compact().unwrap();
+        assert!(
+            store.take_compaction_damage().is_empty(),
+            "met again, not news"
+        );
+        assert!(second.is_file());
+        let taken = store.take_in_local_changes().unwrap();
+        assert!(taken.skipped.is_empty(), "{taken:?}");
+
+        // An open reports the damage it finds again, and a compaction after it does not.
+        drop(store);
+        let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert_eq!(report.damage.len(), 2, "{:?}", report.damage);
+        store.compact().unwrap();
+        let none = store.take_compaction_damage();
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]

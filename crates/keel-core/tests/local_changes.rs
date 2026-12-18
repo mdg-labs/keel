@@ -760,6 +760,115 @@ mod local_changes {
         assert!(later.damage.is_empty(), "{later:?}");
     }
 
+    /// A compaction policy that a few commands reach.
+    fn low_policy() -> CompactionPolicy {
+        CompactionPolicy {
+            max_records: 2,
+            max_bytes: u64::MAX,
+        }
+    }
+
+    /// Runs commands as person 1 until `core` has started `attempts` compactions.
+    fn compact_until(core: &mut Core, attempts: u64) {
+        let mut count = 0;
+        while core.compaction_attempts() < attempts {
+            count += 1;
+            assert!(count < 40, "no compaction was started");
+            core.execute(&author(1), rename(&format!("A{count}")))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn damage_that_a_compaction_found_is_reported_once_by_the_next_look() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let mut a = Core::open(&dir, config(1, 100).with_compaction(low_policy())).unwrap();
+        // Another process writes a log with damage in it after A has opened and before it looks.
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+
+        compact_until(&mut a, 1);
+        assert!(segment(&dir, peer).is_file(), "the damaged segment stays");
+        let taken = a.take_in_local_changes().unwrap();
+        assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
+        assert_eq!(position(&taken.damage[0]), (peer, 0, offset));
+        assert!(!taken.damage[0].retryable);
+        assert_eq!(name_of(&a), "B1", "what precedes the damage was taken in");
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+
+        // A later compaction meets the same damage again and does not report it.
+        compact_until(&mut a, 3);
+        let after = a.take_in_local_changes().unwrap();
+        assert!(after.damage.is_empty(), "{after:?}");
+    }
+
+    #[test]
+    fn damage_that_a_compaction_found_is_reported_by_a_call_that_takes_in_changes() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let mut a = Core::open(&dir, config(1, 100).with_compaction(low_policy())).unwrap();
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+        compact_until(&mut a, 1);
+
+        // Another process writes a record the call takes in, and its own scan finds nothing more:
+        // the damage is delivered once, with the changes.
+        let c_by = as_client(3, Client::Cli);
+        let mut c = Core::open(&dir, config_for(c_by, 300)).unwrap();
+        c.execute(&c_by, rename("From C")).unwrap();
+        drop(c);
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
+        assert_eq!(position(&taken.damage[0]), (peer, 0, offset));
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+    }
+
+    #[test]
+    fn damage_that_a_compaction_found_before_it_met_a_newer_schema_is_reported_once() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let mut a = Core::open(&dir, config(1, 100).with_compaction(low_policy())).unwrap();
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+        drop(newer_build(&dir, author(3)).0);
+
+        // The compaction reloads the logs, which holds the damage and the newer schema version;
+        // it fails and makes the core read-only.
+        let mut count = 0;
+        while !a.is_read_only() {
+            count += 1;
+            assert!(count < 20, "no compaction met the newer schema version");
+            a.execute(&author(1), rename(&format!("A{count}"))).unwrap();
+        }
+        let taken = a.take_in_local_changes().unwrap();
+        let found: Vec<_> = taken.damage.iter().map(position).collect();
+        assert_eq!(found, [(peer, 0, offset)], "{:?}", taken.damage);
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+    }
+
+    #[test]
+    fn damage_that_an_open_reported_is_not_reported_again_by_a_compaction() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+        let mut a = Core::open(&dir, config(1, 100).with_compaction(low_policy())).unwrap();
+        let taken = a.take_in_local_changes().unwrap();
+        assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
+        assert_eq!(position(&taken.damage[0]), (peer, 0, offset));
+
+        // Every compaction reads the damaged log from its start again.
+        compact_until(&mut a, 2);
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+        assert!(segment(&dir, peer).is_file(), "the damaged segment stays");
+    }
+
     #[test]
     fn an_append_that_is_not_finished_at_an_open_is_not_damage() {
         let tmp = TempDir::new();
