@@ -1409,10 +1409,16 @@ export type HistoryPage_Serialize = {
 	total: number,
 };
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail_Deserialize = {
 	/**
 	 *  The node as stored: `node.status` is the status the document holds, which may be one that
@@ -1440,9 +1446,19 @@ export type ItemDetail_Deserialize = {
 	 *  definition for.
 	 */
 	unreadable_fields: FieldId[],
+	/**
+	 *  The document version this answer was read at, in the form `Executed::version` and the
+	 *  version of a change event are sent in. A client compares it for equality with those to
+	 *  tell whether the answer is the state a change left behind; it does not read it. It names
+	 *  the whole document, so another item's change moves it too.
+	 */
+	version: string,
 };
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail_Serialize = {
 	/**
 	 *  The node as stored: `node.status` is the status the document holds, which may be one that
@@ -1470,6 +1486,13 @@ export type ItemDetail_Serialize = {
 	 *  definition for.
 	 */
 	unreadable_fields: FieldId[],
+	/**
+	 *  The document version this answer was read at, in the form `Executed::version` and the
+	 *  version of a change event are sent in. A client compares it for equality with those to
+	 *  tell whether the answer is the state a change left behind; it does not read it. It names
+	 *  the whole document, so another item's change moves it too.
+	 */
+	version: string,
 };
 
 /**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */

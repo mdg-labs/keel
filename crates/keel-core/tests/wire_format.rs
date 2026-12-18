@@ -406,6 +406,7 @@ fn results() -> Vec<(&'static str, QueryResult)> {
                 project: id(1),
                 description: "Text".to_owned(),
                 unreadable_fields: vec![id(5)],
+                version: "0a0b".to_owned(),
             }))),
         ),
         (
@@ -683,7 +684,7 @@ const RESULT_FIXTURES: &[(&str, &str)] = &[
     ("item", r#"{"type":"item","value":null}"#),
     (
         "item_detail",
-        r#"{"type":"item","value":{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"parent":"018f0000-0000-7000-8000-000000000001","shown_status":"018f0000-0000-7000-8000-000000000003","project":"018f0000-0000-7000-8000-000000000001","description":"Text","unreadable_fields":["018f0000-0000-7000-8000-000000000005"]}}"#,
+        r#"{"type":"item","value":{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"parent":"018f0000-0000-7000-8000-000000000001","shown_status":"018f0000-0000-7000-8000-000000000003","project":"018f0000-0000-7000-8000-000000000001","description":"Text","unreadable_fields":["018f0000-0000-7000-8000-000000000005"],"version":"0a0b"}}"#,
     ),
     (
         "history",

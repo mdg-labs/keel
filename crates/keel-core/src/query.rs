@@ -264,8 +264,9 @@ impl<'de> Deserialize<'de> for Query {
     }
 }
 
-/// An item with the parts that are not on its node row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// An item with the parts that are not on its node row. Two details are equal when they show the
+/// same item: `version` names the state a read was made at, not the item, and is left out.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct ItemDetail {
     /// The node as stored: `node.status` is the status the document holds, which may be one that
@@ -288,6 +289,31 @@ pub struct ItemDetail {
     /// `null`, is not listed, and neither is a stored value of a field the document has no
     /// definition for.
     pub unreadable_fields: Vec<FieldId>,
+    /// The document version this answer was read at, in the form `Executed::version` and the
+    /// version of a change event are sent in. A client compares it for equality with those to
+    /// tell whether the answer is the state a change left behind; it does not read it. It names
+    /// the whole document, so another item's change moves it too.
+    pub version: String,
+}
+
+impl PartialEq for ItemDetail {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            node,
+            parent,
+            shown_status,
+            project,
+            description,
+            unreadable_fields,
+            version: _,
+        } = self;
+        *node == other.node
+            && *parent == other.parent
+            && *shown_status == other.shown_status
+            && *project == other.project
+            && *description == other.description
+            && *unreadable_fields == other.unreadable_fields
+    }
 }
 
 /// A node of a listing with the facts a client shows it by, so that it applies no rule of its

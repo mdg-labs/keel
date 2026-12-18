@@ -748,6 +748,175 @@ describe("reads of the core while a save runs", () => {
     expect(shownText()).toBe("ALPHA\n\nBeta!");
   });
 
+  describe("a write by someone else that goes back to an earlier text while a save runs", () => {
+    /**
+     * "abc" is saved as "abcx" and the core has applied it and not answered. The read that the
+     * save's own change raised is out, computed from "abcx"; then someone else writes "abc" back,
+     * and that read is answered first: it shows the text the saver started from.
+     */
+    async function restoredDuringSave() {
+      const core = await openEditing("abc");
+      const ack = gate();
+      const own = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      core.state.lateGates.set("get_item", own.held);
+      await typeAtEnd("x");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+      await settled();
+      core.state.lateGates.delete("get_item");
+      await core.changeDescription("t1", "abc");
+      await settled();
+      await frames();
+      own.release();
+      await settled();
+      await frames();
+      return { core, ack };
+    }
+
+    it("shows the text it went back to once the save is answered", async () => {
+      const { core, ack } = await restoredDuringSave();
+      core.state.ackGates.delete("set_description");
+      ack.release();
+      await expect.poll(shownText).toBe("abc");
+      await settled();
+      expect(described(core)).toHaveLength(1);
+      expect(core.state.descriptions.get("t1")).toBe("abc");
+    });
+
+    it("saves the next edit on the text it went back to", async () => {
+      const { core, ack } = await restoredDuringSave();
+      core.state.ackGates.delete("set_description");
+      ack.release();
+      await expect.poll(shownText).toBe("abc");
+      await typeAtEnd("!");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(2);
+      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "abc!" });
+    });
+  });
+
+  describe("a write by someone else that restores the text being sent while a save runs", () => {
+    /**
+     * "one two three" is saved with the line X added and the core has applied it and not answered;
+     * no read of that change is taken. Someone else writes a changed line, which is shown, and then
+     * writes the text being sent again: a read that shows the text of the save at a version that is
+     * not the save's own.
+     */
+    async function restoredToSentText() {
+      const core = await openEditing("one\ntwo\nthree", 150);
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      core.state.suppressEvents = true;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await expect.poll(() => core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
+      core.state.suppressEvents = false;
+      const reads = core.queriesOf("get_item").length;
+      await core.changeDescription("t1", "one\nTWO\nthree");
+      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+      await expect.poll(shownText).toBe("one\nTWO\nthree\nX");
+      await core.changeDescription("t1", "one\ntwo\nthree\nX");
+      await settled();
+      await frames();
+      return { core, ack };
+    }
+
+    it("shows the restored text once the save is answered", async () => {
+      const { core, ack } = await restoredToSentText();
+      core.state.ackGates.delete("set_description");
+      ack.release();
+      await expect.poll(shownText).toBe("one\ntwo\nthree\nX");
+      await settled();
+      await frames();
+      expect(shownText()).toBe("one\ntwo\nthree\nX");
+    });
+
+    it("does not save over the restored text without an edit", async () => {
+      const { core, ack } = await restoredToSentText();
+      core.state.ackGates.delete("set_description");
+      ack.release();
+      await expect.poll(shownText).toBe("one\ntwo\nthree\nX");
+      await settled();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      await settled();
+      expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "one\ntwo\nthree\nX" }]);
+      expect(core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
+    });
+  });
+
+  describe("a change and then a write back to the baseline by someone else after the save's own change was read", () => {
+    /**
+     * "one two three" is saved with the line X added and the core has applied it; the read of that
+     * change is taken. Someone else then writes a changed line, and then the text the save started
+     * from, before the save is answered: the core ends up holding the text the saver started from.
+     */
+    async function changedAndWrittenBack(ownChangeRead: boolean) {
+      const core = await openEditing("one\ntwo\nthree", 150);
+      const ack = gate();
+      core.state.ackGates.set("set_description", ack.held);
+      core.state.suppressEvents = !ownChangeRead;
+      const before = core.queriesOf("get_item").length;
+      await typeAtEnd("{Enter}X");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      if (ownChangeRead) await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+      else await expect.poll(() => core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
+      core.state.suppressEvents = false;
+      await settled();
+      await frames();
+      for (const [text, shown] of [
+        ["one\nTWO\nthree", "one\nTWO\nthree\nX"],
+        ["one\ntwo\nthree", "one\ntwo\nthree\nX"],
+      ]) {
+        const reads = core.queriesOf("get_item").length;
+        await core.changeDescription("t1", text);
+        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
+        await expect.poll(shownText).toBe(shown);
+        await settled();
+        await frames();
+      }
+      core.state.ackGates.delete("set_description");
+      ack.release();
+      return core;
+    }
+
+    it.each([
+      ["was read", true],
+      ["was not read", false],
+    ])("ends with the editor and the core holding the same text, the added line saved, when the save's own change %s", async (_name, ownChangeRead) => {
+      const core = await changedAndWrittenBack(ownChangeRead);
+      await settled();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await settled();
+      await frames();
+      expect(shownText()).toBe("one\ntwo\nthree\nX");
+      expect(core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
+    });
+  });
+
+  it("reads the item no more after a save whose own change was read while it ran", async () => {
+    const core = await openEditing("abc");
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(1);
+    await settled();
+    await frames();
+    const reads = core.queriesOf("get_item").length;
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await settled();
+    await frames();
+    await settled();
+    expect(core.queriesOf("get_item")).toHaveLength(reads);
+    expect(shownText()).toBe("abcx");
+  });
+
   describe("a change built on a save that is still running", () => {
     /** Starts a save of "a" plus the line X that the core has applied and not answered, with no read of its own change out. */
     async function saveRunning() {

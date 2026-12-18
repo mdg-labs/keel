@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
-import { events, type NodeId } from "@/lib/bindings.gen";
+import { events, type Executed_Serialize, type NodeId } from "@/lib/bindings.gen";
 import { ask, execute, workspaceSwitches } from "@/lib/core";
 import { affects } from "@/lib/core-events";
 import { useReadOnly } from "@/lib/read-only";
@@ -54,14 +54,30 @@ export type EditorHost = {
  * - The saver then reads the item each time `core-changed` says it may have changed, and numbers
  *   its reads in the order it issues them. `epoch` counts the saver's own sends and answers (it
  *   moves when a save starts and when it ends), and every read remembers the epoch it was issued
- *   in. No value of the core's clock is used to order anything. A read that is delivered in the
- *   epoch it was issued in cannot have been overtaken by one of the saver's writes, and is taken
- *   as the core's text: it is dropped only when a read issued later has been taken already (reads
- *   are applied in the order they were issued). A read that is delivered in a later epoch may show
- *   the core from before a save: when it shows what the saver already believes the core holds
- *   nothing changes, and when it shows anything else it is not used and the saver reads again at
- *   once, in the epoch it is in; that read is the core's text. A save's own change of the core
- *   always raises `core-changed`, so a read follows every save.
+ *   in. A read that is delivered in the epoch it was issued in cannot have been overtaken by one of
+ *   the saver's writes, and is taken as the core's text: it is dropped only when a read issued
+ *   later has been taken already (reads are applied in the order they were issued).
+ * - The version of the document is only compared for equality (it is opaque). `baselineVersion` is
+ *   the version at which the core held `baseline`: that of the last read that was taken outside a
+ *   save, of the read that moved the baseline, or the version the save's answer carries. A read
+ *   that is delivered in a later epoch may show the core from before a save: when its version is
+ *   `baselineVersion` it shows exactly the state the saver holds and nothing changes, and
+ *   otherwise it is not used and the saver reads again at once, in the epoch it is in; that read
+ *   is the core's text.
+ * - While a save runs, a read cannot be told from the save's own echo or from the state before the
+ *   save by its text: someone else may have written the same text, or written it back. Such a read,
+ *   one that shows the baseline or the text being sent, changes nothing when it is taken; the saver
+ *   notes its version. So does a read that moves the baseline without being taken for a change on
+ *   top of the save: its version does not say whether it came before the save's commit or after
+ *   it. When the save is acknowledged, a noted version is understood when it is the one the save
+ *   answered with (the echo), the one the save started from (no change at all), or the one the
+ *   baseline then has; for any other, the saver reads the item once more after the
+ *   acknowledgement. That read is issued after the save and is the core's text: when its version is
+ *   the save's, the core holds exactly the text of the save and that is the baseline; when it shows
+ *   more than the saver holds, the change is merged into the editor and becomes the baseline. When reads
+ *   taken during the save had moved the baseline, that read is merged against the last of them, the
+ *   text the editor was brought up to, and not against the text of the save. A save's own change of
+ *   the core always raises `core-changed`, so a read follows every save as well.
  * - A save is sent only while no read is out. A save that is asked for while one is (typing
  *   pause, blur, the panel closing, the next save of a queue) waits for it: the whole text is sent,
  *   so it has to be built on the core's text, and a change that the read shows is merged into the
@@ -75,21 +91,22 @@ export type EditorHost = {
  *   text typed do. A read that fails while no save waits for it shows nothing (the detail panel
  *   asks the core for the same item and shows its failure), but it leaves the text of the core
  *   unknown too: the next save reads the item again and merges what it shows before it sends.
- * - A taken read that equals the baseline changes nothing. One that equals the text of the save
- *   that is running is the save's own write: it moves the baseline there and is not merged into the
- *   editor, which has moved on. Any other taken read is a change by someone else and is merged
- *   into the editor (see `remoteEdits`), also while a save runs; when the editor is gone the same
- *   merge is made on the text that was typed. While a save runs, the core may or may not have
- *   applied it when a read is answered, so such a read is merged against the text it is closer to
- *   by lines (`changedLines`), the baseline or the text being sent (the baseline when it is as
- *   close to both): a read that is the text being sent with someone else's change on top of it is
- *   then not merged against the text from before the save, which would bring the saved lines in
- *   twice. Once a read has shown the core with the save applied (the save's own write, or a change
- *   on top of it), every read taken after that during the same save is merged against the one
- *   before it, however near it is to the text being sent. When the save is acknowledged the
- *   baseline is the last read taken that way, or else the text of the save, since the core holds
- *   exactly that then; anything of someone else's that the editor took over meanwhile is saved with
- *   the next save.
+ * - A taken read that equals the baseline changes nothing, and neither does one that equals the
+ *   text of the save that is running while no read has shown the save applied (see above). Any
+ *   other taken read is a change by someone else and is merged into the editor (see `remoteEdits`),
+ *   also while a save runs; when the editor is gone the same merge is made on the text that was
+ *   typed. While a save runs, the core may or may not have applied it when a read is answered, so
+ *   such a read is merged against the text it is closer to by lines (`changedLines`), the baseline
+ *   or the text being sent (the baseline when it is as close to both): a read that is the text
+ *   being sent with someone else's change on top of it is then not merged against the text from
+ *   before the save, which would bring the saved lines in twice. Once a read has shown the core
+ *   with the save applied (a change on top of it), every read taken after that during the same save
+ *   is merged against the one before it, however near it is to the text being sent. When the save
+ *   is acknowledged the baseline is the last read taken that way, or else the text of the save,
+ *   since the core holds exactly that then, unless a read during the save moved the baseline
+ *   without being placed by its version: the baseline then stays the last text a read moved it to
+ *   and the read that follows the acknowledgement decides (see above). Anything of someone
+ *   else's that the editor took over meanwhile is saved with the next save.
  * - The text is sent after typing pauses, when the editor loses focus, when the panel goes away
  *   and when the window is hidden for good. One command runs at a time: what is typed while it
  *   runs is sent after it.
@@ -106,6 +123,8 @@ export type EditorHost = {
  */
 export class DescriptionSaver {
   private baseline: string;
+  /** The version of the document at which the core held `baseline`; `null` until a read has been taken. */
+  private baselineVersion: string | null = null;
   private current: string | null = null;
   private port: EditorPort | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,6 +139,14 @@ export class DescriptionSaver {
   private sending: string | null = null;
   /** The text a read showed that was taken for the text of the save that is running with changes on top. */
   private after: string | null = null;
+  /** The version of the read that showed `after`. */
+  private afterVersion: string | null = null;
+  /** The text and the version of the last save that was acknowledged: the core held exactly that at that version. */
+  private saved: { text: string; version: string } | null = null;
+  /** The versions of the reads taken while a save runs that were not placed by their version: the baseline, the text being sent, or a change that moved the baseline. */
+  private unplaced: string[] = [];
+  /** Whether a read taken while the save runs moved the baseline to a text of someone else's. */
+  private moved = false;
   /** Moves when a save starts and when it ends. */
   private epoch = 0;
   /** The number of reads issued, and the number of the newest one that was taken. */
@@ -199,7 +226,7 @@ export class DescriptionSaver {
         } else if (!detail) {
           this.unreadable(number, "The item was not found.");
         } else if (this.mounted || this.flushWanted || this.running || !this.ready) {
-          this.deliver(detail.description, number, epoch);
+          this.deliver(detail.description, detail.version, number, epoch);
         }
       },
       (error: unknown) => {
@@ -229,21 +256,33 @@ export class DescriptionSaver {
     if (!this.mounted) this.offer(message);
   }
 
-  private deliver(value: string, number: number, epoch: number) {
+  private deliver(value: string, version: string, number: number, epoch: number) {
     if (number < this.taken) {
       this.release();
       return;
     }
     if (epoch !== this.epoch) {
-      if (value !== this.baseline) this.read();
+      if (version !== this.baselineVersion) this.read();
       else this.release();
       return;
     }
     this.taken = number;
     if (number > this.unknownFrom) this.ready = true;
-    if (value === this.sending && this.after === null) {
-      this.baseline = value;
-      this.after = value;
+    if (this.sending === null && this.saved?.version === version) {
+      // The core is exactly at the commit of the last save, whatever the baseline was taken to be.
+      this.baseline = this.saved.text;
+      this.baselineVersion = version;
+      this.release();
+      return;
+    }
+    if (this.sending === null) {
+      this.baselineVersion = version;
+    } else if (value === this.baseline || value === this.sending) {
+      this.unplaced.push(version);
+    }
+    if (this.sending !== null && this.after === null && value === this.sending) {
+      // The save's own write or someone else's write of the same text: the version the save
+      // answers with tells which, so nothing is taken from this read until then.
     } else if (value !== this.baseline) {
       // Once a read has shown the core with the save applied (`after`), the core stays ahead of it:
       // every later read is built on that one, the baseline.
@@ -252,8 +291,14 @@ export class DescriptionSaver {
         this.sending !== null &&
         changedLines(this.sending, value) < changedLines(this.baseline, value);
       const previous = onSave ? (this.sending as string) : this.baseline;
+      // A read that moved the baseline and was not taken for a change on top of the save is not
+      // placed by its version either, before the save's commit or after it.
+      if (this.sending !== null && this.after === null && !onSave) this.unplaced.push(version);
       this.baseline = value;
+      this.baselineVersion = version;
+      this.moved = true;
       this.after = onSave || this.after !== null ? value : null;
+      this.afterVersion = this.after === null ? null : version;
       if (this.port) this.port.merge(previous, value);
       else if (this.current !== null) this.current = this.mergeText(previous, value, this.current);
     }
@@ -372,12 +417,20 @@ export class DescriptionSaver {
         }
         this.state({ status: "saving" });
         this.sending = text;
+        this.saved = null;
+        this.unplaced = [];
+        this.moved = false;
+        const startedAt = this.baselineVersion;
         this.epoch += 1;
+        let executed: Executed_Serialize;
         try {
-          await execute({ type: "set_description", id: this.itemId, text });
+          executed = await execute({ type: "set_description", id: this.itemId, text });
         } catch (error) {
           this.sending = null;
           this.after = null;
+          this.afterVersion = null;
+          this.unplaced = [];
+          this.moved = false;
           this.epoch += 1;
           const message = error instanceof Error ? error.message : String(error);
           this.failed = { text, message };
@@ -389,8 +442,26 @@ export class DescriptionSaver {
         }
         this.sending = null;
         this.epoch += 1;
-        this.baseline = this.after ?? text;
+        this.saved = { text, version: executed.version };
+        const heldAt = this.after === null ? executed.version : this.afterVersion;
+        const unsure = this.unplaced.some(
+          (version) => version !== executed.version && version !== heldAt && version !== startedAt,
+        );
+        // When a read that is not understood follows, the editor has been brought up to the last text
+        // a read moved the baseline to, and the read is merged against that one.
+        const keep = unsure && this.moved && this.after === null;
+        if (!keep) {
+          this.baseline = this.after ?? text;
+          this.baselineVersion = heldAt;
+        }
         this.after = null;
+        this.afterVersion = null;
+        this.unplaced = [];
+        this.moved = false;
+        // A read that showed the baseline or the text sent, at a version the answer does not account
+        // for, may have been someone else's write that landed after the save: only a read issued
+        // now shows what the core holds.
+        if (unsure) this.read();
         this.failed = null;
         this.state({ status: "idle" });
         if (!this.again) {

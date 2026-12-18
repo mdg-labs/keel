@@ -1332,6 +1332,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
                   project,
                   description: "",
                   unreadable_fields: unreadableFields(found, state.fields),
+                  version: version.toString(16).padStart(2, "0"),
                 }
               : null,
         } satisfies QueryResult_Serialize;

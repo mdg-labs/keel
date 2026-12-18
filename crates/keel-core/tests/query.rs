@@ -3357,10 +3357,17 @@ mod query {
                 include_deleted: false,
             },
         ];
+        // The rename below moves the version an item read carries; the rest of the answer is compared.
         let answers = |core: &Core| -> Vec<String> {
             questions
                 .iter()
-                .map(|question| format!("{:?}", core.query(question)))
+                .map(|question| {
+                    let mut answer = core.query(question);
+                    if let Ok(QueryResult::Item(Some(detail))) = &mut answer {
+                        detail.version.clear();
+                    }
+                    format!("{answer:?}")
+                })
                 .collect()
         };
         let indexed = answers(&core);
