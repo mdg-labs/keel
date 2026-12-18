@@ -398,12 +398,19 @@ The items of a project laid out on a month or a week, for planning by date. It i
 project page beside List and Board, in the frame of 6.1.
 
 - **Header bar and toolbar.** The header bar is the project's, as for the list and the board. The
-  toolbar holds the view switch (6.8), the count, then a segmented control "Month" and "Week",
-  previous and next icon buttons (tooltips "Previous month" or "Previous week" and the next
-  ones), a ghost "Today" button, and the range as text ("December 2026", "14 to 20 December") in
-  the Title weight with tabular figures; filter and sort follow, and the primary action ("New
-  item") ends the bar. Dates are shown in local time and are date-only (Q11): an item is on a day,
-  never at an hour.
+  toolbar is the one every view has (6.1): the view switch (6.8), the item count, Filter, Save
+  view, project settings and the primary action ("New item"). It holds nothing of the calendar's
+  navigation.
+- **Navigation row.** The calendar's own **header row** is its first element, under the toolbar and
+  above the weekday names, at every width. It is 40 px high with a `--border` hairline under it, on
+  `--background`, with the toolbar's horizontal padding, and its controls are 28 px high (section
+  4). From the left it holds a segmented control "Month" and "Week", previous and next icon buttons
+  (tooltips "Previous month" or "Previous week" and the next ones), a ghost "Today" button, and the
+  range as text ("December 2026", "14 to 20 December") in the Title weight, `--foreground`, with
+  tabular figures. The controls and the range text are 8 px apart. The row never wraps and never
+  scrolls; it needs about 250 px for the controls and the range text, so at 1024 px with the sidebar
+  open every control is visible and none is clipped. Dates are shown in local time and are date-only
+  (Q11): an item is on a day, never at an hour.
 - **Grid.** Seven columns under a 28 px line of weekday names in Small, muted, with a hairline
   between cells. The week starts on the first day of the locale (`Intl.Locale` week info) and on
   Monday when the platform does not say. The month layout shows whole weeks and its rows share the
@@ -442,20 +449,21 @@ project page beside List and Board, in the frame of 6.1.
   other. Each drop is one command; the chip stays in its new place only when the core accepts, and a
   refusal puts it back and is shown as a toast (6.7). A read-only workspace has no handles and no
   drag.
-- **Keyboard.** The calendar is one tab stop for its days. The arrows or `H`, `J`, `K` and `L` move
-  between days (Up and Down by a week), Home and End go to the first and last day of the week,
-  PageUp and PageDown to the previous and next month or week. Enter on a day opens the popover of
-  its items, and Enter on a chip opens the detail panel as on the board (6.4); Esc closes the
-  popover and the panel and returns the focus. On a focused chip, Alt with the arrows moves it by a
-  day (Left, Right) or a week (Up, Down), and Alt and Shift with Left or Right moves its due date
-  alone. A move that sends nothing, or that the core refuses, is announced in a live region, as on
-  the board. Focus is the brand ring on a chip, and an inset 2 px `--brand-ring` on a day.
+- **Keyboard.** The tab order is the toolbar, then the navigation row (the Month and Week control,
+  previous, next, Today), then the grid, which is one tab stop for its days. The arrows or `H`, `J`,
+  `K` and `L` move between days (Up and Down by a week), Home and End go to the first and last day
+  of the week, PageUp and PageDown to the previous and next month or week. Enter on a day opens the
+  popover of its items, and Enter on a chip opens the detail panel as on the board (6.4); Esc closes
+  the popover and the panel and returns the focus. On a focused chip, Alt with the arrows moves it
+  by a day (Left, Right) or a week (Up, Down), and Alt and Shift with Left or Right moves its due
+  date alone. A move that sends nothing, or that the core refuses, is announced in a live region, as
+  on the board. Focus is the brand ring on a chip, and an inset 2 px `--brand-ring` on a day.
 - **States (6.9).** Empty, when the project has no item with a date: a calendar icon, "No dated
-  items" and "Give an item a start or a due date to see it here.", in place of the grid; the
-  toolbar stays. A month with no items still shows its grid. A filter that hides every dated item
-  is "Nothing matches the filter" with "Clear filters". Loading: after 200 ms a grid of empty
-  day cells with a few chip-shaped skeletons. Error: in place of the grid, "The calendar could not
-  be loaded", the core's message and "Try again"; a failed request is never an empty calendar.
+  items" and "Give an item a start or a due date to see it here.", in place of the grid; the toolbar
+  and the navigation row stay. A month with no items still shows its grid. A filter that hides every
+  dated item is "Nothing matches the filter" with "Clear filters". Loading: after 200 ms a grid of
+  empty day cells with a few chip-shaped skeletons. Error: in place of the grid, "The calendar could
+  not be loaded", the core's message and "Try again"; a failed request is never an empty calendar.
 - **Dark and width.** Every colour above is a token with a dark value and a value per brand colour,
   so the calendar holds in dark and with every brand colour. At 1024 px with the sidebar open each
   day column is about 110 px: the key is dropped from chips and the weekday names stay full; the
