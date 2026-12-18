@@ -246,34 +246,43 @@ impl Frame<'_> {
     }
 }
 
+/// Whether `bytes` holds nothing but zeros.
+fn only_zeros(bytes: &[u8]) -> bool {
+    #[cfg(test)]
+    tests::ZERO_BYTES_SCANNED.with(|scanned| scanned.set(scanned.get() + bytes.len()));
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+/// What is wrong with the frame at the start of `rest`, found before any checksum is computed
+/// and without reading past the record header.
+enum FrameFault {
+    /// Fewer bytes than the frame claims.
+    Incomplete,
+    /// The length is zero. Whether only zeros follow is for the caller to find out, at a record
+    /// boundary: a search that tries every offset must not scan the rest of the tail at each.
+    ZeroLength,
+    Invalid(&'static str),
+}
+
 /// The frame at the start of `rest`, or what is wrong with it before any checksum is computed.
-fn frame_at(rest: &[u8]) -> Result<Frame<'_>, RecordAt<'_>> {
+fn frame_at(rest: &[u8]) -> Result<Frame<'_>, FrameFault> {
     if rest.len() < RECORD_HEADER_LEN {
-        return Err(RecordAt::Incomplete);
+        return Err(FrameFault::Incomplete);
     }
     let len_bytes = &rest[..4];
     let len = u32::from_le_bytes(len_bytes.try_into().expect("4 bytes"));
     let stored = u32::from_le_bytes(rest[4..8].try_into().expect("4 bytes"));
     let Ok(len) = usize::try_from(len) else {
-        return Err(RecordAt::Invalid {
-            reason: "the record length does not fit memory",
-            at_end: false,
-        });
+        return Err(FrameFault::Invalid("the record length does not fit memory"));
     };
     if len == 0 {
-        return Err(RecordAt::Invalid {
-            reason: "a record of length 0",
-            at_end: rest.iter().all(|byte| *byte == 0),
-        });
+        return Err(FrameFault::ZeroLength);
     }
     let Some(end) = RECORD_HEADER_LEN.checked_add(len) else {
-        return Err(RecordAt::Invalid {
-            reason: "the record length does not fit memory",
-            at_end: false,
-        });
+        return Err(FrameFault::Invalid("the record length does not fit memory"));
     };
     if rest.len() < end {
-        return Err(RecordAt::Incomplete);
+        return Err(FrameFault::Incomplete);
     }
     Ok(Frame {
         len_bytes,
@@ -282,6 +291,7 @@ fn frame_at(rest: &[u8]) -> Result<Frame<'_>, RecordAt<'_>> {
     })
 }
 
+/// Classifies the record at a boundary: the one place that looks at what follows a zero length.
 fn record_at(rest: &[u8]) -> RecordAt<'_> {
     match frame_at(rest) {
         Ok(frame) if frame.is_valid() => RecordAt::Whole(frame.blob),
@@ -289,7 +299,15 @@ fn record_at(rest: &[u8]) -> RecordAt<'_> {
             reason: "the record checksum does not match",
             at_end: rest.len() == RECORD_HEADER_LEN + frame.blob.len(),
         },
-        Err(other) => other,
+        Err(FrameFault::Incomplete) => RecordAt::Incomplete,
+        Err(FrameFault::ZeroLength) => RecordAt::Invalid {
+            reason: "a record of length 0",
+            at_end: only_zeros(rest),
+        },
+        Err(FrameFault::Invalid(reason)) => RecordAt::Invalid {
+            reason,
+            at_end: false,
+        },
     }
 }
 
@@ -388,7 +406,14 @@ impl LogWriter {
 mod tests {
     use keel_domain::{IdSourceExt, SeededIdSource};
 
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// The bytes `only_zeros` has looked at on this thread.
+        pub(super) static ZERO_BYTES_SCANNED: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn ids() -> (WorkspaceId, PeerId) {
         (SeededIdSource::new(1).next_id(), PeerId::new(77))
@@ -611,6 +636,28 @@ mod tests {
                 found: false
             }
         );
+    }
+
+    #[test]
+    fn a_zero_suffix_after_an_incomplete_record_is_scanned_once_not_per_offset() {
+        let (workspace, peer) = ids();
+        let mut bytes = segment(&[b"first"]);
+        // A length that reaches past the end, then zeros: the search tries every offset of them.
+        bytes.extend([0xff; 8]);
+        bytes.extend(vec![0; 200_000]);
+        ZERO_BYTES_SCANNED.with(|scanned| scanned.set(0));
+        let parsed = parse(&bytes, workspace, peer);
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(
+            parsed.tail,
+            Tail::Incomplete {
+                offset: (HEADER_LEN + RECORD_HEADER_LEN + 5) as u64,
+                record_inside: false,
+                found: false
+            }
+        );
+        let scanned = ZERO_BYTES_SCANNED.with(Cell::get);
+        assert!(scanned <= bytes.len(), "{scanned} bytes scanned");
     }
 
     #[test]
