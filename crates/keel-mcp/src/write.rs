@@ -35,7 +35,8 @@
 //! (`action`), the `kind`, `key` and `id` of the project or task, the document `version` after
 //! it, and the project or task as the read tools show it (a task with its dependencies), read after
 //! the command. A delete also says how it is undone (`restore`: the tool and its arguments), and so
-//! does `remove_dependency`, whose `restore` is the `add_dependency` that brings the dependency back.
+//! does `remove_dependency`, whose `restore` is the `add_dependency` that brings the dependency
+//! back; it has none when the core cannot undo the removal that way (an end is deleted).
 //! The two dependency tools also name the task the dependency starts from (`predecessor`: its key and
 //! ID), while `key`, `id` and `task` are the task that waits.
 //!
@@ -93,9 +94,11 @@ const ADD_DEPENDENCY: &str = "Make a task wait for another one: `task` depends o
 
 const REMOVE_DEPENDENCY: &str = "Remove the dependency of `task` on `depends_on`. This is a soft \
      delete: the history stays, and nothing else changes. Undo it with add_dependency, which the \
-     answer names. Removing a dependency that does not exist changes nothing and answers \
-     changed: false. Answers {changed, action, kind, key, id, version, task, predecessor, \
-     restore}: key and task are the task that waited, predecessor the task it waited for.";
+     answer names as restore when the removal can be undone that way; it cannot while one of the \
+     two tasks is deleted, and then the answer has no restore. Removing a dependency that does \
+     not exist changes nothing and answers changed: false. Answers {changed, action, kind, key, \
+     id, version, task, predecessor, restore}: key and task are the task that waited, \
+     predecessor the task it waited for.";
 
 /// The tools, in the order they are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -970,7 +973,8 @@ fn depend(core: &mut Core, args: &DependencyArgs, add: bool) -> Result<Value> {
     let on = predecessor.node.key.to_string();
     let mut done = answer(core, action, Subject::Task(to), Some(&key), &executed)?;
     done["predecessor"] = json!({"key": on, "id": from});
-    if !add && executed.change.is_some() {
+    // The core names the command that adds the pair again only when it would be accepted now.
+    if let Some(Command::AddDependency { .. }) = &executed.inverse {
         done["restore"] = json!({
             "tool": "add_dependency",
             "arguments": {"task": key, "depends_on": on},

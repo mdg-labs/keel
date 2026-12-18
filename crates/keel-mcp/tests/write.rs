@@ -1515,6 +1515,32 @@ fn remove_dependency_is_a_soft_delete_that_add_dependency_brings_back() {
 }
 
 #[test]
+fn remove_dependency_names_no_restore_while_an_end_is_deleted() {
+    let data = TempDir::new();
+    let _home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    mcp.ok("delete_task", &json!({"task": "KEEL-2"}));
+
+    // The dependency is removed, but add_dependency would be refused while its end is deleted.
+    let removed = mcp.ok(
+        "remove_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    assert_eq!(removed["changed"], true, "{removed}");
+    assert_eq!(removed["action"], "dependency_removed");
+    assert!(removed.get("restore").is_none(), "{removed}");
+    mcp.refused(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
 fn a_dependency_the_core_refuses_is_a_tool_error_and_writes_nothing() {
     let data = TempDir::new();
     let mut home = writable(&data);
