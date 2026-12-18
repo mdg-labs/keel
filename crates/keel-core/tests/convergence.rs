@@ -59,11 +59,11 @@ mod common;
 mod support;
 
 mod convergence {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::env;
     use std::time::Instant;
 
-    use keel_core::{Command, Core, KeelError, Query, QueryResult, ValidationError};
+    use keel_core::{Command, Core, KeelError, PeerId, Query, QueryResult, ValidationError};
     use keel_domain::Handling;
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
@@ -692,6 +692,84 @@ mod convergence {
             .collect();
         let stored = serde_json::json!({ "type": "single_select", "value": option });
         assert_eq!(held, [(&"Task".to_owned(), &stored)]);
+    }
+
+    /// The segments of the log of the process with `peer` in the folder `dir`, with their bytes.
+    fn log_segments(dir: &std::path::Path, peer: PeerId) -> BTreeMap<String, Vec<u8>> {
+        let folder = dir.join("doc").join("updates").join(peer.to_string());
+        std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "seg"))
+            .map(|entry| {
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// What the replicas of one folder took in from each other's logs is not written to their
+    /// own: an intake that changes the document and needs no repair appends nothing, where a
+    /// redundant copy of a foreign change would still converge to the same document and pass
+    /// `checks::documents`.
+    #[test]
+    fn taking_in_the_logs_of_other_replicas_appends_nothing_to_the_own_log() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("shared");
+        let mut a = create(&dir);
+        seed(&mut a);
+        let mut b = Core::open(&dir, crate::common::config(2, 22)).unwrap();
+        let (a_peer, b_peer) = (a.peer_id().unwrap(), b.peer_id().unwrap());
+        assert_ne!(a_peer, b_peer);
+        b.take_in_local_changes().unwrap();
+        let project = seed_project(&b);
+
+        let a_before = log_segments(&dir, a_peer);
+        assert!(
+            a_before.values().any(|bytes| bytes.len() > 56),
+            "A has records of its own, so that the comparison can see an append"
+        );
+        let made = b
+            .execute(
+                &author(2),
+                crate::common::create_item(keel_core::NodeKind::Task, project, "From B"),
+            )
+            .unwrap();
+        let task = crate::common::created_item(&made);
+        b.execute(&author(2), crate::common::retitle(task, "From B, renamed"))
+            .unwrap();
+        let b_before = log_segments(&dir, b_peer);
+
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert_eq!(
+            taken.normalized.commits, 0,
+            "no repair was needed: {taken:?}"
+        );
+        assert_eq!(a.version().unwrap(), b.version().unwrap());
+        assert_eq!(
+            log_segments(&dir, a_peer),
+            a_before,
+            "A wrote a foreign change to its own log"
+        );
+        assert_eq!(log_segments(&dir, b_peer), b_before);
+
+        // The other way round: what A writes next is taken in by B and not written again.
+        a.execute(&author(1), crate::common::retitle(task, "From B, by A"))
+            .unwrap();
+        let a_after = log_segments(&dir, a_peer);
+        assert_ne!(a_after, a_before, "a command of A is appended to its log");
+        let taken = b.take_in_local_changes().unwrap();
+        assert!(taken.changed, "{taken:?}");
+        assert_eq!(
+            taken.normalized.commits, 0,
+            "no repair was needed: {taken:?}"
+        );
+        assert_eq!(log_segments(&dir, b_peer), b_before);
+        assert_eq!(log_segments(&dir, a_peer), a_after);
+        assert_eq!(checks::documents(&[&a, &b]), Ok(()));
     }
 
     // ---- each check can fail ---------------------------------------------------------------
