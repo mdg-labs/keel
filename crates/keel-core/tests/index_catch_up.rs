@@ -908,11 +908,18 @@ mod index_catch_up {
     static CATCH_UPS: AtomicU64 = AtomicU64::new(0);
     static REBUILDS: AtomicU64 = AtomicU64::new(0);
     static UNPLACED: AtomicU64 = AtomicU64::new(0);
+    /// Key prefix changes the core accepted.
+    static PREFIX_CHANGES: AtomicU64 = AtomicU64::new(0);
 
     const POLICY: CompactionPolicy = CompactionPolicy {
         max_records: 6,
         max_bytes: u64::MAX,
     };
+
+    /// One step of a sequence: the byte that chooses what happens (a command, an import, a commit
+    /// of a stranger, a reopen), the byte that chooses the replica, and the four selector bytes
+    /// the generator reads a command from, drawn independently of the other two.
+    type Op = [u8; 6];
 
     /// Two replicas of one workspace, each in a folder of its own.
     struct Pair {
@@ -982,21 +989,28 @@ mod index_catch_up {
             }
         }
 
-        fn step(&mut self, at: usize, op: [u8; 4]) -> Result<(), TestCaseError> {
+        fn step(&mut self, at: usize, op: Op) -> Result<(), TestCaseError> {
             let other = 1 - at;
             let person = u32::try_from(at).unwrap() + 1;
-            match op[0] % 8 {
+            let [action, _, selector @ ..] = op;
+            match action % 8 {
                 0..=3 => {
                     let next = command(
                         &world(self.cores[at].as_ref().unwrap()),
                         &mut self.counters[at],
-                        op,
+                        selector,
                     );
                     let Some(next) = next else {
                         return Ok(());
                     };
+                    let prefix = matches!(next, Command::SetProjectKeyPrefix { .. });
                     match self.core(at).execute(&author(person), next) {
-                        Ok(_) | Err(KeelError::Validation(_) | KeelError::NotFound { .. }) => {}
+                        Ok(done) => {
+                            if prefix && done.change.is_some() {
+                                PREFIX_CHANGES.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        Err(KeelError::Validation(_) | KeelError::NotFound { .. }) => {}
                         Err(error) => return Err(TestCaseError::fail(format!("{error}"))),
                     }
                 }
@@ -1013,11 +1027,11 @@ mod index_catch_up {
                         .map_or_else(|| id(1), |(node, _)| node.id);
                     self.foreign += 1;
                     let peer = 0xF00D_0000 + self.foreign;
-                    let edit = match op[2] % 5 {
+                    let edit = match selector[1] % 5 {
                         0 => ForeignEdit::UnknownRootMap,
                         1 => ForeignEdit::MapInListUnderMeta,
                         2 => ForeignEdit::UnknownKey(node),
-                        3 => ForeignEdit::HalfView(id::<ViewId>(u32::from(op[3]))),
+                        3 => ForeignEdit::HalfView(id::<ViewId>(u32::from(selector[2]))),
                         _ => ForeignEdit::DeepContainers(12),
                     };
                     let unplaced = !matches!(edit, ForeignEdit::UnknownKey(_));
@@ -1047,7 +1061,7 @@ mod index_catch_up {
         }
     }
 
-    fn check_sequence(ops: &[[u8; 4]]) -> Result<(), TestCaseError> {
+    fn check_sequence(ops: &[Op]) -> Result<(), TestCaseError> {
         let mut pair = Pair::start();
         for (at, op) in ops.iter().enumerate() {
             let who = usize::from(op[1] % 2);
@@ -1071,8 +1085,12 @@ mod index_catch_up {
     /// Two replicas run commands, exchange updates (concurrent edits, deletions of entities the
     /// other holds, and what compaction does to their logs among them), take in commits of a
     /// stranger that history cannot place, and are reopened; after every step the index of each
-    /// equals a rebuild, history rows included. The run must have caught indexes up more often
-    /// than rebuilt them, and have rebuilt after changes history cannot place.
+    /// equals a rebuild, history rows included. A step is drawn from six independent bytes: the
+    /// action, the replica and the four selectors of the generator, so every command the
+    /// generator builds (key prefix changes among them) is reachable.
+    ///
+    /// The run must have caught indexes up more often than rebuilt them, and have rebuilt after
+    /// changes history cannot place and, from 128 cases on, have accepted a key prefix change.
     #[test]
     fn the_index_equals_a_rebuild_after_any_commands_imports_and_reopens() {
         let cases = cases();
@@ -1081,21 +1099,28 @@ mod index_catch_up {
             failure_persistence: None,
             ..Config::default()
         });
-        let result = runner.run(&proptest::collection::vec(any::<[u8; 4]>(), 1..24), |ops| {
+        let result = runner.run(&proptest::collection::vec(any::<Op>(), 1..24), |ops| {
             check_sequence(&ops)
         });
         if let Err(error) = result {
             panic!("{error}");
         }
-        let (caught_up, rebuilt, unplaced) = (
+        let (caught_up, rebuilt, unplaced, prefixes) = (
             CATCH_UPS.load(Ordering::Relaxed),
             REBUILDS.load(Ordering::Relaxed),
             UNPLACED.load(Ordering::Relaxed),
+            PREFIX_CHANGES.load(Ordering::Relaxed),
         );
-        eprintln!("caught up {caught_up}, rebuilt {rebuilt}, of those after unplaced {unplaced}");
+        eprintln!(
+            "caught up {caught_up}, rebuilt {rebuilt}, of those after unplaced \
+             {unplaced}; key prefix changes {prefixes}"
+        );
         if cases >= 16 {
             assert!(caught_up >= u64::from(cases) / 2, "caught up {caught_up}");
             assert!(unplaced >= 1, "no import of a change history cannot place");
+        }
+        if cases >= 128 {
+            assert!(prefixes >= 1, "no key prefix change was accepted");
         }
     }
 
