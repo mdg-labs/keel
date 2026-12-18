@@ -968,10 +968,12 @@ fn dependency_cycles(snapshot: &Snapshot<'_>, tree: &Tree<'_>, analysis: &mut An
         ) else {
             continue;
         };
-        if shown_item(dependency.from)
-            && shown_item(dependency.to)
-            && tree.project_of(from) == tree.project_of(to)
-        {
+        // Items below a root that is no project are in no project: two of them are not in one.
+        let same_project = match (tree.project_of(from), tree.project_of(to)) {
+            (Some(from_project), Some(to_project)) => from_project == to_project,
+            _ => false,
+        };
+        if shown_item(dependency.from) && shown_item(dependency.to) && same_project {
             edges.push((dependency.id, dependency.from, dependency.to));
         }
     }
@@ -1854,6 +1856,25 @@ mod tests {
         nodes.push(entry(away, Some(20)));
         let rows = [dependency(1, 2, 21, 10), dependency(2, 21, 2, 11)];
         assert_eq!(cycles(&nodes, &rows).0, []);
+    }
+
+    #[test]
+    fn dependencies_below_a_root_that_is_no_project_close_no_cycle() {
+        let mut nodes = four_tasks();
+        // A live epic with no project above it, and two live tasks below it.
+        nodes.push(entry(node(30, NodeKind::Epic, "ORPHAN-1", 5), None));
+        let first = Rank::first();
+        let second = Rank::after(&first);
+        for (n, rank) in [(31, first), (32, second)] {
+            let mut below = node(n, NodeKind::Task, &format!("ORPHAN-{}", n - 29), 6);
+            below.rank = rank;
+            nodes.push(entry(below, Some(30)));
+        }
+        let rows = [dependency(1, 31, 32, 10), dependency(2, 32, 31, 11)];
+        assert_eq!(cycles(&nodes, &rows).0, []);
+        // The same two dependencies between tasks of a project are a cycle.
+        let rows = [dependency(1, 2, 3, 10), dependency(2, 3, 2, 11)];
+        assert_eq!(cycles(&nodes, &rows).0.len(), 2);
     }
 
     #[test]
