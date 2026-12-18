@@ -85,8 +85,8 @@
 //! # Placing a container
 //!
 //! A container is placed by its path from the document root: `people/<id>`, `views/<id>`,
-//! `workflows/<id>/statuses/<id>`, `tree/<node>/fields`, and so on. The entity is the first row
-//! on the path, the rest of the path prefixes the field name. The `peers` map is bookkeeping the
+//! `dependencies/<id>`, `workflows/<id>/statuses/<id>`, `tree/<node>/fields`, and so on. The
+//! entity is the first row on the path, the rest of the path prefixes the field name. The `peers` map is bookkeeping the
 //! first commit of a peer writes next to the command's own changes; it is the one place left out
 //! of history on purpose.
 //!
@@ -1277,7 +1277,9 @@ impl<'a> HistoryWalk<'a> {
                 },
                 _ => return Err("a tree path step that is not a node".to_owned()),
             },
-            "people" | "workflows" | "fields" | "views" if path.len() == 1 => Place::Rows,
+            "people" | "workflows" | "fields" | "views" | "dependencies" if path.len() == 1 => {
+                Place::Rows
+            }
             "people" => row(HistoryEntity::Person(
                 row_id("a person row without an ID")?
                     .parse()
@@ -1297,6 +1299,11 @@ impl<'a> HistoryWalk<'a> {
                 row_id("a view row without an ID")?
                     .parse()
                     .map_err(|_| "the row key is not a view ID")?,
+            ))?,
+            "dependencies" => row(HistoryEntity::Dependency(
+                row_id("a dependency row without an ID")?
+                    .parse()
+                    .map_err(|_| "the row key is not a dependency ID")?,
             ))?,
             _ => return Err("a root container history does not know".to_owned()),
         })

@@ -91,6 +91,17 @@ The data model follows these rules from M1, even in single-user, single-device u
   its own named `create_person` and authored by the new person, right before that command's commit;
   opening and reading write nothing (`keel-core` `agent`, `Core::open_as_agent`). A person that is
   deleted stays deleted: the identity's commands are refused until it is restored.
+- **2026-12-18:** the document schema version is now 5. The step from 4 (`add-dependencies`,
+  `keel-store` `migrate`) adds the `dependencies` root map for finish-to-start dependencies between
+  two items of a project and writes nothing but the version, so replicas that migrate concurrently
+  share one map. A dependency follows rules 2, 3 and 4 like the other entities: its commands
+  (`AddDependency` and `RemoveDependency`) record the author, and removing one is a tombstone on its
+  row, which no command brings back (the inverse of a removal adds the pair again as a new row).
+  Concurrent duplicates and rows whose ends are deleted are read, not repaired
+  (ARCHITECTURE.md section 4.1): two live rows of one pair read as the earlier by
+  `(created_at, id)`, a dependency whose end is deleted is hidden while the end is deleted and comes
+  back with it, and dependencies that form a cycle are all kept and marked
+  (`Marker::DependencyCycle`). Nothing is written for any of them.
 
 ## Alternatives considered
 

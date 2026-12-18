@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 
 use keel_domain::{
-    FieldDef, FilterError, MAX_PAGE_LIMIT, Marker, Node, NodeEntry, NodeId, NodeKind, PlaceView,
-    Placement, ReadError, Snapshot, TreeView, Violation, Workflow, WorkspaceRead, allowed_parent,
+    Dependency, FieldDef, FilterError, MAX_PAGE_LIMIT, Marker, Node, NodeEntry, NodeId, NodeKind,
+    PlaceView, Placement, Snapshot, TreeView, Violation, Workflow, WorkspaceRead, allowed_parent,
     analyze, has_earlier_prefix, incomplete_fields, markers, placement,
 };
 use keel_store::{StoreError, WorkspaceDoc};
@@ -16,14 +16,23 @@ pub(crate) struct Loaded {
     nodes: Vec<NodeEntry>,
     workflows: Vec<Workflow>,
     fields: Vec<FieldDef>,
+    dependencies: Vec<Dependency>,
 }
 
 impl Loaded {
-    pub(crate) fn read(doc: &dyn WorkspaceRead) -> Result<Self, ReadError> {
+    /// Reads the nodes, workflows, fields and readable dependencies. A row that cannot be read as
+    /// a dependency is left out, as `Query::ListDependencies` reports it beside the others, and a
+    /// `dependencies` map that cannot be read at all leaves out every dependency (the queries and
+    /// commands that need them report it): what normalization repairs does not depend on them, so
+    /// a damaged map does not keep it from repairing keys and ranks.
+    pub(crate) fn read(doc: &WorkspaceDoc) -> Result<Self, KeelError> {
         Ok(Self {
-            nodes: doc.nodes()?,
-            workflows: doc.workflows()?,
-            fields: doc.fields()?,
+            nodes: WorkspaceRead::nodes(doc)?,
+            workflows: WorkspaceRead::workflows(doc)?,
+            fields: WorkspaceRead::fields(doc)?,
+            dependencies: doc
+                .dependencies()
+                .map_or_else(|_| Vec::new(), |stored| stored.dependencies),
         })
     }
 
@@ -36,6 +45,7 @@ impl Loaded {
             nodes: &self.nodes,
             workflows: &self.workflows,
             fields: &self.fields,
+            dependencies: &self.dependencies,
         }
     }
 }
@@ -55,19 +65,19 @@ impl Loaded {
 /// # Errors
 ///
 /// [`KeelError::Storage`] when the document cannot be read.
-pub fn check_invariants(doc: &dyn WorkspaceRead) -> Result<Vec<Violation>, KeelError> {
+pub fn check_invariants(doc: &WorkspaceDoc) -> Result<Vec<Violation>, KeelError> {
     let loaded = Loaded::read(doc)?;
     Ok(analyze(&loaded.snapshot()).violations)
 }
 
 /// The markers of the tolerated states, read from the document: every one when `nodes` is
-/// `None`, which reads all nodes, workflows and fields; otherwise those on the nodes named, in
+/// `None`, which reads all nodes, workflows, fields and dependencies; otherwise those on the nodes named, in
 /// the order of `nodes`. For the nodes named that reads each node, the ancestors it climbs to
 /// the top of the tree (to find where it is shown, see [`keel_domain::placement`], and its
 /// project), every field definition, and, when a project is named, the project nodes (the roots
 /// of the tree, one read each); it reads no other node of the workspace and no workflow. A node that does not exist has none. The
-/// markers on statuses, fields and workflows (a name used twice, a category without a live status)
-/// belong to no node and are only in the answer for `None`.
+/// markers on statuses, fields, workflows and dependencies (a name used twice, a category without a
+/// live status, a cycle) belong to no node and are only in the answer for `None`.
 pub(crate) fn read_markers(
     doc: &WorkspaceDoc,
     nodes: Option<&[NodeId]>,

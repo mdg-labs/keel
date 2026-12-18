@@ -234,6 +234,8 @@ export type ChangedEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
 { type: "field_option"; id: OptionId } | 
 /**  A saved view. */
 { type: "view"; id: ViewId } | 
+/**  A finish-to-start dependency between two items. */
+{ type: "dependency"; id: DependencyId } | 
 /**
  *  A value a type change cleared from an item. It is not an entity of its own: it is
  *  reported next to the `Item` it was cleared from, which the same command rewrote.
@@ -597,6 +599,23 @@ export type Command_Deserialize =
 /**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
 { type: "restore_view"; id: ViewId } | 
 /**
+ *  Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+ *  is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+ *  shown somewhere, two different ones, in one project. Refused when a live dependency of
+ *  the pair is there, and when the new one would close a cycle among the live dependencies
+ *  between shown items. Nothing about the dates is checked: a dependency whose dates
+ *  disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+ */
+{ type: "add_dependency"; from: NodeId; to: NodeId } | 
+/**
+ *  Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+ *  in the one commit (two rows when two replicas added it concurrently). A pair with no live
+ *  row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+ *  writes a new row; there is none when that would be refused in the state the removal
+ *  leaves (an end deleted since, or a cycle that the removal was the way out of).
+ */
+{ type: "remove_dependency"; from: NodeId; to: NodeId } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -901,6 +920,23 @@ export type Command_Serialize =
 { type: "delete_view"; id: ViewId } | 
 /**  Brings a deleted view back as it was; restoring a view that is not deleted is refused. */
 { type: "restore_view"; id: ViewId } | 
+/**
+ *  Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+ *  is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+ *  shown somewhere, two different ones, in one project. Refused when a live dependency of
+ *  the pair is there, and when the new one would close a cycle among the live dependencies
+ *  between shown items. Nothing about the dates is checked: a dependency whose dates
+ *  disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+ */
+{ type: "add_dependency"; from: NodeId; to: NodeId } | 
+/**
+ *  Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+ *  in the one commit (two rows when two replicas added it concurrently). A pair with no live
+ *  row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+ *  writes a new row; there is none when that would be refused in the state the removal
+ *  leaves (an end deleted since, or a cycle that the removal was the way out of).
+ */
+{ type: "remove_dependency"; from: NodeId; to: NodeId } | 
 /**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
@@ -1294,6 +1330,11 @@ export type HistoryEntity = { type: "workspace"; id: WorkspaceId } | { type: "pe
  *  `rank`, ...).
  */
 { type: "view"; id: ViewId } | 
+/**
+ *  A dependency; every property of its row is listed under it by its key (`from`, `to`,
+ *  `kind`, and `deleted` when it is removed or brought back).
+ */
+{ type: "dependency"; id: DependencyId } | 
 /**  A project, epic, task or subtask. */
 { type: "node"; id: NodeId } | 
 /**
@@ -1604,7 +1645,12 @@ export type Marker =
  */
 { type: "missing_category"; workflow: WorkflowId; category: StatusCategory } | 
 /**  The item has no usable value for these required fields, in field ID order. */
-{ type: "incomplete"; item: NodeId; fields: FieldId[] };
+{ type: "incomplete"; item: NodeId; fields: FieldId[] } | 
+/**
+ *  The dependency lies on a cycle of dependencies; the fix is to remove one dependency of
+ *  the cycle. Every dependency of the cycle has the marker.
+ */
+{ type: "dependency_cycle"; dependency: DependencyId };
 
 /**  What a name marker is on. */
 export type NamedEntity = { type: "status"; workflow: WorkflowId; status: StatusId } | { type: "field"; field: FieldId };
@@ -2108,18 +2154,18 @@ export type Query_Deserialize =
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
  *  project whose key prefix an earlier live project has, an item without a value for a
- *  required field, a status or a field whose name an earlier live one has, and a workflow
- *  without a live `todo` or `done` status. With `nodes` they are those of the nodes named,
- *  in that order (the nodes of the page of items a client shows): that reads each node, its
- *  ancestors up to its project, every field definition and, when a project is named, the root
- *  nodes of the tree, and no other node and no workflow, so the cost follows the list, its
- *  nodes' depth and the number of projects, not the size of the workspace. The markers on
- *  statuses, fields and workflows belong to no node, so they are in the answer only without
- *  `nodes`, which reads the whole document. At most
- *  [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
- *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
- *  never from the index, so they are the same with and without a usable index. The answer
- *  is [`QueryResult::Markers`].
+ *  required field, a status or a field whose name an earlier live one has, a workflow
+ *  without a live `todo` or `done` status, and a dependency that lies on a cycle. With
+ *  `nodes` they are those of the nodes named, in that order (the nodes of the page of items
+ *  a client shows): that reads each node, its ancestors up to its project, every field
+ *  definition and, when a project is named, the root nodes of the tree, and no other node
+ *  and no workflow, so the cost follows the list, its nodes' depth and the number of
+ *  projects, not the size of the workspace. The markers on statuses, fields, workflows and
+ *  dependencies belong to no node, so they are in the answer only without `nodes`, which
+ *  reads the whole document. At most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes
+ *  can be named; more are refused with [`ValidationError::Filter`]. The markers are read
+ *  from the document on every call, never from the index, so they are the same with and
+ *  without a usable index. The answer is [`QueryResult::Markers`].
  */
 ({ type: "markers"; nodes?: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 
@@ -2315,18 +2361,18 @@ export type Query_Serialize =
  *  [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
  *  shown under (its parent, or the nearest live ancestor when the parent is deleted), a
  *  project whose key prefix an earlier live project has, an item without a value for a
- *  required field, a status or a field whose name an earlier live one has, and a workflow
- *  without a live `todo` or `done` status. With `nodes` they are those of the nodes named,
- *  in that order (the nodes of the page of items a client shows): that reads each node, its
- *  ancestors up to its project, every field definition and, when a project is named, the root
- *  nodes of the tree, and no other node and no workflow, so the cost follows the list, its
- *  nodes' depth and the number of projects, not the size of the workspace. The markers on
- *  statuses, fields and workflows belong to no node, so they are in the answer only without
- *  `nodes`, which reads the whole document. At most
- *  [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes can be named; more are refused
- *  with [`ValidationError::Filter`]. The markers are read from the document on every call,
- *  never from the index, so they are the same with and without a usable index. The answer
- *  is [`QueryResult::Markers`].
+ *  required field, a status or a field whose name an earlier live one has, a workflow
+ *  without a live `todo` or `done` status, and a dependency that lies on a cycle. With
+ *  `nodes` they are those of the nodes named, in that order (the nodes of the page of items
+ *  a client shows): that reads each node, its ancestors up to its project, every field
+ *  definition and, when a project is named, the root nodes of the tree, and no other node
+ *  and no workflow, so the cost follows the list, its nodes' depth and the number of
+ *  projects, not the size of the workspace. The markers on statuses, fields, workflows and
+ *  dependencies belong to no node, so they are in the answer only without `nodes`, which
+ *  reads the whole document. At most [`MAX_PAGE_LIMIT`](keel_domain::MAX_PAGE_LIMIT) nodes
+ *  can be named; more are refused with [`ValidationError::Filter`]. The markers are read
+ *  from the document on every call, never from the index, so they are the same with and
+ *  without a usable index. The answer is [`QueryResult::Markers`].
  */
 ({ type: "markers"; nodes: NodeId[] | null }) & { entity?: never; id?: never; include_deleted?: never; key?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never };
 

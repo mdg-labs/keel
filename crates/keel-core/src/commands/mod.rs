@@ -66,7 +66,12 @@
 //! The view commands (`view`) create, rename, update, reorder, delete and restore saved views.
 //! A view is one row, so each command plans one write of it; a view a batch has planned is read
 //! from the batch's draft, not the document.
+//!
+//! The dependency commands (`dependency`) add a finish-to-start dependency between two items of
+//! a project and remove it again. Each is the other's inverse, so undoing needs no restore
+//! command; a removed row stays in the document as a tombstone.
 
+mod dependency;
 mod field;
 mod item;
 mod person;
@@ -78,10 +83,11 @@ mod workspace;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
-    Audit, ColumnKey, FieldDef, FieldId, FieldLookup, FieldType, Filter, GroupKey, LocalDate, Node,
-    NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId, PersonKind, PlaceView, Priority,
-    Rank, SavedView, SortSpec, Status, StatusCategory, StatusId, Timestamp, TreeView, ViewId,
-    ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId, WorkspaceRead,
+    Audit, ColumnKey, Dependency, DependencyId, FieldDef, FieldId, FieldLookup, FieldType, Filter,
+    GroupKey, LocalDate, Node, NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId,
+    PersonKind, PlaceView, Priority, Rank, SavedView, SortSpec, Status, StatusCategory, StatusId,
+    Timestamp, TreeView, ViewId, ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId,
+    WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -533,6 +539,19 @@ pub enum Command {
     DeleteView { id: ViewId },
     /// Brings a deleted view back as it was; restoring a view that is not deleted is refused.
     RestoreView { id: ViewId },
+    /// Adds a finish-to-start dependency: the successor `to` starts after the predecessor `from`
+    /// is due. Both must be live items (an epic, a task or a subtask, never a project) that are
+    /// shown somewhere, two different ones, in one project. Refused when a live dependency of
+    /// the pair is there, and when the new one would close a cycle among the live dependencies
+    /// between shown items. Nothing about the dates is checked: a dependency whose dates
+    /// disagree is added and read as violated. The inverse is `RemoveDependency` of the pair.
+    AddDependency { from: NodeId, to: NodeId },
+    /// Removes the dependency from `from` to `to`: every live row of the pair gets a tombstone
+    /// in the one commit (two rows when two replicas added it concurrently). A pair with no live
+    /// row changes nothing and makes no commit. The inverse is `AddDependency` of the pair, which
+    /// writes a new row; there is none when that would be refused in the state the removal
+    /// leaves (an end deleted since, or a cycle that the removal was the way out of).
+    RemoveDependency { from: NodeId, to: NodeId },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -839,6 +858,8 @@ command_table! {
     ReorderView => "reorder_view", None;
     DeleteView => "delete_view", None;
     RestoreView => "restore_view", None;
+    AddDependency => "add_dependency", None;
+    RemoveDependency => "remove_dependency", None;
     Batch => "batch", None;
 }
 
@@ -890,6 +911,7 @@ enum Step {
     PutField(FieldDef),
     PutProject(Node),
     PutView(SavedView),
+    PutDependency(Dependency),
     /// A new item, placed under `parent` at `place`.
     CreateItem {
         node: Node,
@@ -959,6 +981,9 @@ impl Plan {
                 }
                 Step::PutField(field) => doc.get_field(field.id)?.as_ref() != Some(field),
                 Step::PutView(view) => doc.get_view(view.id)?.as_ref() != Some(view),
+                Step::PutDependency(dependency) => {
+                    doc.get_dependency(dependency.id)?.as_ref() != Some(dependency)
+                }
                 Step::PutProject(project) => doc
                     .get_node(project.id)?
                     .is_none_or(|current| current != *project),
@@ -1047,6 +1072,7 @@ pub(crate) struct Draft<'a> {
     workflows: BTreeMap<WorkflowId, Workflow>,
     fields: BTreeMap<FieldId, FieldDef>,
     views: BTreeMap<ViewId, SavedView>,
+    dependencies: BTreeMap<DependencyId, Dependency>,
     projects: BTreeMap<NodeId, Node>,
     /// The name the last planned rename gave the workspace.
     renamed: Option<String>,
@@ -1079,6 +1105,7 @@ impl<'a> Draft<'a> {
             workflows: BTreeMap::new(),
             fields: BTreeMap::new(),
             views: BTreeMap::new(),
+            dependencies: BTreeMap::new(),
             projects: BTreeMap::new(),
             renamed: None,
             items: BTreeMap::new(),
@@ -1334,6 +1361,20 @@ impl<'a> Draft<'a> {
         Ok((found.into_values().collect(), unreadable))
     }
 
+    /// Every readable dependency, live and deleted, as the commands planned so far leave them. A
+    /// row the document cannot read as a dependency is left out.
+    fn dependencies(&self) -> Result<Vec<Dependency>, KeelError> {
+        let mut found: BTreeMap<DependencyId, Dependency> = self
+            .doc
+            .dependencies()?
+            .dependencies
+            .into_iter()
+            .map(|dependency| (dependency.id, dependency))
+            .collect();
+        found.extend(self.dependencies.clone());
+        Ok(found.into_values().collect())
+    }
+
     /// The name of the workspace as the commands planned so far leave it; `None` while the
     /// document holds no workspace row.
     fn workspace_name(&self) -> Result<Option<String>, KeelError> {
@@ -1383,6 +1424,10 @@ impl<'a> Draft<'a> {
 
     fn set_view(&mut self, view: SavedView) {
         self.views.insert(view.id, view);
+    }
+
+    fn set_dependency(&mut self, dependency: Dependency) {
+        self.dependencies.insert(dependency.id, dependency);
     }
 }
 
@@ -1761,6 +1806,8 @@ fn plan_command(
         Command::ReorderView { id, between } => view::reorder(draft, env, id, between, steps),
         Command::DeleteView { id } => view::delete(draft, env, id, steps),
         Command::RestoreView { id } => view::restore(draft, id, steps),
+        Command::AddDependency { from, to } => dependency::add(draft, env, from, to, steps),
+        Command::RemoveDependency { from, to } => dependency::remove(draft, env, from, to, steps),
         Command::Batch { .. } => Err(ValidationError::NestedBatch.into()),
     }
 }
@@ -1970,6 +2017,18 @@ pub(crate) fn apply(
                 if current.as_ref() != Some(view) {
                     doc.put_view(view)?;
                     let entity = ChangedEntity::View(view.id);
+                    if current.is_some() {
+                        applied.record(entity);
+                    } else {
+                        applied.record_created(entity);
+                    }
+                }
+            }
+            Step::PutDependency(dependency) => {
+                let current = doc.get_dependency(dependency.id)?;
+                if current.as_ref() != Some(dependency) {
+                    doc.put_dependency(dependency)?;
+                    let entity = ChangedEntity::Dependency(dependency.id);
                     if current.is_some() {
                         applied.record(entity);
                     } else {

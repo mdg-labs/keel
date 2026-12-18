@@ -138,6 +138,8 @@ pub struct Stats {
     pub cases_with_markers: u64,
     /// Cases that ended with a violation normalization tolerates, on replica 0.
     pub cases_with_tolerated: u64,
+    /// Cases that ended with a dependency on a cycle (a marker `DependencyCycle`), on replica 0.
+    pub cases_with_dependency_cycles: u64,
     /// Cases that ended with a live node whose parent is deleted (a node moved or created below
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
@@ -195,6 +197,7 @@ impl Stats {
             cases_with_independent_repairs: 0,
             cases_with_markers: 0,
             cases_with_tolerated: 0,
+            cases_with_dependency_cycles: 0,
             cases_with_deleted_nodes: 0,
             agent_commands: 0,
             cases_with_agent_commands: 0,
@@ -237,6 +240,7 @@ impl Stats {
         self.cases_with_independent_repairs += other.cases_with_independent_repairs;
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
+        self.cases_with_dependency_cycles += other.cases_with_dependency_cycles;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
         self.agent_commands += other.agent_commands;
         self.cases_with_agent_commands += other.cases_with_agent_commands;

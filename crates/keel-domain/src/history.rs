@@ -56,7 +56,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::author::Client;
 use crate::filter::{FilterError, MAX_PAGE_LIMIT, Page};
-use crate::ids::{CommandId, FieldId, NodeId, PeerId, PersonId, ViewId, WorkflowId, WorkspaceId};
+use crate::ids::{
+    CommandId, DependencyId, FieldId, NodeId, PeerId, PersonId, ViewId, WorkflowId, WorkspaceId,
+};
 use crate::person::PersonKind;
 use crate::time::Timestamp;
 
@@ -92,6 +94,9 @@ pub enum HistoryEntity {
     /// A saved view; every property of its row is listed under it by its key (`name`, `filter`,
     /// `rank`, ...).
     View(ViewId),
+    /// A dependency; every property of its row is listed under it by its key (`from`, `to`,
+    /// `kind`, and `deleted` when it is removed or brought back).
+    Dependency(DependencyId),
     /// A project, epic, task or subtask.
     Node(NodeId),
     /// What a commit wrote that history cannot place under an entity. Its changes name the
@@ -111,6 +116,7 @@ impl HistoryEntity {
             Self::Workflow(_) => "workflow",
             Self::Field(_) => "field",
             Self::View(_) => "view",
+            Self::Dependency(_) => "dependency",
             Self::Node(_) => "node",
             Self::Unplaced => "unplaced",
         }
@@ -125,6 +131,7 @@ impl HistoryEntity {
             Self::Workflow(id) => id.to_string(),
             Self::Field(id) => id.to_string(),
             Self::View(id) => id.to_string(),
+            Self::Dependency(id) => id.to_string(),
             Self::Node(id) => id.to_string(),
             Self::Unplaced => "-".to_owned(),
         }
@@ -140,6 +147,7 @@ impl HistoryEntity {
             "workflow" => Self::Workflow(id.parse().ok()?),
             "field" => Self::Field(id.parse().ok()?),
             "view" => Self::View(id.parse().ok()?),
+            "dependency" => Self::Dependency(id.parse().ok()?),
             "node" => Self::Node(id.parse().ok()?),
             "unplaced" if id == "-" => Self::Unplaced,
             _ => return None,
@@ -455,6 +463,13 @@ mod tests {
             Some(view)
         );
         assert_eq!(HistoryEntity::from_parts("view", "not an id"), None);
+        let dependency = HistoryEntity::Dependency(ids.next_id());
+        assert_eq!(dependency.kind_tag(), "dependency");
+        assert_eq!(
+            HistoryEntity::from_parts(dependency.kind_tag(), &dependency.id_text()),
+            Some(dependency)
+        );
+        assert_eq!(HistoryEntity::from_parts("dependency", "not an id"), None);
     }
 
     #[test]
@@ -468,6 +483,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(HistoryEntity::View(view)).unwrap(),
             serde_json::json!({ "type": "view", "id": view.to_string() })
+        );
+        let dependency: crate::ids::DependencyId = SeededIdSource::new(4).next_id();
+        assert_eq!(
+            serde_json::to_value(HistoryEntity::Dependency(dependency)).unwrap(),
+            serde_json::json!({ "type": "dependency", "id": dependency.to_string() })
         );
     }
 

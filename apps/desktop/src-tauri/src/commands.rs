@@ -847,22 +847,47 @@ mod tests {
             panic!("a view answer");
         };
         assert_eq!(absent, None);
+
+        // dependencies: the two commands through core_execute, read back by the query
+        let after = create_task(&fixture, project, "After");
+        let list_dependencies = |include_deleted| {
+            let asked = Query::ListDependencies {
+                project,
+                include_deleted,
+            };
+            let QueryResult::Dependencies(found) = query(&fixture, asked).unwrap() else {
+                panic!("a dependency answer");
+            };
+            assert_eq!(found.unreadable.len(), 0);
+            found.dependencies
+        };
         queries.push(Query::ListDependencies {
             project,
             include_deleted: false,
         });
-        let QueryResult::Dependencies(dependencies) = query(
-            &fixture,
-            Query::ListDependencies {
-                project,
-                include_deleted: false,
-            },
-        )
-        .unwrap() else {
-            panic!("a dependency answer");
+        assert_eq!(list_dependencies(false).len(), 0);
+        let add = Command::AddDependency {
+            from: item,
+            to: after,
         };
-        assert_eq!(dependencies.dependencies.len(), 0);
-        assert_eq!(dependencies.unreadable.len(), 0);
+        commands.push(add.clone());
+        let done = execute(&fixture, add).unwrap();
+        assert!(matches!(done.changed[..], [ChangedEntity::Dependency(_)]));
+        let listed = list_dependencies(false);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].dependency.from, listed[0].dependency.to),
+            (item, after)
+        );
+        let remove = Command::RemoveDependency {
+            from: item,
+            to: after,
+        };
+        commands.push(remove.clone());
+        let done = execute(&fixture, remove).unwrap();
+        assert!(matches!(done.changed[..], [ChangedEntity::Dependency(_)]));
+        assert_eq!(list_dependencies(false).len(), 0);
+        assert_eq!(list_dependencies(true).len(), 1);
 
         // The run above used every variant of `Query` the core has.
         assert_eq!(
@@ -871,7 +896,7 @@ mod tests {
             "a query of every variant ran through core_query"
         );
         // One command of each family (workspace, person, project, workflow, field, item, view,
-        // batch).
+        // dependency, batch).
         let families: BTreeSet<_> = commands.iter().map(tag_of).collect();
         for family in [
             "rename_workspace",
@@ -886,6 +911,8 @@ mod tests {
             "reorder_view",
             "delete_view",
             "restore_view",
+            "add_dependency",
+            "remove_dependency",
             "batch",
         ] {
             assert!(families.contains(family), "{family}");

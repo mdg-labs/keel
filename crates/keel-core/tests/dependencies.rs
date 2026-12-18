@@ -3,9 +3,12 @@
 //! there, list a pair that two replicas added once, keep another project's dependencies apart,
 //! and report a row that cannot be read beside the others.
 //!
-//! No command writes a dependency yet, so the rows are imported as the update of a writer that
-//! is not part of the workspace, the way another build would leave them. Every test works in
-//! temporary directories it creates and removes.
+//! The read tests import their rows as the update of a writer that is not part of the
+//! workspace, the way another build would leave them (including rows no command writes). The
+//! command tests run `AddDependency` and `RemoveDependency`: what each refuses and writes, what
+//! a batch makes of them, that an acknowledged add is read back after a reopen, and how two
+//! replicas that add the same pair, or opposite pairs, or that delete an end meanwhile merge.
+//! Every test works in temporary directories it creates and removes.
 
 #![allow(clippy::too_many_lines)]
 
@@ -15,14 +18,17 @@ mod dependencies {
     use std::path::PathBuf;
 
     use keel_core::{
-        AuthorContext, Client, Command, Core, DependencyId, DependencyList, DependencyState,
-        IdSourceExt, LocalDate, NodeId, NodeKind, Patch, Query, QueryResult, SeededIdSource,
-        Timestamp, Version,
+        AuthorContext, ChangedEntity, Client, Command, Core, DependencyError, DependencyId,
+        DependencyKind, DependencyList, DependencyState, Handling, IdSourceExt, KeelError,
+        LocalDate, Marker, NodeId, NodeKind, Patch, Query, QueryResult, SeededIdSource, Timestamp,
+        ValidationError, Version, Violation,
     };
     use keel_store::test_support::{ForeignEdit, foreign_update};
+    use keel_store::{PeerPolicy, Store};
 
     use crate::common::{
-        TempDir, author, create, create_item, create_project, created_item, person, project_id,
+        TempDir, ahead_of_this_build, author, config, copy_dir, create, create_item,
+        create_project, created_item, person, project_id,
     };
 
     fn run(core: &mut Core, command: Command) -> keel_core::Executed {
@@ -120,7 +126,7 @@ mod dependencies {
 
     struct World {
         _tmp: TempDir,
-        _dir: PathBuf,
+        dir: PathBuf,
         core: Core,
         alpha: NodeId,
         beta: NodeId,
@@ -156,7 +162,7 @@ mod dependencies {
         let elsewhere_too = dated(&mut core, beta, "Elsewhere too", Some(3), Some(4));
         World {
             _tmp: tmp,
-            _dir: dir,
+            dir,
             core,
             alpha,
             beta,
@@ -483,5 +489,766 @@ mod dependencies {
         assert_eq!(json["type"], "dependencies");
         assert_eq!(json["value"]["dependencies"], serde_json::json!([]));
         assert_eq!(json["value"]["unreadable"], serde_json::json!([]));
+    }
+
+    // ---- the commands ---------------------------------------------------------------------------
+
+    fn add_command(from: NodeId, to: NodeId) -> Command {
+        Command::AddDependency { from, to }
+    }
+
+    fn remove_command(from: NodeId, to: NodeId) -> Command {
+        Command::RemoveDependency { from, to }
+    }
+
+    fn created_dependency(done: &keel_core::Executed) -> DependencyId {
+        match done.created.as_slice() {
+            [ChangedEntity::Dependency(id)] => *id,
+            other => panic!("not exactly one created dependency: {other:?}"),
+        }
+    }
+
+    /// The validation error a command is refused with, after checking that nothing was written:
+    /// the document, its version and the history are as they were.
+    fn refused(core: &mut Core, command: Command) -> ValidationError {
+        let export = core.canonical_export().unwrap();
+        let version = core.version().unwrap();
+        let events = core.subscribe();
+        let error = core.execute(&author(1), command).unwrap_err();
+        assert_eq!(core.canonical_export().unwrap(), export, "{error}");
+        assert_eq!(core.version().unwrap(), version, "{error}");
+        assert!(
+            events.try_recv().is_none(),
+            "a refused command sent an event"
+        );
+        match error {
+            KeelError::Validation(error) => error,
+            other => panic!("not a validation error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_dependency_writes_one_row_with_its_author() {
+        let mut w = world();
+        let events = w.core.subscribe();
+        let version = w.core.version().unwrap();
+        let done = run(&mut w.core, add_command(w.first, w.after));
+        let id = created_dependency(&done);
+        assert_eq!(done.changed, [ChangedEntity::Dependency(id)]);
+        assert!(done.change.is_some());
+        assert_ne!(w.core.version().unwrap(), version);
+        assert_eq!(
+            done.inverse,
+            Some(remove_command(w.first, w.after)),
+            "the inverse removes the pair"
+        );
+        let event = events.try_recv().expect("one change event");
+        assert_eq!(event.entities, [ChangedEntity::Dependency(id)]);
+        assert!(events.try_recv().is_none());
+
+        let found = list(&w.core, w.alpha, false);
+        assert_eq!(found.dependencies.len(), 1);
+        let row = &found.dependencies[0];
+        assert_eq!(row.dependency.id, id);
+        assert_eq!(
+            (row.dependency.from, row.dependency.to, row.dependency.kind),
+            (w.first, w.after, DependencyKind::FinishToStart)
+        );
+        assert_eq!(row.dependency.created_by, person(1));
+        assert!(row.dependency.tombstone.is_none());
+        assert_eq!(row.state, DependencyState::Kept);
+        assert_eq!(ids(&w.core, w.beta, false), []);
+    }
+
+    #[test]
+    fn add_dependency_between_a_task_and_a_subtask_or_an_epic_is_accepted() {
+        let mut w = world();
+        let epic = created_item(&run(
+            &mut w.core,
+            create_item(NodeKind::Epic, w.alpha, "Epic"),
+        ));
+        let subtask = created_item(&run(
+            &mut w.core,
+            create_item(NodeKind::Subtask, w.first, "Subtask"),
+        ));
+        run(&mut w.core, add_command(epic, w.first));
+        run(&mut w.core, add_command(subtask, w.after));
+        assert_eq!(ids(&w.core, w.alpha, false).len(), 2);
+    }
+
+    #[test]
+    fn add_dependency_refuses_an_end_that_does_not_exist() {
+        let mut w = world();
+        let missing: NodeId = SeededIdSource::new(404).next_id();
+        for command in [add_command(missing, w.after), add_command(w.first, missing)] {
+            let export = w.core.canonical_export().unwrap();
+            let error = w.core.execute(&author(1), command).unwrap_err();
+            assert!(
+                matches!(&error, KeelError::NotFound { entity: "item", id } if *id == missing.to_string()),
+                "{error:?}"
+            );
+            assert_eq!(w.core.canonical_export().unwrap(), export);
+        }
+    }
+
+    #[test]
+    fn add_dependency_refuses_an_end_that_is_deleted() {
+        let mut w = world();
+        run(&mut w.core, Command::DeleteItem { id: w.first });
+        for command in [add_command(w.first, w.after), add_command(w.after, w.first)] {
+            assert_eq!(
+                refused(&mut w.core, command),
+                ValidationError::EntityDeleted {
+                    entity: "item",
+                    id: w.first.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn add_dependency_refuses_an_end_that_is_shown_nowhere() {
+        let mut w = world();
+        // A deleted project marks nothing below it: its items are live and shown nowhere.
+        run(&mut w.core, Command::DeleteProject { id: w.beta });
+        for command in [
+            add_command(w.elsewhere, w.elsewhere_too),
+            add_command(w.elsewhere_too, w.elsewhere),
+        ] {
+            let error = refused(&mut w.core, command);
+            assert!(
+                matches!(&error, ValidationError::AncestorDeleted { ancestor, .. } if *ancestor == w.beta),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn add_dependency_refuses_a_project_as_an_end() {
+        let mut w = world();
+        for (command, project) in [
+            (add_command(w.alpha, w.first), w.alpha),
+            (add_command(w.first, w.alpha), w.alpha),
+        ] {
+            assert_eq!(
+                refused(&mut w.core, command),
+                ValidationError::Dependency(DependencyError::EndIsProject(project))
+            );
+        }
+        // A deleted project is still a project.
+        run(&mut w.core, Command::DeleteProject { id: w.beta });
+        assert_eq!(
+            refused(&mut w.core, add_command(w.first, w.beta)),
+            ValidationError::Dependency(DependencyError::EndIsProject(w.beta))
+        );
+    }
+
+    #[test]
+    fn add_dependency_refuses_ends_in_two_projects() {
+        let mut w = world();
+        assert_eq!(
+            refused(&mut w.core, add_command(w.first, w.elsewhere)),
+            ValidationError::Dependency(DependencyError::DifferentProjects {
+                from: w.alpha,
+                to: w.beta
+            })
+        );
+        assert_eq!(
+            refused(&mut w.core, add_command(w.elsewhere, w.first)),
+            ValidationError::Dependency(DependencyError::DifferentProjects {
+                from: w.beta,
+                to: w.alpha
+            })
+        );
+    }
+
+    #[test]
+    fn add_dependency_refuses_an_item_that_would_depend_on_itself() {
+        let mut w = world();
+        assert_eq!(
+            refused(&mut w.core, add_command(w.first, w.first)),
+            ValidationError::Dependency(DependencyError::SameItem)
+        );
+    }
+
+    #[test]
+    fn add_dependency_refuses_a_pair_that_has_a_live_dependency() {
+        let mut w = world();
+        run(&mut w.core, add_command(w.first, w.after));
+        assert_eq!(
+            refused(&mut w.core, add_command(w.first, w.after)),
+            ValidationError::DependencyExists {
+                from: w.first,
+                to: w.after
+            }
+        );
+        // The other direction is another pair, refused for the cycle it closes.
+        assert_eq!(
+            refused(&mut w.core, add_command(w.after, w.first)),
+            ValidationError::DependencyCycle {
+                from: w.after,
+                to: w.first
+            }
+        );
+    }
+
+    #[test]
+    fn add_dependency_refuses_a_cycle_through_any_number_of_items() {
+        let mut w = world();
+        run(&mut w.core, add_command(w.first, w.after));
+        run(&mut w.core, add_command(w.after, w.same_day));
+        run(&mut w.core, add_command(w.same_day, w.before));
+        for from in [w.before] {
+            for to in [w.first, w.after, w.same_day] {
+                assert_eq!(
+                    refused(&mut w.core, add_command(from, to)),
+                    ValidationError::DependencyCycle { from, to }
+                );
+            }
+        }
+        // Items that lead nowhere near the chain, and a shortcut that closes no cycle, are fine.
+        run(&mut w.core, add_command(w.undated, w.first));
+        run(&mut w.core, add_command(w.first, w.before));
+        assert_eq!(ids(&w.core, w.alpha, false).len(), 5);
+    }
+
+    #[test]
+    fn add_dependency_in_a_batch_is_checked_against_the_commands_before_it() {
+        let mut w = world();
+        let export = w.core.canonical_export().unwrap();
+        let error = w
+            .core
+            .execute(
+                &author(1),
+                Command::Batch {
+                    commands: vec![
+                        add_command(w.first, w.after),
+                        add_command(w.after, w.same_day),
+                        add_command(w.same_day, w.first),
+                    ],
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                KeelError::Validation(ValidationError::DependencyCycle { .. })
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            w.core.canonical_export().unwrap(),
+            export,
+            "the batch is all or nothing"
+        );
+
+        // A pair the batch added is a live dependency to the commands after it.
+        let error = w
+            .core
+            .execute(
+                &author(1),
+                Command::Batch {
+                    commands: vec![add_command(w.first, w.after), add_command(w.first, w.after)],
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            KeelError::Validation(ValidationError::DependencyExists {
+                from: w.first,
+                to: w.after
+            })
+        );
+        assert_eq!(w.core.canonical_export().unwrap(), export);
+    }
+
+    #[test]
+    fn a_removed_dependency_stays_as_a_tombstone_and_the_pair_can_be_added_again() {
+        let mut w = world();
+        let first_row = created_dependency(&run(&mut w.core, add_command(w.first, w.after)));
+        let done = run(&mut w.core, remove_command(w.first, w.after));
+        assert!(done.change.is_some());
+        assert_eq!(done.changed, [ChangedEntity::Dependency(first_row)]);
+        assert_eq!(done.created, []);
+        assert_eq!(
+            done.inverse,
+            Some(add_command(w.first, w.after)),
+            "the inverse adds the pair"
+        );
+        assert_eq!(ids(&w.core, w.alpha, false), []);
+        let stored = list(&w.core, w.alpha, true);
+        assert_eq!(stored.dependencies.len(), 1);
+        let tombstone = stored.dependencies[0].dependency.tombstone.unwrap();
+        assert_eq!(tombstone.deleted_by, person(1));
+
+        let second_row = created_dependency(&run(&mut w.core, add_command(w.first, w.after)));
+        assert_ne!(second_row, first_row, "a new row, never the removed one");
+        assert_eq!(ids(&w.core, w.alpha, false), [second_row]);
+        assert_eq!(ids(&w.core, w.alpha, true), [first_row, second_row]);
+    }
+
+    #[test]
+    fn remove_dependency_of_a_pair_with_no_live_row_makes_no_commit() {
+        let mut w = world();
+        let unknown: NodeId = SeededIdSource::new(404).next_id();
+        run(&mut w.core, add_command(w.first, w.after));
+        run(&mut w.core, remove_command(w.first, w.after));
+        let export = w.core.canonical_export().unwrap();
+        let version = w.core.version().unwrap();
+        let events = w.core.subscribe();
+        for command in [
+            // Never added.
+            remove_command(w.after, w.same_day),
+            // Added in the other direction only.
+            remove_command(w.after, w.first),
+            // Removed already.
+            remove_command(w.first, w.after),
+            // Not items of the workspace at all, or one item twice.
+            remove_command(unknown, w.first),
+            remove_command(w.alpha, w.first),
+            remove_command(w.first, w.first),
+        ] {
+            let done = run(&mut w.core, command.clone());
+            assert_eq!(done.change, None, "{command:?}");
+            assert_eq!((done.created.len(), done.changed.len()), (0, 0));
+            assert_eq!(done.inverse, None, "{command:?}");
+        }
+        assert_eq!(w.core.canonical_export().unwrap(), export);
+        assert_eq!(w.core.version().unwrap(), version);
+        assert!(events.try_recv().is_none(), "no event for a no-op");
+    }
+
+    #[test]
+    fn remove_dependency_removes_a_row_whose_end_is_deleted() {
+        let mut w = world();
+        let id = created_dependency(&run(&mut w.core, add_command(w.first, w.after)));
+        run(&mut w.core, Command::DeleteItem { id: w.after });
+        let done = run(&mut w.core, remove_command(w.first, w.after));
+        assert_eq!(done.changed, [ChangedEntity::Dependency(id)]);
+        assert_eq!(
+            done.inverse, None,
+            "adding the pair back would be refused while the end is deleted"
+        );
+        run(&mut w.core, Command::RestoreItem { id: w.after });
+        assert_eq!(ids(&w.core, w.alpha, false), []);
+    }
+
+    #[test]
+    fn a_batch_that_adds_and_removes_a_pair_is_undone_by_the_inverses_in_the_opposite_order() {
+        let mut w = world();
+        let first = w.first;
+        let after = w.after;
+        run(&mut w.core, add_command(first, after));
+        let done = run(&mut w.core, remove_command(first, after));
+        assert_eq!(done.inverse, Some(add_command(first, after)));
+        // A batch that adds one direction and removes it again is undone by its inverses in the
+        // opposite order.
+        let done = run(
+            &mut w.core,
+            Command::Batch {
+                commands: vec![add_command(first, after), remove_command(first, after)],
+            },
+        );
+        assert_eq!(ids(&w.core, w.alpha, false), []);
+        assert_eq!(
+            done.inverse,
+            Some(Command::Batch {
+                commands: vec![add_command(first, after), remove_command(first, after)]
+            })
+        );
+    }
+
+    #[test]
+    fn acknowledged_add_survives_reopen() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Alpha", "ALPHA"));
+        let alpha = project_id(&core, "ALPHA");
+        let first = dated(&mut core, alpha, "First", None, Some(5));
+        let after = dated(&mut core, alpha, "After", Some(6), None);
+        let kept = created_dependency(&run(&mut core, add_command(first, after)));
+        let gone = dated(&mut core, alpha, "Gone", None, None);
+        let removed = created_dependency(&run(&mut core, add_command(first, gone)));
+        run(&mut core, remove_command(first, gone));
+        let before = list(&core, alpha, true);
+        let export = core.canonical_export().unwrap();
+        drop(core);
+
+        let core = Core::open(&dir, config(1, 300)).unwrap();
+        assert_eq!(core.canonical_export().unwrap(), export);
+        let after_reopen = list(&core, alpha, true);
+        assert_eq!(after_reopen, before);
+        assert_eq!(ids(&core, alpha, false), [kept]);
+        assert_eq!(ids(&core, alpha, true), [kept, removed]);
+        assert_eq!(core.check_invariants().unwrap(), []);
+    }
+
+    /// The step of a client one schema version ahead of this build.
+    const NEXT: &[keel_store::test_support::Migration] = &[keel_store::test_support::Migration {
+        from: keel_store::CURRENT_SCHEMA_VERSION,
+        to: keel_store::CURRENT_SCHEMA_VERSION + 1,
+        name: "test-next-version",
+        apply: |_doc, _context| Ok(()),
+    }];
+
+    #[test]
+    fn a_read_only_workspace_refuses_both_dependency_commands() {
+        let mut w = world();
+        run(&mut w.core, add_command(w.first, w.after));
+        let (dir, first, after, same_day) = (w.dir.clone(), w.first, w.after, w.same_day);
+        drop(w.core);
+        // A client that knows the next schema version migrates the workspace.
+        let (newer, _) = Store::open_with_registry(
+            &dir,
+            &PeerPolicy::new(author(1)),
+            &ahead_of_this_build(NEXT),
+            &keel_core::SteppingClock::new(Timestamp::from_millis(1_770_000_000_000), 1),
+        )
+        .unwrap();
+        drop(newer);
+
+        let mut core = Core::open(&dir, config(2, 5)).unwrap();
+        assert!(core.is_read_only());
+        let export = core.canonical_export().unwrap();
+        let expected = KeelError::ReadOnly {
+            doc_version: keel_store::CURRENT_SCHEMA_VERSION + 1,
+            supported: keel_store::CURRENT_SCHEMA_VERSION,
+        };
+        for command in [
+            add_command(after, same_day),
+            remove_command(first, after),
+            Command::Batch {
+                commands: vec![add_command(after, same_day)],
+            },
+        ] {
+            assert_eq!(
+                core.execute(&author(2), command.clone()),
+                Err(expected.clone()),
+                "{command:?}"
+            );
+        }
+        assert_eq!(core.canonical_export().unwrap(), export);
+    }
+
+    // ---- two replicas ---------------------------------------------------------------------------
+
+    /// Two replicas of one workspace that holds a project with the tasks `items`, which have no
+    /// dependency yet. `a` writes as person 1 and `b` as person 2.
+    struct Pair {
+        _tmp: TempDir,
+        a: Core,
+        b: Core,
+        project: NodeId,
+        items: [NodeId; 3],
+    }
+
+    fn pair() -> Pair {
+        let tmp = TempDir::new();
+        let a_dir = tmp.path("a");
+        let mut base = create(&a_dir);
+        run(&mut base, create_project("Alpha", "ALPHA"));
+        let project = project_id(&base, "ALPHA");
+        let items = [
+            dated(&mut base, project, "X", Some(1), Some(2)),
+            dated(&mut base, project, "Y", Some(3), Some(4)),
+            dated(&mut base, project, "Z", Some(5), Some(6)),
+        ];
+        drop(base);
+        let b_dir = tmp.path("b");
+        copy_dir(&a_dir, &b_dir);
+        let a = Core::open(&a_dir, config(1, 201)).unwrap();
+        let b = Core::open(&b_dir, config(2, 202)).unwrap();
+        Pair {
+            _tmp: tmp,
+            a,
+            b,
+            project,
+            items,
+        }
+    }
+
+    /// Each replica takes in what the other has. Returns how many repair commits each made.
+    fn exchange(a: &mut Core, b: &mut Core) -> (u32, u32) {
+        let for_b = a.export_updates_since(&b.version().unwrap()).unwrap();
+        let for_a = b.export_updates_since(&a.version().unwrap()).unwrap();
+        let into_b = b.import_updates(&for_b).unwrap();
+        let into_a = a.import_updates(&for_a).unwrap();
+        assert_eq!(a.canonical_export().unwrap(), b.canonical_export().unwrap());
+        assert_eq!(a.version().unwrap(), b.version().unwrap());
+        (into_a.normalized.commits, into_b.normalized.commits)
+    }
+
+    fn sorted(mut found: Vec<DependencyId>) -> Vec<DependencyId> {
+        found.sort();
+        found
+    }
+
+    /// The dependencies a marker is on, in ID order.
+    fn cycle_marks(core: &Core) -> Vec<DependencyId> {
+        let QueryResult::Markers(found) = core.query(&Query::Markers { nodes: None }).unwrap()
+        else {
+            panic!("not markers");
+        };
+        sorted(
+            found
+                .into_iter()
+                .filter_map(|marker| match marker {
+                    Marker::DependencyCycle { dependency } => Some(dependency),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    fn cycle_violations(core: &Core) -> Vec<DependencyId> {
+        sorted(
+            core.check_invariants()
+                .unwrap()
+                .into_iter()
+                .filter_map(|violation| match violation {
+                    Violation::DependencyCycle { dependency } => {
+                        assert_eq!(violation.handling(), Handling::Tolerated);
+                        Some(dependency)
+                    }
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn concurrent_opposite_adds_form_a_marked_cycle() {
+        let Pair {
+            _tmp,
+            mut a,
+            mut b,
+            project,
+            items: [x, y, z],
+        } = pair();
+        // Each replica is allowed its own direction: neither sees a cycle.
+        let forward = created_dependency(&a.execute(&author(1), add_command(x, y)).unwrap());
+        let backward = created_dependency(&b.execute(&author(2), add_command(y, x)).unwrap());
+        assert_eq!(cycle_marks(&a), []);
+        assert_eq!(cycle_marks(&b), []);
+
+        let (repairs_a, repairs_b) = exchange(&mut a, &mut b);
+        assert_eq!(
+            (repairs_a, repairs_b),
+            (0, 0),
+            "nothing is written for a cycle"
+        );
+        let both = sorted(vec![forward, backward]);
+        for core in [&a, &b] {
+            assert_eq!(sorted(ids(core, project, false)), both, "both are listed");
+            assert_eq!(cycle_marks(core), both, "both carry the marker");
+            assert_eq!(cycle_violations(core), both);
+            assert_eq!(
+                core.check_invariants()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v.handling() != Handling::Tolerated)
+                    .count(),
+                0
+            );
+        }
+
+        // A dependency that would extend the cycle is refused: y leads to z, and x leads to y.
+        a.execute(&author(1), add_command(y, z)).unwrap();
+        let error = a.execute(&author(1), add_command(z, x)).unwrap_err();
+        assert_eq!(
+            error,
+            KeelError::Validation(ValidationError::DependencyCycle { from: z, to: x })
+        );
+        // So does adding either direction again.
+        for command in [add_command(x, y), add_command(y, x)] {
+            assert!(matches!(
+                a.execute(&author(1), command),
+                Err(KeelError::Validation(
+                    ValidationError::DependencyExists { .. }
+                ))
+            ));
+        }
+
+        // Removing one dependency of the cycle is the fix: both markers go.
+        let done = a.execute(&author(1), remove_command(y, x)).unwrap();
+        assert_eq!(done.changed, [ChangedEntity::Dependency(backward)]);
+        assert_eq!(
+            done.inverse, None,
+            "adding it back would close the cycle again, so it cannot be undone"
+        );
+        assert_eq!(cycle_marks(&a), []);
+        assert_eq!(cycle_violations(&a), []);
+        exchange(&mut a, &mut b);
+        assert_eq!(cycle_marks(&b), []);
+        // Putting it back is refused again.
+        assert!(matches!(
+            b.execute(&author(2), add_command(y, x)),
+            Err(KeelError::Validation(
+                ValidationError::DependencyCycle { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn concurrent_same_pair_adds_read_as_one() {
+        let Pair {
+            _tmp,
+            mut a,
+            mut b,
+            project,
+            items: [x, y, _],
+        } = pair();
+        let from_a = created_dependency(&a.execute(&author(1), add_command(x, y)).unwrap());
+        let from_b = created_dependency(&b.execute(&author(2), add_command(x, y)).unwrap());
+        assert_ne!(from_a, from_b);
+
+        let (repairs_a, repairs_b) = exchange(&mut a, &mut b);
+        assert_eq!(
+            (repairs_a, repairs_b),
+            (0, 0),
+            "nothing is written for a duplicate"
+        );
+        // The earlier of the two rows by (created_at, id) is the one that is listed.
+        let export = a.canonical_export().unwrap();
+        let created_at =
+            |id: DependencyId| export["dependencies"][id.to_string()]["created_at"].clone();
+        let earlier = [from_a, from_b]
+            .into_iter()
+            .min_by_key(|id| (created_at(*id).as_i64().unwrap(), *id))
+            .unwrap();
+        for core in [&a, &b] {
+            assert_eq!(ids(core, project, false), [earlier]);
+            assert_eq!(ids(core, project, true), [earlier]);
+            assert_eq!(cycle_marks(core), [], "a duplicate is no cycle");
+            assert_eq!(cycle_violations(core), []);
+        }
+        // Adding the pair again is refused, whichever replica asks.
+        assert!(matches!(
+            a.execute(&author(1), add_command(x, y)),
+            Err(KeelError::Validation(
+                ValidationError::DependencyExists { .. }
+            ))
+        ));
+
+        // One removal removes both rows, in one commit, and leaves none live.
+        let done = a.execute(&author(1), remove_command(x, y)).unwrap();
+        assert_eq!(
+            sorted(
+                done.changed
+                    .iter()
+                    .map(|entity| match entity {
+                        ChangedEntity::Dependency(id) => *id,
+                        other => panic!("{other:?}"),
+                    })
+                    .collect()
+            ),
+            sorted(vec![from_a, from_b])
+        );
+        assert_eq!(done.inverse, Some(add_command(x, y)));
+        assert_eq!(ids(&a, project, false), []);
+        exchange(&mut a, &mut b);
+        assert_eq!(ids(&b, project, false), []);
+        let stored = list(&b, project, true);
+        assert_eq!(stored.dependencies.len(), 2, "both rows stay as tombstones");
+        for row in &stored.dependencies {
+            assert_eq!(row.dependency.tombstone.unwrap().deleted_by, person(1));
+        }
+        // Removing again changes nothing.
+        assert_eq!(
+            b.execute(&author(2), remove_command(x, y)).unwrap().change,
+            None
+        );
+    }
+
+    #[test]
+    fn a_pair_removed_on_two_replicas_while_one_adds_it_again_keeps_the_new_row() {
+        let Pair {
+            _tmp,
+            mut a,
+            mut b,
+            project,
+            items: [x, y, _],
+        } = pair();
+        let old = created_dependency(&a.execute(&author(1), add_command(x, y)).unwrap());
+        exchange(&mut a, &mut b);
+        // B removes the row while A removes it and adds the pair again.
+        b.execute(&author(2), remove_command(x, y)).unwrap();
+        a.execute(&author(1), remove_command(x, y)).unwrap();
+        let new = created_dependency(&a.execute(&author(1), add_command(x, y)).unwrap());
+        exchange(&mut a, &mut b);
+        for core in [&a, &b] {
+            assert_eq!(ids(core, project, false), [new]);
+            assert_eq!(ids(core, project, true), [old, new]);
+        }
+    }
+
+    #[test]
+    fn a_dependency_whose_end_was_deleted_concurrently_is_hidden_and_comes_back_with_the_end() {
+        let Pair {
+            _tmp,
+            mut a,
+            mut b,
+            project,
+            items: [x, y, _],
+        } = pair();
+        let id = created_dependency(&a.execute(&author(1), add_command(x, y)).unwrap());
+        b.execute(&author(2), Command::DeleteItem { id: y })
+            .unwrap();
+
+        let (repairs_a, repairs_b) = exchange(&mut a, &mut b);
+        assert_eq!((repairs_a, repairs_b), (0, 0), "nothing is written for it");
+        for core in [&a, &b] {
+            assert_eq!(ids(core, project, false), []);
+            assert_eq!(ids(core, project, true), [id]);
+            assert!(
+                core.check_invariants()
+                    .unwrap()
+                    .iter()
+                    .all(|violation| !matches!(violation, Violation::DependencyCycle { .. }))
+            );
+        }
+        // The row is live in the document: removing the pair removes it even while hidden.
+        let export = b.canonical_export().unwrap();
+        assert!(
+            export["dependencies"][id.to_string()]
+                .get("deleted_at")
+                .is_none()
+        );
+        b.execute(&author(2), Command::RestoreItem { id: y })
+            .unwrap();
+        exchange(&mut a, &mut b);
+        for core in [&a, &b] {
+            assert_eq!(ids(core, project, false), [id]);
+        }
+    }
+
+    #[test]
+    fn restoring_an_item_whose_dependencies_close_a_cycle_marks_the_cycle() {
+        let mut w = world();
+        let (x, y, z) = (w.first, w.after, w.same_day);
+        let xy = created_dependency(&run(&mut w.core, add_command(x, y)));
+        let yz = created_dependency(&run(&mut w.core, add_command(y, z)));
+        // With y deleted, the dependencies through it are hidden and do not count: z may depend
+        // on x.
+        run(&mut w.core, Command::DeleteItem { id: y });
+        let zx = created_dependency(&run(&mut w.core, add_command(z, x)));
+        assert_eq!(cycle_marks(&w.core), []);
+        assert_eq!(ids(&w.core, w.alpha, false), [zx]);
+
+        // Restoring y shows the dependencies again, and the three form a cycle.
+        run(&mut w.core, Command::RestoreItem { id: y });
+        let all = sorted(vec![xy, yz, zx]);
+        assert_eq!(sorted(ids(&w.core, w.alpha, false)), all);
+        assert_eq!(cycle_marks(&w.core), all);
+        assert_eq!(cycle_violations(&w.core), all);
+        // Deleting any item of the cycle again takes the marks away.
+        run(&mut w.core, Command::DeleteItem { id: z });
+        assert_eq!(cycle_marks(&w.core), []);
+        // And removing one dependency of the cycle is the fix.
+        run(&mut w.core, Command::RestoreItem { id: z });
+        assert_eq!(cycle_marks(&w.core), all);
+        run(&mut w.core, remove_command(z, x));
+        assert_eq!(cycle_marks(&w.core), []);
     }
 }

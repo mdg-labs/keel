@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::mpsc::Receiver;
 
 use keel_domain::{
-    CommandId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId, ViewId,
-    WorkflowId, WorkspaceId,
+    CommandId, DependencyId, DropReason, FieldId, NodeId, OptionId, PeerId, PersonId, StatusId,
+    ViewId, WorkflowId, WorkspaceId,
 };
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -121,6 +121,8 @@ pub enum ChangedEntity {
     FieldOption(OptionId),
     /// A saved view.
     View(ViewId),
+    /// A finish-to-start dependency between two items.
+    Dependency(DependencyId),
     /// A value a type change cleared from an item. It is not an entity of its own: it is
     /// reported next to the `Item` it was cleared from, which the same command rewrote.
     DroppedValue(DroppedValue),

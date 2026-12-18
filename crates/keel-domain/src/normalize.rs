@@ -16,7 +16,8 @@
 //!   deleted status, a status of another workflow, an item under a deleted parent, a misplaced
 //!   node, a project prefix or a status or field name used twice, a workflow without a live
 //!   `todo` or `done` status, an item without a value for a required field, a value of a field's
-//!   former type and a deletion mark whose node is not above the marked one any more.
+//!   former type, a deletion mark whose node is not above the marked one any more and
+//!   dependencies that form a cycle.
 //!   [`markers`] lists the ones a client shows with a marker.
 //! * **Unhandled**: a state no Keel command produces on any number of replicas (a node outside
 //!   every project, a project without a usable workflow, ...). It is reported and left alone;
@@ -48,9 +49,10 @@ use std::ops::Bound;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dependency::{Dependency, cycle_members};
 use crate::fields::{Completeness, FieldDef, FieldRead, completeness, read_value};
 use crate::hierarchy::{PlaceView, Placement, TreeView, allowed_parent, placement};
-use crate::ids::{FieldId, NodeId, StatusId, WorkflowId};
+use crate::ids::{DependencyId, FieldId, NodeId, StatusId, WorkflowId};
 use crate::keys::{ItemKey, NodeKey, ProjectKey};
 use crate::node::{Node, NodeKind};
 use crate::rank::Rank;
@@ -174,6 +176,12 @@ pub enum Violation {
     /// A live item holds a value of a live field that does not read as a value of the field's
     /// current definition (the field's type changed after it was written). It reads as empty.
     StaleFieldValue { item: NodeId, field: FieldId },
+    /// A live dependency lies on a cycle of live dependencies between items that are shown (two
+    /// replicas each added one direction, or an item was restored whose dependencies close one).
+    /// Two live rows of one pair are read as one, the earlier by `(created_at, id)`, which is
+    /// the dependency named here. Nothing is written; the fix is to remove one dependency of the
+    /// cycle.
+    DependencyCycle { dependency: DependencyId },
     /// A node that no chain of parents connects to a project: a root that is not a project, a
     /// parent that is not in the tree or a loop.
     NotInProject { node: NodeId },
@@ -212,7 +220,8 @@ impl Violation {
             | Self::DuplicateFieldName { .. }
             | Self::Incomplete { .. }
             | Self::StaleFieldValue { .. }
-            | Self::StaleDeletionMark { .. } => Handling::Tolerated,
+            | Self::StaleDeletionMark { .. }
+            | Self::DependencyCycle { .. } => Handling::Tolerated,
             Self::NotInProject { .. }
             | Self::ProjectWithoutWorkflow { .. }
             | Self::UnusableWorkflow { .. }
@@ -257,6 +266,9 @@ pub enum Marker {
     },
     /// The item has no usable value for these required fields, in field ID order.
     Incomplete { item: NodeId, fields: Vec<FieldId> },
+    /// The dependency lies on a cycle of dependencies; the fix is to remove one dependency of
+    /// the cycle. Every dependency of the cycle has the marker.
+    DependencyCycle { dependency: DependencyId },
 }
 
 /// The parts of the document normalization reads.
@@ -265,6 +277,8 @@ pub struct Snapshot<'a> {
     pub nodes: &'a [NodeEntry],
     pub workflows: &'a [Workflow],
     pub fields: &'a [FieldDef],
+    /// The readable dependencies, live and deleted.
+    pub dependencies: &'a [Dependency],
 }
 
 /// A new display key for an item.
@@ -500,6 +514,7 @@ pub fn analyze(snapshot: &Snapshot<'_>) -> Analysis {
     prefixes(&projects, &mut analysis);
     names(snapshot, &mut analysis);
     required_categories(snapshot, &mut analysis);
+    dependency_cycles(snapshot, &tree, &mut analysis);
     analysis
 }
 
@@ -921,6 +936,52 @@ fn required_categories(snapshot: &Snapshot<'_>, analysis: &mut Analysis) {
     }
 }
 
+/// The live dependencies that lie on a cycle, by dependency ID.
+///
+/// Only a dependency that is listed counts (see `Query::ListDependencies` in `keel-core`): it is
+/// live, both ends are live items that are shown somewhere, they are in one project, and of two
+/// live rows of one pair the earlier by `(created_at, id)` is the one. A dependency that is
+/// hidden because an end is deleted does not close a cycle until the end is restored.
+fn dependency_cycles(snapshot: &Snapshot<'_>, tree: &Tree<'_>, analysis: &mut Analysis) {
+    let shown_item = |id: NodeId| {
+        tree.by_id.get(&id).is_some_and(|entry| {
+            entry.node.kind != NodeKind::Project
+                && entry.node.is_live()
+                && tree.shown_under(entry).is_some()
+        })
+    };
+    let mut live: Vec<&Dependency> = snapshot
+        .dependencies
+        .iter()
+        .filter(|dependency| dependency.is_live())
+        .collect();
+    live.sort_by_key(|dependency| (dependency.created_at, dependency.id));
+    let mut pairs = BTreeSet::new();
+    let mut edges = Vec::new();
+    for dependency in live {
+        if !pairs.insert((dependency.from, dependency.to)) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (
+            tree.by_id.get(&dependency.from),
+            tree.by_id.get(&dependency.to),
+        ) else {
+            continue;
+        };
+        if shown_item(dependency.from)
+            && shown_item(dependency.to)
+            && tree.project_of(from) == tree.project_of(to)
+        {
+            edges.push((dependency.id, dependency.from, dependency.to));
+        }
+    }
+    for dependency in cycle_members(&edges) {
+        analysis
+            .violations
+            .push(Violation::DependencyCycle { dependency });
+    }
+}
+
 /// The markers the tolerated violations stand for, in a fixed order.
 #[must_use]
 pub fn markers(violations: &[Violation]) -> Vec<Marker> {
@@ -951,6 +1012,11 @@ pub fn markers(violations: &[Violation]) -> Vec<Marker> {
             }
             Violation::Incomplete { item, field } => {
                 incomplete.entry(*item).or_default().push(*field);
+            }
+            Violation::DependencyCycle { dependency } => {
+                found.push(Marker::DependencyCycle {
+                    dependency: *dependency,
+                });
             }
             _ => {}
         }
@@ -1044,6 +1110,7 @@ mod tests {
             nodes,
             workflows: &[workflow()],
             fields: &[],
+            dependencies: &[],
         })
     }
 
@@ -1545,6 +1612,7 @@ mod tests {
             nodes: &nodes,
             workflows: &[workflow],
             fields: &[],
+            dependencies: &[],
         });
         // The project created at 0 is the first; the one at 5 is marked.
         assert_eq!(
@@ -1578,6 +1646,7 @@ mod tests {
             nodes: &[project(1)],
             workflows: &[deleted, done_only, both],
             fields: &[],
+            dependencies: &[],
         });
         // A deleted workflow is not reported; the others in workflow ID order, `todo` first.
         let expected = [
@@ -1627,6 +1696,166 @@ mod tests {
         assert_eq!(analysis.violations, []);
         assert_eq!(markers(&analysis.violations), []);
     }
+    fn dependency(n: u16, from: u16, to: u16, created: i64) -> Dependency {
+        Dependency {
+            id: id(0x300 + n),
+            from: id(from),
+            to: id(to),
+            kind: crate::dependency::DependencyKind::FinishToStart,
+            created_at: Timestamp::from_millis(created),
+            created_by: id(0x10),
+            tombstone: None,
+        }
+    }
+
+    /// The dependencies the analysis reports as lying on a cycle, by ID, and the analysis.
+    fn cycles(nodes: &[NodeEntry], dependencies: &[Dependency]) -> (Vec<DependencyId>, Analysis) {
+        let analysis = analyze(&Snapshot {
+            nodes,
+            workflows: &[workflow()],
+            fields: &[],
+            dependencies,
+        });
+        let found = analysis
+            .violations
+            .iter()
+            .filter_map(|violation| match violation {
+                Violation::DependencyCycle { dependency } => Some(*dependency),
+                _ => None,
+            })
+            .collect();
+        (found, analysis)
+    }
+
+    /// The project 1 with the tasks 2 to 5 below it.
+    fn four_tasks() -> Vec<NodeEntry> {
+        let mut nodes = vec![project(5)];
+        let mut at = Rank::first();
+        for n in 2..=5 {
+            nodes.push(task(n, u32::from(n) - 1, i64::from(n), &at));
+            at = Rank::after(&at);
+        }
+        nodes
+    }
+
+    #[test]
+    fn dependencies_that_form_a_cycle_are_tolerated_and_each_is_marked() {
+        let nodes = four_tasks();
+        let rows = [
+            dependency(1, 2, 3, 10),
+            dependency(2, 3, 4, 11),
+            dependency(3, 4, 2, 12),
+            // Leaves the cycle: on no cycle itself.
+            dependency(4, 4, 5, 13),
+        ];
+        let (found, analysis) = cycles(&nodes, &rows);
+        assert_eq!(found, [id(0x301), id(0x302), id(0x303)]);
+        assert!(analysis.violations.iter().all(|violation| {
+            !matches!(violation, Violation::DependencyCycle { .. })
+                || violation.handling() == Handling::Tolerated
+        }));
+        assert!(
+            analysis.repairs.is_empty(),
+            "nothing is written for a cycle"
+        );
+        assert_eq!(
+            markers(&analysis.violations),
+            [
+                Marker::DependencyCycle {
+                    dependency: id(0x301)
+                },
+                Marker::DependencyCycle {
+                    dependency: id(0x302)
+                },
+                Marker::DependencyCycle {
+                    dependency: id(0x303)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn dependencies_without_a_cycle_report_nothing() {
+        let nodes = four_tasks();
+        let rows = [
+            dependency(1, 2, 3, 10),
+            dependency(2, 3, 4, 11),
+            dependency(3, 2, 4, 12),
+        ];
+        assert_eq!(cycles(&nodes, &rows).0, []);
+        assert_eq!(cycles(&nodes, &[]).0, []);
+    }
+
+    #[test]
+    fn only_a_listed_dependency_closes_a_cycle() {
+        let nodes = four_tasks();
+        let cycle = [
+            dependency(1, 2, 3, 10),
+            dependency(2, 3, 4, 11),
+            dependency(3, 4, 2, 12),
+        ];
+        assert_eq!(cycles(&nodes, &cycle).0.len(), 3);
+
+        // A deleted dependency is not live.
+        let mut removed = cycle.clone();
+        removed[2].tombstone = Some(Tombstone::new(Timestamp::from_millis(20), id(0x10)));
+        assert_eq!(cycles(&nodes, &removed).0, []);
+
+        // An end that is deleted hides the dependencies through it.
+        let mut deleted_end = nodes.clone();
+        deleted_end[2].node.tombstone = Some(Tombstone::new(Timestamp::from_millis(20), id(0x10)));
+        assert_eq!(cycles(&deleted_end, &cycle).0, []);
+
+        // So does an end below a deleted project, which marks nothing below it.
+        let mut deleted_project = nodes.clone();
+        deleted_project[0].node.tombstone =
+            Some(Tombstone::new(Timestamp::from_millis(20), id(0x10)));
+        assert_eq!(cycles(&deleted_project, &cycle).0, []);
+
+        // An end that the document does not hold, or a project, is no item.
+        let unknown = [
+            dependency(1, 2, 3, 10),
+            dependency(2, 3, 99, 11),
+            dependency(3, 99, 2, 12),
+        ];
+        assert_eq!(cycles(&nodes, &unknown).0, []);
+        let project_ends = [dependency(1, 2, 1, 10), dependency(2, 1, 2, 11)];
+        assert_eq!(cycles(&nodes, &project_ends).0, []);
+    }
+
+    #[test]
+    fn two_live_rows_of_a_pair_count_once_and_the_earlier_one_is_marked() {
+        let nodes = four_tasks();
+        let rows = [
+            dependency(1, 2, 3, 10),
+            dependency(2, 3, 2, 11),
+            // The same pair as row 1, created before it: this is the listed row.
+            dependency(3, 2, 3, 9),
+        ];
+        let (found, _) = cycles(&nodes, &rows);
+        assert_eq!(found, [id(0x302), id(0x303)]);
+    }
+
+    #[test]
+    fn an_item_on_itself_is_a_cycle_of_one() {
+        let nodes = four_tasks();
+        let rows = [dependency(1, 2, 2, 10), dependency(2, 2, 3, 11)];
+        assert_eq!(cycles(&nodes, &rows).0, [id(0x301)]);
+    }
+
+    #[test]
+    fn dependencies_between_two_projects_close_no_cycle() {
+        let mut nodes = four_tasks();
+        let mut other = node(20, NodeKind::Project, "OTHER", 0);
+        other.next_item_number = Some(2);
+        nodes.push(entry(other, None));
+        let mut away = node(21, NodeKind::Task, "OTHER-1", 3);
+        away.rank = Rank::first();
+        nodes.push(entry(away, Some(20)));
+        let rows = [dependency(1, 2, 21, 10), dependency(2, 21, 2, 11)];
+        assert_eq!(cycles(&nodes, &rows).0, []);
+    }
+
     #[test]
     fn a_node_outside_every_project_is_unhandled() {
         let orphan = entry(node(9, NodeKind::Epic, "KEEL-1", 1), None);

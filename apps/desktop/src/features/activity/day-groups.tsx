@@ -4,7 +4,7 @@ import { entryKey } from "@/features/history/use-history-pages";
 import type { HistoryNames } from "@/features/history/use-history-names";
 import { useNow } from "@/features/history/use-now";
 import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
-import { EntitySubject } from "./entity-subject";
+import { dependencyEnds, EntitySubject } from "./entity-subject";
 
 export type DayGroup = {
   /** The local calendar day, `YYYY-MM-DD`. */
@@ -58,6 +58,15 @@ export function dayLabel(group: DayGroup, now: number, locale?: string): string 
 }
 
 /**
+ * Whether the feed leaves the field changes of an entry out: the ones the history could not place
+ * (their raw changes say nothing a reader can use), and a dependency's, which are the IDs of its
+ * two items and are shown as their keys in the subject.
+ */
+function hidesChanges(entry: HistoryEntry_Serialize): boolean {
+  return entry.entity.type === "unplaced" || entry.entity.type === "dependency";
+}
+
+/**
  * The entries of the feed under a heading for each local day. Each day is a timeline of its own,
  * and each entry says which entity it is about.
  */
@@ -69,6 +78,7 @@ export function DayGroups({
   names: HistoryNames;
 }): ReactNode {
   const groups = useMemo(() => groupByDay(entries), [entries]);
+  const ends = useMemo(() => dependencyEnds(entries), [entries]);
   const now = useNow();
   return (
     <div className="flex flex-col gap-5">
@@ -80,10 +90,10 @@ export function DayGroups({
           <ol className="flex flex-col">
             {group.entries.map((entry) => (
               <HistoryEntryView
-                entry={entry.entity.type === "unplaced" ? { ...entry, changes: [] } : entry}
+                entry={hidesChanges(entry) ? { ...entry, changes: [] } : entry}
                 key={entryKey(entry)}
                 names={names}
-                subject={<EntitySubject entity={entry.entity} names={names} />}
+                subject={<EntitySubject ends={ends} entity={entry.entity} names={names} />}
               />
             ))}
           </ol>

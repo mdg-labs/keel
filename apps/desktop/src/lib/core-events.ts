@@ -28,11 +28,18 @@ const ITEM_READS: readonly EntityKind[] = [
 
 /**
  * What the markers of the whole workspace (`nodes: null`) are read for: a project's duplicate
- * prefix, a status's or a field's duplicate name. The answer also lists the markers of every item,
- * but the readers of the workspace markers pick the duplicates only, so an item edit does not
- * refetch it; the markers of named items are `READS.markers`.
+ * prefix, a status's or a field's duplicate name, a dependency on a cycle. The answer also lists
+ * the markers of every item, but the readers of the workspace markers pick the duplicates only, so
+ * an item edit does not refetch it; the markers of named items are `READS.markers`. A dependency
+ * is marked for the cycle it lies on, which adding or removing another dependency changes.
  */
-const WORKSPACE_MARKER_READS: readonly EntityKind[] = ["project", "workflow", "status", "field"];
+const WORKSPACE_MARKER_READS: readonly EntityKind[] = [
+  "project",
+  "workflow",
+  "status",
+  "field",
+  "dependency",
+];
 
 /**
  * The kinds of changed entity that can alter the answer of each query. A query is refetched when
@@ -61,7 +68,7 @@ const READS: Record<Query_Deserialize["type"], readonly EntityKind[] | typeof EV
   activity: EVERYTHING,
   list_views: ["view"],
   get_view: ["view"],
-  list_dependencies: EVERYTHING,
+  list_dependencies: ["dependency", "item", "project"],
 };
 
 /**

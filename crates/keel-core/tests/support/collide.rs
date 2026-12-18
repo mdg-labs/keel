@@ -20,7 +20,7 @@ use crate::support::generator::{World, command, key};
 /// How often each generator kind (the first selector byte, as `generator::command` reads it)
 /// is drawn, with the command it makes. Every kind has a weight above 0, so every command
 /// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
-pub const KINDS: [(&str, u32); 48] = [
+pub const KINDS: [(&str, u32); 50] = [
     ("create_person", 2),
     ("update_person", 2),
     ("delete_person", 2),
@@ -69,6 +69,8 @@ pub const KINDS: [(&str, u32); 48] = [
     ("delete_view", 1),
     ("restore_view", 1),
     ("set_project_key_prefix", 3),
+    ("add_dependency", 5),
+    ("remove_dependency", 2),
 ];
 
 /// One command's selectors: `[kind, b, c, d]`.
@@ -248,6 +250,29 @@ fn prefix_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
     })
 }
 
+/// What the replicas run in a round besides their own commands, with the same selectors on every
+/// replica, so that each aims at the same two items. Either the first replica adds a dependency
+/// from the first item to the second, the second adds the opposite one (a cycle once they meet),
+/// and the third and the fourth add the first one's pair again (duplicate rows); or every replica
+/// adds the pair and removes it again (each removes the row it wrote, and the rows of the others
+/// stay). The commands are refused when there are no two items to aim at.
+fn dependency_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..2, 1u8..6, proptest::bool::ANY).prop_map(|(shift, d, removing)| {
+        let (first, second) = ([48, shift, shift + 1, d], [48, shift + 1, shift, d]);
+        if removing {
+            let undo = [49, shift, 0, d | 1];
+            [
+                vec![first, undo],
+                vec![first, undo],
+                vec![first, undo],
+                vec![first, undo],
+            ]
+        } else {
+            [vec![first], vec![second], vec![first], vec![first]]
+        }
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -277,6 +302,7 @@ pub fn case() -> impl Strategy<Value = Case> {
         1 => shared_view_op().prop_map(|op| [vec![op], vec![op], vec![op], vec![op]]),
         1 => view_restore_race(),
         2 => prefix_race(),
+        2 => dependency_race(),
     ];
     let round = (round, extra).prop_map(
         |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {

@@ -33,7 +33,14 @@
 //!   type reads as empty. A node that an ancestor's deletion marked and that was moved out of
 //!   the ancestor's subtree meanwhile, or whose marking node was restored meanwhile, is deleted
 //!   (its mark says so), is reported as a stale deletion mark, and comes back when the marking
-//!   node is restored, if that node is deleted, or when it is restored on its own.
+//!   node is restored, if that node is deleted, or when it is restored on its own. Dependencies
+//!   that form a cycle (two replicas each added one direction of a pair of items, or an item
+//!   was restored whose dependencies close one) are all kept and each gets a
+//!   [`Marker::DependencyCycle`](keel_domain::Marker::DependencyCycle); only a dependency that
+//!   `Query::ListDependencies` lists counts (live, with ends that are live items shown
+//!   somewhere, one per pair), so a dependency hidden by a deleted end closes no cycle until
+//!   the end is restored. Two live rows of one pair are read as one, and a dependency whose end
+//!   is deleted is hidden while it is; neither is a violation and neither is written away.
 //! * **Unhandled**: a state no sequence of Keel commands on any number of replicas produces. It
 //!   is reported by [`check_invariants`] and [`Normalized::unhandled`] and left alone.
 //!

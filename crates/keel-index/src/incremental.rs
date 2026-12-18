@@ -86,8 +86,8 @@ impl IndexChange {
     /// under [`HistoryEntity::Unplaced`] (something the history could not place under an entity)
     /// or an entity this version does not know. The caller rebuilds the index then.
     ///
-    /// The workspace row and the saved views have no rows in the index, so they name nothing; a
-    /// status or an option is listed under its workflow or field.
+    /// The workspace row, the saved views and the dependencies have no rows in the index, so they
+    /// name nothing; a status or an option is listed under its workflow or field.
     #[must_use]
     pub fn from_history_since(
         records: &[HistoryRecord],
@@ -101,7 +101,9 @@ impl IndexChange {
             .chain(merged.iter().copied())
         {
             let change = match entity {
-                HistoryEntity::Workspace(_) | HistoryEntity::View(_) => continue,
+                HistoryEntity::Workspace(_)
+                | HistoryEntity::View(_)
+                | HistoryEntity::Dependency(_) => continue,
                 HistoryEntity::Person(id) => Self::Person(id),
                 HistoryEntity::Workflow(id) => Self::Workflow(id),
                 HistoryEntity::Field(id) => Self::Field(id),

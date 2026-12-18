@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
-    ChangedEntity, ColumnKey, Command, Core, FieldDef, FieldType, Filter, GroupKey, LocalDate,
-    Node, NodeId, NodeKind, Patch, Person, PersonKind, Place, Predicate, Priority, Query,
-    QueryResult, SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope, Workflow,
+    ChangedEntity, ColumnKey, Command, Core, DependencyRow, FieldDef, FieldType, Filter, GroupKey,
+    LocalDate, Node, NodeId, NodeKind, Patch, Person, PersonKind, Place, Predicate, Priority,
+    Query, QueryResult, SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope,
+    Workflow,
 };
 use serde_json::{Value, json};
 
@@ -32,6 +33,8 @@ pub struct World {
     /// Every saved view, deleted ones included: the workspace's first, then those of each
     /// project in turn.
     pub views: Vec<SavedView>,
+    /// Every dependency the document lists, deleted ones included, project by project.
+    pub dependencies: Vec<DependencyRow>,
 }
 
 pub fn world(core: &Core) -> World {
@@ -76,6 +79,19 @@ pub fn world(core: &Core) -> World {
             other => panic!("not views: {other:?}"),
         }
     }
+    let mut dependencies = Vec::new();
+    for project in &projects {
+        match core
+            .query(&Query::ListDependencies {
+                project: project.id,
+                include_deleted: true,
+            })
+            .unwrap()
+        {
+            QueryResult::Dependencies(found) => dependencies.extend(found.dependencies),
+            other => panic!("not dependencies: {other:?}"),
+        }
+    }
     World {
         people: people(core, true),
         projects,
@@ -83,6 +99,7 @@ pub fn world(core: &Core) -> World {
         workflows,
         fields,
         views,
+        dependencies,
     }
 }
 
@@ -159,6 +176,29 @@ impl World {
 
     pub fn live_views(&self) -> Vec<&SavedView> {
         self.views.iter().filter(|view| view.is_live()).collect()
+    }
+
+    pub fn live_dependencies(&self) -> Vec<&DependencyRow> {
+        self.dependencies
+            .iter()
+            .filter(|row| row.dependency.is_live())
+            .collect()
+    }
+
+    /// The items a dependency can be aimed at: live, shown somewhere, in the project of `of`.
+    pub fn dependency_ends(&self, of: NodeId) -> Vec<&Node> {
+        let Some(project) = self.project_of(of).map(|project| project.id) else {
+            return Vec::new();
+        };
+        self.nodes
+            .iter()
+            .map(|(node, _)| node)
+            .filter(|node| {
+                node.is_live()
+                    && !self.hidden(node.id)
+                    && self.project_of(node.id).map(|other| other.id) == Some(project)
+            })
+            .collect()
     }
 }
 
@@ -271,6 +311,17 @@ pub const CATEGORIES: [StatusCategory; 3] = [
     StatusCategory::Done,
 ];
 
+/// The kind of command a selector byte stands for: the dependency commands have the bytes 48 and
+/// 49, and every other byte stands for what it always has (its remainder of 48), so that the
+/// inputs the tests pin keep building the commands they were found with.
+fn kind_of(byte: u8) -> u8 {
+    if matches!(byte, 48 | 49) {
+        byte
+    } else {
+        byte % 48
+    }
+}
+
 /// A command built from four selector bytes and the document as it is; `None` when there is
 /// nothing for it to be aimed at. Many commands are refused (a move into the item's own
 /// subtree, a rename of a deleted item): the property holds for those too, since they must
@@ -283,7 +334,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
     let everything = world.everything();
     let items: Vec<&Node> = world.nodes.iter().map(|(node, _)| node).collect();
     let live_workflows = world.live_workflows();
-    Some(match kind % 48 {
+    Some(match kind_of(kind) {
         0 => Command::CreatePerson {
             kind: if b % 2 == 0 {
                 PersonKind::Human
@@ -698,7 +749,7 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             }
             for sub in [[b, c, d, kind], [d, kind, b, c]] {
                 let sub = [
-                    if sub[0] % 48 == 39 { 40 } else { sub[0] },
+                    if kind_of(sub[0]) == 39 { 40 } else { sub[0] },
                     sub[1],
                     sub[2],
                     sub[3],
@@ -790,6 +841,38 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
             project: pick(&world.projects, b)?.id,
             key_prefix: key(n),
         },
+        48 => {
+            // Two items of one project: the first is picked among all the live items shown
+            // somewhere, the second among those of its project (it may be the first, which the
+            // core refuses). Selectors that name the same places again give the same pair, or
+            // the opposite one when `b` and `c` are exchanged, so that replicas that draw
+            // small selectors add one pair twice or two pairs that close a cycle.
+            let live: Vec<&Node> = items
+                .iter()
+                .copied()
+                .filter(|node| node.is_live() && !world.hidden(node.id))
+                .collect();
+            let from = pick(&live, b)?;
+            let mates = world.dependency_ends(from.id);
+            Command::AddDependency {
+                from: from.id,
+                to: pick(&mates, c)?.id,
+            }
+        }
+        49 => {
+            // A live dependency of the document, and now and then a pair that has none.
+            let live = world.live_dependencies();
+            match pick(&live, b) {
+                Some(row) if d % 4 != 0 => Command::RemoveDependency {
+                    from: row.dependency.from,
+                    to: row.dependency.to,
+                },
+                _ => Command::RemoveDependency {
+                    from: pick(&items, b)?.id,
+                    to: pick(&items, c)?.id,
+                },
+            }
+        }
         _ => Command::RenameWorkspace {
             name: format!("Workspace {n}"),
         },

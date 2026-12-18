@@ -220,6 +220,20 @@ fn commands() -> Vec<(&'static str, Command)> {
         ("view_delete", Command::DeleteView { id: id(9) }),
         ("view_restore", Command::RestoreView { id: id(9) }),
         (
+            "dependency_add",
+            Command::AddDependency {
+                from: id(6),
+                to: id(10),
+            },
+        ),
+        (
+            "dependency_remove",
+            Command::RemoveDependency {
+                from: id(6),
+                to: id(10),
+            },
+        ),
+        (
             "batch",
             Command::Batch {
                 commands: vec![
@@ -580,6 +594,14 @@ const COMMAND_FIXTURES: &[(&str, &str)] = &[
         r#"{"type":"restore_view","id":"018f0000-0000-7000-8000-000000000009"}"#,
     ),
     (
+        "dependency_add",
+        r#"{"type":"add_dependency","from":"018f0000-0000-7000-8000-000000000006","to":"018f0000-0000-7000-8000-00000000000a"}"#,
+    ),
+    (
+        "dependency_remove",
+        r#"{"type":"remove_dependency","from":"018f0000-0000-7000-8000-000000000006","to":"018f0000-0000-7000-8000-00000000000a"}"#,
+    ),
+    (
         "batch",
         r#"{"type":"batch","commands":[{"type":"delete_item","id":"018f0000-0000-7000-8000-000000000006"},{"type":"restore_item","id":"018f0000-0000-7000-8000-000000000006"}]}"#,
     ),
@@ -841,6 +863,40 @@ fn a_view_entity_is_tagged_in_changes_and_in_history() {
         })
         .unwrap()["entity"],
         json!({ "type": "view", "id": "018f0000-0000-7000-8000-000000000009" })
+    );
+}
+
+#[test]
+fn a_dependency_entity_is_tagged_in_changes_in_history_and_in_markers() {
+    let dependency: keel_core::DependencyId = id(11);
+    let wire = json!({ "type": "dependency", "id": "018f0000-0000-7000-8000-00000000000b" });
+    assert_eq!(
+        serde_json::to_value(ChangedEntity::Dependency(dependency)).unwrap(),
+        wire
+    );
+    assert_eq!(
+        serde_json::to_value(HistoryEntity::Dependency(dependency)).unwrap(),
+        wire
+    );
+    let read: HistoryEntity = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(read, HistoryEntity::Dependency(dependency));
+    assert_eq!(
+        serde_json::to_value(Query::History {
+            entity: HistoryEntity::Dependency(dependency),
+            page: Page::default(),
+        })
+        .unwrap()["entity"],
+        wire
+    );
+    let marker = keel_core::Marker::DependencyCycle { dependency };
+    let wire = json!({
+        "type": "dependency_cycle",
+        "dependency": "018f0000-0000-7000-8000-00000000000b"
+    });
+    assert_eq!(serde_json::to_value(&marker).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<keel_core::Marker>(wire).unwrap(),
+        marker
     );
 }
 
@@ -1320,6 +1376,14 @@ fn every_command() -> Vec<Command> {
         },
         Command::DeleteView { id: id(9) },
         Command::RestoreView { id: id(9) },
+        Command::AddDependency {
+            from: id(6),
+            to: id(10),
+        },
+        Command::RemoveDependency {
+            from: id(6),
+            to: id(10),
+        },
         Command::Batch {
             commands: vec![
                 Command::RenameWorkspace {

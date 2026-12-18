@@ -203,14 +203,16 @@ impl IndexSource for DocSource<'_> {
 /// A `Status` is reported only next to the `Workflow` that holds it, and a `FieldOption` next
 /// to its `Field`, and those rewrite the statuses and options; they add nothing here. A
 /// `DroppedValue` is a value cleared from an item, reported next to the `Item` the same command
-/// rewrote, so it stands for that item. The workspace row and the saved views have no table in
-/// the index: a view is read from the document, and only its history is materialized.
+/// rewrote, so it stands for that item. The workspace row, the saved views and the dependencies
+/// have no table in the index: they are read from the document, and only their history is
+/// materialized.
 pub(crate) fn index_changes(changed: &[ChangedEntity]) -> Vec<IndexChange> {
     changed
         .iter()
         .filter_map(|entity| match entity {
             ChangedEntity::Workspace(_)
             | ChangedEntity::View(_)
+            | ChangedEntity::Dependency(_)
             | ChangedEntity::Status(_)
             | ChangedEntity::FieldOption(_) => None,
             ChangedEntity::Person(id) => Some(IndexChange::Person(*id)),

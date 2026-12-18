@@ -162,6 +162,8 @@ fn search(text: &str, filter: Filter, include_deleted: bool) -> Query {
 ///   nodes and `GetItem` of the first 40 items, with and without deleted ones;
 /// * `ListViews` of the workspace and of each project, with and without deleted ones, and `GetView`
 ///   and the history of the first five views; no replica may have a view it cannot read;
+/// * `ListDependencies` of each project, with and without deleted ones, and the history of the
+///   first five dependencies;
 /// * the history of the first 44 nodes, the first three people, the first workflow and field,
 ///   the entries no entity holds, the workspace, and the activity feed;
 /// * the workspace row and the peers.
@@ -470,6 +472,16 @@ pub fn probes(core: &Core) -> Vec<Probe> {
         for project in &world.projects {
             found.push(probe(
                 format!(
+                    "dependencies of {} (deleted ones too: {include_deleted})",
+                    project.key
+                ),
+                Query::ListDependencies {
+                    project: project.id,
+                    include_deleted,
+                },
+            ));
+            found.push(probe(
+                format!(
                     "views of {} (deleted ones too: {include_deleted})",
                     project.key
                 ),
@@ -538,6 +550,15 @@ pub fn probes(core: &Core) -> Vec<Probe> {
         found.push(probe(
             format!("view {}", view.name),
             Query::GetView { id: view.id },
+        ));
+    }
+    for row in world.dependencies.iter().take(5) {
+        found.push(probe(
+            format!("history of dependency {}", row.dependency.id),
+            Query::History {
+                entity: HistoryEntity::Dependency(row.dependency.id),
+                page: WIDE,
+            },
         ));
     }
     found.push(probe(
@@ -829,8 +850,18 @@ pub fn index(cores: &[&Core], context: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the document of `core` marks a dependency that lies on a cycle.
+pub fn has_dependency_cycle(core: &Core) -> bool {
+    matches!(
+        core.query(&Query::Markers { nodes: None }),
+        Ok(QueryResult::Markers(found))
+            if found.iter().any(|marker| matches!(marker, keel_core::Marker::DependencyCycle { .. }))
+    )
+}
+
 /// What a state of the document that only a merge makes looks like to the readers: whether
-/// replica 0 shows a marker or tolerates a violation.
+/// replica 0 shows a marker or tolerates a violation, and whether a live node is below a deleted
+/// one.
 pub fn merge_states(core: &Core) -> (bool, bool, bool) {
     let markers = matches!(
         core.query(&Query::Markers { nodes: None }),

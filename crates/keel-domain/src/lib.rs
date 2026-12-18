@@ -42,7 +42,7 @@ pub use author::{AuthorContext, Client};
 pub use commit::{CommitMeta, CommitMetaError};
 pub use dependency::{
     Dependency, DependencyEnd, DependencyError, DependencyKind, DependencyState,
-    UnreadableDependency, check_ends,
+    UnreadableDependency, check_ends, cycle_members,
 };
 pub use fields::{
     Completeness, Conversion, DropReason, FieldDef, FieldError, FieldLookup, FieldOption,

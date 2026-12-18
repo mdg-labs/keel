@@ -1,9 +1,9 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, Client, FieldError, FieldId, FieldType, FilterError, KeyError, NodeError,
-    NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError, StatusId,
-    ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, Client, DependencyError, FieldError, FieldId, FieldType, FilterError, KeyError,
+    NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError,
+    StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
@@ -29,6 +29,16 @@ pub enum ValidationError {
     Rank(#[from] RankError),
     #[error(transparent)]
     View(#[from] ViewError),
+    /// The ends of a dependency break a rule of `keel_domain::check_ends`.
+    #[error(transparent)]
+    Dependency(#[from] DependencyError),
+    /// A live dependency from `from` to `to` is there already.
+    #[error("{from} already has a dependency to {to}")]
+    DependencyExists { from: NodeId, to: NodeId },
+    /// The dependency would close a cycle: `to` already waits, directly or through other items,
+    /// for `from`.
+    #[error("a dependency from {from} to {to} would close a cycle: {to} already leads to {from}")]
+    DependencyCycle { from: NodeId, to: NodeId },
     /// An item query beyond the limits of the filter.
     #[error(transparent)]
     Filter(#[from] FilterError),

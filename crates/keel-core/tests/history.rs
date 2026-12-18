@@ -602,6 +602,113 @@ mod history {
     }
 
     #[test]
+    fn dependency_changes_have_authors() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(
+            &mut core,
+            create_person(PersonKind::Agent, "Claude via MCP"),
+        );
+        let agent_person = person_id(&core, "Claude via MCP");
+        run(&mut core, create_project("Alpha", "ALPHA"));
+        let alpha = project_id(&core, "ALPHA");
+        let x = make(&mut core, NodeKind::Task, alpha, "X");
+        let y = make(&mut core, NodeKind::Task, alpha, "Y");
+        let dependency_of = |done: &keel_core::Executed| match done.created.as_slice() {
+            [ChangedEntity::Dependency(id)] => *id,
+            other => panic!("not one created dependency: {other:?}"),
+        };
+        let first = dependency_of(&run(&mut core, Command::AddDependency { from: x, to: y }));
+        drop(core);
+        let replica_dir = tmp.path("agent");
+        copy_dir(&dir, &replica_dir);
+
+        // An agent removes the dependency and adds the pair again on another replica; the human
+        // replica takes the changes in.
+        let agent = AuthorContext::new(agent_person, Client::Mcp);
+        let mut local = Core::open(&dir, config(1, 410)).unwrap();
+        let mut remote = Core::open(&replica_dir, later(config_for(agent, 411))).unwrap();
+        let since = local.version().unwrap();
+        remote
+            .execute(&agent, Command::RemoveDependency { from: x, to: y })
+            .unwrap();
+        let second = dependency_of(
+            &remote
+                .execute(&agent, Command::AddDependency { from: x, to: y })
+                .unwrap(),
+        );
+        assert_ne!(first, second);
+        let blob = remote.export_updates_since(&since).unwrap();
+        assert!(local.import_updates(&blob).unwrap().changed);
+
+        let page = history(&local, HistoryEntity::Dependency(first));
+        assert_eq!(commands(&page), ["remove_dependency", "add_dependency"]);
+        assert_eq!(page.total, 2);
+        for entry in &page.entries {
+            assert_eq!(entry.entity, HistoryEntity::Dependency(first));
+            assert_eq!(entry.attribution, Attribution::Commit);
+        }
+        let removed = &page.entries[0];
+        assert_eq!(removed.author, agent_person);
+        assert_eq!(removed.author_kind, AuthorKind::Agent);
+        assert_eq!(removed.client, Client::Mcp);
+        assert_eq!(field(removed, "deleted").old, json!(false));
+        assert_eq!(field(removed, "deleted").new, json!(true));
+        assert_eq!(
+            removed.changes.len(),
+            1,
+            "a removal writes the tombstone only"
+        );
+        let added = &page.entries[1];
+        assert_eq!(added.author, person(1));
+        assert_eq!(added.author_kind, AuthorKind::Human);
+        assert_eq!(added.client, Client::Cli);
+        assert_eq!(field(added, "from").new, json!(x.to_string()));
+        assert_eq!(field(added, "to").new, json!(y.to_string()));
+        assert_eq!(field(added, "kind").new, json!("finish_to_start"));
+        assert_eq!(field(added, "from").old, Value::Null);
+
+        // The pair added again is a row, and a history, of its own.
+        let page = history(&local, HistoryEntity::Dependency(second));
+        assert_eq!(commands(&page), ["add_dependency"]);
+        assert_eq!(page.entries[0].author, agent_person);
+        assert_eq!(page.entries[0].client, Client::Mcp);
+
+        // No dependency command was recorded as a change history cannot place, and each entry
+        // is in the activity feed.
+        assert_eq!(history(&local, HistoryEntity::Unplaced).total, 0);
+        let feed = activity(&local, None);
+        assert_eq!(
+            feed.entries
+                .iter()
+                .filter(|entry| entry.entity == HistoryEntity::Unplaced)
+                .count(),
+            0
+        );
+        assert_eq!(
+            feed.entries
+                .iter()
+                .filter(|entry| matches!(entry.entity, HistoryEntity::Dependency(_)))
+                .count(),
+            3
+        );
+
+        // What the replica derived itself is what the human replica holds, and what a rebuild
+        // gives.
+        assert_eq!(
+            history(&remote, HistoryEntity::Dependency(first)).entries[..1],
+            history(&local, HistoryEntity::Dependency(first)).entries[..1]
+        );
+        assert_history_equals_rebuild(&local, "after the import");
+        let held = history(&local, HistoryEntity::Dependency(first));
+        drop(local);
+        let reopened = Core::open(&dir, config(1, 412)).unwrap();
+        assert_eq!(history(&reopened, HistoryEntity::Dependency(first)), held);
+        assert_history_equals_rebuild(&reopened, "after a reopen");
+    }
+
+    #[test]
     fn system_author() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");

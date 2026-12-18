@@ -12,10 +12,18 @@
 //! different items. A row read from the document is returned as stored even when it breaks one
 //! (an item moved to another project after the dependency was written, or a merge produced it).
 //!
+//! # Cycles
+//!
+//! A command refuses a dependency that would close a cycle among the live dependencies; two
+//! replicas that each add one direction produce one anyway. [`cycle_members`] finds the
+//! dependencies that lie on a cycle, which normalization tolerates and marks.
+//!
 //! # State
 //!
 //! [`DependencyState`] says whether the dates of the two ends keep the dependency. It is computed
 //! from the dates and never stored, so every client reads the same answer.
+
+use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +108,91 @@ pub fn check_ends(from: &DependencyEnd, to: &DependencyEnd) -> Result<(), Depend
         });
     }
     Ok(())
+}
+
+/// The dependencies among `edges`, each `(dependency, from, to)`, that lie on a cycle: those
+/// whose two ends are in one strongly connected component, which is also a dependency of an item
+/// on itself. The caller passes the dependencies that count (live, with ends that are shown, one
+/// per pair of ends), and the result does not depend on their order.
+///
+/// The work is linear in the number of items and dependencies, and it does not recurse.
+#[must_use]
+pub fn cycle_members(edges: &[(DependencyId, NodeId, NodeId)]) -> BTreeSet<DependencyId> {
+    let mut slot: HashMap<NodeId, usize> = HashMap::new();
+    for (_, from, to) in edges {
+        let next = slot.len();
+        slot.entry(*from).or_insert(next);
+        let next = slot.len();
+        slot.entry(*to).or_insert(next);
+    }
+    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); slot.len()];
+    for (_, from, to) in edges {
+        successors[slot[from]].push(slot[to]);
+    }
+    let component = components(&successors);
+    edges
+        .iter()
+        .filter(|(_, from, to)| component[slot[from]] == component[slot[to]])
+        .map(|(id, _, _)| *id)
+        .collect()
+}
+
+/// The strongly connected component of each node of a graph given by the successors of each
+/// node (Tarjan's algorithm, with an explicit stack).
+fn components(successors: &[Vec<usize>]) -> Vec<usize> {
+    const UNVISITED: usize = usize::MAX;
+    let count = successors.len();
+    let mut order = vec![UNVISITED; count];
+    let mut low = vec![0; count];
+    let mut on_stack = vec![false; count];
+    let mut component = vec![UNVISITED; count];
+    let mut stack = Vec::new();
+    let (mut visited, mut found) = (0, 0);
+    for root in 0..count {
+        if order[root] != UNVISITED {
+            continue;
+        }
+        order[root] = visited;
+        low[root] = visited;
+        visited += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        // Each call is a node and the position of the next successor to look at.
+        let mut calls = vec![(root, 0)];
+        while let Some(&(node, at)) = calls.last() {
+            if let Some(&next) = successors[node].get(at) {
+                if let Some(call) = calls.last_mut() {
+                    call.1 += 1;
+                }
+                if order[next] == UNVISITED {
+                    order[next] = visited;
+                    low[next] = visited;
+                    visited += 1;
+                    stack.push(next);
+                    on_stack[next] = true;
+                    calls.push((next, 0));
+                } else if on_stack[next] {
+                    low[node] = low[node].min(order[next]);
+                }
+                continue;
+            }
+            calls.pop();
+            if low[node] == order[node] {
+                while let Some(member) = stack.pop() {
+                    on_stack[member] = false;
+                    component[member] = found;
+                    if member == node {
+                        break;
+                    }
+                }
+                found += 1;
+            }
+            if let Some(&(parent, _)) = calls.last() {
+                low[parent] = low[parent].min(low[node]);
+            }
+        }
+    }
+    component
 }
 
 /// Whether the dates of a dependency's ends keep it.
@@ -217,6 +310,83 @@ mod tests {
                 to: to.project
             })
         );
+    }
+
+    fn edge(n: u16, from: u16, to: u16) -> (DependencyId, NodeId, NodeId) {
+        let node = |at: u16| -> NodeId {
+            format!("01900000-0000-7000-8000-{at:012x}")
+                .parse()
+                .unwrap()
+        };
+        let dependency: DependencyId = format!("01900000-0000-7000-8000-{:012x}", 0x100 + n)
+            .parse()
+            .unwrap();
+        (dependency, node(from), node(to))
+    }
+
+    #[test]
+    fn a_chain_has_no_cycle() {
+        assert_eq!(
+            cycle_members(&[edge(1, 1, 2), edge(2, 2, 3), edge(3, 1, 3)]),
+            BTreeSet::new()
+        );
+        assert_eq!(cycle_members(&[]), BTreeSet::new());
+    }
+
+    #[test]
+    fn every_dependency_of_a_cycle_is_a_member_and_a_branch_off_it_is_not() {
+        let edges = [
+            edge(1, 1, 2),
+            edge(2, 2, 3),
+            edge(3, 3, 1),
+            // Leaves the cycle and enters it: on no cycle itself.
+            edge(4, 3, 4),
+            edge(5, 0, 1),
+        ];
+        let members = cycle_members(&edges);
+        assert_eq!(
+            members,
+            BTreeSet::from([edges[0].0, edges[1].0, edges[2].0])
+        );
+    }
+
+    #[test]
+    fn two_opposite_dependencies_are_a_cycle_and_an_item_on_itself_is_one_too() {
+        let two = [edge(1, 1, 2), edge(2, 2, 1)];
+        assert_eq!(cycle_members(&two), BTreeSet::from([two[0].0, two[1].0]));
+        let itself = [edge(1, 7, 7), edge(2, 7, 8)];
+        assert_eq!(cycle_members(&itself), BTreeSet::from([itself[0].0]));
+    }
+
+    #[test]
+    fn two_cycles_that_share_no_item_are_both_found_whatever_the_order() {
+        let mut edges = vec![
+            edge(1, 1, 2),
+            edge(2, 2, 1),
+            edge(3, 5, 6),
+            edge(4, 6, 7),
+            edge(5, 7, 5),
+            edge(6, 2, 5),
+        ];
+        let expected: BTreeSet<DependencyId> = edges[..5].iter().map(|edge| edge.0).collect();
+        assert_eq!(cycle_members(&edges), expected);
+        edges.reverse();
+        assert_eq!(cycle_members(&edges), expected);
+    }
+
+    #[test]
+    fn a_long_chain_closed_into_a_cycle_does_not_overflow_the_stack() {
+        let length = 20_000;
+        let mut edges: Vec<_> = (1..length).map(|at| edge(1, at, at + 1)).collect();
+        let last = edges.len();
+        for (at, edge) in edges.iter_mut().enumerate() {
+            // Give every edge its own ID (the helper's ID is `0x100 + n`, which is 16 bits wide).
+            edge.0 = format!("01900000-0000-7000-8000-{:012x}", 0x1_0000 + at)
+                .parse()
+                .unwrap();
+        }
+        edges.push(edge(2, length, 1));
+        assert_eq!(cycle_members(&edges).len(), last + 1);
     }
 
     #[test]

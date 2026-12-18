@@ -79,6 +79,9 @@ mod convergence {
 
     const DEFAULT_CASES: u32 = 128;
 
+    /// The dependency commands, by the name a result tallies them under.
+    const DEPENDENCY_COMMANDS: [&str; 2] = ["add_dependency", "remove_dependency"];
+
     /// The view commands, by the name a result tallies them under.
     const VIEW_COMMANDS: [&str; 6] = [
         "create_view",
@@ -150,6 +153,8 @@ mod convergence {
         let (markers, tolerated, deleted_below) = checks::merge_states(&cluster.replicas[0].core);
         cluster.stats.cases_with_markers += u64::from(markers);
         cluster.stats.cases_with_tolerated += u64::from(tolerated);
+        cluster.stats.cases_with_dependency_cycles +=
+            u64::from(checks::has_dependency_cycle(&cluster.replicas[0].core));
         cluster.stats.cases_with_deleted_nodes += u64::from(deleted_below);
         let replica = &mut cluster.replicas[0];
         checks::queries_without_index(&mut replica.core, &replica.author)?;
@@ -251,6 +256,28 @@ mod convergence {
                 .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
                 .sum(),
             cases / 8,
+        );
+        need(
+            "dependency commands were accepted",
+            DEPENDENCY_COMMANDS
+                .iter()
+                .map(|name| stats.accepted.get(name).copied().unwrap_or(0))
+                .sum(),
+            cases / 8,
+        );
+        need(
+            "remove_dependency commands were accepted",
+            stats
+                .accepted
+                .get("remove_dependency")
+                .copied()
+                .unwrap_or(0),
+            cases / 32,
+        );
+        need(
+            "cases ended with a dependency on a cycle",
+            stats.cases_with_dependency_cycles,
+            cases / 128,
         );
         need(
             "set_project_key_prefix commands were accepted",
@@ -556,10 +583,10 @@ mod convergence {
     /// generated and accepted; this test is what guarantees that each can be.
     #[test]
     fn every_command_variant_is_accepted_by_the_core() {
-        let order: [u8; 48] = [
+        let order: [u8; 50] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
             32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 41, 42, 43, 44, 45,
-            46, 47,
+            46, 47, 48, 49,
         ];
         let tmp = TempDir::new();
         let mut core = rich_core(&tmp.path("rich"));
