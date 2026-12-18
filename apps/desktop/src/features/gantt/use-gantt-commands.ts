@@ -4,7 +4,7 @@ import { toastManager } from "@/components/ui/toast";
 import { datesText } from "@/features/calendar/dnd/drop";
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "@/features/calendar/dnd/send-turn";
 import { announceDestructive } from "@/features/undo/announce";
-import type { Command_Deserialize, NodeId, Query_Deserialize } from "@/lib/bindings.gen";
+import type { Command_Deserialize, LocalDate, NodeId, Query_Deserialize } from "@/lib/bindings.gen";
 import { CoreError, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
@@ -77,9 +77,9 @@ function reschedulingOf(change: DateChange) {
   };
 }
 
-function shownWith(items: readonly GanttItem[], pending: Pending | null): readonly GanttItem[] {
+function shownWith(items: readonly GanttItem[], pending: Pending | null, today: LocalDate): readonly GanttItem[] {
   if (pending === null) return items;
-  if (pending.type === "dates") return withDates(items, pending.id, pending);
+  if (pending.type === "dates") return withDates(items, pending.id, pending, today);
   return withMove(items, pending.move, pending.parent);
 }
 
@@ -105,11 +105,14 @@ export function useGanttCommands({
   projectId,
   items,
   links,
+  today,
   announce,
 }: {
   projectId: NodeId;
   items: readonly GanttItem[];
   links: readonly GanttLink[];
+  /** The local calendar day the chart counts overdue from. */
+  today: LocalDate;
   announce: (text: string) => void;
 }): { shown: readonly GanttItem[]; edits: GanttEdits; readOnly: boolean } {
   const command = useCoreCommand();
@@ -268,9 +271,9 @@ export function useGanttCommands({
 
   // What the chart's handlers read when the user acts: the latest of this render.
   const press = useKeyQueue<RowPress>({ turn, announce, run: runPress });
-  const latest = useRef({ items, links, readOnly, projectId, send, announce, press });
+  const latest = useRef({ items, links, readOnly, projectId, today, send, announce, press });
   useEffect(() => {
-    latest.current = { items, links, readOnly, projectId, send, announce, press };
+    latest.current = { items, links, readOnly, projectId, today, send, announce, press };
   });
 
   const edits = useMemo<GanttEdits>(() => {
@@ -289,15 +292,15 @@ export function useGanttCommands({
     return {
       allowed,
       dates(id, drag) {
-        const { items: current } = now();
+        const { items: current, today: day } = now();
         const item = current.find((candidate) => candidate.id === id);
         if (!item || !allowed()) return null;
         const change = dateChange(item, draggedDates(datesOf(item), drag));
         if (!change) return null;
-        return shownWith(current, reschedule(change));
+        return shownWith(current, reschedule(change), day);
       },
       move(id, drop: RowDrop) {
-        const { items: current, projectId: project } = now();
+        const { items: current, projectId: project, today: day } = now();
         const item = current.find((candidate) => candidate.id === id);
         if (!item || !allowed()) return null;
         const move = rowMove(current, item, drop, project);
@@ -309,7 +312,7 @@ export function useGanttCommands({
           { title: `Moved ${move.key}`, description: `${move.title}: ${move.where}` },
           `Could not move ${move.key}`,
         );
-        return shownWith(current, next);
+        return shownWith(current, next, day);
       },
       key(key, id) {
         const { items: current, press: enqueue } = now();
@@ -327,6 +330,6 @@ export function useGanttCommands({
     };
   }, []);
 
-  const shown = useMemo(() => shownWith(items, pending), [items, pending]);
+  const shown = useMemo(() => shownWith(items, pending, today), [items, pending, today]);
   return { shown, edits, readOnly };
 }

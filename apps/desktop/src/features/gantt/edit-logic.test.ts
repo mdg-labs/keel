@@ -106,10 +106,26 @@ describe("the change of dates", () => {
 
   it("shows the dates on one item and leaves the others", () => {
     const items = [item("a", { start: "2026-12-01" }), item("b", { start: "2026-12-02" })];
-    expect(withDates(items, "b", { start: "2026-12-09", due: null }).map((entry) => entry.start)).toEqual([
+    expect(withDates(items, "b", { start: "2026-12-09", due: null }, "2026-12-16").map((entry) => entry.start)).toEqual([
       "2026-12-01",
       "2026-12-09",
     ]);
+  });
+
+  it("works out again whether the item is overdue for the due date it is shown with, by the rule of the committed rows", () => {
+    const today = "2026-12-16";
+    const late = item("a", { start: "2026-12-01", due: "2026-12-10", overdue: true });
+    const early = item("b", { start: "2026-12-01", due: "2026-12-20", overdue: false });
+    const done = item("c", { due: "2026-12-10", category: "done", overdue: false });
+    const overdueOf = (items: readonly GanttItem[], id: string) => items.find((entry) => entry.id === id)?.overdue;
+    // A due date moved to today or later is not overdue any more, one moved before today is.
+    expect(overdueOf(withDates([late, early], "a", { start: "2026-12-01", due: "2026-12-16" }, today), "a")).toBe(false);
+    expect(overdueOf(withDates([late, early], "b", { start: "2026-12-01", due: "2026-12-15" }, today), "b")).toBe(true);
+    // Without a due date it is not, and a done item never is.
+    expect(overdueOf(withDates([late], "a", { start: "2026-12-01", due: null }, today), "a")).toBe(false);
+    expect(overdueOf(withDates([done], "c", { start: null, due: "2026-12-01" }, today), "c")).toBe(false);
+    // The other items are left as they are.
+    expect(overdueOf(withDates([late, early], "b", { start: null, due: "2026-12-01" }, today), "a")).toBe(true);
   });
 });
 

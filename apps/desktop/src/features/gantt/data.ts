@@ -31,6 +31,11 @@ export type GanttItem = {
 
 const DAY_MS = 86_400_000;
 
+/** Whether an item due on `due`, in a status of `category`, is overdue on `today`: past its due day and not done. */
+export function isOverdue(due: LocalDate | null, category: StatusCategory | null, today: LocalDate): boolean {
+  return due !== null && due < today && category !== "done";
+}
+
 const utcOf = (day: LocalDate): number => utcDate(day).getTime();
 
 /**
@@ -151,7 +156,7 @@ export function buildItems(
       start: node.start_date,
       due: node.due_date,
       category: status?.category ?? null,
-      overdue: node.due_date !== null && node.due_date < today && status?.category !== "done",
+      overdue: isOverdue(node.due_date, status?.category ?? null, today),
     });
     for (const child of children.get(node.id) ?? []) visit(child, node.id);
   };

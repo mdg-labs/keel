@@ -1,7 +1,7 @@
 import type { Dates } from "@/features/calendar/dnd/drop";
 import { addDays } from "@/features/filters/ast";
 import type { Command_Deserialize, LocalDate, Patch } from "@/lib/bindings.gen";
-import type { GanttItem } from "./data";
+import { type GanttItem, isOverdue } from "./data";
 
 export type { Dates };
 
@@ -168,9 +168,18 @@ export function isWithin(items: readonly GanttItem[], id: string | null, ancesto
   return false;
 }
 
-/** The items with the dates of the item `id` replaced. */
-export function withDates(items: readonly GanttItem[], id: string, dates: Dates): readonly GanttItem[] {
-  return items.map((item) => (item.id === id ? { ...item, start: dates.start, due: dates.due } : item));
+/** The items with the dates of the item `id` replaced, and whether it is overdue on `today` worked out again for its new due date. */
+export function withDates(
+  items: readonly GanttItem[],
+  id: string,
+  dates: Dates,
+  today: LocalDate,
+): readonly GanttItem[] {
+  return items.map((item) =>
+    item.id === id
+      ? { ...item, start: dates.start, due: dates.due, overdue: isOverdue(dates.due, item.category, today) }
+      : item,
+  );
 }
 
 /**

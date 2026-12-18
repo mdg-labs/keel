@@ -189,6 +189,7 @@ export default function GanttView({
     projectId,
     items: data.state === "ready" ? data.items : NO_ITEMS,
     links: dependencies.links,
+    today: todayDay,
     announce: setAnnouncement,
   });
   // The first drawing waits for the dependencies too, so that the chart is drawn once, with its

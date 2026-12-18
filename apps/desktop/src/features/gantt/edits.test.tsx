@@ -306,6 +306,38 @@ describe("a bar moved by dragging", () => {
     expect(watched.seen).toEqual(["2026-12-06..2026-12-13", "2026-12-03..2026-12-10"]);
   });
 
+  it("draws the due date as overdue by the dropped dates while the answer is on its way, and as it is not once it is moved to today or later", async () => {
+    const { shell } = await outline();
+    const overdue = () => rowOf("t1")?.querySelector(".keel-overdue") !== null;
+    // `t1` is due on 10 December, before the 16th, and not done.
+    expect(overdue()).toBe(true);
+    const release = hold(shell, "core_execute:update_item");
+    await dragBar("t1", 8);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-11..2026-12-18"));
+    expect(overdue()).toBe(false);
+    release();
+    await expect.element(toast("Rescheduled KEEL-3")).toBeInTheDocument();
+    expect(overdue()).toBe(false);
+  });
+
+  it("draws the due date as overdue when the bar is dropped before today, while the answer is on its way", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    await dragBar("t1", 8);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await expect.element(toast("Rescheduled KEEL-3")).toBeInTheDocument();
+    const overdue = () => rowOf("t1")?.querySelector(".keel-overdue") !== null;
+    expect(overdue()).toBe(false);
+    const again = hold(shell, "core_execute:update_item");
+    await dragBar("t1", -8);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-03..2026-12-10"));
+    expect(overdue()).toBe(true);
+    again();
+  });
+
   it("shows the dates the core corrected it to, not the dropped ones", async () => {
     const { shell } = await outline();
     const internals = (
