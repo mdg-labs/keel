@@ -228,10 +228,11 @@ mod review_import {
         let events = drain(&events);
         assert_ne!(r.a.version().unwrap(), before);
         assert_last_event_names_the_version(&r.a, &events);
-        // The imported version comes first, from before the reopen.
-        assert!(events.len() >= 2, "{events:?}");
+        // The imported version comes first, from before the reopen, and the version the reopen
+        // reads back follows it; no repair committed, so nothing else is announced.
+        assert_eq!(events.len(), 2, "{events:?}");
         assert_eq!(events[0].command_id, None);
-        assert_ne!(events[0].version, events[events.len() - 1].version);
+        assert_ne!(events[0].version, events[1].version);
     }
 
     #[test]
@@ -335,9 +336,14 @@ mod review_import {
         );
         assert!(!r.a.normalization().settled);
 
+        // The command, then what the compaction took in (no command, the version after it), then
+        // the version the reopen reads back, which holds what was written meanwhile.
         let events = drain(&events);
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(events[0].command_id.is_some());
+        assert_eq!(events[1].command_id, None);
+        assert_ne!(events[1].version, events[0].version);
+        assert_ne!(events[1].version, events[2].version);
         assert_last_event_names_the_version(&r.a, &events);
         let names: Vec<String> = projects(&r.a, false)
             .into_iter()
