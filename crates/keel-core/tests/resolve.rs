@@ -1038,6 +1038,169 @@ mod resolve {
         assert_eq!((kind, total), (ResolveKind::Person, 2));
     }
 
+    /// The world with an item that holds a person, a single option and two multi options, after
+    /// the person, the single option and one multi option were deleted.
+    struct Written {
+        w: Values,
+        item: NodeId,
+        grace: PersonId,
+        core_option: OptionId,
+        tag_a: OptionId,
+        tag_b: OptionId,
+    }
+
+    fn written_then_deleted() -> Written {
+        let mut w = values_world();
+        let grace = person_id(&w.core, "Grace");
+        let area = definition(&w.core, w.keel, w.area);
+        let tags = definition(&w.core, w.keel, w.tags);
+        let (core_option, tag_a, tag_b) = (
+            option_named(&area, "Core"),
+            option_named(&tags, "a"),
+            option_named(&tags, "b"),
+        );
+        let fields = resolve_field_values(
+            &w.core,
+            w.keel,
+            &map(&json!({"Area": "Core", "Tags": ["a", "b"], "Owner": "Grace"})),
+        )
+        .unwrap();
+        let done = run(&mut w.core, item_with(w.keel, "Holds values", fields));
+        let item = match done.created.as_slice() {
+            [ChangedEntity::Item(id)] => *id,
+            other => panic!("not one item: {other:?}"),
+        };
+        run(&mut w.core, Command::DeletePerson { id: grace });
+        for (field, option) in [(w.area, core_option), (w.tags, tag_b)] {
+            run(&mut w.core, Command::DeleteFieldOption { field, option });
+        }
+        Written {
+            w,
+            item,
+            grace,
+            core_option,
+            tag_a,
+            tag_b,
+        }
+    }
+
+    #[test]
+    fn an_unchanged_deleted_person_or_option_written_back_by_id_is_a_no_op() {
+        let mut held = written_then_deleted();
+        let w = &mut held.w;
+        let version = w.core.version().unwrap();
+        let read_back = resolve_field_values(
+            &w.core,
+            w.keel,
+            &map(&json!({
+                "Area": held.core_option.to_string(),
+                "Tags": [held.tag_a.to_string(), held.tag_b.to_string()],
+                "Owner": held.grace.to_string().to_uppercase(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            read_back,
+            [
+                (w.area, json!(held.core_option.to_string())),
+                (
+                    w.tags,
+                    json!([held.tag_a.to_string(), held.tag_b.to_string()])
+                ),
+                (w.owner, json!(held.grace.to_string())),
+            ]
+            .into_iter()
+            .collect(),
+            "an ID passes through whether the row is deleted or not"
+        );
+        for (field, value) in read_back {
+            let done = run(
+                &mut w.core,
+                Command::SetFieldValue {
+                    item: held.item,
+                    field,
+                    value: Some(value),
+                },
+            );
+            assert!(done.changed.is_empty(), "{field}: {done:?}");
+        }
+        assert_eq!(w.core.version().unwrap(), version, "nothing was written");
+    }
+
+    #[test]
+    fn a_deleted_person_or_option_is_still_not_found_by_name() {
+        let held = written_then_deleted();
+        let w = &held.w;
+        for (key, value, kind, named) in [
+            ("Area", json!("Core"), ResolveKind::Option, "Core"),
+            ("Tags", json!(["a", "b"]), ResolveKind::Option, "b"),
+            ("Owner", json!("Grace"), ResolveKind::Person, "Grace"),
+        ] {
+            let (found, text, ..) = no_match(
+                resolve_field_values(&w.core, w.keel, &map(&json!({ key: value }))).unwrap_err(),
+            );
+            assert_eq!((found, text.as_str()), (kind, named), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_person_or_option_given_as_a_new_value_is_refused_by_the_command() {
+        let mut w = values_world();
+        let grace = person_id(&w.core, "Grace");
+        let area = definition(&w.core, w.keel, w.area);
+        let tags = definition(&w.core, w.keel, w.tags);
+        let (core_option, tag_c) = (option_named(&area, "Core"), option_named(&tags, "c"));
+        let done = run(
+            &mut w.core,
+            item_with(w.keel, "Empty", std::collections::BTreeMap::new()),
+        );
+        let item = match done.created.as_slice() {
+            [ChangedEntity::Item(id)] => *id,
+            other => panic!("not one item: {other:?}"),
+        };
+        run(&mut w.core, Command::DeletePerson { id: grace });
+        run(
+            &mut w.core,
+            Command::DeleteFieldOption {
+                field: w.area,
+                option: core_option,
+            },
+        );
+        run(
+            &mut w.core,
+            Command::DeleteFieldOption {
+                field: w.tags,
+                option: tag_c,
+            },
+        );
+        let version = w.core.version().unwrap();
+        for (key, value) in [
+            ("Area", json!(core_option.to_string())),
+            ("Tags", json!([tag_c.to_string()])),
+            ("Owner", json!(grace.to_string())),
+        ] {
+            let resolved = resolve_field_values(&w.core, w.keel, &map(&json!({ key: value })))
+                .unwrap_or_else(|error| panic!("{key}: the ID reaches the command: {error:?}"));
+            let (field, value) = resolved.into_iter().next().unwrap();
+            let error = w
+                .core
+                .execute(
+                    &author(1),
+                    Command::SetFieldValue {
+                        item,
+                        field,
+                        value: Some(value),
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(refused(error), ValidationError::Field(_)),
+                "{key}: refused by the command's own validation"
+            );
+        }
+        assert_eq!(w.core.version().unwrap(), version, "nothing was written");
+    }
+
     #[test]
     fn an_ambiguous_person_in_a_person_field_is_refused() {
         let mut w = values_world();

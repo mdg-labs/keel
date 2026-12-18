@@ -373,18 +373,45 @@ pub fn resolve_option(
         .filter(|option| include_deleted || option.is_live())
         .collect();
     options.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
-    let pool = options
-        .into_iter()
-        .map(|option| {
-            Entry::new(
-                option.clone(),
-                &option.id,
-                option.name.clone(),
-                [option.name.as_str()],
-            )
-        })
-        .collect();
+    let pool = options.into_iter().map(option_entry).collect();
     pick(ResolveKind::Option, text, pool)
+}
+
+fn option_entry(option: &FieldOption) -> Entry<FieldOption> {
+    Entry::new(
+        option.clone(),
+        &option.id,
+        option.name.clone(),
+        [option.name.as_str()],
+    )
+}
+
+/// Like [`pick`] among the live entries, except that a text which is the ID of an entry that is
+/// not live resolves to it too. Names and other forms are matched against the live entries only.
+///
+/// A value an item holds already can name a person or an option that was deleted since, and a
+/// command takes that unchanged value as no change; it is for the command to refuse a deleted
+/// one that would be new.
+fn pick_live_or_id<T>(
+    kind: ResolveKind,
+    text: &str,
+    mut pool: Vec<(bool, Entry<T>)>,
+) -> Result<T, KeelError> {
+    let wanted = fold(text);
+    if let Some(at) = pool
+        .iter()
+        .position(|(live, entry)| !live && entry.id == wanted)
+    {
+        return Ok(pool.swap_remove(at).1.value);
+    }
+    pick(
+        kind,
+        text,
+        pool.into_iter()
+            .filter(|(live, _)| *live)
+            .map(|(_, entry)| entry)
+            .collect(),
+    )
 }
 
 /// Resolves a saved view by its ID or name among the views of one scope: the workspace's with
@@ -428,6 +455,9 @@ pub fn resolve_view(
 /// For a single select the option's name (or ID) becomes its ID, for a multi select every
 /// element of the array does, and for a person field the person's name, email or ID becomes
 /// their ID; a value of another shape, and every value of another type, is passed on as it is.
+/// A name is looked up among live people and options only, but an ID is passed on whether the
+/// person or option is deleted or not, so that an agent can write back a value it read, which
+/// the command takes as no change when the item holds it already, and refuses when it is new.
 /// Whether a value is valid stays the command's decision: this only turns names into IDs, so
 /// two names of one option stay two entries for the command to refuse.
 ///
@@ -476,9 +506,17 @@ pub fn resolve_field_values(
                 Value::String(name) => {
                     let list = match people_pool.as_ref() {
                         Some(list) => list,
-                        None => people_pool.insert(people(core, false)?),
+                        None => people_pool.insert(people(core, true)?),
                     };
-                    let person = pick(ResolveKind::Person, name, person_pool(list.clone()))?;
+                    let person = pick_live_or_id(
+                        ResolveKind::Person,
+                        name,
+                        person_pool(list.clone())
+                            .into_iter()
+                            .zip(list.iter().map(Person::is_live))
+                            .map(|(entry, live)| (live, entry))
+                            .collect(),
+                    )?;
                     Value::String(person.id.to_string())
                 }
                 other => other.clone(),
@@ -494,6 +532,17 @@ pub fn resolve_field_values(
     Ok(resolved)
 }
 
+/// The ID of the option `text` names among the live options of `field` by name, or among all of
+/// them by ID.
 fn option_id(field: &FieldDef, text: &str) -> Result<String, KeelError> {
-    resolve_option(field, text, false).map(|option| option.id.to_string())
+    if !field.field_type.has_options() {
+        return Err(ValidationError::FieldHasNoOptions(field.field_type).into());
+    }
+    let mut options: Vec<&FieldOption> = field.options.iter().collect();
+    options.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+    let pool = options
+        .into_iter()
+        .map(|option| (option.is_live(), option_entry(option)))
+        .collect();
+    pick_live_or_id(ResolveKind::Option, text, pool).map(|option| option.id.to_string())
 }
