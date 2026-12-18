@@ -87,6 +87,13 @@ function colorOf(expression: string): string {
 const settle = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** The type of the core query a cache entry holds, as `items` or `list_children`. */
+const queryType = (query: { queryKey: readonly unknown[] }) => (query.queryKey[1] as { type?: string } | undefined)?.type ?? "";
+
+/** Two frames: what React and the chart were told to draw is drawn. */
+const settled = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
 /** Waits until the chart has not changed for 200 ms: it is drawn again for reasons of its own (the size of the pane) while a page is busy. */
 async function quiet() {
   // The clock of the page stands still in these tests (`Date` is faked), so time is read from `performance`.
@@ -803,15 +810,24 @@ describe("keeping the links current", () => {
         batch(work);
       });
     };
-    await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(shell.callsOf("core_query:list_dependencies")).toHaveLength(1));
-    await pause(300);
-    // The items have been read; the chart waits for the dependencies and is not drawn without them.
+    const { client } = await renderApp("/projects/p1/gantt");
+    // Every other read of the chart has been answered: the items, the outline's order and the project's statuses.
+    const reads = () => client.getQueryCache().findAll({ predicate: (query) => queryType(query) !== "" && queryType(query) !== "list_dependencies" });
+    await vi.waitFor(() => {
+      expect(shell.callsOf("core_query:list_dependencies")).toHaveLength(1);
+      expect(reads().map(queryType)).toEqual(expect.arrayContaining(["items", "list_children", "get_project", "list_workflows"]));
+      expect(reads().filter((query) => query.state.status !== "success" || query.state.fetchStatus !== "idle")).toEqual([]);
+    });
+    await settled();
+    // The dependencies are the one read that is held: the chart is not drawn without them.
+    const dependencies = client.getQueryCache().findAll({ predicate: (query) => queryType(query) === "list_dependencies" });
+    expect(dependencies.map((query) => query.state.status)).toEqual(["pending"]);
     expect(drawn).toBe(0);
     expect(barOf("a")).toBeNull();
     release();
     await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
-    await pause(300);
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    await settled();
     expect(drawn).toBe(1);
   });
 
