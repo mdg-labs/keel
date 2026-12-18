@@ -80,6 +80,19 @@ describe("/", () => {
     expect(router.state.location.pathname).toBe("/projects/p2/calendar");
   });
 
+  it("redirects to the Gantt chart when that was open last", async () => {
+    withProjects(installMockCore());
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p2", view: "gantt" }));
+    const { router } = await renderApp("/");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Gantt", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+    expect(router.state.location.pathname).toBe("/projects/p2/gantt");
+  });
+
   it("redirects to the list view when that was open last", async () => {
     withProjects(installMockCore());
     window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "list" }));
@@ -92,7 +105,7 @@ describe("/", () => {
 
   it("ignores a remembered value it cannot read", async () => {
     installMockCore();
-    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "gantt" }));
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "timeline" }));
     const { router } = await renderApp("/");
     await expect.element(page.getByText("This workspace is empty", { exact: true })).toBeInTheDocument();
     expect(router.state.location.pathname).toBe("/");

@@ -65,6 +65,24 @@ describe("the keymap", () => {
     ).toEqual([["calendar:next-period", "calendar:extra"]]);
   });
 
+  it("has the keys of the Gantt rows, which the duplicate check covers and the other views' keys do not clash with", () => {
+    const gantt = KEYMAP.filter((entry) => entry.scope === "gantt");
+    expect(gantt.map((entry) => entry.id)).toEqual([
+      "gantt:next-row",
+      "gantt:previous-row",
+      "gantt:first-row",
+      "gantt:last-row",
+      "gantt:open",
+    ]);
+    expect(KEYMAP.find((entry) => entry.id === "view:gantt")?.keys).toEqual(["g t"]);
+    expect(findConflicts(KEYMAP)).toEqual([]);
+    expect(
+      findConflicts([...KEYMAP, inScope("gantt", "gantt:extra", "Home")]).map(
+        (conflict) => conflict.ids,
+      ),
+    ).toEqual([["gantt:first-row", "gantt:extra"]]);
+  });
+
   it("has every binding under an ID of its own", () => {
     const ids = KEYMAP.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);

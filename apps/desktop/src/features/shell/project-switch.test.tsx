@@ -107,6 +107,17 @@ describe("the project switch in the header bar", () => {
       .toBe(JSON.stringify({ projectId: "p2", view: "calendar" }));
   });
 
+  it("opens the Gantt chart of the chosen project when the Gantt chart is open", async () => {
+    seed();
+    const { router } = await renderApp("/projects/p1/gantt");
+    await switcher().click();
+    await page.getByRole("menuitem", { name: /Website/ }).click();
+    await expect.poll(() => router.state.location.pathname).toBe("/projects/p2/gantt");
+    await expect
+      .poll(() => window.localStorage.getItem("keel.last-open"))
+      .toBe(JSON.stringify({ projectId: "p2", view: "gantt" }));
+  });
+
   it("opens the list of the chosen project when the list is open, without the filter of this one", async () => {
     seed();
     const { router } = await renderApp("/projects/p1/list?sort=title&dir=descending&group=status");

@@ -55,6 +55,8 @@ export function ProjectSwitch({ project, view }: { project: Node_Serialize; view
                   <Link params={{ projectId: other.id }} to="/projects/$projectId/board" />
                 ) : view === "calendar" ? (
                   <Link params={{ projectId: other.id }} to="/projects/$projectId/calendar" />
+                ) : view === "gantt" ? (
+                  <Link params={{ projectId: other.id }} to="/projects/$projectId/gantt" />
                 ) : (
                   <Link params={{ projectId: other.id }} to="/projects/$projectId/list" />
                 )
