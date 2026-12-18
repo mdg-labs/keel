@@ -776,17 +776,28 @@ mod index {
     }
 
     /// What a core that became read-only while open does with the index from then on: nothing is
-    /// written, no handle on the file is held, queries are answered from the document, and the file
-    /// still records `recorded`.
-    fn assert_index_left_alone(mut core: Core, dir: &Path, project: NodeId, recorded: &str) {
+    /// written, no handle on the file is held, queries are answered from the document, which holds
+    /// `title` as the only item of `project` (the last one written), and the file still records
+    /// `recorded`. A command on `item` is refused as read-only.
+    fn assert_index_left_alone(
+        mut core: Core,
+        dir: &Path,
+        (project, item): (NodeId, NodeId),
+        title: &str,
+        recorded: &str,
+    ) {
         assert!(core.is_read_only());
         assert!(!core.index_is_current());
         let files = index_files(dir);
-        let expected = titles(&core, project);
-        assert!(core.execute(&author(1), retitle(project, "No")).is_err());
-        assert_eq!(titles(&core, project), expected);
+        assert_eq!(titles(&core, project), [title]);
+        let refused = core.execute(&author(1), retitle(item, "No"));
+        assert!(
+            matches!(refused, Err(KeelError::ReadOnly { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(titles(&core, project), [title]);
         core.take_in_local_changes().unwrap();
-        assert_eq!(titles(&core, project), expected);
+        assert_eq!(titles(&core, project), [title]);
         assert!(!core.index_is_current());
         assert_eq!(index_files(dir), files);
         assert_eq!(recorded_version(dir).as_deref(), Some(recorded));
@@ -826,7 +837,13 @@ mod index {
             own_version = hex_of(&done.version);
         }
         assert_eq!(own, 1, "only the command's own update wrote the index");
-        assert_index_left_alone(core, &dir, keel, &own_version);
+        assert_index_left_alone(
+            core,
+            &dir,
+            (keel, one),
+            &format!("Title {count}"),
+            &own_version,
+        );
     }
 
     #[test]
@@ -847,7 +864,7 @@ mod index {
         let failed = core.execute(&author(1), retitle(one, "Lost"));
         assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
         assert_eq!(writes.load(Ordering::SeqCst), 0, "the index was written");
-        assert_index_left_alone(core, &dir, keel, &recorded);
+        assert_index_left_alone(core, &dir, (keel, one), "One", &recorded);
     }
 
     #[test]
