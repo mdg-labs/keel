@@ -265,6 +265,9 @@ pub struct Mcp {
     pub stdin: Option<ChildStdin>,
     pub lines: Receiver<String>,
     pub stderr: Arc<Mutex<Vec<u8>>>,
+    /// The thread that collects standard error; `close` waits for it, so that what the process
+    /// wrote is all in `stderr` once the process has ended.
+    stderr_reader: Option<thread::JoinHandle<()>>,
     pub seen: Vec<String>,
     pub next: u64,
 }
@@ -305,7 +308,7 @@ impl Mcp {
         });
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&stderr);
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
             while let Ok(read) = stderr_pipe.read(&mut chunk) {
                 if read == 0 {
@@ -319,6 +322,7 @@ impl Mcp {
             child,
             lines,
             stderr,
+            stderr_reader: Some(stderr_reader),
             seen: Vec::new(),
             next: 1,
         }
@@ -446,8 +450,9 @@ impl Mcp {
         String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned()
     }
 
-    /// Closes standard input, waits for the process to end and returns its exit code. Everything
-    /// it printed on standard output has to be protocol messages, which `seen` checks.
+    /// Closes standard input, waits for the process to end and for its standard error to be
+    /// collected, and returns its exit code. Everything it printed on standard output has to be
+    /// protocol messages, which `seen` checks.
     pub fn close(&mut self) -> i32 {
         drop(self.stdin.take());
         let deadline = Instant::now() + WAIT;
@@ -463,6 +468,9 @@ impl Mcp {
         };
         while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
             self.seen.push(line);
+        }
+        if let Some(reader) = self.stderr_reader.take() {
+            reader.join().expect("the standard error reader panicked");
         }
         self.check_stdout();
         code
