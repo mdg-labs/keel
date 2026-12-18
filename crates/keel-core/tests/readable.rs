@@ -311,8 +311,7 @@ mod readable {
             Some("Launch")
         );
 
-        // The same detail by key, and a field that is a different type now reads as unreadable
-        // and says so by name.
+        // The same detail by key, after the person field became a text field.
         run(
             &mut s.core,
             Command::ChangeFieldType {
@@ -332,7 +331,8 @@ mod readable {
         };
         let again = view_item(&s.core, &by_key).unwrap();
         assert_eq!(again.item.id, s.task);
-        // A person value converts to text, so it is still readable.
+        // A person value does not convert to text: the type change clears it, and an empty value
+        // is readable.
         assert_eq!(again.unreadable_fields.len(), 0);
         let owner = again
             .item
@@ -341,6 +341,7 @@ mod readable {
             .find(|f| f.field.id == s.owner)
             .unwrap();
         assert_eq!(owner.field.field_type, Some(FieldType::Text));
+        assert_eq!(owner.value, Value::Null, "the person value was cleared");
         assert!(owner.readable);
     }
 
