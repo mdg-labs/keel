@@ -276,14 +276,11 @@ describe("moving a chip", () => {
     await ready();
     expect(chipsOf("Across weeks")).toHaveLength(2);
     const [, second] = chipsOf("Across weeks") as [HTMLElement, HTMLElement];
-    // The second chip is the 13th to the 16th in a week that starts on a Sunday; the 14th on its middle.
-    await drag(second, centre(second), [inDay("2026-12-23")]);
+    // The 15th is under the second chip whichever day the week starts on; it goes to the 23rd, eight days later.
+    const by = { x: centre(cell("2026-12-15")).x, y: centre(second).y };
+    await drag(second, by, [inDay("2026-12-23")]);
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
-    const [command] = updates(shell) as { start_date: { value: string }; due_date: { value: string } }[];
-    const start = command?.start_date.value ?? "";
-    const due = command?.due_date.value ?? "";
-    expect(start > "2026-12-10").toBe(true);
-    expect((Date.parse(due) - Date.parse(start)) / 86_400_000).toBe(6);
+    expect(updates(shell)).toEqual([update("i4", set("2026-12-18"), set("2026-12-24"))]);
   });
 });
 
@@ -378,9 +375,10 @@ describe("resizing a span", () => {
     await ready(path);
     await dragEdge("Span", "due", "2026-12-12");
     await vi.waitFor(() => expect(updates(shell)).toEqual([update("i2", keep, set("2026-12-12"))]));
-    await dragEdge("Span", "start", "2026-12-06");
+    // The 7th is in the week of the 9th whichever day the week starts on.
+    await dragEdge("Span", "start", "2026-12-07");
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
-    expect(updates(shell)[1]).toEqual(update("i2", set("2026-12-06"), keep));
+    expect(updates(shell)[1]).toEqual(update("i2", set("2026-12-07"), keep));
   });
 });
 
