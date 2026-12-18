@@ -33,13 +33,23 @@
 //! An answer says whether the command changed anything (`changed`: `false` for a call that asked
 //! for what was already so, which writes nothing and makes no history entry), what it did
 //! (`action`), the `kind`, `key` and `id` of the project or task, the document `version` after
-//! it, and the project or task as the read tools show it, read after the command. A delete also
-//! says how it is undone (`restore`: the tool and its arguments).
+//! it, and the project or task as the read tools show it (a task with its dependencies), read after
+//! the command. A delete also says how it is undone (`restore`: the tool and its arguments), and so
+//! does `remove_dependency`, whose `restore` is the `add_dependency` that brings the dependency back.
+//! The two dependency tools also name the task the dependency starts from (`predecessor`: its key and
+//! ID), while `key`, `id` and `task` are the task that waits.
 //!
 //! When the command was committed and the answer could not be completed (the read after it
 //! failed), the call is a tool error that says so: its message names what was done, `changed` is
 //! `true` and `written` holds the action, kind and, when known, the key and ID. A client must not
 //! repeat such a call.
+//!
+//! # Dependencies
+//!
+//! `add_dependency` and `remove_dependency` take the task that waits (`task`) and the task it waits
+//! for (`depends_on`), so `add_dependency {task: A, depends_on: B}` is the core's `AddDependency
+//! {from: B, to: A}`. A removed dependency stays in the document; adding the pair again writes a new
+//! one, which is how it is brought back.
 //!
 //! # What the arguments mean
 //!
@@ -59,7 +69,7 @@ use std::collections::BTreeSet;
 use keel_core::{
     ChangedEntity, Command, Core, Executed, ItemDetail, KeelError, NodeId, NodeKind, Patch,
     PersonId, Place, resolve_field_values, resolve_item, resolve_person, resolve_project,
-    resolve_status, resolve_workflow, view_item, view_project,
+    resolve_status, resolve_workflow, view_project,
 };
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use schemars::JsonSchema;
@@ -68,10 +78,24 @@ use serde_json::{Value, json};
 
 use crate::read::{
     Committed, KindArg, PriorityArg, Refusal, date, parse, parse_keeping_null, resolve_located,
-    to_json,
+    task_view, to_json,
 };
 
 type Result<T> = std::result::Result<T, Refusal>;
+
+const ADD_DEPENDENCY: &str = "Make a task wait for another one: `task` depends on `depends_on`, its \
+     predecessor (a finish-to-start dependency: `task` is to start after `depends_on` is due). \
+     Both have to be epics, tasks or subtasks of one project and neither deleted; a project, a \
+     task on itself, tasks of two projects, a pair that has a dependency already and a \
+     dependency that would close a cycle are refused. Answers {changed, action, kind, key, id, \
+     version, task, predecessor}: key and task are the task that waits, predecessor is the task \
+     it waits for, and the task lists its dependencies as get_task does.";
+
+const REMOVE_DEPENDENCY: &str = "Remove the dependency of `task` on `depends_on`. This is a soft \
+     delete: the history stays, and nothing else changes. Undo it with add_dependency, which the \
+     answer names. Removing a dependency that does not exist changes nothing and answers \
+     changed: false. Answers {changed, action, kind, key, id, version, task, predecessor, \
+     restore}: key and task are the task that waited, predecessor the task it waited for.";
 
 /// The tools, in the order they are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +111,14 @@ pub enum Op {
     SetAssignees,
     SetFieldValue,
     MoveTask,
+    AddDependency,
+    RemoveDependency,
     DeleteTask,
     RestoreTask,
 }
 
 impl Op {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::CreateProject,
         Self::RenameProject,
         Self::DeleteProject,
@@ -104,6 +130,8 @@ impl Op {
         Self::SetAssignees,
         Self::SetFieldValue,
         Self::MoveTask,
+        Self::AddDependency,
+        Self::RemoveDependency,
         Self::DeleteTask,
         Self::RestoreTask,
     ];
@@ -122,6 +150,8 @@ impl Op {
             Self::SetAssignees => "set_assignees",
             Self::SetFieldValue => "set_field_value",
             Self::MoveTask => "move_task",
+            Self::AddDependency => "add_dependency",
+            Self::RemoveDependency => "remove_dependency",
             Self::DeleteTask => "delete_task",
             Self::RestoreTask => "restore_task",
         }
@@ -140,6 +170,8 @@ impl Op {
             Self::SetAssignees => "Set a task's assignees",
             Self::SetFieldValue => "Set a custom field value of a task",
             Self::MoveTask => "Move a task",
+            Self::AddDependency => "Make a task depend on another",
+            Self::RemoveDependency => "Remove a dependency between two tasks",
             Self::DeleteTask => "Delete a task",
             Self::RestoreTask => "Restore a deleted task",
         }
@@ -231,6 +263,8 @@ impl Op {
                  changes nothing and answers changed: false. \
                  Answers {changed, action, kind, key, id, version, task}."
             }
+            Self::AddDependency => ADD_DEPENDENCY,
+            Self::RemoveDependency => REMOVE_DEPENDENCY,
             Self::DeleteTask => {
                 "Delete a task together with everything below it. This is a soft delete: \
                  nothing is lost and the history stays. Undo it with restore_task, which the \
@@ -246,7 +280,10 @@ impl Op {
     }
 
     const fn destructive(self) -> bool {
-        matches!(self, Self::DeleteProject | Self::DeleteTask)
+        matches!(
+            self,
+            Self::DeleteProject | Self::DeleteTask | Self::RemoveDependency
+        )
     }
 
     const fn idempotent(self) -> bool {
@@ -269,6 +306,9 @@ impl Op {
             Self::SetAssignees => base.with_input_schema::<SetAssigneesArgs>(),
             Self::SetFieldValue => base.with_input_schema::<SetFieldValueArgs>(),
             Self::MoveTask => base.with_input_schema::<MoveTaskArgs>(),
+            Self::AddDependency | Self::RemoveDependency => {
+                base.with_input_schema::<DependencyArgs>()
+            }
             Self::DeleteTask | Self::RestoreTask => base.with_input_schema::<TaskArgs>(),
         };
         tool.with_title(self.title()).with_annotations(
@@ -301,6 +341,8 @@ pub fn run(core: &mut Core, op: Op, arguments: Option<JsonObject>) -> Result<Val
         Op::SetAssignees => set_assignees(core, &parse(arguments)?),
         Op::SetFieldValue => set_field_value(core, parse_keeping_null(arguments, &["value"])?),
         Op::MoveTask => move_task(core, &parse(arguments)?),
+        Op::AddDependency => depend(core, &parse(arguments)?, true),
+        Op::RemoveDependency => depend(core, &parse(arguments)?, false),
         Op::DeleteTask => delete_task(core, &parse(arguments)?),
         Op::RestoreTask => restore_task(core, &parse(arguments)?),
     }
@@ -326,6 +368,8 @@ enum Action {
     Assigned,
     FieldSet,
     Moved,
+    DependencyAdded,
+    DependencyRemoved,
     Deleted,
     Restored,
 }
@@ -342,6 +386,8 @@ impl Action {
             Self::Assigned => "set the assignees of",
             Self::FieldSet => "set a field value of",
             Self::Moved => "moved",
+            Self::DependencyAdded => "added a dependency to",
+            Self::DependencyRemoved => "removed a dependency of",
             Self::Deleted => "deleted",
             Self::Restored => "restored",
         }
@@ -423,7 +469,7 @@ fn read_back(core: &Core, action: Action, subject: Subject, executed: &Executed)
         }
         Subject::Task(id) => {
             let detail = resolve_item(core, &id.to_string(), true)?;
-            let view = to_json(&view_item(core, &detail)?)?;
+            let view = task_view(core, &detail, true)?;
             (
                 detail.node.kind,
                 detail.node.key.to_string(),
@@ -894,6 +940,45 @@ fn move_task(core: &mut Core, args: &MoveTaskArgs) -> Result<Value> {
     )
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DependencyArgs {
+    /// The task that waits: its key (KEEL-7) or ID; a deleted task is found too
+    task: String,
+    /// The task it waits for, the predecessor: its key (KEEL-6) or ID; a deleted task is found too
+    depends_on: String,
+}
+
+/// `add_dependency` and `remove_dependency`: `args.task` waits for `args.depends_on`, so the
+/// predecessor of the core's command (`from`) is `depends_on` and its successor (`to`) is `task`.
+/// Both ends are resolved with deleted tasks included, so that the core says that one is deleted,
+/// and so that a dependency on a deleted task can still be removed.
+fn depend(core: &mut Core, args: &DependencyArgs, add: bool) -> Result<Value> {
+    let task = task_named(core, &args.task)?;
+    let predecessor = task_named(core, &args.depends_on)?;
+    let (from, to) = (predecessor.node.id, task.node.id);
+    let (action, command) = if add {
+        (Action::DependencyAdded, Command::AddDependency { from, to })
+    } else {
+        (
+            Action::DependencyRemoved,
+            Command::RemoveDependency { from, to },
+        )
+    };
+    let executed = execute(core, command)?;
+    let key = task.node.key.to_string();
+    let on = predecessor.node.key.to_string();
+    let mut done = answer(core, action, Subject::Task(to), Some(&key), &executed)?;
+    done["predecessor"] = json!({"key": on, "id": from});
+    if !add && executed.change.is_some() {
+        done["restore"] = json!({
+            "tool": "add_dependency",
+            "arguments": {"task": key, "depends_on": on},
+        });
+    }
+    Ok(done)
+}
+
 fn delete_task(core: &mut Core, args: &TaskArgs) -> Result<Value> {
     let item = task_named(core, &args.task)?;
     let executed = execute(core, Command::DeleteItem { id: item.node.id })?;
@@ -929,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn every_write_tool_is_described_and_only_the_deletes_are_destructive() {
+    fn every_write_tool_is_described_and_only_the_soft_deletes_are_destructive() {
         for op in Op::ALL {
             let tool = op.definition();
             assert_eq!(tool.name, op.name());
@@ -938,10 +1023,14 @@ mod tests {
             let annotations = tool.annotations.unwrap_or_default();
             assert_eq!(annotations.read_only_hint, Some(false), "{}", op.name());
             assert_eq!(annotations.open_world_hint, Some(false), "{}", op.name());
-            let delete = op.name().starts_with("delete_");
+            let delete = op.name().starts_with("delete_") || op == Op::RemoveDependency;
             assert_eq!(annotations.destructive_hint, Some(delete), "{}", op.name());
             if delete {
-                let restore = op.name().replace("delete_", "restore_");
+                let restore = if op == Op::RemoveDependency {
+                    "add_dependency".to_owned()
+                } else {
+                    op.name().replace("delete_", "restore_")
+                };
                 assert!(description.contains("soft delete"), "{}", op.name());
                 assert!(description.contains(&restore), "{}", op.name());
                 assert!(

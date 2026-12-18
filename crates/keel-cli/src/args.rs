@@ -55,7 +55,8 @@ agent's person (\"<name> via CLI\") is written by the first command that changes
 command that is refused or changes nothing writes no person. Names and keys are resolved by the
 core, and what a value may be is the core's rule: a refusal is printed as the core words it, with
 exit code 1. Deletes are soft: `keel project restore` and `keel task restore` bring back what a
-delete took. A workspace written by a newer Keel is read-only and refuses every write. With
+delete took, and `keel task undepend` removes a dependency that `keel task depend` adds again. A
+workspace written by a newer Keel is read-only and refuses every write. With
 --json a write prints one JSON value that says whether anything changed (`changed`); a command
 that changed nothing says so and exits with 0. `keel task create` with a description is two
 commands of the core (the task, then its description): when the second fails the task exists, the
@@ -241,6 +242,10 @@ pub enum TaskCommand {
     Field(TaskFieldArgs),
     /// Move a task under another parent, or to another place under its parent
     Move(TaskMoveArgs),
+    /// Make a task wait for another one (it starts after the other is due)
+    Depend(TaskDependArgs),
+    /// Take away a dependency (add it again with `keel task depend`)
+    Undepend(TaskDependArgs),
     /// Delete a task and what is below it (it can be restored with `keel task restore`)
     Delete {
         /// The task's key (KEEL-7) or ID
@@ -538,6 +543,15 @@ pub struct TaskMoveArgs {
     pub parent: String,
     #[command(flatten)]
     pub place: PlaceArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct TaskDependArgs {
+    /// The task that waits (a key such as KEEL-7, or an ID)
+    pub task: String,
+    /// The task it waits for, the predecessor (a key such as KEEL-6, or an ID)
+    #[arg(long, value_name = "TASK")]
+    pub on: String,
 }
 
 /// A `FIELD=VALUE` of the command line: the field as the user named it, and the text.

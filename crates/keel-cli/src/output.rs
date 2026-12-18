@@ -1,21 +1,22 @@
 //! What a command prints: one JSON value, or text for people.
 //!
-//! The JSON of a read is the core's own view types, serialized as they are; a write prints what
-//! `write::Written` holds. The text is made here, and every
-//! piece of data in it (a title, a name, a description, a value) goes through [`clean`]: the data
-//! was written by someone else, and a line break in a title must not forge a line, nor an escape
-//! sequence drive the terminal.
+//! The JSON of a read is the core's own view types, serialized as they are (`task show` adds the
+//! task's dependencies, `dependencies::TaskShown`); a write prints what `write::Written`
+//! holds. The text is made here, and every piece of data in it (a title, a name, a description,
+//! a value) goes through [`clean`]: the data was written by someone else, and a line break in a
+//! title must not forge a line, nor an escape sequence drive the terminal.
 
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
     AuditView, AuthorRef, ChangeView, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
-    HistoryPageView, ItemDetailView, ItemPageView, ItemView, ParentRef, Person, PersonRef,
-    ProjectView, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+    HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView, SavedView,
+    Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::dependencies::{Related, TaskShown};
 use crate::when;
 use crate::write::Written;
 
@@ -26,7 +27,7 @@ pub enum Answer {
     Project(Box<ProjectView>),
     /// A page of items, and the offset it was asked at.
     Items(ItemPageView, u32),
-    Item(Box<ItemDetailView>),
+    Item(Box<TaskShown>),
     /// The workflows, and whether deleted statuses are shown in the text.
     Workflows(Vec<Workflow>, bool),
     /// The fields, and whether deleted options are shown in the text.
@@ -419,7 +420,8 @@ fn value_text(value: &FieldValueView) -> String {
     }
 }
 
-fn item_text(detail: &ItemDetailView) -> String {
+fn item_text(shown: &TaskShown) -> String {
+    let detail = &shown.task;
     let item = &detail.item;
     let mut rows = vec![vec![
         "Task:".to_owned(),
@@ -467,6 +469,8 @@ fn item_text(detail: &ItemDetailView) -> String {
     rows.push(vec!["ID:".to_owned(), item.id.to_string()]);
     rows.extend(audit_rows(&detail.audit));
     let mut out = table(&rows);
+    related_text(&mut out, "Depends on:", &shown.depends_on);
+    related_text(&mut out, "Blocks:", &shown.blocks);
     if !detail.description.is_empty() {
         out.push_str("\nDescription:\n");
         for line in detail.description.lines() {
@@ -474,6 +478,27 @@ fn item_text(detail: &ItemDetailView) -> String {
         }
     }
     out
+}
+
+/// A section of the tasks at the other end of a task's dependencies, left out when there are none.
+fn related_text(out: &mut String, heading: &str, tasks: &[Related]) {
+    if tasks.is_empty() {
+        return;
+    }
+    let rows: Vec<Vec<String>> = tasks
+        .iter()
+        .map(|task| {
+            let mut title = clean(&task.title);
+            if task.deleted {
+                title.push_str(" (deleted)");
+            }
+            vec![clean(&task.key), title, format!("({})", tag(&task.state))]
+        })
+        .collect();
+    let _ = writeln!(out, "\n{heading}");
+    for line in table(&rows).lines() {
+        let _ = writeln!(out, "    {line}");
+    }
 }
 
 fn workflows_text(workflows: &[Workflow], show_deleted: bool) -> String {

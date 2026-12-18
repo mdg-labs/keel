@@ -4,6 +4,7 @@
 //! of the product are the core's; see `read` and `write` for what each command asks of it.
 
 mod args;
+mod dependencies;
 mod json;
 mod output;
 mod read;

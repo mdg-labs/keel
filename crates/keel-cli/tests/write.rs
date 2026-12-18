@@ -1399,6 +1399,8 @@ fn a_workspace_written_by_a_newer_keel_refuses_every_write() {
         vec!["task", "assign", "KEEL-2", "--set", "Bea"],
         vec!["task", "field", "KEEL-2", "Note=x"],
         vec!["task", "move", "KEEL-2", "--parent", "KEEL"],
+        vec!["task", "depend", "KEEL-2", "--on", "KEEL-1"],
+        vec!["task", "undepend", "KEEL-2", "--on", "KEEL-1"],
         vec!["task", "delete", "KEEL-2"],
         vec!["task", "restore", "KEEL-2"],
     ];
@@ -1679,12 +1681,15 @@ fn a_write_prints_one_json_value_and_nothing_else() {
             "--description",
             "d",
         ],
+        &["task", "create", "Second", "--project", "GRD"],
         &["task", "edit", "GRD-1", "--title", "Newer"],
         &["task", "describe", "GRD-1", "again"],
         &["task", "status", "GRD-1", "Done"],
         &["task", "assign", "GRD-1", "--set", "Bea"],
         &["task", "field", "GRD-1", "--clear", "Note"],
         &["task", "move", "GRD-1", "--parent", "GRD"],
+        &["task", "depend", "GRD-2", "--on", "GRD-1"],
+        &["task", "undepend", "GRD-2", "--on", "GRD-1"],
         &["task", "delete", "GRD-1"],
         &["task", "restore", "GRD-1"],
         &["project", "delete", "GRD"],
@@ -1767,6 +1772,8 @@ fn what_a_write_gets_wrong_on_the_command_line_is_exit_code_2() {
             "31.12.2026",
         ],
         &["task", "move", "KEEL-2"],
+        &["task", "depend", "KEEL-2"],
+        &["task", "undepend", "--on", "KEEL-1"],
         &["task", "status", "KEEL-2"],
         &["project", "create", "No key"],
         &["project", "rename", "KEEL"],
@@ -1784,7 +1791,8 @@ fn the_help_describes_the_commands_it_has() {
     let data = TempDir::new();
     let task = ok(&data, &["task", "--help"]).stdout;
     for name in [
-        "create", "edit", "describe", "status", "assign", "field", "move", "delete", "restore",
+        "create", "edit", "describe", "status", "assign", "field", "move", "depend", "undepend",
+        "delete", "restore",
     ] {
         assert!(task.contains(name), "{task}");
     }
@@ -1797,4 +1805,369 @@ fn the_help_describes_the_commands_it_has() {
         top.contains("Writing:") && top.contains("exit code 1"),
         "{top}"
     );
+}
+
+// ---- dependencies ----------------------------------------------------------------------------
+
+/// The `depends_on` or `blocks` of a task as `(key, state)` pairs.
+fn related(task: &Value, direction: &str) -> Vec<(String, String)> {
+    task[direction]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {direction} in {task}"))
+        .iter()
+        .map(|other| {
+            (
+                other["key"].as_str().unwrap().to_owned(),
+                other["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn depend_makes_the_task_wait_for_the_one_after_on_and_show_lists_both_directions() {
+    let data = TempDir::new();
+    setup(&data);
+    // KEEL-2 is due on the 10th; KEEL-3 will start after it.
+    ok(
+        &data,
+        &["task", "edit", "KEEL-2", "--due-date", "2026-12-10"],
+    );
+    ok(
+        &data,
+        &[
+            "task",
+            "create",
+            "Ship",
+            "--project",
+            "KEEL",
+            "--start-date",
+            "2026-12-11",
+        ],
+    );
+
+    let added = ok(
+        &data,
+        &["--json", "task", "depend", "KEEL-3", "--on", "KEEL-2"],
+    )
+    .json();
+    assert_eq!(added["changed"], true, "{added}");
+    assert_eq!(added["action"], "dependency_added");
+    assert_eq!(added["kind"], "task");
+    assert_eq!(added["key"], "KEEL-3");
+    assert_eq!(added["depends_on"]["key"], "KEEL-2");
+    assert!(added.get("restore").is_none(), "{added}");
+    let text = ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-1"]).stdout;
+    assert!(text.starts_with("Made task KEEL-3 ("), "{text}");
+    assert!(text.contains(") depend on KEEL-1 ("), "{text}");
+    ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-1"]);
+
+    // The task that waits has the predecessor under `depends_on`, and the predecessor has the
+    // task under `blocks`; never the other way round.
+    let waiting = shown(&data, "KEEL-3");
+    assert_eq!(
+        related(&waiting, "depends_on"),
+        [("KEEL-2".into(), "kept".into())]
+    );
+    assert_eq!(related(&waiting, "blocks"), []);
+    assert_eq!(waiting["depends_on"][0]["title"], "Write docs");
+    assert_eq!(waiting["depends_on"][0]["deleted"], false);
+    let predecessor = shown(&data, "KEEL-2");
+    assert_eq!(
+        related(&predecessor, "blocks"),
+        [("KEEL-3".into(), "kept".into())]
+    );
+    assert_eq!(related(&predecessor, "depends_on"), []);
+    assert_eq!(predecessor["blocks"][0]["title"], "Ship");
+    // The rest of the view is the core's, unchanged.
+    assert_eq!(waiting["key"], "KEEL-3");
+    assert_eq!(waiting["title"], "Ship");
+
+    let text = ok(&data, &["task", "show", "KEEL-3"]).stdout;
+    assert!(
+        text.contains("\nDepends on:\n    KEEL-2  Write docs  (kept)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Blocks:"), "{text}");
+    let text = ok(&data, &["task", "show", "KEEL-2"]).stdout;
+    assert!(
+        text.contains("\nBlocks:\n    KEEL-3  Ship  (kept)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Depends on:"), "{text}");
+
+    // The state follows the dates: the same day is violated, a missing date says nothing.
+    ok(
+        &data,
+        &["task", "edit", "KEEL-3", "--start-date", "2026-12-10"],
+    );
+    assert_eq!(
+        related(&shown(&data, "KEEL-3"), "depends_on"),
+        [("KEEL-2".into(), "violated".into())]
+    );
+    ok(&data, &["task", "edit", "KEEL-3", "--clear-start-date"]);
+    assert_eq!(
+        related(&shown(&data, "KEEL-2"), "blocks"),
+        [("KEEL-3".into(), "unscheduled".into())]
+    );
+    let text = ok(&data, &["task", "show", "KEEL-3"]).stdout;
+    assert!(text.contains("KEEL-2  Write docs  (unscheduled)"), "{text}");
+
+    // A task with no dependencies has both lists, empty.
+    let alone = shown(&data, "KEEL-1");
+    assert_eq!(related(&alone, "depends_on"), []);
+    assert_eq!(related(&alone, "blocks"), []);
+}
+
+#[test]
+fn undepend_removes_the_dependency_says_how_to_add_it_again_and_changes_nothing_when_there_is_none()
+{
+    let data = TempDir::new();
+    setup(&data);
+    ok(&data, &["task", "create", "Ship", "--project", "KEEL"]);
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    let before = version(&data);
+
+    let removed = ok(
+        &data,
+        &["--json", "task", "undepend", "KEEL-3", "--on", "KEEL-2"],
+    )
+    .json();
+    assert_eq!(removed["changed"], true, "{removed}");
+    assert_eq!(removed["action"], "dependency_removed");
+    assert_eq!(removed["key"], "KEEL-3");
+    assert_eq!(removed["depends_on"]["key"], "KEEL-2");
+    assert_eq!(removed["restore"], "keel task depend KEEL-3 --on KEEL-2");
+    assert_ne!(version(&data), before);
+    assert_eq!(related(&shown(&data, "KEEL-3"), "depends_on"), []);
+    assert_eq!(related(&shown(&data, "KEEL-2"), "blocks"), []);
+
+    // The opposite pair was never there: nothing to remove, no commit, exit code 0.
+    let after = version(&data);
+    let same = ok(
+        &data,
+        &["--json", "task", "undepend", "KEEL-2", "--on", "KEEL-3"],
+    )
+    .json();
+    assert_eq!(same["changed"], false, "{same}");
+    assert_eq!(same["version"], serde_json::to_value(&after).unwrap());
+    assert!(
+        same.get("restore").is_none(),
+        "nothing was removed, so there is nothing to add again: {same}"
+    );
+    // The removed one is not there any more either.
+    let text = ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-2"]).stdout;
+    assert!(text.starts_with("No change: task KEEL-3 ("), "{text}");
+    assert!(text.contains(") does not depend on KEEL-2 ("), "{text}");
+    assert_eq!(version(&data), after);
+
+    // The text names the command that adds it again, and it works.
+    let text = ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]).stdout;
+    assert!(text.starts_with("Made task KEEL-3 ("), "{text}");
+    let text = ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-2"]).stdout;
+    assert!(
+        text.contains("Restore it with: keel task depend KEEL-3 --on KEEL-2\n"),
+        "{text}"
+    );
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    assert_eq!(
+        related(&shown(&data, "KEEL-3"), "depends_on").len(),
+        1,
+        "the pair is listed once"
+    );
+}
+
+#[test]
+fn a_dependency_the_core_refuses_exits_with_code_1_and_writes_nothing() {
+    let data = TempDir::new();
+    setup(&data);
+    ok(&data, &["task", "create", "Ship", "--project", "KEEL"]);
+    ok(&data, &["task", "create", "Patch", "--project", "OPS"]);
+    ok(&data, &["task", "create", "Gone", "--project", "KEEL"]);
+    ok(&data, &["task", "delete", "KEEL-4"]);
+    // KEEL-3 waits for KEEL-2, and KEEL-1 (the epic) for KEEL-3.
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    ok(&data, &["task", "depend", "KEEL-1", "--on", "KEEL-3"]);
+    let before = version(&data);
+    let people = person_names(&data);
+
+    // (arguments, what the message has to say)
+    let refusals: Vec<(Vec<&str>, &str)> = vec![
+        // A task that does not exist, at either end.
+        (
+            vec!["task", "depend", "KEEL-99", "--on", "KEEL-2"],
+            "KEEL-99",
+        ),
+        (
+            vec!["task", "depend", "KEEL-2", "--on", "KEEL-99"],
+            "KEEL-99",
+        ),
+        (
+            vec!["task", "undepend", "KEEL-99", "--on", "KEEL-2"],
+            "KEEL-99",
+        ),
+        // A project is not a task, at either end.
+        (vec!["task", "depend", "KEEL-2", "--on", "KEEL"], "KEEL"),
+        (vec!["task", "depend", "KEEL", "--on", "KEEL-2"], "KEEL"),
+        // Tasks of two projects.
+        (
+            vec!["task", "depend", "OPS-1", "--on", "KEEL-2"],
+            "different projects",
+        ),
+        (
+            vec!["task", "depend", "KEEL-2", "--on", "OPS-1"],
+            "different projects",
+        ),
+        // A task on itself.
+        (
+            vec!["task", "depend", "KEEL-2", "--on", "KEEL-2"],
+            "depend on itself",
+        ),
+        // A pair that exists.
+        (
+            vec!["task", "depend", "KEEL-3", "--on", "KEEL-2"],
+            "already has a dependency",
+        ),
+        // A cycle: KEEL-2 would wait for KEEL-3, which waits for KEEL-2; and one through KEEL-1.
+        (vec!["task", "depend", "KEEL-2", "--on", "KEEL-3"], "cycle"),
+        (vec!["task", "depend", "KEEL-2", "--on", "KEEL-1"], "cycle"),
+        // A deleted task, at either end.
+        (
+            vec!["task", "depend", "KEEL-4", "--on", "KEEL-2"],
+            "deleted",
+        ),
+        (
+            vec!["task", "depend", "KEEL-2", "--on", "KEEL-4"],
+            "deleted",
+        ),
+    ];
+    for (refusal, says) in &refusals {
+        // An agent that has never written: a refusal must not write its person either.
+        let mut args = vec!["--agent", "Fresh"];
+        args.extend_from_slice(refusal);
+        let out = refused(&data, &args);
+        assert!(out.stderr.contains(says), "{args:?}: {out:?}");
+        assert_eq!(version(&data), before, "{args:?} changed the document");
+        assert_eq!(person_names(&data), people, "{args:?} wrote the person");
+
+        let mut json = vec!["--json"];
+        json.extend_from_slice(&args);
+        let out = run_keel(&data, &json);
+        assert_eq!(out.code, 1, "{json:?}: {out:?}");
+        let kind = out.error()["kind"].as_str().unwrap().to_owned();
+        assert!(
+            ["validation", "not_found"].contains(&kind.as_str()),
+            "{out:?}"
+        );
+    }
+    // The ones the core words as a validation, and no other kind.
+    let cycle = run_keel(
+        &data,
+        &["--json", "task", "depend", "KEEL-2", "--on", "KEEL-3"],
+    );
+    assert_eq!(cycle.error()["kind"], "validation");
+
+    // The dependencies are as they were.
+    assert_eq!(
+        related(&shown(&data, "KEEL-3"), "depends_on"),
+        [("KEEL-2".into(), "unscheduled".into())]
+    );
+    assert_eq!(related(&shown(&data, "KEEL-2"), "depends_on"), []);
+    assert_eq!(related(&shown(&data, "OPS-1"), "depends_on"), []);
+}
+
+#[test]
+fn a_dependency_on_a_deleted_task_can_still_be_removed_and_a_deleted_task_shows_none_unless_asked()
+{
+    let data = TempDir::new();
+    setup(&data);
+    ok(&data, &["task", "create", "Ship", "--project", "KEEL"]);
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    ok(&data, &["task", "delete", "KEEL-2"]);
+
+    // The dependency is hidden while an end is deleted, and listed when deleted tasks are asked
+    // for, with the other end marked.
+    assert_eq!(related(&shown(&data, "KEEL-3"), "depends_on"), []);
+    let with_deleted = ok(&data, &["--json", "task", "show", "KEEL-3", "--deleted"]).json();
+    assert_eq!(
+        related(&with_deleted, "depends_on"),
+        [("KEEL-2".into(), "unscheduled".into())]
+    );
+    assert_eq!(with_deleted["depends_on"][0]["deleted"], true);
+    let text = ok(&data, &["task", "show", "KEEL-3", "--deleted"]).stdout;
+    assert!(
+        text.contains("KEEL-2  Write docs (deleted)  (unscheduled)"),
+        "{text}"
+    );
+
+    let removed = ok(
+        &data,
+        &["--json", "task", "undepend", "KEEL-3", "--on", "KEEL-2"],
+    )
+    .json();
+    assert_eq!(removed["changed"], true, "{removed}");
+    let with_deleted = ok(&data, &["--json", "task", "show", "KEEL-3", "--deleted"]).json();
+    assert_eq!(related(&with_deleted, "depends_on"), []);
+    ok(&data, &["task", "restore", "KEEL-2"]);
+    assert_eq!(related(&shown(&data, "KEEL-3"), "depends_on"), []);
+}
+
+#[test]
+fn a_dependency_is_attributed_to_the_agent_and_the_cli_client_in_the_history() {
+    let data = TempDir::new();
+    setup(&data);
+    ok(&data, &["task", "create", "Ship", "--project", "KEEL"]);
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-2"]);
+
+    // The history of the dependency's own row, as the core's query answers it: the row was
+    // written and then removed, both by the agent through the client `cli`.
+    let project = ok(&data, &["--json", "project", "show", "KEEL"]).json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = ok(
+        &data,
+        &[
+            "query",
+            &format!(
+                r#"{{"type": "list_dependencies", "project": "{project}", "include_deleted": true}}"#
+            ),
+        ],
+    )
+    .json();
+    let dependencies = listed["value"]["dependencies"].as_array().unwrap();
+    assert_eq!(dependencies.len(), 1, "{listed}");
+    let dependency = dependencies[0]["dependency"]["id"].as_str().unwrap();
+    let page = ok(
+        &data,
+        &[
+            "query",
+            &format!(
+                r#"{{"type": "history", "entity": {{"type": "dependency", "id": "{dependency}"}}}}"#
+            ),
+        ],
+    )
+    .json();
+    let entries = page["value"]["entries"].as_array().unwrap();
+    let commands: Vec<&str> = entries
+        .iter()
+        .map(|entry| entry["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(commands, ["remove_dependency", "add_dependency"], "{page}");
+
+    let people = ok(&data, &["--json", "person", "list"]).json();
+    let agent = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| person["display_name"] == "Claude via CLI")
+        .unwrap();
+    assert_eq!(agent["kind"], "agent");
+    for entry in entries {
+        assert_eq!(entry["author"], agent["id"], "{entry}");
+        assert_eq!(entry["author_kind"], "agent", "{entry}");
+        assert_eq!(entry["client"], "cli", "{entry}");
+        assert_ne!(entry["author"], human().person.to_string(), "{entry}");
+    }
 }

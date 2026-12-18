@@ -558,11 +558,11 @@ impl Server {
                  list answers one page, {{rows, total}} (or {{entries, total}}), so ask for the \
                  next page with offset when total is more than what came back. The tools that \
                  change something (create_*, update_task, set_*, move_task, rename_project, \
-                 delete_*, restore_*) each run one command and answer {{changed, action, kind, \
-                 key, id, version}} and the project or task as the read tools show it; changed \
-                 is false when it was already so. Deletes are soft: the answer names the \
-                 restore tool. set_description and set_assignees replace the whole text or set, \
-                 so read the task with get_task right before. Calls run in the order they were \
+                 add_dependency, remove_dependency, delete_*, restore_*) each run one command \
+                 and answer {{changed, action, kind, key, id, version}} and the project or task as the read tools show it; changed \
+                 is false when it was already so. Deletes are soft, and so is remove_dependency: \
+                 the answer names the restore tool (add_dependency for a removed dependency). \
+                 set_description and set_assignees replace the whole text or set, so read the task with get_task right before. Calls run in the order they were \
                  sent. A refusal is a tool error with a kind and a message, and a refused call \
                  changes no project or task, except a tool error that carries \"changed\": true: the change \
                  was made and the call must not be repeated. A result can carry notes after its \

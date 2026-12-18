@@ -553,8 +553,9 @@ How to install the two programs, register the server in Claude Code and use them
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
   `view list`, `history [<task or project>] [--since]`) and so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
-  field|move|delete|restore`); every other query and command of the core, workflows, fields,
-  people, views and batches included, is reachable through `keel query` and `keel exec`.
+  field|move|depend|undepend|delete|restore`); every other query and command of the core,
+  workflows, fields, people, views and batches included, is reachable through `keel query` and
+  `keel exec`.
   - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the
     data folder, and with several the command fails and lists them), `--agent <name>`
     (`KEEL_AGENT`, default `Claude`) and `--json`; the data folder is the core's
@@ -615,10 +616,11 @@ How to install the two programs, register the server in Claude Code and use them
   description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
   `list_views`, `get_history` and `get_activity`, and the tools that write: `create_project`,
   `rename_project`, `delete_project`, `restore_project`, `create_task`, `update_task`,
-  `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`, `delete_task`
-  and `restore_task`. Each tool maps to one core query or command, with the same validation: the
-  read tools are annotated read-only, the write tools are not, and only the deletes are marked
-  destructive (they are the core's soft deletes, and the answer names the restore tool). Comments
+  `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`,
+  `add_dependency`, `remove_dependency`, `delete_task` and `restore_task`. Each tool maps to one
+  core query or command, with the same validation: the read tools are annotated read-only, the
+  write tools are not, and only the deletes and `remove_dependency` are marked destructive (they
+  are the core's soft deletes, and the answer names the restore tool). Comments
   (Q10) and the tools for workflows, field definitions, views and people (`keel exec` covers them)
   are not offered, and no tool takes a raw command, raw document data or SQL.
   - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the

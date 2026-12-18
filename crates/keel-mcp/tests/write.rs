@@ -1177,13 +1177,21 @@ fn on_a_workspace_a_newer_keel_wrote_every_write_tool_is_read_only_and_the_read_
             json!({"task": "KEEL-3", "field": "Area", "value": "Web"}),
         ),
         ("move_task", json!({"task": "KEEL-3", "parent": "KEEL-1"})),
+        (
+            "add_dependency",
+            json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+        ),
+        (
+            "remove_dependency",
+            json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+        ),
         ("delete_task", json!({"task": "KEEL-3"})),
         ("restore_task", json!({"task": "KEEL-5"})),
     ] {
         let refusal = mcp.refused(tool, &arguments);
         assert_eq!(refusal["kind"], "read_only", "{tool}: {refusal}");
     }
-    assert_eq!(WRITE_TOOLS.len(), 13);
+    assert_eq!(WRITE_TOOLS.len(), 15);
     // The read tools work, and say that the workspace is read-only.
     let projects = mcp.call("list_projects", &json!({}));
     assert_eq!(projects["isError"], false, "{projects}");
@@ -1344,5 +1352,421 @@ fn the_server_compacts_its_own_log_once_no_other_process_holds_the_workspace() {
         mcp.ok("get_project", &json!({"project": "KEEL"}))["name"],
         "Keel 1399"
     );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+// ---- dependencies -----------------------------------------------------------------------------
+
+/// The `depends_on` or `blocks` of a task view as `(key, state)` pairs.
+fn related(task: &Value, direction: &str) -> Vec<(String, String)> {
+    task[direction]
+        .as_array()
+        .unwrap_or_else(|| panic!("no {direction} in {task}"))
+        .iter()
+        .map(|other| {
+            (
+                other["key"].as_str().unwrap().to_owned(),
+                other["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn pair(key: &str, state: &str) -> Vec<(String, String)> {
+    vec![(key.to_owned(), state.to_owned())]
+}
+
+#[test]
+fn add_dependency_makes_the_task_wait_for_depends_on_and_get_task_lists_both_directions() {
+    let data = TempDir::new();
+    let _home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    // KEEL-3 is due on 2026-12-01; KEEL-2 will start the day after, and so waits for it.
+    mcp.ok(
+        "update_task",
+        &json!({"task": "KEEL-2", "start_date": "2026-12-02"}),
+    );
+
+    let added = mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-2", "depends_on": "KEEL-3"}),
+    );
+    assert_eq!(added["changed"], true, "{added}");
+    assert_eq!(added["action"], "dependency_added");
+    assert_eq!(added["kind"], "task");
+    assert_eq!(added["key"], "KEEL-2");
+    assert_eq!(added["predecessor"]["key"], "KEEL-3");
+    assert!(added.get("restore").is_none(), "{added}");
+    // The answer's task is the one that waits, with its dependencies.
+    assert_eq!(added["task"]["key"], "KEEL-2");
+    assert_eq!(
+        related(&added["task"], "depends_on"),
+        pair("KEEL-3", "kept")
+    );
+
+    // The task that waits has the predecessor under `depends_on`, and the predecessor has the
+    // task under `blocks`; never the other way round.
+    let waiting = mcp.ok("get_task", &json!({"task": "KEEL-2"}));
+    assert_eq!(related(&waiting, "depends_on"), pair("KEEL-3", "kept"));
+    assert_eq!(related(&waiting, "blocks"), []);
+    assert_eq!(waiting["depends_on"][0]["title"], "Fix bug");
+    assert_eq!(waiting["depends_on"][0]["deleted"], false);
+    assert!(waiting["depends_on"][0]["id"].is_string(), "{waiting}");
+    assert_eq!(waiting["title"], "Write docs");
+    let predecessor = mcp.ok("get_task", &json!({"task": "KEEL-3"}));
+    assert_eq!(related(&predecessor, "blocks"), pair("KEEL-2", "kept"));
+    assert_eq!(related(&predecessor, "depends_on"), []);
+    assert_eq!(predecessor["blocks"][0]["title"], "Write docs");
+    // An ID names a task as a key does.
+    let by_id = mcp.ok("get_task", &json!({"task": predecessor["id"]}));
+    assert_eq!(by_id["blocks"], predecessor["blocks"]);
+
+    // The state follows the dates: the waiting task starting on the due day is violated, and a
+    // task without a start date says nothing.
+    mcp.ok(
+        "update_task",
+        &json!({"task": "KEEL-2", "start_date": "2026-12-01"}),
+    );
+    assert_eq!(
+        related(
+            &mcp.ok("get_task", &json!({"task": "KEEL-2"})),
+            "depends_on"
+        ),
+        pair("KEEL-3", "violated")
+    );
+    mcp.ok(
+        "update_task",
+        &json!({"task": "KEEL-2", "clear_start_date": true}),
+    );
+    assert_eq!(
+        related(&mcp.ok("get_task", &json!({"task": "KEEL-3"})), "blocks"),
+        pair("KEEL-2", "unscheduled")
+    );
+
+    // A task with no dependency has both lists, empty.
+    let alone = mcp.ok("get_task", &json!({"task": "KEEL-1"}));
+    assert_eq!(related(&alone, "depends_on"), []);
+    assert_eq!(related(&alone, "blocks"), []);
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
+fn remove_dependency_is_a_soft_delete_that_add_dependency_brings_back() {
+    let data = TempDir::new();
+    let mut home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+
+    let removed = mcp.ok(
+        "remove_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    assert_eq!(removed["changed"], true, "{removed}");
+    assert_eq!(removed["action"], "dependency_removed");
+    assert_eq!(removed["key"], "KEEL-3");
+    assert_eq!(removed["predecessor"]["key"], "KEEL-2");
+    assert_eq!(related(&removed["task"], "depends_on"), []);
+    assert_eq!(
+        removed["restore"],
+        json!({
+            "tool": "add_dependency",
+            "arguments": {"task": "KEEL-3", "depends_on": "KEEL-2"},
+        })
+    );
+    assert_eq!(
+        related(&mcp.ok("get_task", &json!({"task": "KEEL-2"})), "blocks"),
+        []
+    );
+
+    // Removing what is not there changes nothing: no commit, and nothing to undo.
+    home.core.take_in_local_changes().unwrap();
+    let version = home.core.version().unwrap();
+    for (task, depends_on) in [("KEEL-3", "KEEL-2"), ("KEEL-2", "KEEL-3")] {
+        let same = mcp.ok(
+            "remove_dependency",
+            &json!({"task": task, "depends_on": depends_on}),
+        );
+        assert_eq!(same["changed"], false, "{same}");
+        assert!(same.get("restore").is_none(), "{same}");
+    }
+    assert_untouched(&mut home.core, &version);
+
+    // The answer names how to bring it back, and that call does.
+    let back = restore_with_hint(&mut mcp, &removed);
+    assert_eq!(back["changed"], true, "{back}");
+    assert_eq!(back["action"], "dependency_added");
+    assert_eq!(
+        related(
+            &mcp.ok("get_task", &json!({"task": "KEEL-3"})),
+            "depends_on"
+        )
+        .iter()
+        .map(|(key, _)| key.as_str())
+        .collect::<Vec<_>>(),
+        ["KEEL-2"]
+    );
+    // It is still one dependency, not two.
+    let waiting = mcp.ok("get_task", &json!({"task": "KEEL-3"}));
+    assert_eq!(waiting["depends_on"].as_array().unwrap().len(), 1);
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
+fn a_dependency_the_core_refuses_is_a_tool_error_and_writes_nothing() {
+    let data = TempDir::new();
+    let mut home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    // KEEL-3 waits for KEEL-2, and KEEL-1 (the epic) waits for KEEL-3; then the agent's person
+    // is there and the version is the one the refusals have to leave.
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-1", "depends_on": "KEEL-3"}),
+    );
+    assert_eq!(agents(&mut home.core), [AGENT]);
+    let version = home.core.version().unwrap();
+
+    for (tool, task, depends_on, kind, says) in [
+        // A task that does not exist, at either end.
+        (
+            "add_dependency",
+            "KEEL-99",
+            "KEEL-2",
+            "validation",
+            "KEEL-99",
+        ),
+        (
+            "add_dependency",
+            "KEEL-2",
+            "KEEL-99",
+            "validation",
+            "KEEL-99",
+        ),
+        (
+            "remove_dependency",
+            "KEEL-99",
+            "KEEL-2",
+            "validation",
+            "KEEL-99",
+        ),
+        // A project is not a task, at either end.
+        ("add_dependency", "KEEL-2", "KEEL", "validation", "KEEL"),
+        ("add_dependency", "KEEL", "KEEL-2", "validation", "KEEL"),
+        // Tasks of two projects.
+        (
+            "add_dependency",
+            "OPS-1",
+            "KEEL-2",
+            "validation",
+            "different projects",
+        ),
+        (
+            "add_dependency",
+            "KEEL-2",
+            "OPS-1",
+            "validation",
+            "different projects",
+        ),
+        // A task on itself.
+        (
+            "add_dependency",
+            "KEEL-2",
+            "KEEL-2",
+            "validation",
+            "depend on itself",
+        ),
+        // A pair that has a dependency already.
+        (
+            "add_dependency",
+            "KEEL-3",
+            "KEEL-2",
+            "validation",
+            "already has a dependency",
+        ),
+        // A cycle, directly and through the epic.
+        ("add_dependency", "KEEL-2", "KEEL-3", "validation", "cycle"),
+        ("add_dependency", "KEEL-2", "KEEL-1", "validation", "cycle"),
+        // A deleted task, at either end.
+        (
+            "add_dependency",
+            "KEEL-5",
+            "KEEL-2",
+            "validation",
+            "deleted",
+        ),
+        (
+            "add_dependency",
+            "KEEL-2",
+            "KEEL-5",
+            "validation",
+            "deleted",
+        ),
+        // Arguments that cannot be read.
+        ("add_dependency", "KEEL-3", "", "validation", ""),
+    ] {
+        let refusal = mcp.refused(tool, &json!({"task": task, "depends_on": depends_on}));
+        assert_eq!(
+            refusal["kind"], kind,
+            "{tool} {task} {depends_on}: {refusal}"
+        );
+        assert!(
+            refusal["message"].as_str().unwrap().contains(says),
+            "{tool} {task} {depends_on}: {refusal}"
+        );
+        assert_untouched(&mut home.core, &version);
+    }
+    for (tool, arguments) in [
+        ("add_dependency", json!({"task": "KEEL-3"})),
+        ("add_dependency", json!({"depends_on": "KEEL-2"})),
+        ("remove_dependency", json!({"task": "KEEL-3"})),
+        (
+            "add_dependency",
+            json!({"task": "KEEL-3", "depends_on": "KEEL-2", "from": "KEEL-2"}),
+        ),
+        (
+            "remove_dependency",
+            json!({"task": "KEEL-3", "depends_on": ["KEEL-2"]}),
+        ),
+    ] {
+        let refusal = mcp.refused(tool, &arguments);
+        assert_eq!(refusal["kind"], "usage", "{tool} {arguments}: {refusal}");
+        assert_untouched(&mut home.core, &version);
+    }
+
+    // The dependencies are as they were, and the server goes on.
+    let waiting = mcp.ok("get_task", &json!({"task": "KEEL-3"}));
+    assert_eq!(
+        related(&waiting, "depends_on"),
+        pair("KEEL-2", "unscheduled")
+    );
+    assert_eq!(related(&waiting, "blocks"), pair("KEEL-1", "unscheduled"));
+    assert_eq!(
+        related(&mcp.ok("get_task", &json!({"task": "OPS-1"})), "depends_on"),
+        []
+    );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
+fn a_dependency_on_a_deleted_task_can_still_be_removed() {
+    let data = TempDir::new();
+    let _home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    mcp.ok("delete_task", &json!({"task": "KEEL-2"}));
+
+    // Hidden while an end is deleted; listed, with the other end marked, when deleted tasks are
+    // asked for.
+    assert_eq!(
+        related(
+            &mcp.ok("get_task", &json!({"task": "KEEL-3"})),
+            "depends_on"
+        ),
+        []
+    );
+    let with_deleted = mcp.ok(
+        "get_task",
+        &json!({"task": "KEEL-3", "include_deleted": true}),
+    );
+    assert_eq!(
+        related(&with_deleted, "depends_on"),
+        pair("KEEL-2", "unscheduled")
+    );
+    assert_eq!(with_deleted["depends_on"][0]["deleted"], true);
+
+    let removed = mcp.ok(
+        "remove_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    assert_eq!(removed["changed"], true, "{removed}");
+    mcp.ok("restore_task", &json!({"task": "KEEL-2"}));
+    let waiting = mcp.ok("get_task", &json!({"task": "KEEL-3"}));
+    assert_eq!(related(&waiting, "depends_on"), []);
+    let with_deleted = mcp.ok(
+        "get_task",
+        &json!({"task": "KEEL-3", "include_deleted": true}),
+    );
+    assert_eq!(related(&with_deleted, "depends_on"), []);
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
+fn a_dependency_added_by_the_agent_is_its_own_in_the_history_of_the_dependency() {
+    use keel_core::{Client, HistoryEntity, Page, PersonKind};
+
+    let data = TempDir::new();
+    let mut home = writable(&data);
+    let mut mcp = Mcp::start(&data);
+    mcp.ok(
+        "add_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+    mcp.ok(
+        "remove_dependency",
+        &json!({"task": "KEEL-3", "depends_on": "KEEL-2"}),
+    );
+
+    // Read as the app (this process) after it took in what the server wrote.
+    home.core.take_in_local_changes().unwrap();
+    let QueryResult::Dependencies(list) = home
+        .core
+        .query(&Query::ListDependencies {
+            project: home.keel,
+            include_deleted: true,
+        })
+        .unwrap()
+    else {
+        panic!("not dependencies");
+    };
+    assert_eq!(list.dependencies.len(), 1);
+    let dependency = list.dependencies[0].dependency.id;
+    let QueryResult::History(page) = home
+        .core
+        .query(&Query::History {
+            entity: HistoryEntity::Dependency(dependency),
+            page: Page {
+                limit: 100,
+                offset: 0,
+            },
+        })
+        .unwrap()
+    else {
+        panic!("not history");
+    };
+    let commands: Vec<&str> = page
+        .entries
+        .iter()
+        .map(|entry| entry.command.as_str())
+        .collect();
+    assert_eq!(commands, ["remove_dependency", "add_dependency"]);
+
+    let QueryResult::People(people) = home
+        .core
+        .query(&Query::ListPeople {
+            include_deleted: true,
+        })
+        .unwrap()
+    else {
+        panic!("not people");
+    };
+    let agent = people
+        .iter()
+        .find(|person| person.display_name == AGENT)
+        .unwrap();
+    assert_eq!(agent.kind, PersonKind::Agent);
+    for entry in &page.entries {
+        assert_eq!(entry.author, agent.id, "{entry:?}");
+        assert_ne!(entry.author, common::human().person, "{entry:?}");
+        assert_eq!(entry.client, Client::Mcp, "{entry:?}");
+    }
     assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
 }

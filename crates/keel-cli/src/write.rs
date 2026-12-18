@@ -30,7 +30,8 @@ use serde_json::{Map, Value};
 use crate::Failure;
 use crate::args::{
     Command as Cli, FieldValue, PlaceArgs, ProjectCommand, ProjectCreateArgs, TaskAssignArgs,
-    TaskCommand, TaskCreateArgs, TaskDescribeArgs, TaskEditArgs, TaskFieldArgs, TaskMoveArgs,
+    TaskCommand, TaskCreateArgs, TaskDependArgs, TaskDescribeArgs, TaskEditArgs, TaskFieldArgs,
+    TaskMoveArgs,
 };
 use crate::output::{Answer, clean};
 use crate::read::{self, Done, Settings, resolve_located};
@@ -47,11 +48,21 @@ pub struct Written {
     /// A project's key prefix, or a task's key.
     pub key: String,
     pub id: NodeId,
-    /// The command that undoes a delete.
+    /// For a dependency: the task the task of `key` waits for (the predecessor).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<Predecessor>,
+    /// The command that undoes a delete, or adds a removed dependency again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore: Option<String>,
     /// The document version after the command.
     pub version: Version,
+}
+
+/// The task a dependency's task waits for.
+#[derive(Debug, Serialize)]
+pub struct Predecessor {
+    pub key: String,
+    pub id: NodeId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,6 +76,8 @@ pub enum Action {
     Assigned,
     FieldsSet,
     Moved,
+    DependencyAdded,
+    DependencyRemoved,
     Deleted,
     Restored,
 }
@@ -247,6 +260,8 @@ fn task(core: &mut Core, command: &TaskCommand) -> Result<Written> {
         TaskCommand::Assign(args) => assign_task(core, args),
         TaskCommand::Field(args) => field_task(core, args),
         TaskCommand::Move(args) => move_task(core, args),
+        TaskCommand::Depend(args) => depend_task(core, args, true),
+        TaskCommand::Undepend(args) => depend_task(core, args, false),
         TaskCommand::Delete { task } => {
             let item = resolve_item(core, task, true)?;
             let executed = execute(core, Command::DeleteItem { id: item.node.id })?;
@@ -467,6 +482,32 @@ fn move_task(core: &mut Core, args: &TaskMoveArgs) -> Result<Written> {
     Ok(item_written(Action::Moved, &item, &executed))
 }
 
+/// `keel task depend` and `undepend`: `args.task` waits for `args.on`, so the predecessor of the
+/// core's command (`from`) is the `--on` task and its successor (`to`) the task. Both ends are
+/// resolved with deleted tasks included, so that the core says that one is deleted, and so that a
+/// dependency on a deleted task can still be removed.
+fn depend_task(core: &mut Core, args: &TaskDependArgs, add: bool) -> Result<Written> {
+    let task = resolve_item(core, &args.task, true)?;
+    let predecessor = resolve_item(core, &args.on, true)?;
+    let (from, to) = (predecessor.node.id, task.node.id);
+    let on = predecessor.node.key.to_string();
+    let (action, command) = if add {
+        (Action::DependencyAdded, Command::AddDependency { from, to })
+    } else {
+        (
+            Action::DependencyRemoved,
+            Command::RemoveDependency { from, to },
+        )
+    };
+    let executed = execute(core, command)?;
+    let mut done = item_written(action, &task, &executed);
+    if !add && executed.change.is_some() {
+        done.restore = Some(format!("keel task depend {} --on {on}", task.node.key));
+    }
+    done.depends_on = Some(Predecessor { key: on, id: from });
+    Ok(done)
+}
+
 fn place(core: &Core, args: &PlaceArgs) -> Result<Place> {
     match (&args.after, args.first) {
         (Some(sibling), _) => Ok(Place::After(resolve_item(core, sibling, false)?.node.id)),
@@ -590,6 +631,7 @@ fn written(
         kind,
         key,
         id,
+        depends_on: None,
         restore: None,
         version: executed.version.clone(),
     }
@@ -610,6 +652,13 @@ fn not_a_write() -> Failure {
 }
 
 impl Written {
+    /// The task a dependency's task waits for, as text; empty for a write that is no dependency.
+    fn predecessor(&self) -> String {
+        self.depends_on
+            .as_ref()
+            .map_or_else(String::new, |on| format!("{} ({})", clean(&on.key), on.id))
+    }
+
     /// The text a person reads, ending in a line break.
     pub fn text(&self) -> String {
         let kind = match self.kind {
@@ -629,9 +678,23 @@ impl Written {
                 Action::Assigned => format!("Changed the assignees of {what}."),
                 Action::FieldsSet => format!("Changed the field values of {what}."),
                 Action::Moved => format!("Moved {what}."),
+                Action::DependencyAdded => {
+                    format!("Made {what} depend on {}.", self.predecessor())
+                }
+                Action::DependencyRemoved => {
+                    format!(
+                        "Removed the dependency of {what} on {}.",
+                        self.predecessor()
+                    )
+                }
                 Action::Deleted => format!("Deleted {what}, with everything below it."),
                 Action::Restored => format!("Restored {what}."),
             }
+        } else if matches!(self.action, Action::DependencyRemoved) {
+            format!(
+                "No change: {what} does not depend on {}.",
+                self.predecessor()
+            )
         } else {
             format!("No change: {what} is already as asked.")
         };

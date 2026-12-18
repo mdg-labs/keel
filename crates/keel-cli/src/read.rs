@@ -14,6 +14,7 @@ use crate::args::{
     Command, FieldCommand, HistoryArgs, PageArgs, PersonCommand, ProjectCommand, SearchArgs,
     TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand, WorkspaceCommand,
 };
+use crate::dependencies;
 use crate::output::Answer;
 
 /// The name an agent reads as when `--agent` and `KEEL_AGENT` name none.
@@ -204,7 +205,13 @@ fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
         TaskCommand::List(args) => task_list(core, args),
         TaskCommand::Show { task, deleted } => {
             let detail = resolve_item(core, task, deleted.deleted)?;
-            Ok(Answer::Item(Box::new(view_item(core, &detail)?)))
+            let view = view_item(core, &detail)?;
+            Ok(Answer::Item(Box::new(dependencies::shown(
+                core,
+                view,
+                &detail,
+                deleted.deleted,
+            )?)))
         }
         TaskCommand::Children { parent, deleted } => {
             let parent = resolve_node(core, parent, deleted.deleted)?;
@@ -227,6 +234,8 @@ fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
         | TaskCommand::Assign(_)
         | TaskCommand::Field(_)
         | TaskCommand::Move(_)
+        | TaskCommand::Depend(_)
+        | TaskCommand::Undepend(_)
         | TaskCommand::Delete { .. }
         | TaskCommand::Restore { .. } => Err(not_a_read()),
     }

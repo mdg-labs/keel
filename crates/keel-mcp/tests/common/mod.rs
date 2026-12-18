@@ -553,6 +553,8 @@ pub const WRITE_TOOLS: &[&str] = &[
     "set_assignees",
     "set_field_value",
     "move_task",
+    "add_dependency",
+    "remove_dependency",
     "delete_task",
     "restore_task",
 ];

@@ -125,7 +125,7 @@ key (`GRD-7`) or ID.
 |----------|----------------|
 | `list_projects`, `get_project` | `project list`, `project show <project>` |
 | `list_tasks` (filters, sort, page) | `task list` (`--project --status --category --assignee --unassigned --kind --parent --priority --due-before --due-after --sort --limit --offset --deleted`) |
-| `get_task` (with its description) | `task show <task>` |
+| `get_task` (with its description and its dependencies) | `task show <task>` |
 | `list_children` | `task children <project or task>` |
 | `search` | `search <words>` |
 | `list_workflows`, `list_fields`, `list_people`, `list_views` | `workflow list`, `field list`, `person list`, `view list` |
@@ -140,6 +140,7 @@ key (`GRD-7`) or ID.
 | `set_assignees` | `task assign <task>` (`--set`, `--add`, `--remove`, `--clear`) |
 | `set_field_value` | `task field <task> NAME=VALUE`, `--clear NAME` |
 | `move_task` | `task move <task> --parent <p>` (`--first`, `--after <sibling>`) |
+| `add_dependency`, `remove_dependency` (`task`, `depends_on`) | `task depend <task> --on <task>`, `task undepend <task> --on <task>` |
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
@@ -158,6 +159,18 @@ Behaviour of the server worth knowing:
 - An answer to a change says `changed`. `changed: false` means it was already so, and nothing was
   written. A tool error that carries `"changed": true` means the change was made and the answer
   could not be completed: do not repeat the call.
+- A dependency makes `task` wait for `depends_on` (`keel task depend KEEL-3 --on KEEL-2`: KEEL-3
+  starts after KEEL-2 is due); both are keys or IDs of tasks of one project. `get_task` and `keel
+  task show` list the dependencies of a task in both directions: `depends_on` (`Depends on` in the
+  text) holds the tasks it waits for and `blocks` (`Blocks`) the tasks that wait for it, each with
+  its key, title and the dependency's state: `kept` (the waiting task starts after the other is
+  due), `violated` (it starts on the due day or before) or `unscheduled` (a date is missing). A
+  dependency whose other task is deleted is listed only with `--deleted` (`include_deleted`), the
+  task marked `deleted`. A task on itself, a project, tasks of two projects, a deleted task, a pair
+  that has a dependency already and a dependency that would close a cycle are refused (exit code 1,
+  a tool error of kind `validation`) and write nothing. Removing a dependency that is not there
+  changes nothing and answers `changed: false`. The answer to either call names the task it waits
+  for (`predecessor` in the server's answer, `depends_on` in the JSON of `keel`).
 - `set_description` and `set_assignees` replace the whole text or the whole set, so read the task
   with `get_task` right before. `create_task` takes no description; set it with `set_description`.
 - A date or the priority is taken away with a `clear_` argument of `update_task`, never with
@@ -290,6 +303,11 @@ lists and from names, and stay in the document and in history.
 
 - A delete says how to undo it: `Restore it with: keel task restore GRD-3` for `keel`, and a
   `restore` member (the tool and its arguments) in the answer of the server.
+- `remove_dependency` and `keel task undepend` are soft deletes too: the dependency stays in the
+  document and in history. To bring it back, add it again (`add_dependency`, `keel task depend`),
+  which writes a new one; the answer says how (`restore` in the answer of the server, `Restore it
+  with: keel task depend KEEL-3 --on KEEL-2` for `keel`). A dependency is hidden, not removed, while
+  one of its tasks is deleted.
 - Deleted projects and tasks are listed with `--deleted` (`include_deleted` in the tools) and are
   marked as deleted. The app shows them in its trash.
 - A restore brings back what the delete took, as it was, including what was below it. Deleting an

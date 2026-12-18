@@ -37,6 +37,12 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
     assert!(initialized["capabilities"].get("prompts").is_none());
     let instructions = initialized["instructions"].as_str().unwrap();
     assert!(instructions.contains("Claude via MCP"), "{instructions}");
+    for tool in ["add_dependency", "remove_dependency"] {
+        assert!(
+            instructions.contains(tool),
+            "{tool} is named: {instructions}"
+        );
+    }
 
     let listed = mcp.request("tools/list", &json!({}));
     let tools = listed["tools"].as_array().unwrap();
@@ -64,12 +70,18 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
         let reads = READ_TOOLS.iter().any(|read| name == read);
         assert_eq!(tool["annotations"]["readOnlyHint"], reads, "{name}");
         assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
-        // Only the deletes are marked destructive, and they say what they are.
-        let delete = name.as_str().unwrap().starts_with("delete_");
+        // Only the soft deletes are marked destructive, and they say what they are and how they
+        // are undone.
+        let name_text = name.as_str().unwrap();
+        let delete = name_text.starts_with("delete_") || name_text == "remove_dependency";
         assert_eq!(tool["annotations"]["destructiveHint"], delete, "{name}");
         if delete {
             let description = tool["description"].as_str().unwrap();
-            let restore = name.as_str().unwrap().replace("delete_", "restore_");
+            let restore = if name_text == "remove_dependency" {
+                "add_dependency".to_owned()
+            } else {
+                name_text.replace("delete_", "restore_")
+            };
             assert!(description.contains("soft delete"), "{name}");
             assert!(description.contains(&restore), "{name}");
             assert!(WRITE_TOOLS.contains(&restore.as_str()), "{restore}");
@@ -91,6 +103,14 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
         by_name("get_task")["inputSchema"]["required"],
         json!(["task"])
     );
+    for name in ["add_dependency", "remove_dependency"] {
+        assert_eq!(
+            by_name(name)["inputSchema"]["required"],
+            json!(["task", "depends_on"]),
+            "{name}"
+        );
+        assert_eq!(by_name(name)["annotations"]["readOnlyHint"], false);
+    }
     assert_eq!(
         by_name("search")["inputSchema"]["required"],
         json!(["text"])

@@ -29,10 +29,11 @@ use std::str::FromStr;
 
 use keel_core::{Core, Filter, resolve_item, resolve_person, resolve_project, resolve_status};
 use keel_core::{
-    DEFAULT_PAGE_LIMIT, DateFilter, Direction, FilterError, HistoryEntity, ItemKey, ItemPage,
-    ItemQuery, KeelError, LocalDate, MAX_PAGE_LIMIT, NodeId, NodeKind, Page, Predicate, Priority,
-    Query, QueryResult, SearchQuery, SortKey, SortSpec, StatusCategory, ValidationError,
-    view_history, view_item, view_item_page, view_project, view_projects,
+    DEFAULT_PAGE_LIMIT, DateFilter, DependencyRow, DependencyState, Direction, FilterError,
+    HistoryEntity, ItemDetail, ItemKey, ItemPage, ItemQuery, KeelError, LocalDate, MAX_PAGE_LIMIT,
+    Node, NodeId, NodeKind, Page, Predicate, Priority, Query, QueryResult, SearchQuery, SortKey,
+    SortSpec, StatusCategory, ValidationError, view_history, view_item, view_item_page,
+    view_project, view_projects,
 };
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use schemars::JsonSchema;
@@ -203,8 +204,11 @@ impl Op {
             }
             Self::GetTask => {
                 "Get one epic, task or subtask by key (KEEL-7) or ID, with its description in \
-                 Markdown, custom field values and the names of its status, project, parent and \
-                 assignees."
+                 Markdown, custom field values, the names of its status, project, parent and \
+                 assignees, and its dependencies: depends_on lists the tasks it waits for and \
+                 blocks the tasks that wait for it, each with its key, title and state (kept: \
+                 the dates keep the dependency, violated: the waiting task starts on or before \
+                 the other is due, unscheduled: a date is missing)."
             }
             Self::ListChildren => {
                 "List everything shown directly under a project or a task, in sibling order, one \
@@ -732,7 +736,63 @@ struct GetTaskArgs {
 
 fn get_task(core: &Core, args: &GetTaskArgs) -> Result<Value> {
     let detail = resolve_item(core, &args.task, args.include_deleted)?;
-    to_json(&view_item(core, &detail)?)
+    task_view(core, &detail, args.include_deleted)
+}
+
+/// The task at the other end of a dependency.
+#[derive(Serialize)]
+struct Related {
+    key: String,
+    id: NodeId,
+    title: String,
+    /// Whether that task is deleted (only a read that includes deleted tasks lists one).
+    deleted: bool,
+    /// Whether the dates keep the dependency: `kept`, `violated` or `unscheduled`.
+    state: DependencyState,
+}
+
+fn related(row: &DependencyRow, other: Option<&Node>) -> Option<Related> {
+    let other = other?;
+    Some(Related {
+        key: other.key.to_string(),
+        id: other.id,
+        title: other.title.clone(),
+        deleted: !other.is_live(),
+        state: row.state,
+    })
+}
+
+/// A task as the read tools show it: the core's view, and under `depends_on` the tasks it waits
+/// for (its predecessors) and under `blocks` the tasks that wait for it, oldest dependency first,
+/// each with its key, ID, title and the dependency's state. A removed dependency is not listed,
+/// and one whose other end is deleted only with `include_deleted`.
+pub(crate) fn task_view(core: &Core, detail: &ItemDetail, include_deleted: bool) -> Result<Value> {
+    let mut view = to_json(&view_item(core, detail)?)?;
+    let QueryResult::Dependencies(list) = core.query(&Query::ListDependencies {
+        project: detail.project,
+        include_deleted,
+    })?
+    else {
+        return Err(unexpected());
+    };
+    let id = detail.node.id;
+    let mut depends_on = Vec::new();
+    let mut blocks = Vec::new();
+    for row in list
+        .dependencies
+        .iter()
+        .filter(|row| row.dependency.is_live())
+    {
+        if row.dependency.to == id {
+            depends_on.extend(related(row, row.predecessor.as_ref()));
+        }
+        if row.dependency.from == id {
+            blocks.extend(related(row, row.successor.as_ref()));
+        }
+    }
+    view["depends_on"] = to_json(&depends_on)?;
+    view["blocks"] = to_json(&blocks)?;
+    Ok(view)
 }
 
 #[derive(Deserialize, JsonSchema)]
