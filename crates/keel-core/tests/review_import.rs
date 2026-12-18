@@ -12,8 +12,8 @@ mod review_import {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use keel_core::{
-        ChangeEvent, Clock, CompactionPolicy, Core, CoreConfig, NodeId, NodeKind, SteppingClock,
-        Timestamp,
+        ChangeEvent, Clock, Command, CompactionPolicy, Core, CoreConfig, NodeId, NodeKind,
+        SteppingClock, Timestamp,
     };
 
     use crate::common::{
@@ -369,5 +369,96 @@ mod review_import {
         let events = drain(&events);
         assert_eq!(events.len(), 1, "{events:?}");
         assert_last_event_names_the_version(&r.a, &events);
+    }
+
+    // ---- a repair that fails after an earlier one committed -------------------------------------
+
+    /// `replicas`, with 520 more tasks written by each, so that the repair of the key clashes
+    /// is several commits.
+    fn with_a_repair_of_several_commits(mut r: Replicas) -> Replicas {
+        let keel = project_id(&r.a, "KEEL");
+        for (core, person) in [(&mut r.a, 1), (&mut r.b, 2)] {
+            let commands = (0..520)
+                .map(|n| create_item(NodeKind::Task, keel, &format!("Item {n}")))
+                .collect();
+            core.execute(&author(person), Command::Batch { commands })
+                .unwrap();
+        }
+        r
+    }
+
+    /// The repair after the import is several commits; the second fails after the first is
+    /// durable.
+    const SECOND_REPAIR_FAILS: (usize, usize, u32) = (1, 1, MAX_PASSES);
+
+    #[test]
+    fn a_repair_that_fails_after_an_earlier_one_committed_announces_each_version_once() {
+        let mut r = with_a_repair_of_several_commits(replicas());
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        let events = r.a.subscribe();
+        let (commit, steps, passes) = SECOND_REPAIR_FAILS;
+        r.a.fail_next_repair(commit, steps, passes);
+        let imported = r.a.import_updates(&blob).unwrap();
+        assert!(imported.changed);
+        assert_eq!(imported.normalized.commits, 1, "the first repair committed");
+        assert!(imported.normalized.error.is_some());
+        assert!(!r.a.normalization().settled);
+
+        // The import, once, and then the first repair, once, with its command: nobody wrote
+        // meanwhile, so the version the reopen reads back is the one the repair announced, and
+        // no recovery event names it again.
+        let events = drain(&events);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0].command_id, None);
+        assert!(events[1].command_id.is_some(), "{events:?}");
+        assert_ne!(events[0].version, events[1].version);
+        assert_eq!(events[1].version, r.a.version().unwrap());
+    }
+
+    #[test]
+    fn a_repair_that_fails_after_an_earlier_one_committed_and_an_append_announces_the_recovery_once()
+     {
+        let armed = Arc::new(AtomicUsize::new(DISARMED));
+        let flag = Arc::clone(&armed);
+        let mut r = with_a_repair_of_several_commits(replicas_with(|dir| {
+            config(1, 11).with_clock(WritesWhenArmed {
+                inner: SteppingClock::new(Timestamp::from_millis(1_760_000_000_000), 1_000),
+                armed: flag,
+                dir: dir.to_path_buf(),
+            })
+        }));
+        let blob = r.b.export_updates_since(&r.a.version().unwrap()).unwrap();
+        let events = r.a.subscribe();
+        let (commit, steps, passes) = SECOND_REPAIR_FAILS;
+        r.a.fail_next_repair(commit, steps, passes);
+        // Another process writes when the core reads its clock for the second repair, after
+        // the first repair committed.
+        armed.store(1, Ordering::SeqCst);
+        let imported = r.a.import_updates(&blob).unwrap();
+        assert_eq!(
+            armed.load(Ordering::SeqCst),
+            DISARMED,
+            "the other process wrote"
+        );
+        assert_eq!(imported.normalized.commits, 1, "the first repair committed");
+        assert!(imported.normalized.error.is_some());
+
+        // The import, the first repair and the recovery, each once: the version the reopen
+        // reads back holds the other process's project, which no event named yet.
+        let events = drain(&events);
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events[0].command_id, None);
+        assert!(events[1].command_id.is_some(), "{events:?}");
+        assert_eq!(events[2].command_id, None);
+        assert_eq!(events[2].entities, []);
+        for (earlier, later) in [(0, 1), (0, 2), (1, 2)] {
+            assert_ne!(events[earlier].version, events[later].version, "{events:?}");
+        }
+        assert_last_event_names_the_version(&r.a, &events);
+        assert!(
+            projects(&r.a, false)
+                .iter()
+                .any(|project| project.title == "Later")
+        );
     }
 }
