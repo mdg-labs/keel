@@ -1,11 +1,12 @@
 /**
  * Where a binding is handled: by the shortcut layer, which runs the registered action with the
  * binding's ID (`global`); by the list, on the row that has the focus (`list`); by the board, on the card that has the focus
- * (`board`); by the calendar, on the day that has the focus (`calendar`); or by something
+ * (`board`); by the calendar, on the day that has the focus (`calendar`); by the Gantt chart, on
+ * the row that has the focus (`gantt`); or by something
  * else that owns the key already (`elsewhere`), which is listed here only so that no binding
  * takes it twice and so that the shortcuts dialog can name it.
  */
-export type BindingScope = "global" | "list" | "board" | "calendar" | "elsewhere";
+export type BindingScope = "global" | "list" | "board" | "calendar" | "gantt" | "elsewhere";
 
 /** How long the first key of a sequence waits for the next. */
 export const SEQUENCE_TIMEOUT_MS = 1500;
@@ -33,6 +34,7 @@ export const KEYMAP: readonly Binding[] = [
   { id: "view:list", title: "Switch to list", group: "View", scope: "global", keys: ["g l"] },
   { id: "view:board", title: "Switch to board", group: "View", scope: "global", keys: ["g b"] },
   { id: "view:calendar", title: "Switch to calendar", group: "View", scope: "global", keys: ["g c"] },
+  { id: "view:gantt", title: "Switch to Gantt", group: "View", scope: "global", keys: ["g t"] },
   { id: "new-item", title: "New item", group: "Create", scope: "global", keys: ["c"] },
   { id: "shortcuts", title: "Keyboard shortcuts", group: "Help", scope: "global", keys: ["?"] },
 
@@ -171,6 +173,18 @@ export const KEYMAP: readonly Binding[] = [
     keys: ["Enter"],
   },
 
+  { id: "gantt:next-row", title: "Next row", group: "Gantt", scope: "gantt", keys: ["j", "ArrowDown"] },
+  {
+    id: "gantt:previous-row",
+    title: "Previous row",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["k", "ArrowUp"],
+  },
+  { id: "gantt:first-row", title: "First row", group: "Gantt", scope: "gantt", keys: ["Home"] },
+  { id: "gantt:last-row", title: "Last row", group: "Gantt", scope: "gantt", keys: ["End"] },
+  { id: "gantt:open", title: "Open the item", group: "Gantt", scope: "gantt", keys: ["Enter"] },
+
   {
     id: "panel:close",
     title: "Close the item's panel",
@@ -212,7 +226,7 @@ export type Conflict = { keys: string; other: string; ids: [string, string] };
 
 /** Whether a binding belongs to one view, whose keys are live only while that view has the focus. */
 const inView = (scope: BindingScope) =>
-  scope === "list" || scope === "board" || scope === "calendar";
+  scope === "list" || scope === "board" || scope === "calendar" || scope === "gantt";
 
 /**
  * The pairs of ways to press that cannot both work: identical sequences, and a sequence that is the

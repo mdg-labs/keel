@@ -522,17 +522,16 @@ describe("the views in the sidebar", () => {
     expect(labels).toEqual(["Workspace", "Keel", "Website"]);
   });
 
-  it("lists a gantt view disabled, and a calendar view as a link to the calendar", async () => {
+  it("lists a Gantt view and a calendar view as links to their pages", async () => {
     const shell = seed();
     shell.state.views.push(
       savedView("v1", "Roadmap", { kind: "gantt", rank: "10" }),
       savedView("v2", "Releases", { kind: "calendar", rank: "20" }),
     );
     const { router } = await renderApp("/projects/p1/list");
-    const roadmap = page.getByRole("button", { name: /^Roadmap/ });
-    await expect.element(roadmap).toBeDisabled();
-    expect(page.getByRole("link", { name: "Roadmap" }).elements()).toEqual([]);
-    expect(sidebar().textContent).toContain("Gantt");
+    await viewLink("Roadmap").click();
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/gantt"));
+    expect(router.state.location.search).toMatchObject({ view: "v1" });
 
     await viewLink("Releases").click();
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/calendar"));

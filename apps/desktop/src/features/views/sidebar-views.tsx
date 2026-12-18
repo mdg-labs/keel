@@ -33,10 +33,8 @@ import { useCoreQuery } from "@/lib/use-core";
 import { type ScopeViews, useScopedViews, useViewCommand } from "./use-views";
 import { searchOfState, stateOfView } from "./view-state";
 
-const KIND_NAMES = { gantt: "Gantt" } as const;
-
 /**
- * The link a view opens: the list, the board or the calendar of `projectId`, with the view's state in the URL.
+ * The link a view opens: the list, the board, the calendar or the Gantt chart of `projectId`, with the view's state in the URL.
  * It is an element for the `render` of a menu button, which gives it its props, so it is not a component.
  */
 function viewLink(view: SavedView_Serialize, projectId: string) {
@@ -46,6 +44,9 @@ function viewLink(view: SavedView_Serialize, projectId: string) {
   }
   if (view.kind === "calendar") {
     return <Link params={{ projectId }} search={search} to="/projects/$projectId/calendar" />;
+  }
+  if (view.kind === "gantt") {
+    return <Link params={{ projectId }} search={search} to="/projects/$projectId/gantt" />;
   }
   return <Link params={{ projectId }} search={search} to="/projects/$projectId/list" />;
 }
@@ -157,18 +158,16 @@ function ViewItem({
   projectId: string | null;
   active: boolean;
 }) {
-  const later = view.kind === "gantt" ? KIND_NAMES[view.kind] : null;
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         aria-current={active ? "page" : undefined}
-        disabled={later !== null || projectId === null}
+        disabled={projectId === null}
         isActive={active}
-        render={later === null && projectId !== null ? viewLink(view, projectId) : undefined}
+        render={projectId !== null ? viewLink(view, projectId) : undefined}
       >
         <BookmarkIcon />
         <span className="truncate">{view.name}</span>
-        {later ? <span className="ms-auto text-muted-foreground text-xs">{later}</span> : null}
       </SidebarMenuButton>
       <ViewMenu siblings={siblings} view={view} />
     </SidebarMenuItem>

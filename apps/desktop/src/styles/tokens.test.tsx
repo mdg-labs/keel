@@ -42,6 +42,9 @@ const PAIRS: Pair[] = [
     MARK,
   ),
   ...pairs(["brand-ring", "card-border-hover"], SURFACES, MARK),
+  // The bars and links of the Gantt chart (docs/design.md section 6.12): to do, in progress and
+  // done bars, and the violated link, against the pane.
+  ...pairs(["muted-foreground", "brand-ring", "foreground", "success-foreground", "destructive"], ["background"], MARK),
 ];
 
 // Every token the design guide names in sections 2.1 to 2.4, for the definition check.

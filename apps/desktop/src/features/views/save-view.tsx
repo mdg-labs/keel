@@ -164,7 +164,7 @@ function SaveViewDialog({
 /**
  * The "Save view" control of the toolbar: it asks for a name and for who can see the view (this
  * project, or every one), and sends the kind of the page and the state on screen to the core (the
- * state of the board and the calendar is their filter alone, see `stateOfSearch`).
+ * state of the board, the calendar and the Gantt chart is their filter alone, see `stateOfSearch`).
  * `onSaved` gets the ID of the new view. A read-only workspace cannot save one.
  */
 export function SaveViewButton({

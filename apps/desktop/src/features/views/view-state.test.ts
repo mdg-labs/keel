@@ -164,3 +164,26 @@ describe("a calendar view", () => {
     });
   });
 });
+
+describe("a Gantt view", () => {
+  const today = "2026-01-01";
+
+  it("keeps the filter alone, as a board view does, whatever the URL or the view stores", () => {
+    const gantt = { conditions: FILTER.all, sorts: [], group: null };
+    expect(stateOfSearch(SORTED, "gantt")).toEqual(gantt);
+    expect(stateOfView(stored("gantt")).state).toEqual(gantt);
+    expect(searchOfState(stateOfView(stored("gantt")).state, "gantt")).toEqual({ filter: FILTER });
+    expect(hasState({ sort: "title", group: "status" }, "gantt")).toBe(false);
+    expect(hasState({ filter: FILTER }, "gantt")).toBe(true);
+  });
+
+  it("compares the conditions alone and keeps the stored sort and grouping when updated", () => {
+    expect(isModified(SORTED, stored("gantt"))).toBe(false);
+    expect(isModified({ ...SORTED, filter: undefined }, stored("gantt"))).toBe(true);
+    expect(viewUpdate(stateOfSearch(SORTED, "gantt"), "gantt", today)).toEqual({
+      filter: { type: "set", value: IN_PROGRESS },
+      sort: { type: "keep" },
+      group_by: { type: "keep" },
+    });
+  });
+});

@@ -4,6 +4,7 @@ import {
   ColumnsIcon,
   FolderIcon,
   FolderPlusIcon,
+  GanttChartIcon,
   KeyboardIcon,
   ListIcon,
   PlusIcon,
@@ -41,6 +42,12 @@ function openView(
   } else if (view === "calendar") {
     void context.navigate({
       to: "/projects/$projectId/calendar",
+      params,
+      search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
+    });
+  } else if (view === "gantt") {
+    void context.navigate({
+      to: "/projects/$projectId/gantt",
       params,
       search: keepSearch ? (previous) => ({ ...previous, view: undefined }) : {},
     });
@@ -136,6 +143,19 @@ const FIXED_ACTIONS: readonly Action[] = [
       context.view !== null && context.view !== "calendar" && context.projectId !== undefined,
     run: (context) => {
       if (context.projectId !== undefined) openView(context, context.projectId, "calendar", true);
+    },
+  },
+  {
+    id: "view:gantt",
+    title: "Switch to Gantt",
+    group: "View",
+    keywords: ["timeline", "schedule", "dates", "chart"],
+    shortcut: shortcutOf("view:gantt"),
+    icon: GanttChartIcon,
+    isAvailable: (context) =>
+      context.view !== null && context.view !== "gantt" && context.projectId !== undefined,
+    run: (context) => {
+      if (context.projectId !== undefined) openView(context, context.projectId, "gantt", true);
     },
   },
   {

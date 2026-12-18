@@ -1,0 +1,168 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { KindIcon } from "@/components/marks";
+import type { GridColumn, GanttStatic } from "dhtmlx-gantt";
+import type { LocalDate } from "@/lib/bindings.gen";
+import type { GanttItem } from "./data";
+import type { GanttScale } from "./gantt-search";
+
+/** The sizes of docs/design.md section 6.12, in pixels. */
+export const ROW_HEIGHT = 32;
+export const BAR_HEIGHT = 22;
+export const HEADER_HEIGHT = 28;
+
+/** The width of the pane below which the grid drops its key column, and then its start column. */
+export const KEY_COLUMN_MIN_PANE = 900;
+export const START_COLUMN_MIN_PANE = 820;
+
+/** What the chart's own tasks carry besides what DHTMLX reads. */
+export type KeelFields = { keel: GanttItem };
+
+const escapes: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;",
+};
+
+/** Text for a template, whose result DHTMLX inserts as HTML. */
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (character) => escapes[character] as string);
+}
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+/** A date-only value as the calendar day it names in any time zone, written as in the list. */
+export function formatDay(day: LocalDate): string {
+  const parsed = new Date(`${day}T00:00:00Z`);
+  return Number.isNaN(parsed.getTime()) ? day : dateFormat.format(parsed);
+}
+
+function dateCell(day: LocalDate | null, overdue = false): string {
+  if (day === null) return '<span class="keel-none">&mdash;</span>';
+  const text = `<time datetime="${escapeHtml(day)}">${escapeHtml(formatDay(day))}</time>`;
+  return overdue ? `<span class="keel-overdue">${text}</span>` : text;
+}
+
+const kindIcons = new Map<GanttItem["kind"], string>();
+
+/** The kind icon of docs/design.md section 5.5, drawn by the mark itself, as markup. */
+function kindIcon(kind: GanttItem["kind"]): string {
+  let markup = kindIcons.get(kind);
+  if (markup === undefined) {
+    markup = renderToStaticMarkup(createElement(KindIcon, { kind }));
+    kindIcons.set(kind, markup);
+  }
+  return markup;
+}
+
+const itemOf = (task: unknown) => (task as KeelFields).keel;
+
+/** The width of the grid for a pane of `width` pixels: it narrows with each column it drops, and the timeline takes the rest. */
+export function gridWidthFor(width: number): number {
+  if (width >= KEY_COLUMN_MIN_PANE) return 520;
+  if (width >= START_COLUMN_MIN_PANE) return 440;
+  return 340;
+}
+
+/** The grid's columns for a pane of `width` pixels: key, title, start and due. */
+export function columnsFor(width: number): GridColumn[] {
+  const columns: GridColumn[] = [];
+  if (width >= KEY_COLUMN_MIN_PANE) {
+    columns.push({
+      name: "key",
+      label: "Key",
+      width: 72,
+      template: (task: unknown) => `<span class="keel-key">${escapeHtml(itemOf(task).key)}</span>`,
+    });
+  }
+  columns.push({
+    name: "text",
+    label: "Title",
+    tree: true,
+    width: "*",
+    min_width: 160,
+    template: (task: unknown) => {
+      const item = itemOf(task);
+      return `<span class="keel-kind">${kindIcon(item.kind)}</span><span class="keel-title">${escapeHtml(item.title)}</span>`;
+    },
+  });
+  if (width >= START_COLUMN_MIN_PANE) {
+    columns.push({
+      name: "start",
+      label: "Start",
+      width: 104,
+      template: (task: unknown) => dateCell(itemOf(task).start),
+    });
+  }
+  columns.push({
+    name: "due",
+    label: "Due",
+    width: 104,
+    template: (task: unknown) => {
+      const item = itemOf(task);
+      return dateCell(item.due, item.overdue);
+    },
+  });
+  return columns;
+}
+
+const dayLabel = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+const monthLabel = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
+
+type ScaleSetting = { unit: "day" | "week" | "month"; width: number; format: (date: Date) => string };
+
+/** The one line of the timeline's header for each scale, and the width of its cells. */
+export const SCALES: Readonly<Record<GanttScale, ScaleSetting>> = {
+  day: { unit: "day", width: 48, format: (date) => dayLabel.format(date) },
+  week: { unit: "week", width: 72, format: (date) => dayLabel.format(date) },
+  month: { unit: "month", width: 88, format: (date) => monthLabel.format(date) },
+};
+
+/** Puts `scale` on the chart; the caller draws it again. */
+export function applyScale(g: GanttStatic, scale: GanttScale): void {
+  const setting = SCALES[scale];
+  g.config.scales = [{ unit: setting.unit, step: 1, format: setting.format }];
+  g.config.min_column_width = setting.width;
+}
+
+/**
+ * Everything of the chart that does not depend on the data: sizes, the tree, the templates and
+ * the edit paths that are closed outright (docs/design.md section 6.12, ADR-0010). The events that
+ * veto an edit are attached by the mount.
+ */
+export function configure(g: GanttStatic, paneWidth: number): void {
+  const { config, templates } = g;
+  config.readonly = true;
+  config.details_on_dblclick = false;
+  config.details_on_create = false;
+  config.drag_move = false;
+  config.drag_resize = false;
+  config.drag_progress = false;
+  config.drag_links = false;
+  config.order_branch = false;
+  config.show_progress = false;
+  config.show_links = false;
+  config.show_errors = false;
+  config.show_unscheduled = true;
+  config.open_tree_initially = true;
+  config.fit_tasks = true;
+  config.row_height = ROW_HEIGHT;
+  config.bar_height = BAR_HEIGHT;
+  config.scale_height = HEADER_HEIGHT;
+  config.grid_width = gridWidthFor(paneWidth);
+  config.columns = columnsFor(paneWidth);
+
+  templates.task_text = () => "";
+  templates.task_class = (_start: Date, _end: Date, task: unknown) => {
+    const { category } = itemOf(task);
+    return `keel-bar keel-bar-${category ?? "todo"}`;
+  };
+  templates.tooltip_text = (_start: Date, _end: Date, task: unknown) => {
+    const item = itemOf(task);
+    const dates = [item.start, item.due].filter((day): day is LocalDate => day !== null);
+    const when = [...new Set(dates)].map(formatDay).join(" \u2013 ");
+    return `<span class="keel-tip-key">${escapeHtml(item.key)}</span> ${escapeHtml(item.title)}<br>${escapeHtml(when)}`;
+  };
+}
