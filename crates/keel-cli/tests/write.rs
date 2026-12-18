@@ -96,6 +96,34 @@ fn refused(data: &TempDir, args: &[&str]) -> Out {
     out
 }
 
+/// The ID of the workspace called `name`, as `workspace list` says it.
+fn workspace_id(data: &TempDir, name: &str) -> String {
+    ok(data, &["--json", "workspace", "list"])
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Runs a command line the CLI printed, as printed, in a process whose environment chooses the
+/// workspace `chosen`.
+fn replay(data: &TempDir, printed: &str, chosen: &str) -> Out {
+    let words: Vec<&str> = printed.split_whitespace().collect();
+    assert_eq!(words[0], "keel", "{printed}");
+    finish(
+        keel(&dir(data))
+            .env("KEEL_WORKSPACE", chosen)
+            .args(&words[1..])
+            .output()
+            .unwrap(),
+    )
+}
+
 fn shown(data: &TempDir, task: &str) -> Value {
     ok(data, &["--json", "task", "show", task]).json()
 }
@@ -161,8 +189,10 @@ fn a_project_is_created_renamed_deleted_and_restored() {
     );
 
     let text = ok(&data, &["project", "delete", "GRD"]).stdout;
+    let home = workspace_id(&data, "Home");
     assert!(
-        text.contains("Deleted project GRD") && text.contains("keel project restore GRD"),
+        text.contains("Deleted project GRD")
+            && text.contains(&format!("keel --workspace {home} project restore {id}\n")),
         "{text}"
     );
     let deleted = ok(&data, &["--json", "project", "list"]).json();
@@ -456,23 +486,14 @@ fn a_description_keeps_its_line_breaks_whether_it_comes_from_an_argument_a_file_
 }
 
 #[test]
-fn the_restore_command_names_the_workspace_that_was_given_as_an_option() {
+fn the_restore_command_names_the_workspace_and_the_entity() {
     let data = TempDir::new();
     setup(&data);
     let mut work = create(&data, "Work", 2);
     let work_project = project(&mut work, "Keel", "KEEL");
     item(&mut work, NodeKind::Task, work_project, "Work task");
     drop(work);
-    let workspaces = ok(&data, &["--json", "workspace", "list"]).json();
-    let home = workspaces
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["name"] == "Home")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let home = workspace_id(&data, "Home");
 
     // The printed command, run as printed, restores what the delete took.
     let run_printed = |printed: &str| {
@@ -488,9 +509,10 @@ fn the_restore_command_names_the_workspace_that_was_given_as_an_option() {
         args.extend_from_slice(delete);
         let deleted = ok(&data, &args).json();
         let printed = deleted["restore"].as_str().unwrap().to_owned();
-        assert!(
-            printed.starts_with(&format!("keel --workspace {home} {kind} restore ")),
-            "{printed}"
+        let id = deleted["id"].as_str().unwrap().to_owned();
+        assert_eq!(
+            printed,
+            format!("keel --workspace {home} {kind} restore {id}")
         );
         let mut args = vec!["--workspace", "Home"];
         args.extend_from_slice(delete);
@@ -500,7 +522,7 @@ fn the_restore_command_names_the_workspace_that_was_given_as_an_option() {
         let text = ok(&data, &args).stdout;
         assert!(
             text.contains(&format!(
-                "Restore it with: keel --workspace {home} {kind} restore"
+                "Restore it with: keel --workspace {home} {kind} restore {id}"
             )),
             "{text}"
         );
@@ -525,17 +547,73 @@ fn the_restore_command_names_the_workspace_that_was_given_as_an_option() {
         "{shown}"
     );
 
-    // Without the option the hint stays as it is, and so does the other workspace.
+    // Without the option the hint names the workspace the command chose, and the other
+    // workspace is as it was.
     let single = TempDir::new();
     setup(&single);
     let deleted = ok(&single, &["--json", "task", "delete", "KEEL-2"]).json();
-    assert_eq!(deleted["restore"], "keel task restore KEEL-2");
+    assert_eq!(
+        deleted["restore"],
+        format!(
+            "keel --workspace {} task restore {}",
+            workspace_id(&single, "Home"),
+            deleted["id"].as_str().unwrap()
+        )
+    );
     let work_task = ok(
         &data,
         &["--json", "--workspace", "Work", "task", "show", "KEEL-1"],
     )
     .json();
     assert_eq!(work_task["title"], "Work task");
+}
+
+#[test]
+fn a_printed_restore_command_acts_on_the_workspace_and_entities_it_names() {
+    let data = TempDir::new();
+    setup(&data);
+    // A second workspace with the same keys: KEEL, KEEL-1 and KEEL-2.
+    let mut work = create(&data, "Work", 2);
+    let work_project = project(&mut work, "Keel", "KEEL");
+    let work_epic = item(&mut work, NodeKind::Epic, work_project, "Work epic");
+    item(&mut work, NodeKind::Task, work_epic, "Work task");
+    drop(work);
+    let (home, work) = (workspace_id(&data, "Home"), workspace_id(&data, "Work"));
+
+    // What a delete prints in one workspace names that workspace, not the one a run chooses.
+    let deleted = ok(
+        &data,
+        &["--json", "--workspace", "Home", "task", "delete", "KEEL-2"],
+    )
+    .json();
+    let home_restore = deleted["restore"].as_str().unwrap().to_owned();
+    let home_task = deleted["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        home_restore,
+        format!("keel --workspace {home} task restore {home_task}")
+    );
+    let deleted = ok(
+        &data,
+        &["--json", "--workspace", "Work", "task", "delete", "KEEL-2"],
+    )
+    .json();
+    assert_eq!(
+        deleted["restore"],
+        format!(
+            "keel --workspace {work} task restore {}",
+            deleted["id"].as_str().unwrap()
+        )
+    );
+
+    // Restored from a run whose environment chooses Work, the Home task is back and the Work task
+    // of the same key stays deleted.
+    let restored = replay(&data, &home_restore, "Work");
+    assert_eq!(restored.code, 0, "{restored:?}");
+    let in_home = ok(&data, &["--json", "--workspace", "Home", "task", "list"]).keys();
+    let in_work = ok(&data, &["--json", "--workspace", "Work", "task", "list"]).keys();
+    assert!(in_home.contains(&"KEEL-2".to_owned()), "{in_home:?}");
+    assert!(!in_work.contains(&"KEEL-2".to_owned()), "{in_work:?}");
+    assert_ne!(home, work);
 }
 
 #[test]
@@ -1057,7 +1135,14 @@ fn status_assign_move_delete_and_restore_each_run_one_core_command() {
 
     let deleted = ok(&data, &["--json", "task", "delete", "KEEL-3"]).json();
     assert_eq!(deleted["action"], "deleted");
-    assert_eq!(deleted["restore"], "keel task restore KEEL-3");
+    assert_eq!(
+        deleted["restore"],
+        format!(
+            "keel --workspace {} task restore {}",
+            workspace_id(&data, "Home"),
+            deleted["id"].as_str().unwrap()
+        )
+    );
     let text = ok(&data, &["task", "show", "KEEL-3", "--deleted"]).stdout;
     assert!(text.contains("Deleted:"), "{text}");
     assert!(
@@ -1937,7 +2022,13 @@ fn undepend_removes_the_dependency_says_how_to_add_it_again_and_changes_nothing_
     assert_eq!(removed["action"], "dependency_removed");
     assert_eq!(removed["key"], "KEEL-3");
     assert_eq!(removed["depends_on"]["key"], "KEEL-2");
-    assert_eq!(removed["restore"], "keel task depend KEEL-3 --on KEEL-2");
+    let home = workspace_id(&data, "Home");
+    let (task_id, on_id) = (
+        removed["id"].as_str().unwrap().to_owned(),
+        removed["depends_on"]["id"].as_str().unwrap().to_owned(),
+    );
+    let restore = format!("keel --workspace {home} task depend {task_id} --on {on_id}");
+    assert_eq!(removed["restore"], restore.as_str());
     assert_ne!(version(&data), before);
     assert_eq!(related(&shown(&data, "KEEL-3"), "depends_on"), []);
     assert_eq!(related(&shown(&data, "KEEL-2"), "blocks"), []);
@@ -1966,7 +2057,7 @@ fn undepend_removes_the_dependency_says_how_to_add_it_again_and_changes_nothing_
     assert!(text.starts_with("Made task KEEL-3 ("), "{text}");
     let text = ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-2"]).stdout;
     assert!(
-        text.contains("Restore it with: keel task depend KEEL-3 --on KEEL-2\n"),
+        text.contains(&format!("Restore it with: {restore}\n")),
         "{text}"
     );
     ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);

@@ -21,8 +21,8 @@ use std::path::Path;
 
 use keel_core::{
     ChangedEntity, Command, Core, Executed, FieldType, ItemDetail, KeelError, NodeId, NodeKind,
-    Patch, PersonId, Place, Version, resolve_field, resolve_field_values, resolve_item,
-    resolve_person, resolve_project, resolve_status, resolve_workflow,
+    Patch, PersonId, Place, Version, WorkspaceId, resolve_field, resolve_field_values,
+    resolve_item, resolve_person, resolve_project, resolve_status, resolve_workflow,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -82,11 +82,23 @@ pub enum Action {
     Restored,
 }
 
+/// A command line for the user to run again, as the CLI prints it. It names the workspace this
+/// run chose by its ID and every entity by its ID, because the folder's other workspaces can
+/// hold the same keys and a key can change or be renumbered, while an ID names the same entity
+/// whatever the environment holds. A workspace without a readable ID cannot be named.
+fn command_line(workspace: Option<WorkspaceId>, words: &str) -> String {
+    match workspace {
+        Some(workspace) => format!("keel --workspace {workspace} {words}"),
+        None => format!("keel {words}"),
+    }
+}
+
 /// A `task create` that made the task and then failed to describe it.
 #[derive(Debug)]
 pub struct Partial {
     key: String,
     id: NodeId,
+    workspace: Option<WorkspaceId>,
     error: KeelError,
 }
 
@@ -94,8 +106,11 @@ impl Partial {
     pub fn message(&self) -> String {
         format!(
             "created {} ({}) but its description is missing: {}\n\
-             set it with: keel task describe {} <TEXT>",
-            self.key, self.id, self.error, self.key
+             set it with: {}",
+            self.key,
+            self.id,
+            self.error,
+            command_line(self.workspace, &format!("task describe {} <TEXT>", self.id))
         )
     }
 
@@ -128,20 +143,13 @@ pub fn run(command: &Cli, settings: &Settings) -> Done {
 
 fn answer(command: &Cli, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
     let (mut core, workspace) = read::connect(settings, notes)?;
-    let mut written = match command {
-        Cli::Project { command } => project(&mut core, command)?,
-        Cli::Task { command } => task(&mut core, command)?,
+    let written = match command {
+        Cli::Project { command } => project(&mut core, command, workspace)?,
+        Cli::Task { command } => task(&mut core, command, workspace)?,
         _ => {
             return Err(KeelError::Storage("a read was run as a write".to_owned()).into());
         }
     };
-    // A command run as printed has to find the workspace this one chose; the environment is
-    // inherited, an option is not.
-    if let (true, Some(workspace), Some(restore)) =
-        (settings.workspace_option, workspace, &mut written.restore)
-    {
-        *restore = restore.replacen("keel ", &format!("keel --workspace {workspace} "), 1);
-    }
     Ok(Answer::Written(Box::new(written)))
 }
 
@@ -160,7 +168,11 @@ fn one_or_batch(mut commands: Vec<Command>) -> Command {
     }
 }
 
-fn project(core: &mut Core, command: &ProjectCommand) -> Result<Written> {
+fn project(
+    core: &mut Core,
+    command: &ProjectCommand,
+    workspace: Option<WorkspaceId>,
+) -> Result<Written> {
     match command {
         ProjectCommand::Create(args) => create_project(core, args),
         ProjectCommand::Rename { project, name } => {
@@ -191,7 +203,10 @@ fn project(core: &mut Core, command: &ProjectCommand) -> Result<Written> {
                 found.id,
                 &executed,
             );
-            done.restore = Some(format!("keel project restore {key}"));
+            done.restore = Some(command_line(
+                workspace,
+                &format!("project restore {}", found.id),
+            ));
             Ok(done)
         }
         ProjectCommand::Restore { project } => {
@@ -240,9 +255,9 @@ fn create_project(core: &mut Core, args: &ProjectCreateArgs) -> Result<Written> 
     ))
 }
 
-fn task(core: &mut Core, command: &TaskCommand) -> Result<Written> {
+fn task(core: &mut Core, command: &TaskCommand, workspace: Option<WorkspaceId>) -> Result<Written> {
     match command {
-        TaskCommand::Create(args) => create_task(core, args),
+        TaskCommand::Create(args) => create_task(core, args, workspace),
         TaskCommand::Edit(args) => edit_task(core, args),
         TaskCommand::Describe(args) => describe_task(core, args),
         TaskCommand::Status { task, status } => {
@@ -260,13 +275,16 @@ fn task(core: &mut Core, command: &TaskCommand) -> Result<Written> {
         TaskCommand::Assign(args) => assign_task(core, args),
         TaskCommand::Field(args) => field_task(core, args),
         TaskCommand::Move(args) => move_task(core, args),
-        TaskCommand::Depend(args) => depend_task(core, args, true),
-        TaskCommand::Undepend(args) => depend_task(core, args, false),
+        TaskCommand::Depend(args) => depend_task(core, args, true, workspace),
+        TaskCommand::Undepend(args) => depend_task(core, args, false, workspace),
         TaskCommand::Delete { task } => {
             let item = resolve_item(core, task, true)?;
             let executed = execute(core, Command::DeleteItem { id: item.node.id })?;
             let mut done = item_written(Action::Deleted, &item, &executed);
-            done.restore = Some(format!("keel task restore {}", item.node.key));
+            done.restore = Some(command_line(
+                workspace,
+                &format!("task restore {}", item.node.id),
+            ));
             Ok(done)
         }
         TaskCommand::Restore { task } => {
@@ -289,7 +307,11 @@ struct Added {
     executed: Executed,
 }
 
-fn create_task(core: &mut Core, args: &TaskCreateArgs) -> Result<Written> {
+fn create_task(
+    core: &mut Core,
+    args: &TaskCreateArgs,
+    workspace: Option<WorkspaceId>,
+) -> Result<Written> {
     let under = match (&args.project, &args.parent) {
         (Some(project), None) => {
             let project = resolve_project(core, project, false)?;
@@ -348,7 +370,7 @@ fn create_task(core: &mut Core, args: &TaskCreateArgs) -> Result<Written> {
         &added.executed,
     );
     if let Some(text) = description {
-        done.version = add_description(core, &added, text)?.version;
+        done.version = add_description(core, &added, text, workspace)?.version;
     }
     Ok(done)
 }
@@ -373,13 +395,19 @@ fn add_task(core: &mut Core, command: Command) -> Result<Added> {
 
 /// Writes the description of a task `add_task` made; a failure is the one that says the task
 /// exists without it.
-fn add_description(core: &mut Core, added: &Added, text: String) -> Result<Executed> {
+fn add_description(
+    core: &mut Core,
+    added: &Added,
+    text: String,
+    workspace: Option<WorkspaceId>,
+) -> Result<Executed> {
     execute(core, Command::SetDescription { id: added.id, text }).map_err(|error| {
-        Failure::Partial(Partial {
+        Failure::Partial(Box::new(Partial {
             key: added.key.clone(),
             id: added.id,
+            workspace,
             error,
-        })
+        }))
     })
 }
 
@@ -486,7 +514,12 @@ fn move_task(core: &mut Core, args: &TaskMoveArgs) -> Result<Written> {
 /// core's command (`from`) is the `--on` task and its successor (`to`) the task. Both ends are
 /// resolved with deleted tasks included, so that the core says that one is deleted, and so that a
 /// dependency on a deleted task can still be removed.
-fn depend_task(core: &mut Core, args: &TaskDependArgs, add: bool) -> Result<Written> {
+fn depend_task(
+    core: &mut Core,
+    args: &TaskDependArgs,
+    add: bool,
+    workspace: Option<WorkspaceId>,
+) -> Result<Written> {
     let task = resolve_item(core, &args.task, true)?;
     let predecessor = resolve_item(core, &args.on, true)?;
     let (from, to) = (predecessor.node.id, task.node.id);
@@ -502,7 +535,10 @@ fn depend_task(core: &mut Core, args: &TaskDependArgs, add: bool) -> Result<Writ
     let executed = execute(core, command)?;
     let mut done = item_written(action, &task, &executed);
     if !add && executed.change.is_some() {
-        done.restore = Some(format!("keel task depend {} --on {on}", task.node.key));
+        done.restore = Some(command_line(
+            workspace,
+            &format!("task depend {to} --on {from}"),
+        ));
     }
     done.depends_on = Some(Predecessor { key: on, id: from });
     Ok(done)
@@ -768,7 +804,10 @@ mod tests {
         assert_eq!(added.key, "KEEL-1");
 
         core.fail_next_command_after(1);
-        let failure = add_description(&mut core, &added, "the text".to_owned()).unwrap_err();
+        let workspace = summary.id;
+        assert!(workspace.is_some());
+        let failure =
+            add_description(&mut core, &added, "the text".to_owned(), workspace).unwrap_err();
         assert_eq!(failure.code(), 1);
         let Failure::Partial(partial) = &failure else {
             panic!("not a partial failure: {}", failure.text());
@@ -779,7 +818,14 @@ mod tests {
             text.contains("created KEEL-1") && text.contains("description is missing"),
             "{text}"
         );
-        assert!(text.contains("keel task describe KEEL-1"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "set it with: keel --workspace {} task describe {} <TEXT>",
+                workspace.unwrap(),
+                added.id
+            )),
+            "{text}"
+        );
         let json: Value = serde_json::from_str(&failure.json()).unwrap();
         assert_eq!(json["kind"], "storage");
         assert_eq!(json["created"]["key"], "KEEL-1");
@@ -792,7 +838,7 @@ mod tests {
             (held.node.title.as_str(), held.description.as_str()),
             ("Half", "")
         );
-        add_description(&mut core, &added, "the text".to_owned()).unwrap();
+        add_description(&mut core, &added, "the text".to_owned(), workspace).unwrap();
         assert_eq!(
             resolve_item(&core, "KEEL-1", false).unwrap().description,
             "the text"

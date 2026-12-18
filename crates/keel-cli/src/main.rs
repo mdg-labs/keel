@@ -39,7 +39,7 @@ enum Failure {
     /// The answer could not be written.
     Output(String),
     /// A `task create` that made the task and could not describe it.
-    Partial(write::Partial),
+    Partial(Box<write::Partial>),
 }
 
 impl Failure {
@@ -175,11 +175,7 @@ fn settings(cli: &Cli) -> Result<Settings, Failure> {
         Some(text) => given("--agent", text)?,
         None => env_text("KEEL_AGENT")?.unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
     };
-    Ok(Settings {
-        workspace,
-        workspace_option: cli.workspace.is_some(),
-        agent,
-    })
+    Ok(Settings { workspace, agent })
 }
 
 /// An option's value, which has to say something.

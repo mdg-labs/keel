@@ -23,8 +23,6 @@ pub const DEFAULT_AGENT: &str = "Claude";
 /// Who reads, and which workspace, as the command line and the environment settled it.
 pub struct Settings {
     pub workspace: Option<String>,
-    /// Whether `workspace` came from `--workspace`, not from the environment.
-    pub workspace_option: bool,
     pub agent: String,
 }
 
