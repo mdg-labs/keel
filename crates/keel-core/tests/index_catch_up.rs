@@ -62,10 +62,13 @@ mod index_catch_up {
         ["index.sqlite", "index.sqlite-wal"]
             .into_iter()
             .filter_map(|name| {
-                fs::read(dir.join(name))
-                    .ok()
-                    .filter(|bytes| !bytes.is_empty())
-                    .map(|bytes| (name.to_owned(), bytes))
+                let path = dir.join(name);
+                match fs::read(&path) {
+                    Ok(bytes) if bytes.is_empty() => None,
+                    Ok(bytes) => Some((name.to_owned(), bytes)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => panic!("{} cannot be read: {error}", path.display()),
+                }
             })
             .collect()
     }
