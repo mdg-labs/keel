@@ -276,6 +276,28 @@ fn input_that_cannot_be_read_is_wrong_usage() {
 }
 
 #[test]
+fn an_unknown_option_is_wrong_usage_and_not_json_input() {
+    let data = TempDir::new();
+    setup(&data);
+    let before = version(&data);
+
+    for command in ["query", "exec"] {
+        let out = run_keel(&data, &[command, "--bogus"]);
+        assert_eq!(out.code, 2, "{command}: {out:?}");
+        assert!(out.stderr.contains("--bogus"), "{command}: {out:?}");
+        assert!(
+            out.stderr.contains("unexpected argument"),
+            "{command}: {out:?}"
+        );
+        assert!(out.stdout.is_empty(), "{command}: {out:?}");
+    }
+    assert_eq!(version(&data), before);
+
+    let out = with_stdin(&data, &["query", "-"], br#"{"type": "list_projects"}"#);
+    assert_eq!(out.code, 0, "{out:?}");
+}
+
+#[test]
 fn a_command_with_an_unknown_field_a_repeated_key_or_a_wrong_type_changes_nothing() {
     let data = TempDir::new();
     setup(&data);

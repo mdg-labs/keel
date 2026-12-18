@@ -635,7 +635,7 @@ Example:
 #[command(group = ArgGroup::new("source").required(true).args(["json_text", "file"]))]
 pub struct QueryArgs {
     /// The query as JSON; - reads it from standard input
-    #[arg(value_name = "JSON", allow_hyphen_values = true)]
+    #[arg(value_name = "JSON")]
     pub json_text: Option<String>,
     /// Read the JSON from this file; - reads standard input
     #[arg(long, value_name = "PATH")]
@@ -646,7 +646,7 @@ pub struct QueryArgs {
 #[command(group = ArgGroup::new("source").required(true).args(["json_text", "file", "list"]))]
 pub struct ExecArgs {
     /// The command as JSON; - reads it from standard input
-    #[arg(value_name = "JSON", allow_hyphen_values = true)]
+    #[arg(value_name = "JSON")]
     pub json_text: Option<String>,
     /// Read the JSON from this file; - reads standard input
     #[arg(long, value_name = "PATH")]
