@@ -100,11 +100,19 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
         let reads = READ_TOOLS.iter().any(|read| name == read);
         assert_eq!(tool["annotations"]["readOnlyHint"], reads, "{name}");
         assert_eq!(tool["annotations"]["openWorldHint"], false, "{name}");
-        // Only the soft deletes are marked destructive, and they say what they are and how they
-        // are undone.
+        // The soft deletes and the tools that can empty a value are marked destructive; the soft
+        // deletes say what they are and how they are undone.
         let name_text = name.as_str().unwrap();
         let delete = name_text.starts_with("delete_") || name_text == "remove_dependency";
-        assert_eq!(tool["annotations"]["destructiveHint"], delete, "{name}");
+        let removes = delete
+            || [
+                "set_description",
+                "set_assignees",
+                "set_field_value",
+                "update_task",
+            ]
+            .contains(&name_text);
+        assert_eq!(tool["annotations"]["destructiveHint"], removes, "{name}");
         if delete {
             let description = tool["description"].as_str().unwrap();
             let restore = if name_text == "remove_dependency" {

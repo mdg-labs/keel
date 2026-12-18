@@ -282,10 +282,20 @@ impl Op {
         }
     }
 
+    /// Whether the tool can remove something that is there: the soft deletes, and the tools whose
+    /// input can empty a value (an empty description, no assignees, a cleared field value, a
+    /// date or the priority taken away). MCP calls a tool that makes only additive updates not
+    /// destructive.
     const fn destructive(self) -> bool {
         matches!(
             self,
-            Self::DeleteProject | Self::DeleteTask | Self::RemoveDependency
+            Self::DeleteProject
+                | Self::DeleteTask
+                | Self::RemoveDependency
+                | Self::SetDescription
+                | Self::SetAssignees
+                | Self::SetFieldValue
+                | Self::UpdateTask
         )
     }
 
@@ -293,8 +303,8 @@ impl Op {
         !matches!(self, Self::CreateProject | Self::CreateTask)
     }
 
-    /// The tool as `tools/list` shows it: it writes, deletes are marked destructive, and the
-    /// schema of its arguments is closed.
+    /// The tool as `tools/list` shows it: it writes, the tools that can remove something are
+    /// marked destructive, and the schema of its arguments is closed.
     #[must_use]
     pub fn definition(self) -> Tool {
         let base = Tool::new(self.name(), self.description(), JsonObject::new());
@@ -1018,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn every_write_tool_is_described_and_only_the_soft_deletes_are_destructive() {
+    fn every_write_tool_is_described_and_the_tools_that_can_remove_a_value_are_destructive() {
         for op in Op::ALL {
             let tool = op.definition();
             assert_eq!(tool.name, op.name());
@@ -1028,7 +1038,15 @@ mod tests {
             assert_eq!(annotations.read_only_hint, Some(false), "{}", op.name());
             assert_eq!(annotations.open_world_hint, Some(false), "{}", op.name());
             let delete = op.name().starts_with("delete_") || op == Op::RemoveDependency;
-            assert_eq!(annotations.destructive_hint, Some(delete), "{}", op.name());
+            let removes = delete
+                || [
+                    Op::SetDescription,
+                    Op::SetAssignees,
+                    Op::SetFieldValue,
+                    Op::UpdateTask,
+                ]
+                .contains(&op);
+            assert_eq!(annotations.destructive_hint, Some(removes), "{}", op.name());
             if delete {
                 let restore = if op == Op::RemoveDependency {
                     "add_dependency".to_owned()
