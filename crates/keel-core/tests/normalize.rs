@@ -1825,10 +1825,16 @@ mod normalize {
             b.execute(&author(2), create.clone()).unwrap();
         }
         let mut explicit = create_item(NodeKind::Task, project, "Explicit");
+        let chosen = live_in(&workflow_of(&b), StatusCategory::InProgress)[0];
         if let Command::CreateItem { status, .. } = &mut explicit {
-            *status = Some(live_in(&workflow_of(&b), StatusCategory::InProgress)[0]);
+            *status = Some(chosen);
         }
-        b.execute(&author(2), explicit).unwrap();
+        let done = b.execute(&author(2), explicit).unwrap();
+        assert_eq!(
+            item(&b, crate::common::created_item(&done)).status,
+            Some(chosen),
+            "the item holds the status it was created with"
+        );
 
         // Any command that brings a live status of the category back clears the state.
         let doing = live_in(&workflow_of(&a), StatusCategory::InProgress)[0];
