@@ -84,15 +84,29 @@ export type Condition = BuiltinCondition | CustomCondition;
 
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+/**
+ * The UTC midnight that starts `day`, `offsetDays` later. `Date.UTC` reads the years 0 to 99 as
+ * 1900 to 1999, so the year is set on its own.
+ */
+export function utcDate(day: LocalDate, offsetDays = 0): Date {
+  const [year, month, date] = day.split("-").map(Number) as [number, number, number];
+  const moved = new Date(0);
+  moved.setUTCFullYear(year, month - 1, date + offsetDays);
+  return moved;
+}
+
 /** Whether `value` is a real calendar day written `YYYY-MM-DD`. */
 export function isLocalDate(value: unknown): value is LocalDate {
   if (typeof value !== "string") return false;
   const match = LOCAL_DATE.exec(value);
   if (!match) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  const date = new Date(Date.UTC(year, month - 1, day));
+  const date = utcDate(value);
   return (
-    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    year >= 1 &&
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
   );
 }
 
@@ -105,8 +119,7 @@ export function localToday(now: Date = new Date()): LocalDate {
 
 /** The day `days` after `date`. */
 export function addDays(date: LocalDate, days: number): LocalDate {
-  const [year, month, day] = date.split("-").map(Number) as [number, number, number];
-  const moved = new Date(Date.UTC(year, month - 1, day + days));
+  const moved = utcDate(date, days);
   return `${pad(moved.getUTCFullYear(), 4)}-${pad(moved.getUTCMonth() + 1, 2)}-${pad(moved.getUTCDate(), 2)}`;
 }
 

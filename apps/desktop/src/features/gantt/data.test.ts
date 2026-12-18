@@ -6,6 +6,7 @@ import {
   daysBetween,
   extentOf,
   type GanttItem,
+  dateOf,
   lengthOf,
   sameItem,
   spanOf,
@@ -112,6 +113,16 @@ describe("the days of a bar", () => {
     expect(lengthOf({ first: "2026-12-28", last: "2027-01-05" })).toBe(9);
   });
 
+  it("counts the days of years 0001 to 0099 as they are, and not as 1900 to 1999", () => {
+    expect(lengthOf({ first: "0099-12-31", last: "0100-01-01" })).toBe(2);
+    expect(daysBetween("0099-12-31", "0100-01-01")).toBe(1);
+    expect(daysBetween("0001-01-01", "0001-01-31")).toBe(30);
+    expect(dateOf("0099-12-31").getFullYear()).toBe(99);
+    expect(dateOf("0099-12-31", 1).getFullYear()).toBe(100);
+    expect(dateOf("0099-12-31", 1).getMonth()).toBe(0);
+    expect(dateOf("0099-12-31").getHours()).toBe(0);
+  });
+
   it("is the extent of the bars of a set of items", () => {
     const item = (start: string | null, due: string | null) => ({ start, due }) as GanttItem;
     expect(extentOf([item(null, null)])).toBeNull();
@@ -137,6 +148,14 @@ describe("days of a drag", () => {
     expect(dayOf(new Date(2026, 11, 17, 11, 59))).toBe("2026-12-17");
     expect(dayOf(new Date(2026, 11, 17, 12, 1))).toBe("2026-12-18");
     expect(dayOf(new Date(2026, 11, 31, 23, 0))).toBe("2027-01-01");
+  });
+
+  it("reads the day of a time between the midnights of its own day, in any year", () => {
+    expect(dayOf(dateOf("2026-03-29"))).toBe("2026-03-29");
+    expect(dayOf(dateOf("2026-10-25"))).toBe("2026-10-25");
+    expect(dayOf(dateOf("2026-10-25", 1))).toBe("2026-10-26");
+    expect(dayOf(dateOf("0099-12-31", 1))).toBe("0100-01-01");
+    expect(dayOf(dateOf("0050-06-15"))).toBe("0050-06-15");
   });
 
   it("counts the whole days between two days, in either direction", () => {

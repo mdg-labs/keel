@@ -179,6 +179,9 @@ describe("dates", () => {
     expect(isLocalDate("2026-02-28")).toBe(true);
     expect(isLocalDate("2024-02-29")).toBe(true);
     expect(isLocalDate("2026-02-29")).toBe(false);
+    expect(isLocalDate("0099-12-31")).toBe(true);
+    expect(isLocalDate("0001-01-01")).toBe(true);
+    expect(isLocalDate("0000-01-01")).toBe(false);
     expect(isLocalDate("2026-13-01")).toBe(false);
     expect(isLocalDate("26-1-1")).toBe(false);
     expect(isLocalDate(20261213)).toBe(false);
@@ -192,6 +195,9 @@ describe("dates", () => {
   it("adds days across month and year ends", () => {
     expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
     expect(addDays("2024-02-28", 2)).toBe("2024-03-01");
+    expect(addDays("0099-12-31", 1)).toBe("0100-01-01");
+    expect(addDays("0100-01-01", -1)).toBe("0099-12-31");
+    expect(addDays("0001-01-01", 30)).toBe("0001-01-31");
   });
 });
 

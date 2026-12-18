@@ -1,4 +1,5 @@
 import type { ItemKind } from "@/components/marks";
+import { utcDate } from "@/features/filters/ast";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -30,15 +31,18 @@ export type GanttItem = {
 
 const DAY_MS = 86_400_000;
 
-function utcOf(day: LocalDate): number {
-  const [year, month, date] = day.split("-").map(Number) as [number, number, number];
-  return Date.UTC(year, month - 1, date);
-}
+const utcOf = (day: LocalDate): number => utcDate(day).getTime();
 
-/** The local midnight that starts `day`, which is what the chart takes for the start of a day. */
+/**
+ * The local midnight that starts `day`, which is what the chart takes for the start of a day.
+ * `new Date(year, …)` reads the years 0 to 99 as 1900 to 1999, so the year is set on its own.
+ */
 export function dateOf(day: LocalDate, offsetDays = 0): Date {
   const [year, month, date] = day.split("-").map(Number) as [number, number, number];
-  return new Date(year, month - 1, date + offsetDays);
+  const moved = new Date(2000, 0, 1);
+  moved.setFullYear(year, month - 1, date + offsetDays);
+  moved.setHours(0, 0, 0, 0);
+  return moved;
 }
 
 /**
