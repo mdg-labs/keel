@@ -109,8 +109,10 @@ export type RowMove = {
   title: string;
   /** The node it goes under: the item `parent` names, or the project. */
   home: string;
-  /** The sibling it goes right after, `null` for the first place. */
+  /** The sibling it is shown right after, `null` for the first place. */
   after: string | null;
+  /** The rows above the drop among the children of `home`, as the chart draws them, in order. */
+  above: readonly string[];
   /** Where it goes, as text: "under KEEL-3", or "to the top". */
   where: string;
   command: Command_Deserialize;
@@ -148,6 +150,7 @@ export function rowMove(
     title: item.title,
     home,
     after,
+    above: drop.above,
     where: parent ? `under ${parent.key}` : "to the top",
     command: {
       type: "move_item",
@@ -155,6 +158,23 @@ export function rowMove(
       new_parent: home,
       place: after === null ? { type: "first" } : { type: "after", value: after },
     },
+  };
+}
+
+/**
+ * The command of `move` for the tree's stored children of its new parent, `stored`: right after the
+ * last row above the drop that is one of them, or first when none is. A row shown under the
+ * parent only because its own parent is deleted is not a stored child, and the core accepts only a
+ * stored child as the sibling to go after.
+ */
+export function storedMove(move: RowMove, stored: readonly string[]): Command_Deserialize {
+  const children = new Set(stored);
+  const after = [...move.above].reverse().find((id) => id !== move.id && children.has(id)) ?? null;
+  return {
+    type: "move_item",
+    id: move.id,
+    new_parent: move.home,
+    place: after === null ? { type: "first" } : { type: "after", value: after },
   };
 }
 

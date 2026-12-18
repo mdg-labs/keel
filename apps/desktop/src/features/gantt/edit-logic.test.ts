@@ -8,6 +8,7 @@ import {
   resized,
   rowMove,
   shifted,
+  storedMove,
   withDates,
   withMove,
 } from "./edits";
@@ -209,5 +210,23 @@ describe("the move of a row", () => {
     expect(isWithin(items, "x", "b")).toBe(true);
     expect(isWithin(items, "a", "b")).toBe(false);
     expect(isWithin(items, null, "b")).toBe(false);
+  });
+});
+
+describe("the move for the stored children of the new parent", () => {
+  const items = [item("a"), item("m"), item("o")];
+  const move = rowMove(items, items[1] as GanttItem, { parent: null, above: ["a", "o"] }, "p1");
+
+  it("goes after the last row above the drop that is a stored child, not one that is only shown there", () => {
+    expect(move && storedMove(move, ["a", "m", "x"])).toEqual({
+      type: "move_item",
+      id: "m",
+      new_parent: "p1",
+      place: { type: "after", value: "a" },
+    });
+  });
+
+  it("goes first when no row above the drop is a stored child, and never after the item itself", () => {
+    expect(move && storedMove(move, ["x", "m"])).toMatchObject({ place: { type: "first" } });
   });
 });

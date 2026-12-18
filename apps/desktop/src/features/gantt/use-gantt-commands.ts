@@ -5,7 +5,7 @@ import { datesText } from "@/features/calendar/dnd/drop";
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "@/features/calendar/dnd/send-turn";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Command_Deserialize, LocalDate, NodeId, Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError, workspaceSwitches } from "@/lib/core";
+import { ask, CoreError, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
@@ -21,6 +21,7 @@ import {
   type RowDrop,
   type RowMove,
   rowMove,
+  storedMove,
   withDates,
   withMove,
 } from "./edits";
@@ -31,6 +32,9 @@ import { childrenRead } from "./use-gantt-items";
 type Pending =
   | { type: "dates"; id: string; start: GanttItem["start"]; due: GanttItem["due"] }
   | { type: "move"; move: RowMove; parent: string | null };
+
+/** What an edit sends: a command, or a read that gives it, which fails the edit when it fails. */
+type Run = Command_Deserialize | (() => Promise<Command_Deserialize>);
 
 /** How a send ended: the core made the change, or refused it (`message` is `null` for a read-only refusal, which has its toast). */
 type Sent = { type: "done" } | { type: "refused"; message: string | null };
@@ -62,6 +66,19 @@ const READS: Record<Refresh, readonly string[]> = {
 
 function readsOf(refresh: Refresh): (key: readonly unknown[]) => boolean {
   return (key) => READS[refresh].includes((key[1] as Query_Deserialize | undefined)?.type ?? "");
+}
+
+/**
+ * The command of a move. It names as the sibling to go after one of the stored children of the new
+ * parent, read from the core (deleted ones included): a row shown under the parent because its own
+ * parent is deleted is not one, and the core refuses it as the sibling.
+ */
+async function storedMoveOf(move: RowMove): Promise<Command_Deserialize> {
+  const children = await ask({ type: "list_children", parent: move.home, include_deleted: true }, "items");
+  return storedMove(
+    move,
+    children.rows.map((row) => row.node.id),
+  );
 }
 
 const SWITCHED = "The workspace was switched before the change was sent.";
@@ -127,7 +144,7 @@ export function useGanttCommands({
   /** Sends the edit of a pointer, which is not picked up while another edit is on its way. */
   async function send(
     next: Pending,
-    run: Command_Deserialize,
+    run: Run,
     done: { title: string; description: string },
     failed: string,
   ): Promise<Outcome> {
@@ -138,7 +155,7 @@ export function useGanttCommands({
   /** Sends an edit, which holds the turn, and gives the turn back once the answer is drawn. `next` is what the chart shows meanwhile: nothing for a link. */
   async function perform(
     next: Pending | null,
-    run: Command_Deserialize,
+    run: Run,
     done: { title: string; description: string },
     failed: string,
   ): Promise<Sent> {
@@ -148,7 +165,7 @@ export function useGanttCommands({
     try {
       let executed: Awaited<ReturnType<typeof command.mutateAsync>>;
       try {
-        executed = await command.mutateAsync(run);
+        executed = await command.mutateAsync(typeof run === "function" ? await run() : run);
       } catch (failure) {
         if (switches !== workspaceSwitches()) return { type: "refused", message: SWITCHED };
         // A read-only refusal has its own toast (`execute`).
@@ -312,7 +329,7 @@ export function useGanttCommands({
         const next: Pending = { type: "move", move, parent: drop.parent };
         void now().send(
           next,
-          move.command,
+          () => storedMoveOf(move),
           { title: `Moved ${move.key}`, description: `${move.title}: ${move.where}` },
           `Could not move ${move.key}`,
         );

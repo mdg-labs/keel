@@ -460,6 +460,87 @@ describe("an end of a bar dragged", () => {
   });
 });
 
+/**
+ * Items at the top of the project `p1` in the order of `ids`, among them `o`, whose parent `x` is a
+ * deleted epic: the core shows `o` under the project (its nearest live ancestor), but `o` is not a
+ * child of the project, so the core refuses it as the sibling to go after. The mock does not model
+ * the nearest live ancestor, so what it answers for the live rows is changed to say so.
+ */
+async function orphaned(ids: readonly string[]) {
+  const shell = seed();
+  for (const id of ids) {
+    addItem(shell, { id, kind: id === "e1" ? "epic" : "task", title: id, start: "2026-12-14", due: "2026-12-16" });
+  }
+  const deleted = addItem(shell, { id: "x", kind: "epic", title: "Gone" });
+  deleted.tombstone = { deleted_at: shell.state.now, deleted_by: "u1" };
+  shell.state.parents.set("o", "x");
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+    }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals.invoke;
+  internals.invoke = async (command, args, options) => {
+    const answer = (await invoke(command, args, options)) as { type?: string; value?: { rows: { node: { id: string }; shown_parent?: string }[] } };
+    const query = command === "core_query" ? (args as { query: { type: string; parent?: string; include_deleted?: boolean } }).query : null;
+    if (!query || query.include_deleted || answer.type !== "items" || !answer.value) return answer;
+    for (const row of answer.value.rows) if (row.shown_parent === "x") row.shown_parent = "p1";
+    if (query.type === "list_children" && query.parent === "p1") {
+      // The live children of the project: its own, then `o`, which is shown under it, in the order of the fixtures.
+      const own = answer.value.rows.filter((row) => row.node.id !== "o");
+      const orphan = shell.state.items.find((item) => item.id === "o");
+      const rows = ids.flatMap((id) =>
+        id === "o" && orphan
+          ? [{ node: orphan, shown_status: orphan.status, shown_parent: "p1", project: "p1" }]
+          : own.filter((row) => row.node.id === id),
+      );
+      answer.value = { rows, total: rows.length } as never;
+    }
+    return answer;
+  };
+  await renderApp("/projects/p1/gantt");
+  await vi.waitFor(() => expect(rowIds()).toHaveLength(ids.length));
+  return shell;
+}
+
+describe("a row dropped after a row that is shown under its parent but is not its child", () => {
+  it("goes after the last row above the drop that is a child of the parent, which the core accepts", async () => {
+    const shell = await orphaned(["a", "e1", "t", "o"]);
+    expect(rowIds()).toEqual(["a", "e1", "t", "o"]);
+    await dragRow("t", "o", 0.8);
+    await expect.element(toast("Moved KEEL-3")).toBeInTheDocument();
+    expect(moves(shell)).toEqual([{ type: "move_item", id: "t", new_parent: "p1", place: { type: "after", value: "e1" } }]);
+    expect(shell.callsOf("core_query:list_children").some((call) => (call.payload as { query: { include_deleted?: boolean } }).query.include_deleted === true)).toBe(true);
+    expect(shell.state.parents.get("t")).toBe("p1");
+  });
+
+  it("goes first when no row above the drop is a child of the parent", async () => {
+    const shell = await orphaned(["t", "o"]);
+    expect(rowIds()).toEqual(["t", "o"]);
+    await dragRow("t", "o", 0.8);
+    await expect.element(toast("Moved KEEL-1")).toBeInTheDocument();
+    expect(moves(shell)).toEqual([{ type: "move_item", id: "t", new_parent: "p1", place: { type: "first" } }]);
+  });
+
+  it("sends nothing and puts the row back when the children of the parent cannot be read", async () => {
+    const shell = await orphaned(["a", "e1", "t", "o"]);
+    const release = hold(shell, "core_query:list_children");
+    shell.state.failNext.set("core_query:list_children", refuse({ kind: "storage", message: "storage: the index is busy" }));
+    await dragRow("t", "o", 0.8);
+    // Until the read is answered the row is shown where it was dropped.
+    await vi.waitFor(() => expect(rowIds()).toEqual(["a", "e1", "o", "t"]));
+    release();
+    await expect.element(toast("Could not move KEEL-3")).toBeInTheDocument();
+    await expect.element(page.getByText("storage: the index is busy", { exact: false })).toBeInTheDocument();
+    expect(moves(shell)).toEqual([]);
+    expect(rowIds()).toEqual(["a", "e1", "t", "o"]);
+    expect(undo().elements()).toHaveLength(0);
+    // The turn is given back: the next drop goes through.
+    await dragRow("t", "e1", 0.1);
+    await vi.waitFor(() => expect(moves(shell)).toHaveLength(1));
+  });
+});
+
 describe("a row dropped", () => {
   it("sends one MoveItem with the new parent and the sibling it goes after, and shows the order the core made", async () => {
     const { shell } = await outline();
