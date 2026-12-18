@@ -946,6 +946,86 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     expect(updates(shell)).toHaveLength(1);
   });
 
+  const WEEK = "/projects/p1/calendar?layout=week&date=2026-12-09";
+
+  /**
+   * Presses Alt and `key` `times` times in one task: the keys are all queued before the first one
+   * has moved the chip out of the week, where the focus would be lost.
+   */
+  function pressTogether(target: HTMLElement, key: string, times: number) {
+    for (let press = 0; press < times; press += 1) {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true }));
+    }
+  }
+
+  it("moves an item again with a queued key after the key before took it out of the displayed week", async () => {
+    const shell = seed();
+    await ready(WEEK);
+    const heard = listen();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    pressTogether(chip("Due only"), "ArrowDown", 2);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)).toEqual([
+      update("i1", keep, set("2026-12-17")),
+      update("i1", keep, set("2026-12-24")),
+    ]);
+    expect(shell.state.items.find((item) => item.id === "i1")?.due_date).toBe("2026-12-24");
+    await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-24")}.`));
+    heard.stop();
+    expect(heard.texts).toEqual([
+      `Due only moved to ${dayText("2026-12-17")}.`,
+      `Due only moved to ${dayText("2026-12-24")}.`,
+    ]);
+  });
+
+  it("stops and says so when the item of a queued key was deleted after the key before took it out of the week", async () => {
+    const shell = seed();
+    await ready(WEEK);
+    const heard = listen();
+    afterUpdate((id) => {
+      const item = shell.state.items.find((candidate) => candidate.id === id);
+      if (item) item.tombstone = { deleted_at: 1, deleted_by: "u1" };
+    });
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    pressTogether(chip("Due only"), "ArrowDown", 2);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(heard.texts).toContain("Due only was not moved: it is no longer on the calendar."),
+    );
+    await quiet();
+    heard.stop();
+    expect(updates(shell)).toHaveLength(1);
+  });
+
+  it("stops and says why when the item of a queued key cannot be read, and does not call it deleted", async () => {
+    const shell = seed();
+    await ready(WEEK);
+    const heard = listen();
+    const release = hold(shell, "core_execute:update_item");
+    shell.state.failNext.set(
+      "core_query:get_item",
+      refuse({ kind: "storage", message: "storage: the index is busy" }),
+    );
+    chip("Due only").focus();
+    pressTogether(chip("Due only"), "ArrowDown", 3);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toBe(
+        "Due only was not moved: it could not be read. storage: the index is busy. The key pressed after it was not sent.",
+      ),
+    );
+    await quiet();
+    heard.stop();
+    expect(heard.texts.join(" ")).not.toContain("no longer on the calendar");
+    expect(updates(shell)).toHaveLength(1);
+  });
+
   it("sends a key pressed while a dropped chip's change is on its way after the answer to it", async () => {
     const shell = seed();
     await ready();

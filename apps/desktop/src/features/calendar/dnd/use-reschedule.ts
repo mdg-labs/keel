@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { announceDestructive } from "@/features/undo/announce";
 import type { ItemRow_Serialize, Query_Deserialize } from "@/lib/bindings.gen";
-import { CoreError, workspaceSwitches } from "@/lib/core";
+import { ask, CoreError, workspaceSwitches } from "@/lib/core";
 import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
@@ -38,6 +38,29 @@ function readsItems(key: readonly unknown[]): boolean {
 
 const SWITCHED = "The workspace was switched before the change was sent.";
 
+/** An item read from the core by its ID: the row it would have on the calendar, that it is gone, or why it could not be read. */
+type Read = { type: "found"; row: ItemRow_Serialize } | { type: "gone" } | { type: "failed"; message: string };
+
+async function readItem(id: string): Promise<Read> {
+  const switches = workspaceSwitches();
+  try {
+    const detail = await ask({ type: "get_item", id, include_deleted: false }, "item");
+    if (switches !== workspaceSwitches()) return { type: "failed", message: SWITCHED };
+    if (detail === null) return { type: "gone" };
+    return {
+      type: "found",
+      row: {
+        node: detail.node,
+        shown_status: detail.shown_status,
+        shown_parent: detail.parent,
+        project: detail.project,
+      },
+    };
+  } catch (failure) {
+    return { type: "failed", message: failure instanceof Error ? failure.message : String(failure) };
+  }
+}
+
 /**
  * Sends a change of an item's dates to the core, one `UpdateItem` for it, so that one undo takes it
  * back, and keeps what the calendar shows of it. `pending` is the change from the moment it is
@@ -50,7 +73,9 @@ const SWITCHED = "The workspace was switched before the change was sent.";
  *
  * A pointer drop is not picked up while a change is on its way. A key is: it waits, and is planned
  * from the item as the core answered the change before it, so that two keys pressed one after the
- * other move the item twice.
+ * other move the item twice, also when the first took the item out of the displayed range (the item
+ * is then read by its ID). A key whose item is gone, or cannot be read, is announced and not sent,
+ * and so are the keys behind it for the same item.
  */
 export function useReschedule({
   rowOf,
@@ -119,17 +144,37 @@ export function useReschedule({
     }
   }
 
+  /**
+   * The item as the core has it now: as the calendar last drew it, or, for an item the earlier keys
+   * took out of the displayed range, read by its ID. A read that a pointer drop's change overtook is
+   * made again once that change is drawn.
+   */
+  async function currentRow(id: string): Promise<Read> {
+    for (;;) {
+      const drawn = rowOf(id);
+      if (drawn) return { type: "found", row: drawn };
+      const read = await readItem(id);
+      if (read.type !== "found" || !turn.busy()) return read;
+      await turn.idle();
+    }
+  }
+
   /** One key of a focused chip, when its turn has come: the same command as a drop, announced in the live region. */
   async function moveByKey({ command, id, name }: ChipPress): Promise<KeyEnd> {
-    const row = rowOf(id);
-    if (!row) {
-      announce(`${name} was not moved: it is no longer on the calendar.`);
-      return { type: "stays" };
-    }
     if (readOnly) {
       announce(`${name} stays where it is: the workspace is read-only.`);
       return { type: "stays" };
     }
+    const current = await currentRow(id);
+    if (current.type !== "found") {
+      const said =
+        current.type === "gone"
+          ? `${name} was not moved: it is no longer on the calendar.`
+          : `${name} was not moved: it could not be read. ${current.message}`;
+      announce(said);
+      return { type: "refused", said };
+    }
+    const { row } = current;
     const asked = keyGesture(row, command);
     if ("stays" in asked) {
       announce(`${name} stays where it is: ${asked.stays}.`);
@@ -141,7 +186,7 @@ export function useReschedule({
       return { type: "stays" };
     }
     restoreChipFocus(id);
-    // Nothing has been awaited since the turn was free, so it is ours.
+    // Nothing has been awaited since the turn was seen free, so it is ours.
     turn.take();
     keyed.current = id;
     let outcome: Sent;
