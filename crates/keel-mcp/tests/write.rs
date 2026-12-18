@@ -1138,6 +1138,10 @@ fn a_killed_server_leaves_every_acknowledged_change_in_the_workspace() {
     );
     let done = keel_core::resolve_item(&core, &keys_made[1], false).unwrap();
     assert_eq!(done.node.key.to_string(), keys_made[1]);
+    let done_status = keel_core::resolve_status(&core, done.project, "Done", false).unwrap();
+    assert_eq!(done.node.status, Some(done_status.id));
+    let untouched = keel_core::resolve_item(&core, &keys_made[0], false).unwrap();
+    assert_ne!(untouched.node.status, Some(done_status.id));
     assert!(keel_core::resolve_item(&core, &keys_made[2], false).is_err());
     assert!(keel_core::resolve_item(&core, &keys_made[2], true).is_ok());
     assert_eq!(agents(&mut core), [AGENT]);
