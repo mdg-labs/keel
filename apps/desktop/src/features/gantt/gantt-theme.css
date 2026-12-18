@@ -99,6 +99,12 @@ html:root {
   font-size: 11px;
   white-space: nowrap;
 }
+.gantt_container .gantt_cell .keel-violation {
+  color: var(--destructive);
+  display: inline-block;
+  margin-inline-start: 4px;
+  vertical-align: middle;
+}
 .gantt_container .gantt_cell time {
   color: var(--foreground);
   font-size: 12px;

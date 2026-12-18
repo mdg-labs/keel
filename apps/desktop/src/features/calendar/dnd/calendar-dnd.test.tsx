@@ -3,6 +3,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { setViewport } from "@/test/viewport";
@@ -1170,5 +1171,91 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     release();
     await quiet();
     expect(updates(shell)).toHaveLength(1);
+  });
+});
+
+describe("the mark of a violated dependency", () => {
+  /** The warning mark of the (first) chip of an item, if it has one. */
+  const markOf = (title: string) =>
+    chip(title)?.querySelector<HTMLElement>("[data-slot=calendar-chip-violation]") ?? null;
+
+  /** Adds `Later` (KEEL-5, starts on the 14th, after `Due only` is due) as the successor of `Due only`: a kept dependency. */
+  function seedLater() {
+    const shell = seed();
+    task(shell, "i5", "Later", { start: "2026-12-14" });
+    shell.state.dependencies.push(dependency("dep1", "i1", "i5"));
+    return shell;
+  }
+
+  /** Refuses the reads of the dependencies while on. */
+  function failDependencyReads() {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let failing = false;
+    internals.invoke = async (command, args, options) => {
+      const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
+      if (failing && query?.type === "list_dependencies") {
+        throw { kind: "storage", message: "storage: the index is busy" };
+      }
+      return invoke(command, args, options);
+    };
+    return {
+      on: () => {
+        failing = true;
+      },
+      off: () => {
+        failing = false;
+      },
+    };
+  }
+
+  it("appears on a chip dropped on a day that makes the violation, once the core has answered the dependencies", async () => {
+    const shell = seedLater();
+    await ready();
+    expect(markOf("Later")).toBeNull();
+
+    const release = hold(shell, "core_query:list_dependencies");
+    await moveChip("Later", "2026-12-09");
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await vi.waitFor(() => expect(chipDay("Later")).toBe("2026-12-09"));
+    // The dependencies have not been answered: the chip is on its new day and carries no mark.
+    await quiet();
+    expect(markOf("Later")).toBeNull();
+    release();
+    await vi.waitFor(() => expect(markOf("Later")?.getAttribute("aria-label")).toBe("Starts before KEEL-1 is due"));
+    expect(chip("Later").getAttribute("aria-label")).toBe("Later, To do, Starts before KEEL-1 is due");
+    expect(chipDay("Later")).toBe("2026-12-09");
+  });
+
+  it("goes when a drop ends the violation", async () => {
+    const shell = seedLater();
+    const violated = shell.state.items.find((item) => item.id === "i5");
+    if (violated) violated.start_date = "2026-12-09";
+    await ready();
+    await vi.waitFor(() => expect(markOf("Later")).not.toBeNull());
+    await moveChip("Later", "2026-12-14");
+    await vi.waitFor(() => expect(chipDay("Later")).toBe("2026-12-14"));
+    await vi.waitFor(() => expect(markOf("Later")).toBeNull());
+  });
+
+  it("reads the dependencies with the items after a change, so that a read that fails is said and the change stays drawn until a retry reads them", async () => {
+    const shell = seedLater();
+    await ready();
+    const reads = failDependencyReads();
+    reads.on();
+    await moveChip("Later", "2026-12-09");
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await expect
+      .element(page.getByText("Rescheduled KEEL-5, but the calendar could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    expect(chipDay("Later")).toBe("2026-12-09");
+    expect(markOf("Later")).toBeNull();
+    reads.off();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await vi.waitFor(() => expect(markOf("Later")).not.toBeNull());
   });
 });

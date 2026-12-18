@@ -70,12 +70,14 @@ function describeItems(): void {
 
 /**
  * Renders the app at `path` in `theme` on a frozen clock, with the fixed workspace behind the
- * mock core. The theme is the stored choice, as a user's is.
+ * mock core. The theme is the stored choice, as a user's is. `extend` adds to the fixed
+ * workspace before the app reads it, for a screenshot of a state the fixture does not hold.
  */
 export async function openForScreenshot(
   path: string,
   theme: ScreenshotTheme,
   size: { width: number; height: number } = { width: WIDTH, height: HEIGHT },
+  extend?: (shell: ReturnType<typeof installMockCore>) => void,
 ) {
   await setViewport(size.width, size.height);
   vi.useFakeTimers({ now: SCREENSHOT_NOW, toFake: ["Date"] });
@@ -84,6 +86,7 @@ export async function openForScreenshot(
   window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   const shell = installMockCore();
   seedWorkspace(shell);
+  extend?.(shell);
   describeItems();
   const rendered = await renderApp(path);
   expect(document.documentElement.classList.contains("dark")).toBe(theme === "dark");

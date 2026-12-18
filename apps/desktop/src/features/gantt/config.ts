@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { TriangleAlertIcon } from "lucide-react";
 import { KindIcon } from "@/components/marks";
 import type { GridColumn, GanttStatic } from "dhtmlx-gantt";
 import type { LocalDate } from "@/lib/bindings.gen";
@@ -16,6 +17,9 @@ export const HEADER_HEIGHT = 28;
 /** The width of the pane below which the grid drops its key column, and then its start column. */
 export const KEY_COLUMN_MIN_PANE = 900;
 export const START_COLUMN_MIN_PANE = 820;
+
+/** The class of the warning mark of a violated dependency in a row, which the mount gives a tooltip. */
+export const VIOLATION_MARK = "keel-violation";
 
 /** What the chart's own tasks carry besides what DHTMLX reads. */
 export type KeelFields = { keel: GanttItem };
@@ -68,6 +72,22 @@ function kindIcon(kind: GanttItem["kind"]): string {
 
 const itemOf = (task: unknown) => (task as KeelFields).keel;
 
+/**
+ * The 12 px warning icon of a row whose item starts before the due day of what it depends on
+ * (docs/design.md section 6.12), named by its texts; empty for an item with no violated dependency.
+ */
+function violationMark(item: GanttItem): string {
+  if (item.violations.length === 0) return "";
+  return renderToStaticMarkup(
+    createElement(TriangleAlertIcon, {
+      "aria-label": item.violations.join(", "),
+      className: VIOLATION_MARK,
+      role: "img",
+      size: 12,
+    }),
+  );
+}
+
 /** The width of the grid for a pane of `width` pixels: it narrows with each column it drops, and the timeline takes the rest. */
 export function gridWidthFor(width: number): number {
   if (width >= KEY_COLUMN_MIN_PANE) return 520;
@@ -83,7 +103,10 @@ export function columnsFor(width: number, todayOf: TodayOf): GridColumn[] {
       name: "key",
       label: "Key",
       width: 72,
-      template: (task: unknown) => `<span class="keel-key">${escapeHtml(itemOf(task).key)}</span>`,
+      template: (task: unknown) => {
+        const item = itemOf(task);
+        return `<span class="keel-key">${escapeHtml(item.key)}</span>${violationMark(item)}`;
+      },
     });
   }
   columns.push({
@@ -94,7 +117,9 @@ export function columnsFor(width: number, todayOf: TodayOf): GridColumn[] {
     min_width: 160,
     template: (task: unknown) => {
       const item = itemOf(task);
-      return `<span class="keel-kind">${kindIcon(item.kind)}</span><span class="keel-title">${escapeHtml(item.title)}</span>`;
+      // The mark stands next to the key; a pane too narrow for the key column keeps it by the title.
+      const mark = width >= KEY_COLUMN_MIN_PANE ? "" : violationMark(item);
+      return `<span class="keel-kind">${kindIcon(item.kind)}</span><span class="keel-title">${escapeHtml(item.title)}</span>${mark}`;
     },
   });
   if (width >= START_COLUMN_MIN_PANE) {

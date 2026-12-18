@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { KEEL } from "@/test/fixtures/workspace";
+import { dependency } from "@/features/item-detail/dependencies/test-seed";
+import { ITEM, KEEL } from "@/test/fixtures/workspace";
 import {
   expectScreenshot,
   openForScreenshot,
@@ -23,6 +24,29 @@ describe("the Gantt screenshots", () => {
       });
       await settle(client);
       await expectScreenshot("gantt-populated", theme);
+    });
+  }
+
+  // The same dependency as the calendar's: the row of "Write the migration guide" carries the
+  // mark, and the link from "Design the board columns" is drawn red and dashed.
+  for (const theme of SCREENSHOT_THEMES) {
+    it(`matches the baseline of a row with the mark of a violated dependency in the ${theme} theme`, async () => {
+      const { client } = await openForScreenshot(
+        `/projects/${KEEL}/gantt`,
+        theme,
+        { width: 1600, height: 900 },
+        (shell) => {
+          shell.state.dependencies.push(dependency("d1", ITEM.columns, ITEM.guide));
+        },
+      );
+      await expect.element(page.getByRole("region", { name: "Timeline" })).toBeInTheDocument();
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll(".gantt_grid_data .gantt_row")).toHaveLength(10);
+        expect(document.querySelectorAll(".keel-violation")).toHaveLength(1);
+        expect(document.querySelectorAll(".keel-link-violated").length).toBeGreaterThan(0);
+      });
+      await settle(client);
+      await expectScreenshot("gantt-violation", theme);
     });
   }
 });

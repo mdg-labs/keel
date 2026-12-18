@@ -1,5 +1,5 @@
 import { FunnelXIcon, GanttChartIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Condition, localToday } from "@/features/filters/ast";
 import { EmptyState, ErrorState } from "@/features/shell/states";
@@ -8,7 +8,7 @@ import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
 import { GanttLoading } from "./gantt-skeleton";
 import { type LinkMenuTarget, LinkMenu } from "./link-menu";
-import type { GanttLink } from "./links";
+import { type GanttLink, markViolations } from "./links";
 import { type GanttHandle, mountGantt } from "./mount";
 import { type GanttEdits } from "./edits";
 import { useGanttCommands } from "./use-gantt-commands";
@@ -185,9 +185,12 @@ export default function GanttView({
   // The edits live here, where the items are read, so that the edit that is on its way is dropped
   // in the render that reads the items again and the chart never draws the old place in between.
   const dependencies = useGanttLinks(projectId);
+  // The rows carry the marks of the violated dependencies, so that every drawing of them, an edit's included, has them.
+  const read = data.state === "ready" ? data.items : NO_ITEMS;
+  const items = useMemo(() => markViolations(read, dependencies.links), [read, dependencies.links]);
   const { shown, edits, readOnly } = useGanttCommands({
     projectId,
-    items: data.state === "ready" ? data.items : NO_ITEMS,
+    items,
     links: dependencies.links,
     today: todayDay,
     announce: setAnnouncement,

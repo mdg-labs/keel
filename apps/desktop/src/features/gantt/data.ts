@@ -27,6 +27,8 @@ export type GanttItem = {
   category: StatusCategory | null;
   /** Past its due day and not done. */
   overdue: boolean;
+  /** What the row's warning mark says: a text for each predecessor the item starts before the due day of; none when no dependency is violated. */
+  violations: readonly string[];
 };
 
 const DAY_MS = 86_400_000;
@@ -157,6 +159,7 @@ export function buildItems(
       due: node.due_date,
       category: status?.category ?? null,
       overdue: isOverdue(node.due_date, status?.category ?? null, today),
+      violations: [],
     });
     for (const child of children.get(node.id) ?? []) visit(child, node.id);
   };
@@ -177,7 +180,9 @@ export function sameItem(a: GanttItem, b: GanttItem): boolean {
     a.start === b.start &&
     a.due === b.due &&
     a.category === b.category &&
-    a.overdue === b.overdue
+    a.overdue === b.overdue &&
+    a.violations.length === b.violations.length &&
+    a.violations.every((text, at) => text === b.violations[at])
   );
 }
 
