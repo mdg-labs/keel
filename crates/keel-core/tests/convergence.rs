@@ -284,6 +284,8 @@ mod convergence {
                 .unwrap_or(0),
             cases / 32,
         );
+        // The fixed case (`cycle_case`) always ends on a cycle, so the bound holds whatever the
+        // random cases drew; their own tally is in the printout.
         need(
             "cases ended with a dependency on a cycle",
             stats.cases_with_dependency_cycles,
@@ -392,10 +394,41 @@ mod convergence {
         }
     }
 
+    /// A case that always ends with a dependency on a cycle: the first two replicas add the two
+    /// opposite dependencies between the same two items of the seed project in one round. The
+    /// random cases reach a cycle in about one case in sixteen, which would leave a run of 128
+    /// cases without one now and then; this one is part of every run of `replicas_converge`, and
+    /// is held to all the properties as the others are.
+    fn cycle_case() -> Case {
+        let race = |from, to| vec![[collide::RACING_DEPENDENCY, from, to, 1]];
+        Case {
+            setup: Setup {
+                people: 0,
+                projects: 0,
+                workflows: 0,
+                fields: 0,
+                deleted: 0,
+                items: 0,
+                item_seed: 0,
+            },
+            replicas: 2,
+            rounds: vec![[race(0, 1), race(1, 0), Vec::new(), Vec::new()]],
+            clocks: [(0, 1_000); MAX_REPLICAS],
+            seed: 1,
+        }
+    }
+
     #[test]
     fn replicas_converge() {
         let cases = cases();
         let started = Instant::now();
+        let fixed =
+            property(&cycle_case()).unwrap_or_else(|error| panic!("the cycle case: {error}"));
+        assert_eq!(
+            fixed.cases_with_dependency_cycles, 1,
+            "the cycle case did not end with a dependency on a cycle"
+        );
+        TOTAL.lock().unwrap().add(&fixed);
         let mut runner = TestRunner::new(config(cases));
         let result = runner.run(&collide::case(), |case| {
             let stats = property(&case).map_err(TestCaseError::fail)?;
@@ -770,6 +803,42 @@ mod convergence {
         assert_eq!(log_segments(&dir, b_peer), b_before);
         assert_eq!(log_segments(&dir, a_peer), a_after);
         assert_eq!(checks::documents(&[&a, &b]), Ok(()));
+    }
+
+    /// The two commands of the cycle race, with the selectors exchanged, aim at opposite pairs of
+    /// one project, whichever project the workspace has them in and whatever else it holds.
+    #[test]
+    fn the_racing_dependencies_aim_at_opposite_pairs_of_one_project() {
+        let tmp = TempDir::new();
+        let core = rich_core(&tmp.path("rich"));
+        let world = world(&core);
+        let mut pairs = 0;
+        for d in 1..6u8 {
+            for shift in 0..2u8 {
+                let mut counter = 0;
+                let mut pair = |b: u8, c: u8| {
+                    let op = [collide::RACING_DEPENDENCY, b, c, d];
+                    match collide::command_for(&world, &mut counter, op) {
+                        Some(Command::AddDependency { from, to }) => Some((from, to)),
+                        None => None,
+                        other => panic!("not a dependency: {other:?}"),
+                    }
+                };
+                let first = pair(shift, shift + 1);
+                let second = pair(shift + 1, shift);
+                assert_eq!(first.map(|(from, to)| (to, from)), second, "d {d}");
+                if let Some((from, to)) = first {
+                    assert_ne!(from, to, "d {d}");
+                    assert_eq!(
+                        world.project_of(from).map(|project| project.id),
+                        world.project_of(to).map(|project| project.id),
+                        "d {d}: the ends are in one project"
+                    );
+                    pairs += 1;
+                }
+            }
+        }
+        assert!(pairs > 0, "the workspace has no two items to aim at");
     }
 
     // ---- each check can fail ---------------------------------------------------------------

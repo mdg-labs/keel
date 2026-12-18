@@ -844,9 +844,9 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
         48 => {
             // Two items of one project: the first is picked among all the live items shown
             // somewhere, the second among those of its project (it may be the first, which the
-            // core refuses). Selectors that name the same places again give the same pair, or
-            // the opposite one when `b` and `c` are exchanged, so that replicas that draw
-            // small selectors add one pair twice or two pairs that close a cycle.
+            // core refuses). Selectors that name the same places again give the same pair, so
+            // that replicas that draw small selectors add one pair twice. The pair that closes a
+            // cycle is aimed by `collide::command_for`, which takes both ends from one list.
             let live: Vec<&Node> = items
                 .iter()
                 .copied()
