@@ -534,7 +534,9 @@ fn depend_task(
     };
     let executed = execute(core, command)?;
     let mut done = item_written(action, &task, &executed);
-    if !add && executed.change.is_some() {
+    // The core names the command that adds the pair again only when it would be accepted now: it
+    // would be refused while an end is deleted.
+    if let Some(Command::AddDependency { from, to }) = &executed.inverse {
         done.restore = Some(command_line(
             workspace,
             &format!("task depend {to} --on {from}"),

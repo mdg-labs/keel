@@ -2005,6 +2005,35 @@ fn depend_makes_the_task_wait_for_the_one_after_on_and_show_lists_both_direction
 }
 
 #[test]
+fn undepend_names_no_restore_command_when_the_pair_cannot_be_added_again() {
+    let data = TempDir::new();
+    setup(&data);
+    ok(&data, &["task", "create", "Ship", "--project", "KEEL"]);
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    ok(&data, &["task", "delete", "KEEL-2"]);
+
+    // The dependency is removed, but adding it back is refused while its end is deleted.
+    let removed = ok(
+        &data,
+        &["--json", "task", "undepend", "KEEL-3", "--on", "KEEL-2"],
+    )
+    .json();
+    assert_eq!(removed["changed"], true, "{removed}");
+    assert_eq!(removed["action"], "dependency_removed");
+    assert!(removed.get("restore").is_none(), "{removed}");
+    let again = refused(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    assert!(again.stderr.contains("deleted"), "{again:?}");
+
+    ok(&data, &["task", "restore", "KEEL-2"]);
+    ok(&data, &["task", "depend", "KEEL-3", "--on", "KEEL-2"]);
+    let text = ok(&data, &["task", "undepend", "KEEL-3", "--on", "KEEL-2"]).stdout;
+    assert!(
+        text.contains("Restore it with: keel --workspace "),
+        "{text}"
+    );
+}
+
+#[test]
 fn undepend_removes_the_dependency_says_how_to_add_it_again_and_changes_nothing_when_there_is_none()
 {
     let data = TempDir::new();
