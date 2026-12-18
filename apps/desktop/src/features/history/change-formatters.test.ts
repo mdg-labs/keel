@@ -104,6 +104,11 @@ describe("commandLabel", () => {
     expect(commandLabel("set_status")).toBe("Changed the status");
     expect(commandLabel("future_command")).toBe("future_command");
   });
+
+  it("names the dependency commands, not by their raw names", () => {
+    expect(commandLabel("add_dependency")).toBe("Added a dependency");
+    expect(commandLabel("remove_dependency")).toBe("Removed a dependency");
+  });
 });
 
 describe("time", () => {
