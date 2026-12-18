@@ -89,8 +89,11 @@ The data model follows these rules from M1, even in single-user, single-device u
   identity for the first time at the same moment write one person row, which merges into one. The
   person is written by the first command of the identity that changes the document, in a commit of
   its own named `create_person` and authored by the new person, right before that command's commit;
-  opening and reading write nothing (`keel-core` `agent`, `Core::open_as_agent`). A person that is
-  deleted stays deleted: the identity's commands are refused until it is restored.
+  opening and reading write no person (`keel-core` `agent`, `Core::open_as_agent`). Like any open,
+  an agent's open, also one that only reads, migrates a workspace of an older schema version and
+  makes the normalization repairs, unless the workspace is newer than this build and so read-only;
+  a client older than the version a migration reaches opens the workspace read-only from then on.
+  A person that is deleted stays deleted: the identity's commands are refused until it is restored.
 - **2026-12-18:** the document schema version is now 5. The step from 4 (`add-dependencies`,
   `keel-store` `migrate`) adds the `dependencies` root map for finish-to-start dependencies between
   two items of a project and writes nothing but the version, so replicas that migrate concurrently
