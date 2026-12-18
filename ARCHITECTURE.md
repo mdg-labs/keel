@@ -5,7 +5,7 @@ prepared for sync, and how agents access it. Individual decisions and their reas
 [`docs/adr/`](docs/adr/README.md); where an accepted ADR and this document disagree, the ADR wins.
 Open questions are collected in [`docs/open-questions.md`](docs/open-questions.md).
 
-Status: M3 (agent access) on top of M2 (UI basics) and M1 (core). The core crates (`keel-domain`,
+Status: M4 (Calendar and Gantt) on top of M3 (agent access), M2 (UI basics) and M1 (core). The core crates (`keel-domain`,
 `keel-store`, `keel-index`, `keel-core`) implement the data model, persistence
 ([ADR-0014](docs/adr/0014-persistence-on-disk.md), accepted),
 commands, queries, the index, history and merge normalization described below. The randomized
@@ -21,8 +21,9 @@ workspace a call is meant for and any core `Command`, and `core_query` the works
 nothing), next to `workspace_info` (which opens the workspace again after a failed start and names
 the person the app acts as) and `app_info`, with a `core-changed` event that carries the core's
 change event. The window is a sidebar and a page, routed by `apps/desktop/src/routes/`: the home
-page, which goes to the project and view that were open last (`home.tsx`); the list and the board of
-a project, with filters (`project.tsx`, `features/list/`, `features/board/`); the settings of a
+page, which goes to the project and view that were open last (`home.tsx`); the list, the board, the
+calendar and the Gantt chart of a project, with filters (`project.tsx`, `features/list/`,
+`features/board/`, `features/calendar/`, `features/gantt/`; section 7); the settings of a
 project (`settings/project.tsx`); search (`search.tsx`); the activity page (`activity.tsx`); the
 trash, where deleted projects, items and views are restored (`trash.tsx`); and the settings of the
 workspace: appearance, workflows, custom fields and people (`settings/`). The detail panel of the
@@ -32,18 +33,18 @@ shortcuts (`features/commands/`), undo and redo (`features/undo/`) and the switc
 make to its workspace within a moment (section 3.3). The document also holds saved views, written by the
 commands `CreateView`, `RenameView`, `UpdateView`, `ReorderView`, `DeleteView` and `RestoreView` and
 read through `ListViews` and `GetView`; the sidebar lists the views of a project and the app saves,
-renames, reorders, deletes and restores them (`features/views/`). It also holds dependencies between
-items, written by the commands `AddDependency` and `RemoveDependency` and read through
-`ListDependencies`; no screen shows them yet, apart from the activity feed. The `keel` CLI
+renames, reorders, deletes and restores them (`features/views/`); a saved view of any of the four
+kinds opens its page. It also holds dependencies between items, written by the commands
+`AddDependency` and `RemoveDependency` and read through `ListDependencies`; the detail panel of an
+item lists and edits its dependencies (`features/item-detail/dependencies/`) and the Gantt chart
+draws them as links. The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
 and history, creates and changes projects and tasks, and runs any other query or command of the
 core given as JSON (`keel query`, `keel exec`), as text or as JSON (section 6). The `keel-mcp`
 server (`crates/keel-mcp`) reads the same over stdio, as MCP tools, and creates and changes
 projects and tasks (section 6). How to install and register them is in
-[docs/agent-access.md](docs/agent-access.md). The Gantt and Calendar views are not implemented,
-and workflows, fields, people and views have no write subcommand of the CLI and no write tool of
-the MCP server (`keel exec` reaches them); a saved view of the Gantt or Calendar kind is listed in
-the sidebar and cannot be opened.
+[docs/agent-access.md](docs/agent-access.md). Workflows, fields, people and views have no write
+subcommand of the CLI and no write tool of the MCP server (`keel exec` reaches them).
 
 ## 1. Goals and constraints
 
@@ -331,7 +332,7 @@ erDiagram
   NODE ||--o{ FIELD_VALUE : "custom values"
   FIELD_VALUE }o--|| FIELD_DEF : "typed by"
   NODE ||--o{ ATTACHMENT_REF : attachments
-  NODE ||--o{ DEPENDENCY : "blocks / precedes (M4)"
+  NODE ||--o{ DEPENDENCY : "blocks / precedes"
 ```
 
 **Document root**
@@ -711,8 +712,27 @@ How to install the two programs, register the server in Claude Code and use them
   for borrowed code).
 - Keyboard first: command palette (coss `command`), shortcuts for navigation and editing; every
   action reachable without a mouse.
-- Views: List and Board (M2), Calendar and Gantt (M4, library per
-  [ADR-0010](docs/adr/0010-gantt-library.md)).
+- Views: List and Board (M2), Calendar and Gantt (M4). Each is a route of a project
+  (`/projects/$projectId/list`, `/board`, `/calendar`, `/gantt`, in `routes/project.tsx`), with its
+  filter, and a saved view of its kind, in the URL.
+  - **Calendar** (`features/calendar/`): a month or week grid built from Keel's own components, with
+    no calendar library (Q19); an item with dates is a chip or a bar across its days. A chip is moved
+    and a bar resized by dragging with `@dnd-kit/core`, the board's drag and drop, or by Alt with
+    the arrow keys on a focused chip.
+  - **Gantt** (`features/gantt/`): DHTMLX Gantt Community
+    ([ADR-0010](docs/adr/0010-gantt-library.md)), whose official React wrapper is paid-only, so
+    it is mounted imperatively into a `div` (`mount.ts`) and loaded as a chunk of its own by one
+    dynamic import (`lazy-gantt.tsx`), which keeps it out of the chunks the project page starts
+    with. Keel's tokens are mapped onto its CSS variables, and its own editors, confirms and undo
+    are vetoed.
+  - **Edits go through core commands.** The chart and the calendar grid only draw and report gestures;
+    the chart vetoes its own change of data and the edit is sent as a command instead. A bar moved or resized, or a chip dropped, is one
+    `UpdateItem` of the dates; a row dropped is one `MoveItem`; a link drawn between two bars is
+    one `AddDependency` and a link removed (Delete on a selected link, or "Remove dependency" in its
+    menu) one `RemoveDependency`. The chart is drawn again from what the core answers, a refusal puts
+    the item back and shows the core's message, and an accepted edit's toast offers Undo
+    (`features/undo/`). The dependencies the Gantt chart draws are read through `ListDependencies`;
+    a link is drawn as violated when its `DependencyState` is `violated`.
 
 ## 8. Persistence and files
 

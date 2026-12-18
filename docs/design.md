@@ -504,10 +504,12 @@ Keel's.
   `--dhx-gantt-*` variable carries it.
 - **Editing.** A bar is moved and resized by dragging, a link is made by dragging from a bar's end,
   and each is a core command whose answer is written back (ADR-0010); a refusal puts the bar back
-  and is shown as a toast (6.7). The progress knob is off. Double-click or Enter on a bar or a row
-  opens the detail panel (6.5), where a link is also removed, and no editor or confirm of DHTMLX is
-  shown: DHTMLX's lightbox, confirm and message UI are never shown, and every dialog is coss ui
-  (6.7). A read-only workspace has no handles and no drag.
+  and is shown as a toast (6.7). A link is removed on the chart, by selecting it and pressing
+  Delete or by "Remove dependency" in its context menu, with an Undo toast, and in the Dependencies
+  section of the detail panel (6.5). The progress knob is off. Double-click or Enter on a bar or a
+  row opens the detail panel (6.5), and no editor or confirm of DHTMLX is shown: DHTMLX's lightbox,
+  confirm and message UI are never shown, and every dialog is coss ui (6.7). A read-only workspace
+  has no handles and no drag.
 - **Theme.** Keel's tokens are mapped onto DHTMLX's base `--dhx-gantt-*` variables on `html:root`,
   where DHTMLX derives the others, so `.dark` on `<html>` restyles the chart without a remount:
 
@@ -546,9 +548,9 @@ Keel's.
 - **Dark and width.** The chart's colours are the mapping above, the three bar categories and the
   violated link, all Keel tokens, so it holds in dark and with every brand colour. The bars and
   the links are to keep 3:1 against `--background` in both themes and with every brand colour. The
-  token test of section 8 covers `--brand-ring`, `--muted-foreground` and `--foreground` against
-  it today; the Gantt build item (#234) adds `--success-foreground` and `--destructive` against
-  `--background` to its pairs. At 1024 px the grid narrows as described and the timeline takes the rest.
+  token test of section 8 covers `--muted-foreground`, `--brand-ring`, `--foreground`,
+  `--success-foreground` and `--destructive` against `--background` at 3:1, in both themes and with
+  every brand colour. At 1024 px the grid narrows as described and the timeline takes the rest.
 
 ## 7. Motion
 

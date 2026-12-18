@@ -9,18 +9,21 @@ through a CLI and an MCP server.
 
 ## Status
 
-**M3 – Agent access**, on top of M2 (UI basics) and M1 (core). The Rust core holds a CRDT document
-per workspace with a rebuildable SQLite index, commands and queries, history and merge
-normalization. The Tauri desktop app has the list and board views of a project, item details,
-filters, saved views, search, a command palette and keyboard shortcuts, undo, trash, an activity
-page, and settings for workflows, custom fields and people. The `keel` CLI and the `keel-mcp` stdio
-MCP server read projects and tasks, search, workflows, fields, people, views and history, and create
-and change projects and tasks, under an agent identity of their own; `keel query` and `keel exec`
-reach every other core query and command. The running app shows what they write within a moment.
-Install and register them with [docs/agent-access.md](docs/agent-access.md).
+**M4 – Calendar & Gantt**, on top of M3 (agent access), M2 (UI basics) and M1 (core). The Rust
+core holds a CRDT document per workspace with a rebuildable SQLite index, commands and queries,
+history and merge normalization. The Tauri desktop app has the list, board, calendar and Gantt
+views of a project (items with dates are rescheduled and resized by drag and drop on the calendar
+and the Gantt chart), item details with the dependencies between items (finish to start, drawn as
+links on the Gantt chart), filters, saved views, search, a command palette and keyboard shortcuts,
+undo, trash, an activity page, and settings for workflows, custom fields and people. The `keel`
+CLI and the `keel-mcp` stdio MCP server read projects and tasks, search, workflows, fields, people,
+views and history, and create and change projects, tasks and their dependencies, under an agent
+identity of their own; `keel query` and `keel exec` reach every other core query and command. The
+running app shows what they write within a moment. Install and register them with
+[docs/agent-access.md](docs/agent-access.md).
 
-Not built yet: the Gantt and Calendar views (M4), the installer, backup and import (M5) and sync
-(M6, M7). Until M5 you build Keel from the repository. See the [roadmap](docs/roadmap.md).
+Not built yet: the installer, backup and import (M5) and sync (M6, M7). Until M5 you build Keel
+from the repository. See the [roadmap](docs/roadmap.md).
 
 ## Vision
 
