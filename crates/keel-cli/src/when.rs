@@ -48,7 +48,8 @@ fn digits(text: &str) -> Option<i64> {
     text.parse().ok()
 }
 
-/// A date or an RFC 3339 timestamp as the instant it names.
+/// A date or an RFC 3339 timestamp as the instant it names. The `T` between date and time and
+/// the `Z` of UTC may be written in either case. A second of 60 (a leap second) is not accepted.
 ///
 /// # Errors
 ///
@@ -58,7 +59,7 @@ pub fn parse_since(text: &str) -> Result<Timestamp, String> {
     if !text.is_ascii() {
         return Err(bad());
     }
-    let (date_text, rest) = match text.split_once('T') {
+    let (date_text, rest) = match text.split_once(['T', 't']) {
         Some((date, rest)) => (date, Some(rest)),
         None => (text, None),
     };
@@ -71,7 +72,7 @@ pub fn parse_since(text: &str) -> Result<Timestamp, String> {
     let Some(rest) = rest else {
         return Ok(Timestamp::from_millis(days * SECONDS_PER_DAY * 1_000));
     };
-    let (clock, zone_seconds) = if let Some(clock) = rest.strip_suffix('Z') {
+    let (clock, zone_seconds) = if let Some(clock) = rest.strip_suffix(['Z', 'z']) {
         (clock, 0)
     } else {
         let at = rest.rfind(['+', '-']).ok_or_else(bad)?;
@@ -162,6 +163,19 @@ mod tests {
         assert_eq!(at("2026-12-17T00:00:00.250Z"), at("2026-12-17") + 250);
         assert_eq!(at("2026-12-17T00:00:00.5Z"), at("2026-12-17") + 500);
         assert_eq!(at("2026-12-17T00:00:00.123456Z"), at("2026-12-17") + 123);
+    }
+
+    #[test]
+    fn the_separator_and_the_zone_may_be_lowercase() {
+        assert_eq!(at("2026-12-17t09:30:00z"), at("2026-12-17T09:30:00Z"));
+        assert_eq!(at("2026-12-17t09:30:00Z"), at("2026-12-17T09:30:00Z"));
+        assert_eq!(at("2026-12-17T09:30:00z"), at("2026-12-17T09:30:00Z"));
+        assert_eq!(
+            at("2026-12-17t11:30:00.5+02:00"),
+            at("2026-12-17T09:30:00.500Z")
+        );
+        assert!(parse_since("2026-12-17t09:30:00").is_err());
+        assert!(parse_since("2026-12-17t09:30:60z").is_err());
     }
 
     #[test]
