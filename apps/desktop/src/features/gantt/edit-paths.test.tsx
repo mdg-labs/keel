@@ -39,7 +39,17 @@ beforeEach(async () => {
   window.localStorage.clear();
 });
 
+/** Every chart `mount` made, destroyed after each test whether or not it passed. */
+const mountedCharts: Array<{ handle: GanttHandle; box: HTMLElement }> = [];
+
 afterEach(async () => {
+  for (const { handle, box } of mountedCharts.splice(0)) {
+    try {
+      handle.destroy();
+    } finally {
+      box.remove();
+    }
+  }
   await cleanup();
   clearMocks();
   vi.useRealTimers();
@@ -116,7 +126,6 @@ describe("the edit paths of DHTMLX Gantt 10.1.1", () => {
       show_progress: false,
       show_links: true,
     });
-    mounted.box.remove();
   });
 });
 
@@ -125,7 +134,14 @@ function mount(edits?: GanttEdits): { handle: GanttHandle; g: GanttStatic; box: 
   const box = document.createElement("div");
   box.style.cssText = "width: 900px; height: 400px; position: fixed; top: 0; left: 0; background: white";
   document.body.append(box);
-  const handle = mountGantt(box, { paneWidth: 900, scale: "day", onOpen: () => {}, edits });
+  let handle: GanttHandle;
+  try {
+    handle = mountGantt(box, { paneWidth: 900, scale: "day", onOpen: () => {}, edits });
+  } catch (error) {
+    box.remove();
+    throw error;
+  }
+  mountedCharts.push({ handle, box });
   const item = (id: string, over: Partial<GanttItem>): GanttItem => ({
     id,
     parent: null,
@@ -159,10 +175,6 @@ function dataOf(g: GanttStatic): string {
 
 describe("the events that veto an edit, alone", () => {
   let box: HTMLElement | null = null;
-  afterEach(() => {
-    box?.remove();
-    box = null;
-  });
 
   it("answer false for every edit, whatever the configuration allows", () => {
     const mounted = mount();
@@ -328,10 +340,6 @@ const microtask = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
 describe("the events that route an edit", () => {
   let mounted: ReturnType<typeof mount> | null = null;
-  afterEach(() => {
-    mounted?.box.remove();
-    mounted = null;
-  });
 
   it("let a drag of a bar start only for a move or a resize of an item that is drawn, while an edit may start", () => {
     let open = true;
