@@ -256,6 +256,26 @@ describe("a change made elsewhere", () => {
     expect(barOf("t1")?.className).toContain("keel-focus");
   });
 
+  it("keeps a closed row that was under a parent which is gone, instead of drawing it again open", async () => {
+    const shell = seed();
+    seedOutline(shell);
+    await openGantt();
+    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "e1", "t1", "s1", "t2", "t3"]));
+    (rowOf("t1")?.querySelector(".gantt_tree_icon") as HTMLElement).click();
+    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "e1", "t1", "t2", "t3"]));
+
+    // The epic goes, and the rows that were under it are at the top.
+    shell.state.items = shell.state.items.filter((candidate) => candidate.id !== "e1");
+    shell.state.parents.set("t1", "p1");
+    shell.state.parents.set("t2", "p1");
+    await shell.emitChange([{ type: "item", id: "e1" }]);
+    await vi.waitFor(() => expect(rowOf("e1")).toBeNull());
+    expect(rowIds()).toEqual(["e2", "t1", "t2", "t3"]);
+    expect(barOf("s1")).toBeNull();
+    (rowOf("t1")?.querySelector(".gantt_tree_icon") as HTMLElement).click();
+    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "t1", "s1", "t2", "t3"]));
+  });
+
   it("moves, adds and removes rows when items change elsewhere", async () => {
     const shell = seed();
     seedOutline(shell);

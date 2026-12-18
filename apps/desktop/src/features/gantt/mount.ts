@@ -590,9 +590,16 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     const applyItems = (items: readonly GanttItem[]) => {
       const wanted = new Set(items.map((item) => item.id));
       const gone: string[] = [];
+      const orphaned: string[] = [];
       g.eachTask((task) => {
         if (!wanted.has(String(task.id))) gone.push(String(task.id));
+        else if (task.parent !== undefined && task.parent !== g.config.root_id && !wanted.has(String(task.parent))) {
+          orphaned.push(String(task.id));
+        }
       });
+      // Deleting a task deletes what is under it: a row that stays goes to the top first, and is
+      // put under its new parent below, with its open or closed state and its task kept.
+      for (const id of orphaned) g.moveTask(id, 0, g.config.root_id);
       for (const id of gone) {
         if (g.isTaskExists(id)) g.deleteTask(id);
         shown.delete(id);
