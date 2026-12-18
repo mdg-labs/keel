@@ -731,6 +731,34 @@ mod persist {
     }
 
     #[test]
+    fn a_folder_that_holds_another_workspace_is_refused_before_anything_is_written() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let before = folder_state(&dir);
+        // A refusal creates no lock file, takes no peer slot and writes nothing.
+        fs::remove_file(dir.join("workspace.lock")).unwrap();
+        let before_without_lock: Vec<_> = before
+            .iter()
+            .filter(|(path, ..)| path != &dir.join("workspace.lock"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            Store::open_expecting(&dir, &policy(1), id(2)).err(),
+            Some(StoreError::OtherWorkspace {
+                dir: dir.display().to_string(),
+                expected: id::<keel_domain::WorkspaceId>(2).to_string(),
+                found: id::<keel_domain::WorkspaceId>(1).to_string(),
+            })
+        );
+        assert_eq!(folder_state(&dir), before_without_lock);
+        assert!(!dir.join("workspace.lock").exists());
+
+        // The workspace it holds opens as `open` opens it.
+        let (store, _) = Store::open_expecting(&dir, &policy(1), id(1)).unwrap();
+        assert_eq!(store.workspace_id(), id(1));
+    }
+
+    #[test]
     fn newer_format_refused() {
         let tmp = TempDir::new();
         let dir = create(&tmp);

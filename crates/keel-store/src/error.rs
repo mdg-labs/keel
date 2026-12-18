@@ -39,6 +39,13 @@ pub enum StoreError {
     /// A row was written to a workspace it does not belong to.
     #[error("the row belongs to workspace {found}, the document to {expected}")]
     WrongWorkspace { expected: String, found: String },
+    /// The folder holds another workspace than the one the caller meant to open.
+    #[error("the folder {dir} holds workspace {found}, not {expected}")]
+    OtherWorkspace {
+        dir: String,
+        expected: String,
+        found: String,
+    },
     /// A file operation on the workspace folder failed.
     #[error("{path}: {message}")]
     Io { path: String, message: String },

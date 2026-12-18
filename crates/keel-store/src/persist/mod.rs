@@ -689,6 +689,29 @@ impl Store {
         Self::open_with_registry(dir, policy, &Registry::shipped(), &SystemClock)
     }
 
+    /// [`open`](Self::open) of a folder that has to hold `expected`: the check reads only
+    /// `workspace.json`, so a folder that holds another workspace is refused before the
+    /// workspace lock, a peer slot, a migration or anything else is written or taken.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::OtherWorkspace`] for a folder that holds another workspace, and those of
+    /// [`open`](Self::open).
+    pub fn open_expecting(
+        dir: &Path,
+        policy: &PeerPolicy,
+        expected: WorkspaceId,
+    ) -> Result<(Self, OpenReport)> {
+        Self::open_waiting(
+            dir,
+            policy,
+            &Registry::shipped(),
+            &SystemClock,
+            peer_lock::SHARED_WAIT,
+            Some(expected),
+        )
+    }
+
     /// [`open`](Self::open) with other waits for the workspace lock than the defaults, for the
     /// open and for this store's later compactions, for tests. Not part of the API.
     ///
@@ -707,6 +730,7 @@ impl Store {
             &Registry::shipped(),
             &SystemClock,
             waits.shared,
+            None,
         )?;
         store.waits = waits;
         Ok((store, report))
@@ -727,7 +751,7 @@ impl Store {
         registry: &Registry,
         clock: &impl Clock,
     ) -> Result<(Self, OpenReport)> {
-        Self::open_waiting(dir, policy, registry, clock, peer_lock::SHARED_WAIT)
+        Self::open_waiting(dir, policy, registry, clock, peer_lock::SHARED_WAIT, None)
     }
 
     fn open_waiting(
@@ -736,10 +760,20 @@ impl Store {
         registry: &Registry,
         clock: &impl Clock,
         shared_wait: Duration,
+        expected: Option<WorkspaceId>,
     ) -> Result<(Self, OpenReport)> {
         registry.check()?;
         let layout = Layout::new(dir);
         let file = layout::read_workspace_file(&layout)?;
+        if let Some(expected) = expected
+            && file.workspace_id != expected
+        {
+            return Err(StoreError::OtherWorkspace {
+                dir: dir.display().to_string(),
+                expected: expected.to_string(),
+                found: file.workspace_id.to_string(),
+            });
+        }
         let shared = peer_lock::lock_shared(&layout.workspace_lock(), shared_wait)?;
         Self::load(
             layout,

@@ -117,8 +117,9 @@
 //! that command's writes pending in the document, and the next commit would include them. After
 //! any failure inside the store the core therefore drops the store and opens the workspace again,
 //! so the document in memory is what is on disk, and the command left nothing behind. If opening
-//! again fails too, the core is closed: every call returns [`KeelError::Storage`] until the
-//! workspace is opened anew. When the document read again holds a version the subscribers were
+//! again fails too, or the folder now holds another workspace than the one the core was opened
+//! with, the core is closed: every call returns [`KeelError::Storage`], naming the reason, until
+//! the workspace is opened anew. When the document read again holds a version the subscribers were
 //! not told of (a record the failed write did append, or one another process wrote), one change
 //! event without a command ID is sent; when it is the version they know, none is.
 //!
@@ -378,6 +379,11 @@ pub struct Core {
     /// The agent identity this core was opened as, which `execute` writes the person of before
     /// the first command that changes the document; `None` for any other core.
     agent: Option<AgentSeat>,
+    /// The workspace this core was opened or created on, which every reopen of the folder has to
+    /// find again.
+    workspace: WorkspaceId,
+    /// Why the workspace could not be opened again after a failure, while the core is closed.
+    closed_by: Option<String>,
     /// How many times a compaction was started since this core was opened or created.
     compaction_attempts: u64,
     /// The final damage the opens of this core found in the logs (the open, and the reopens
@@ -400,11 +406,14 @@ struct RankCache {
     ranks: LastRanks,
 }
 
-fn closed() -> KeelError {
-    KeelError::Storage(
-        "the workspace was closed after a failed write and could not be opened again; open it anew"
+fn closed(reason: Option<&str>) -> KeelError {
+    KeelError::Storage(match reason {
+        Some(reason) => format!(
+            "the workspace was closed after a failed write and could not be opened again ({reason}); open it anew"
+        ),
+        None => "the workspace was closed after a failed write and could not be opened again; open it anew"
             .to_owned(),
-    )
+    })
 }
 
 impl Core {
@@ -497,12 +506,17 @@ impl Core {
             fail_repair: None,
             max_passes: normalize::MAX_PASSES,
             agent: None,
+            workspace: workspace_id,
+            closed_by: None,
             compaction_attempts: 0,
             open_damage: Vec::new(),
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
-        core.store.as_mut().ok_or_else(closed)?.finish_create()?;
+        core.store
+            .as_mut()
+            .ok_or_else(|| closed(core.closed_by.as_deref()))?
+            .finish_create()?;
         // The folder is a workspace now, and only now gets an index file.
         core.start_index();
         core.compact_if_due();
@@ -538,7 +552,7 @@ impl Core {
         max_passes: u32,
         fail_at: Option<(usize, usize)>,
     ) -> Result<Self, KeelError> {
-        Self::open_inner(dir, config, max_passes, fail_at, None)
+        Self::open_inner(dir, config, max_passes, fail_at, None, None)
     }
 
     /// [`open_hooked`](Self::open_hooked) that also hands `hold` a second handle on the lock of
@@ -558,7 +572,7 @@ impl Core {
         fail_at: Option<(usize, usize)>,
         hold: &mut dyn FnMut(Option<std::fs::File>),
     ) -> Result<Self, KeelError> {
-        Self::open_inner(dir, config, max_passes, fail_at, Some(hold))
+        Self::open_inner(dir, config, max_passes, fail_at, Some(hold), None)
     }
 
     fn open_inner(
@@ -567,8 +581,13 @@ impl Core {
         max_passes: u32,
         fail_at: Option<(usize, usize)>,
         hold: Option<&mut dyn FnMut(Option<std::fs::File>)>,
+        expected: Option<WorkspaceId>,
     ) -> Result<Self, KeelError> {
-        let (mut store, report) = Store::open(dir, &config.store_policy())?;
+        let (mut store, report) = match expected {
+            Some(workspace) => Store::open_expecting(dir, &config.store_policy(), workspace)?,
+            None => Store::open(dir, &config.store_policy())?,
+        };
+        let workspace = store.workspace_id();
         let mut open_damage = LogDamage::found_by_open(report);
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
@@ -582,8 +601,11 @@ impl Core {
             // for its lock if its release is late, instead of writing as a new peer.
             let peer = store.peer_id();
             drop(store);
-            let (reopened, report) =
-                Store::open(dir, &config.store_policy().after_release_of(peer))?;
+            let (reopened, report) = Store::open_expecting(
+                dir,
+                &config.store_policy().after_release_of(peer),
+                workspace,
+            )?;
             store = reopened;
             for damage in LogDamage::found_by_open(report) {
                 if !open_damage.contains(&damage) {
@@ -608,6 +630,8 @@ impl Core {
             fail_repair: None,
             max_passes,
             agent: None,
+            workspace,
+            closed_by: None,
             compaction_attempts: 0,
             open_damage,
         };
@@ -670,16 +694,16 @@ impl Core {
         let author = identity.author(id);
         let mut config = tune(CoreConfig::new(author));
         config.peer_policy = PeerPolicy::new(author);
-        let mut core = Self::open_inner(&workspace.dir, config, normalize::MAX_PASSES, None, None)?;
         // The person is derived from the ID the caller was told; the folder has to hold that
-        // workspace.
-        let held = core.store()?.doc().workspace_id()?;
-        if held != id {
-            return Err(KeelError::Storage(format!(
-                "the folder {} holds workspace {held}, not {id}",
-                workspace.dir.display()
-            )));
-        }
+        // workspace, which the open checks before it writes anything.
+        let mut core = Self::open_inner(
+            &workspace.dir,
+            config,
+            normalize::MAX_PASSES,
+            None,
+            None,
+            Some(id),
+        )?;
         core.agent = Some(AgentSeat {
             identity: identity.clone(),
             workspace: id,
@@ -696,7 +720,9 @@ impl Core {
     }
 
     fn store(&self) -> Result<&Store, KeelError> {
-        self.store.as_ref().ok_or_else(closed)
+        self.store
+            .as_ref()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))
     }
 
     /// Whether the workspace was written by a newer Keel, so nothing can be written to it.
@@ -789,7 +815,10 @@ impl Core {
         author: &AuthorContext,
         command: Command,
     ) -> Result<Executed, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         if store.is_read_only() {
             return Err(KeelError::ReadOnly {
                 doc_version: store.doc().schema_version()?,
@@ -806,7 +835,10 @@ impl Core {
         }
         let at = self.config.clock.now();
         let missing = self.agent_person_to_create(at)?;
-        let store = self.store.as_ref().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let ids = SharedIds(self.config.ids.clone());
         let env = Env {
             at,
@@ -887,7 +919,10 @@ impl Core {
         plan: &Plan,
         at: Timestamp,
     ) -> Result<Executed, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let command_id: CommandId = self.config.ids.next_id();
         let meta = CommitMeta::new(command_id, *author, plan.name, at);
         let peer = PeerInfo {
@@ -957,7 +992,10 @@ impl Core {
     ///
     /// [`KeelError::Storage`] when the core is closed or the changes cannot be encoded.
     pub fn export_updates_since(&mut self, since: &Version) -> Result<Vec<u8>, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         Ok(store.export_updates_since(&since.0)?)
     }
 
@@ -981,7 +1019,10 @@ impl Core {
     /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
     /// again.
     pub fn import_updates(&mut self, bytes: &[u8]) -> Result<Imported, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let report = match store.import_updates(bytes) {
             Ok(report) => report,
             Err(err) => {
@@ -1087,7 +1128,10 @@ impl Core {
     /// listed (nothing was taken in), or a write after the changes fails; the workspace is then
     /// opened again, and what was taken in is read again with it.
     pub fn take_in_local_changes(&mut self) -> Result<LocalChanges, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let taken = match store.take_in_local_changes() {
             Ok(taken) => taken,
             Err(err) => {
@@ -1168,20 +1212,26 @@ impl Core {
         // open that follows names the slot, so that it waits a short, bounded time for the
         // lock if its release is late, instead of writing as a new peer.
         let released = self.store.take().map(|store| store.peer_id());
+        // A folder that was replaced by another workspace's is refused, as any other folder that
+        // cannot be opened again closes the core.
         let policy = match released {
             Some(peer) => self.config.store_policy().after_release_of(peer),
             None => self.config.store_policy(),
         };
-        self.store = match Store::open(&self.dir, &policy) {
+        self.store = match Store::open_expecting(&self.dir, &policy, self.workspace) {
             Ok((store, report)) => {
                 for damage in LogDamage::found_by_open(report) {
                     if !self.open_damage.contains(&damage) {
                         self.open_damage.push(damage);
                     }
                 }
+                self.closed_by = None;
                 Some(store)
             }
-            Err(_) => None,
+            Err(err) => {
+                self.closed_by = Some(err.to_string());
+                None
+            }
         };
         // What is on disk may hold a record the failed command did append: the index is
         // checked against it.

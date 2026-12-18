@@ -710,6 +710,131 @@ mod agent {
         assert!(matches!(error, KeelError::Storage(_)), "{error:?}");
     }
 
+    #[test]
+    fn a_folder_that_holds_another_workspace_is_refused_before_anything_is_written() {
+        let tmp = TempDir::new();
+        let data = tmp.path("data");
+        make(&data, "One", 1);
+        make(&data, "Two", 2);
+        let one = choose_workspace(&data, Some("One")).unwrap();
+        let two = choose_workspace(&data, Some("Two")).unwrap();
+        let wrong = WorkspaceSummary {
+            dir: two.dir.clone(),
+            ..one.clone()
+        };
+        let before = files(&two.dir);
+        let error = Core::open_as_agent(&wrong, &claude(Client::Mcp)).unwrap_err();
+        let KeelError::Storage(message) = &error else {
+            panic!("not a storage error: {error:?}");
+        };
+        assert!(
+            message.contains(&two.id.unwrap().to_string())
+                && message.contains(&one.id.unwrap().to_string()),
+            "{message}"
+        );
+        // No peer slot, migration, repair commit, lock file or index file.
+        assert_eq!(files(&two.dir), before);
+        // The workspace it holds still opens.
+        let own = open_agent(&two, &claude(Client::Mcp), 3);
+        assert_eq!(workspace_id(&own), two.id.unwrap());
+    }
+
+    /// Puts what `from` holds over `to`, as a folder replaced by a copy of another workspace
+    /// would be, except for the lock files, which the process that has `to` open holds.
+    fn replace_with(from: &Path, to: &Path) {
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                fs::create_dir_all(&target).unwrap();
+                replace_with(&entry.path(), &target);
+            } else if !entry.file_name().to_string_lossy().ends_with(".lock") {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// Every file under `dir` with its length and, where the file can be read, its bytes: a file
+    /// whose range a process that has the folder open holds locked cannot be.
+    fn files_while_open(dir: &Path) -> BTreeMap<PathBuf, (u64, Option<Vec<u8>>)> {
+        fn walk(dir: &Path, found: &mut BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else {
+                    let len = fs::metadata(&path).unwrap().len();
+                    found.insert(path.clone(), (len, fs::read(&path).ok()));
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(dir, &mut found);
+        found
+    }
+
+    #[test]
+    fn a_reopen_after_a_failure_refuses_a_folder_that_now_holds_another_workspace() {
+        let tmp = TempDir::new();
+        let data = tmp.path("data");
+        make(&data, "One", 1);
+        make(&data, "Two", 2);
+        let one = choose_workspace(&data, Some("One")).unwrap();
+        let two = choose_workspace(&data, Some("Two")).unwrap();
+        let mut core = open_agent(&one, &claude(Client::Mcp), 7);
+        let author = core.author();
+        run(&mut core, project("Alpha", "ALP"));
+
+        replace_with(&two.dir, &one.dir);
+        let swapped = files_while_open(&one.dir);
+
+        // A write that fails makes the core open the folder again.
+        core.fail_next_command_after(1);
+        let failed = core.execute(&author, project("Beta", "BET"));
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+
+        // The core is closed, says why, and nothing was written to the folder.
+        let held = two.id.unwrap().to_string();
+        for result in [
+            core.execute(&author, project("Gamma", "GAM")).map(|_| ()),
+            core.query(&Query::Workspace).map(|_| ()),
+        ] {
+            let Err(KeelError::Storage(message)) = result else {
+                panic!("a closed core answered: {result:?}");
+            };
+            assert!(message.contains(&held), "{message}");
+            assert!(message.contains(&one.id.unwrap().to_string()), "{message}");
+        }
+        // The lock files are readable only once the core has let go of them.
+        let after = files_while_open(&one.dir);
+        assert_eq!(
+            after.keys().collect::<Vec<_>>(),
+            swapped.keys().collect::<Vec<_>>()
+        );
+        for (path, (len, bytes)) in &after {
+            let (before_len, before_bytes) = &swapped[path];
+            assert_eq!(len, before_len, "{}", path.display());
+            if bytes.is_some() && before_bytes.is_some() {
+                assert_eq!(bytes, before_bytes, "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn a_reopen_after_a_failure_takes_in_the_folder_of_the_same_workspace() {
+        let tmp = TempDir::new();
+        let data = tmp.path("data");
+        make(&data, "One", 1);
+        let one = only(&data);
+        let mut core = open_agent(&one, &claude(Client::Mcp), 7);
+        let author = core.author();
+        core.fail_next_command_after(1);
+        let failed = core.execute(&author, project("Alpha", "ALP"));
+        assert!(matches!(failed, Err(KeelError::Storage(_))), "{failed:?}");
+        let done = core.execute(&author, project("Alpha", "ALP")).unwrap();
+        assert_eq!(projects(&core), [created_project(&done)]);
+    }
+
     // ---- the first command -----------------------------------------------------------------
 
     #[test]
