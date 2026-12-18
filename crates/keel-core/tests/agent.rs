@@ -180,6 +180,18 @@ mod agent {
         }
     }
 
+    fn live_projects(core: &Core) -> Vec<NodeId> {
+        match core
+            .query(&Query::ListProjects {
+                include_deleted: false,
+            })
+            .unwrap()
+        {
+            QueryResult::Projects(projects) => projects.into_iter().map(|node| node.id).collect(),
+            other => panic!("not projects: {other:?}"),
+        }
+    }
+
     fn activity(core: &Core) -> Vec<HistoryEntry> {
         match core
             .query(&Query::Activity {
@@ -796,12 +808,14 @@ mod agent {
             },
         );
         assert_eq!(events(&subscription).len(), 2);
-        assert_eq!(projects(&core).len(), 2);
+        assert_eq!(live_projects(&core).len(), 2);
 
         // The inverse is the command's: it deletes the projects, and not the person.
         let inverse = done.inverse.expect("a batch of creations has an inverse");
         run(&mut core, inverse);
         assert_eq!(events(&subscription).len(), 1);
+        assert_eq!(live_projects(&core).len(), 0);
+        assert_eq!(projects(&core).len(), 2, "the projects are tombstoned");
         assert!(agents(&core)[0].is_live());
         assert_eq!(agents(&core)[0].id, person_id);
     }
