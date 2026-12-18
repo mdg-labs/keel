@@ -842,6 +842,17 @@ function notFound(entity: string, id: string): CommandError {
   return { kind: "not_found", entity, id, message: `${entity} ${id} not found` };
 }
 
+/** What a value is after `patch`: `keep` (or no patch) leaves it, `set` and `clear` replace it. */
+function patchedValue(patch: Patch<string> | undefined, old: string | null): string | null {
+  return patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : old;
+}
+
+/** The patch that gives a value that held `old` and was set to `now` its old value back (`undo_patch` of the core), and none for one that stays. */
+function undoPatch(old: string | null, now: string | null): Patch<string> {
+  if (old === now) return { type: "keep" };
+  return old === null ? { type: "clear" } : { type: "set", value: old };
+}
+
 /** The largest number of an item key (`u32`). */
 const MAX_ITEM_NUMBER = 4_294_967_295;
 /** The most ancestors the core climbs to place a node; more than any tree holds. */
@@ -1683,34 +1694,49 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           priority?: Patch<string>;
         };
         const item = state.items.find((candidate) => candidate.id === id);
-        // As the core does, the inverse of a title edit is an `update_item` with the old title.
-        const oldTitle = item && title && title !== item.title ? item.title : null;
+        // As the core does: an item that is not there is not found, a deleted one refuses every
+        // edit, and a due date before the start date is refused with the core's text.
+        if (!item) throw notFound("item", id);
+        if (item.tombstone) throw refusal(`invalid: item ${id} is deleted`);
+        const after = {
+          start_date: patchedValue(patches.start_date, item.start_date),
+          due_date: patchedValue(patches.due_date, item.due_date),
+        };
+        if (after.start_date !== null && after.due_date !== null && after.due_date < after.start_date) {
+          throw refusal(
+            `invalid: the due date ${after.due_date} is before the start date ${after.start_date}`,
+          );
+        }
+        // As the core does, the inverse is an `update_item` that puts back what the edit changed:
+        // the old title, and each date that changed (a date that stays is kept).
+        const oldTitle = title && title !== item.title ? item.title : null;
+        const inverse: Command_Serialize | null =
+          oldTitle === null &&
+          after.start_date === item.start_date &&
+          after.due_date === item.due_date
+            ? null
+            : {
+                type: "update_item",
+                id,
+                title: oldTitle,
+                start_date: undoPatch(item.start_date, after.start_date),
+                due_date: undoPatch(item.due_date, after.due_date),
+                priority: { type: "keep" },
+              };
         let edited = oldTitle !== null;
-        if (item && title) item.title = title;
+        if (title) item.title = title;
         for (const field of ["start_date", "due_date", "priority"] as const) {
           const patch = patches[field];
           const value = patch?.type === "set" ? patch.value : patch?.type === "clear" ? null : undefined;
-          if (item && value !== undefined && item[field] !== value) {
+          if (value !== undefined && item[field] !== value) {
             Object.assign(item, { [field]: value });
             edited = true;
           }
         }
         // The core stamps an edit that changes what the item holds, and a view that waits for the
         // stamp to move shows the stored values.
-        if (item && edited) stamp(item);
-        return await sendChange(
-          [{ type: "item", id }],
-          oldTitle === null
-            ? null
-            : {
-                type: "update_item",
-                id,
-                title: oldTitle,
-                start_date: { type: "keep" },
-                due_date: { type: "keep" },
-                priority: { type: "keep" },
-              },
-        );
+        if (edited) stamp(item);
+        return await sendChange([{ type: "item", id }], inverse);
       }
       case "core_execute:delete_item":
       case "core_execute:restore_item": {

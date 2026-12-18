@@ -59,7 +59,8 @@ export function addItem(shell: Shell, spec: ItemSpec) {
   item.due_date = spec.due ?? null;
   item.rank = spec.rank ?? String(numbered).padStart(3, "0");
   shell.state.items.push(item);
-  if (spec.parent) shell.state.parents.set(spec.id, spec.parent);
+  // An item at the top is under the project, which `list_children` of the mock reads from here.
+  shell.state.parents.set(spec.id, spec.parent ?? "p1");
   return item;
 }
 

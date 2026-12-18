@@ -7,7 +7,7 @@ import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import { dayText } from "../calendar-days";
-import { emulateDateEdits, emulateDatePredicates } from "../test-core";
+import { emulateDatePredicates } from "../test-core";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -20,7 +20,6 @@ const NOW = new Date(2026, 11, 16, 12, 0, 0);
 function seed(options: { readOnly?: boolean } = {}) {
   const shell = installMockCore(options);
   emulateDatePredicates();
-  emulateDateEdits(shell);
   const project = node("p1", "project", "KEEL", "Keel");
   project.workflow = "w1";
   shell.state.projects.push(project);

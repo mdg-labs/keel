@@ -116,3 +116,12 @@ html:root {
   font-family: var(--font-mono);
   font-size: 11px;
 }
+
+/*
+ * The handles at the two ends of a bar are 12 px wide, which is more than the whole of a one-day
+ * bar on the week and month scales; capped at a third of the bar each, the middle stays a place to
+ * take the bar by and move it.
+ */
+.gantt_container .gantt_task_drag {
+  max-width: 33%;
+}

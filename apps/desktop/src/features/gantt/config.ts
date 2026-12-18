@@ -125,23 +125,31 @@ export function applyScale(g: GanttStatic, scale: GanttScale): void {
   const setting = SCALES[scale];
   g.config.scales = [{ unit: setting.unit, step: 1, format: setting.format }];
   g.config.min_column_width = setting.width;
+  // A bar snaps to the scale's unit when it is dragged, which is a week or a month on those scales;
+  // an edit is in whole days, so only the day scale lets the library snap, the others are rounded
+  // to the nearest day when the drop is read.
+  g.config.round_dnd_dates = scale === "day";
 }
 
 /**
  * Everything of the chart that does not depend on the data: sizes, the tree, the templates and
- * the edit paths that are closed outright (docs/design.md section 6.12, ADR-0010). The events that
- * veto an edit are attached by the mount.
+ * the edit paths (docs/design.md section 6.12, ADR-0010). A bar can be moved and resized and a row
+ * dropped, once the mount makes the chart editable (it starts read-only, as a read-only workspace
+ * stays); a bar's progress, links, the lightbox and inline editors are closed outright. The events
+ * that route or veto an edit are attached by the mount.
  */
 export function configure(g: GanttStatic, paneWidth: number): void {
   const { config, templates } = g;
   config.readonly = true;
   config.details_on_dblclick = false;
   config.details_on_create = false;
-  config.drag_move = false;
-  config.drag_resize = false;
+  config.drag_move = true;
+  config.drag_resize = true;
   config.drag_progress = false;
   config.drag_links = false;
-  config.order_branch = false;
+  // Rows are dragged to any place of the tree, with a marker: nothing moves until the core has said so.
+  config.order_branch = "marker";
+  config.order_branch_free = true;
   config.show_progress = false;
   config.show_links = false;
   config.show_errors = false;

@@ -8,9 +8,12 @@ import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
 import { GanttLoading } from "./gantt-skeleton";
 import { type GanttHandle, mountGantt } from "./mount";
+import { type GanttEdits } from "./edits";
+import { useGanttCommands } from "./use-gantt-commands";
 import { useGanttItems } from "./use-gantt-items";
 
 const NO_CONDITIONS: readonly Condition[] = [];
+const NO_ITEMS: readonly GanttItem[] = [];
 
 export type GanttViewProps = {
   projectId: NodeId;
@@ -39,7 +42,10 @@ const RESTORE_FRAMES = 60;
  * rows that are open. A mount that throws is the error boundary's: this component does not catch it.
  */
 function GanttChart({
-  items,
+  shown,
+  edits,
+  readOnly,
+  announcement,
   scale,
   today,
   openItem,
@@ -47,7 +53,11 @@ function GanttChart({
   todayRequest,
   onChart,
 }: {
-  items: readonly GanttItem[];
+  /** The items to draw: those read from the core, with the edit that is on its way applied. */
+  shown: readonly GanttItem[];
+  edits: GanttEdits;
+  readOnly: boolean;
+  announcement: string;
   scale: GanttScale;
   today: LocalDate;
   openItem: string | undefined;
@@ -70,6 +80,7 @@ function GanttChart({
       paneWidth: element.clientWidth,
       scale: latest.current.scale,
       onOpen: (id) => latest.current.onOpenItem(id),
+      edits,
     });
     const observer = new ResizeObserver(() => mounted.resize(element.clientWidth));
     observer.observe(element);
@@ -79,7 +90,9 @@ function GanttChart({
       mounted.destroy();
       setHandle(null);
     };
-  }, []);
+  }, [edits]);
+
+  useEffect(() => handle?.setEditable(!readOnly), [handle, readOnly]);
 
   useEffect(() => {
     if (!handle) return;
@@ -87,7 +100,7 @@ function GanttChart({
     return () => onChart?.(false);
   }, [handle, onChart]);
 
-  useEffect(() => handle?.sync(items, today), [handle, items, today]);
+  useEffect(() => handle?.sync(shown, today), [handle, shown, today]);
   useEffect(() => handle?.setScale(scale), [handle, scale]);
   useEffect(() => handle?.select(openItem ?? null), [handle, openItem]);
 
@@ -98,8 +111,9 @@ function GanttChart({
     handle.scrollToToday(today);
   }, [handle, todayRequest, today]);
 
-  // The panel gives the focus back to what had it before it opened, which is nothing when a click
-  // on the row opened it, and the focus is then lost with the panel: put it on that item's row.
+  // The panel gives the focus back to what had it before it opened: nothing when a click on the row
+  // opened it, and a part of the chart that is not a row (the area the bars are drawn on) when a
+  // click on a bar did. The focus is then not on a row: put it on that item's row.
   const opened = useRef(openItem);
   useEffect(() => {
     const closed = opened.current;
@@ -109,8 +123,11 @@ function GanttChart({
     let frames = 0;
     const restore = () => {
       const active = document.activeElement;
-      if (active && active !== document.body && !active.closest("[role=dialog]")) return;
-      if (active === document.body && handle.focusRow(closed)) return;
+      const inPanel = active?.closest("[role=dialog]") != null;
+      const onRow = active?.closest("[role=row]") != null;
+      const inChart = active != null && (root.current?.contains(active) ?? false);
+      if (active && active !== document.body && !inPanel && (onRow || !inChart)) return;
+      if (!inPanel && handle.focusRow(closed)) return;
       if ((frames += 1) < RESTORE_FRAMES) frame = requestAnimationFrame(restore);
     };
     frame = requestAnimationFrame(restore);
@@ -125,6 +142,9 @@ function GanttChart({
       role="region"
     >
       <div className="min-h-0 flex-1" ref={root} />
+      <div aria-atomic="true" aria-live="polite" className="sr-only" data-testid="gantt-announcer">
+        {announcement}
+      </div>
     </div>
   );
 }
@@ -150,6 +170,14 @@ export default function GanttView({
 }: GanttViewProps) {
   const todayDay = today ?? localToday();
   const data = useGanttItems(projectId, conditions, todayDay);
+  const [announcement, setAnnouncement] = useState("");
+  // The edits live here, where the items are read, so that the edit that is on its way is dropped
+  // in the render that reads the items again and the chart never draws the old place in between.
+  const { shown, edits, readOnly } = useGanttCommands({
+    projectId,
+    items: data.state === "ready" ? data.items : NO_ITEMS,
+    announce: setAnnouncement,
+  });
 
   const count = data.state === "ready" && !data.loading ? data.items.length : null;
   useEffect(() => onTotal?.(count), [count, onTotal]);
@@ -200,11 +228,14 @@ export default function GanttView({
         </div>
       ) : null}
       <GanttChart
-        items={data.items}
+        announcement={announcement}
+        edits={edits}
         onChart={onChart}
         onOpenItem={onOpenItem}
         openItem={openItem}
+        readOnly={readOnly}
         scale={scale}
+        shown={shown}
         today={todayDay}
         todayRequest={todayRequest}
       />
