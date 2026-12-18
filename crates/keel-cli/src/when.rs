@@ -50,6 +50,9 @@ fn digits(text: &str) -> Option<i64> {
 
 /// A date or an RFC 3339 timestamp as the instant it names. The `T` between date and time and
 /// the `Z` of UTC may be written in either case. A second of 60 (a leap second) is not accepted.
+/// A fraction finer than a millisecond rounds the instant up to the next millisecond, because
+/// the instants of the history are whole milliseconds and `--since` keeps the entries at or
+/// after the one named.
 ///
 /// # Errors
 ///
@@ -113,7 +116,10 @@ pub fn parse_since(text: &str) -> Result<Timestamp, String> {
         if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(bad());
         }
-        digits(&format!("{fraction:0<3}")[..3]).ok_or_else(bad)?
+        let padded = format!("{fraction:0<3}");
+        let (kept, discarded) = padded.split_at(3);
+        let kept = digits(kept).ok_or_else(bad)?;
+        kept + i64::from(discarded.bytes().any(|digit| digit != b'0'))
     } else {
         0
     };
@@ -162,7 +168,7 @@ mod tests {
         );
         assert_eq!(at("2026-12-17T00:00:00.250Z"), at("2026-12-17") + 250);
         assert_eq!(at("2026-12-17T00:00:00.5Z"), at("2026-12-17") + 500);
-        assert_eq!(at("2026-12-17T00:00:00.123456Z"), at("2026-12-17") + 123);
+        assert_eq!(at("2026-12-17T00:00:00.123456Z"), at("2026-12-17") + 124);
     }
 
     #[test]
@@ -176,6 +182,22 @@ mod tests {
         );
         assert!(parse_since("2026-12-17t09:30:00").is_err());
         assert!(parse_since("2026-12-17t09:30:60z").is_err());
+    }
+
+    #[test]
+    fn a_finer_fraction_rounds_the_cutoff_up_to_the_next_millisecond() {
+        let day = at("2026-12-17");
+        assert_eq!(at("2026-12-17T00:00:00.0005Z"), day + 1);
+        assert_eq!(at("2026-12-17T00:00:00.0000001Z"), day + 1);
+        assert_eq!(at("2026-12-17T00:00:00.1230001Z"), day + 124);
+        assert_eq!(at("2026-12-17T00:00:00.5Z"), day + 500);
+        assert_eq!(at("2026-12-17T00:00:00.500Z"), day + 500);
+        assert_eq!(at("2026-12-17T00:00:00.5000Z"), day + 500);
+        assert_eq!(at("2026-12-17T00:00:00.500000Z"), day + 500);
+        assert_eq!(at("2026-12-17T00:00:00.0000Z"), day);
+        assert_eq!(at("2026-12-17T23:59:59.9995Z"), at("2026-12-18"));
+        assert_eq!(at("2026-12-31T23:59:59.9995Z"), at("2027-01-01"));
+        assert_eq!(at("2026-12-17T01:00:00.0005+01:00"), at("2026-12-17") + 1);
     }
 
     #[test]
