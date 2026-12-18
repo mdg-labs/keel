@@ -299,14 +299,14 @@ mod doc {
     fn schema_version() {
         let doc = new_doc(1);
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
         assert_eq!(doc.schema_register().unwrap(), CURRENT_SCHEMA_VERSION);
         assert_eq!(doc.workspace_id().unwrap(), id(1));
         let export = doc.canonical_export();
-        assert_eq!(export["meta"]["schema_version"], serde_json::json!(4));
+        assert_eq!(export["meta"]["schema_version"], serde_json::json!(5));
         assert_eq!(
             export["meta"]["schema_versions"],
-            serde_json::json!({ "4": true }),
+            serde_json::json!({ "5": true }),
             "a new document records the version it was created at"
         );
         assert_eq!(

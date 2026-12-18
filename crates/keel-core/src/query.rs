@@ -1,10 +1,12 @@
 //! The reads of the core: typed values a client builds, and what they return.
 
+use std::collections::{BTreeSet, HashMap};
+
 use keel_domain::{
-    FieldDef, FieldId, HistoryEntity, HistoryPage, ItemKey, ItemQuery, Marker, Node, NodeId,
-    NodeKey, NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery, StatusId, Timestamp,
-    UnreadableView, ViewId, ViewScope, Workflow, Workspace, WorkspaceRead, check_page,
-    search_terms,
+    Dependency, DependencyState, FieldDef, FieldId, HistoryEntity, HistoryPage, ItemKey, ItemQuery,
+    Marker, Node, NodeId, NodeKey, NodeKind, Page, PeerInfo, Person, SavedView, SearchQuery,
+    StatusId, Timestamp, UnreadableDependency, UnreadableView, ViewId, ViewScope, Workflow,
+    Workspace, WorkspaceRead, check_page, search_terms,
 };
 use keel_index::{
     Found, HistoryList, HistoryScope, Index, IndexError, ItemList, ItemRows, KeyLookup, Listing,
@@ -200,6 +202,31 @@ pub enum Query {
     /// [`QueryResult::View`], `None` for an ID no view has. A view that exists but cannot be read
     /// is an error, not `None`.
     GetView { id: ViewId },
+    /// The finish-to-start dependencies of one project, oldest first (by creation time, then
+    /// ID), each with its two ends and the [`DependencyState`] their dates give it. The answer
+    /// is [`QueryResult::Dependencies`]. Read from the document, never from the index, and a
+    /// read writes nothing. The rules are those of reading, applied to what is stored:
+    ///
+    /// - A dependency belongs to the project its ends are in, and is listed for no other. A row
+    ///   whose ends are in two projects (an item was moved after it was written) belongs to
+    ///   neither.
+    /// - A deleted dependency is left out unless `include_deleted`.
+    /// - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
+    ///   subtask whose task is deleted) or not an item (a project, or a node the document does
+    ///   not hold) is left out unless `include_deleted`: it is hidden and not removed, so
+    ///   restoring the item brings the dependency back with no write. With `include_deleted`
+    ///   the end that is not an item has no node on its row, and the state is
+    ///   [`Unscheduled`](DependencyState::Unscheduled).
+    /// - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
+    ///   the earlier by `(created_at, id)` is listed and the other is not, whatever
+    ///   `include_deleted` says. A deleted row for the pair does not hide a live one.
+    /// - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
+    ///   answer, whatever the project and `include_deleted` (its ends are not known).
+    ListDependencies {
+        project: NodeId,
+        #[serde(default)]
+        include_deleted: bool,
+    },
     /// The markers of the states merge normalization tolerates (see the
     /// [`normalize`](crate::normalize) module): a node whose kind does not fit the node it is
     /// shown under (its parent, or the nearest live ancestor when the parent is deleted), a
@@ -380,6 +407,31 @@ pub struct ViewList {
     pub unreadable: Vec<UnreadableView>,
 }
 
+/// One dependency of [`Query::ListDependencies`] with what is read of its ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct DependencyRow {
+    pub dependency: Dependency,
+    /// The item the dependency starts from (`dependency.from`) as stored; `None` when that is
+    /// not an item the document holds (see [`Query::ListDependencies`]).
+    pub predecessor: Option<Node>,
+    /// The item that waits (`dependency.to`) as stored; `None` when it is not an item the
+    /// document holds.
+    pub successor: Option<Node>,
+    /// Whether the dates of the two items keep the dependency.
+    pub state: DependencyState,
+}
+
+/// The dependencies [`Query::ListDependencies`] answers with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct DependencyList {
+    /// The dependencies asked for, by creation time, then ID.
+    pub dependencies: Vec<DependencyRow>,
+    /// The dependencies of the document that could not be read, by ID, whatever was asked for.
+    pub unreadable: Vec<UnreadableDependency>,
+}
+
 /// What a [`Query`] returns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -407,6 +459,8 @@ pub enum QueryResult {
     Views(ViewList),
     /// `None` when there is no view with that ID.
     View(Option<Box<SavedView>>),
+    /// The dependencies [`Query::ListDependencies`] asks for.
+    Dependencies(DependencyList),
 }
 
 /// Answers `query` from the document, and from `index` for `Items`, `Search`, `ItemByKey`,
@@ -493,6 +547,10 @@ pub(crate) fn run(
             include_deleted,
         } => QueryResult::Views(list_views(doc, *scope, *include_deleted)?),
         Query::GetView { id } => QueryResult::View(doc.get_view(*id)?.map(Box::new)),
+        Query::ListDependencies {
+            project,
+            include_deleted,
+        } => QueryResult::Dependencies(list_dependencies(doc, *project, *include_deleted)?),
         Query::Markers { nodes } => {
             QueryResult::Markers(crate::normalize::read_markers(doc, nodes.as_deref())?)
         }
@@ -529,6 +587,65 @@ fn list_views(
     views.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
     Ok(ViewList {
         views,
+        unreadable: stored.unreadable,
+    })
+}
+
+/// The dependencies of one project in the order and by the rules [`Query::ListDependencies`]
+/// documents.
+fn list_dependencies(
+    doc: &WorkspaceDoc,
+    project: NodeId,
+    include_deleted: bool,
+) -> Result<DependencyList, KeelError> {
+    let stored = doc.dependencies()?;
+    let mut rows = stored.dependencies;
+    rows.sort_by_key(|row| (row.created_at, row.id));
+    // The ends are read once each, as `GetItem` reads them, so that the rule for what is shown
+    // is that query's.
+    let mut ends: HashMap<NodeId, Option<ItemDetail>> = HashMap::new();
+    let mut end_of = |id: NodeId| -> Result<Option<ItemDetail>, KeelError> {
+        if let Some(known) = ends.get(&id) {
+            return Ok(known.clone());
+        }
+        let found = get_item(doc, id, include_deleted)?;
+        ends.insert(id, found.clone());
+        Ok(found)
+    };
+    let mut listed_pairs = BTreeSet::new();
+    let mut dependencies = Vec::new();
+    for dependency in rows {
+        if dependency.is_live() && !listed_pairs.insert((dependency.from, dependency.to)) {
+            continue;
+        }
+        if !include_deleted && !dependency.is_live() {
+            continue;
+        }
+        let predecessor = end_of(dependency.from)?;
+        let successor = end_of(dependency.to)?;
+        let in_projects: Vec<NodeId> = [&predecessor, &successor]
+            .into_iter()
+            .flatten()
+            .map(|end| end.project)
+            .collect();
+        let hidden = !include_deleted && (predecessor.is_none() || successor.is_none());
+        if hidden || in_projects.is_empty() || in_projects.iter().any(|end| *end != project) {
+            continue;
+        }
+        let state = DependencyState::of(
+            dependency.kind,
+            predecessor.as_ref().and_then(|end| end.node.due_date),
+            successor.as_ref().and_then(|end| end.node.start_date),
+        );
+        dependencies.push(DependencyRow {
+            dependency,
+            predecessor: predecessor.map(|end| end.node),
+            successor: successor.map(|end| end.node),
+            state,
+        });
+    }
+    Ok(DependencyList {
+        dependencies,
         unreadable: stored.unreadable,
     })
 }

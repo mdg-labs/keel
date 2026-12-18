@@ -343,7 +343,7 @@ erDiagram
 | `fields` | map `FieldId → { name, type, options, required, created_at/by, updated_at/by, deleted_at/by? }`; `options` is a map `OptionId → { name, rank, deleted_at/by? }`, read in `rank` order with ties broken by option ID |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
 | `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter, sort, group_by?, columns, rank, created_at/by, updated_at/by, deleted_at/by? }`; every property is a key of the row, so replicas that change different properties both keep their change; `scope`, `filter`, `sort`, `group_by` and `columns` are each one JSON text value: `scope` is `{"type":"workspace"}` or `{"type":"project","project":NodeId}`, `filter` the filter AST, `sort` a list of `{key, direction}`, `group_by` a tagged key (status, assignee, priority, kind, parent, custom field), absent for none, `columns` a list of tagged keys; two replicas that change the same one keep the later write whole. Read in `rank` order with ties broken by view ID; a row that cannot be read is reported beside the views, not dropped. Added by the migration from version 2 (`add-views`), which writes nothing but the version: a root map exists without being created |
-| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, … }` (M4, added by a migration) |
+| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, created_at, created_by, deleted_at/by? }`; `from` is the predecessor and `to` the successor, both node IDs, and `kind` is stored so that a later kind is an addition; every property is a key of the row. A command writes a dependency only between two items (epic, task or subtask, never a project) of one project, and never an item to itself (`keel_domain::check_ends`); a row read from the document is returned as stored even when it breaks that. `keel_domain::DependencyState` is computed from the two items' dates and never stored: `violated` when the successor's `start_date` is on or before the predecessor's `due_date`, `kept` when both are set and the start is after, `unscheduled` when either date is missing. The query `ListDependencies { project, include_deleted }` reads the document (not the index) and lists a project's dependencies by `(created_at, id)`, each with its two items and its state; a dependency belongs to the project its ends are in (one whose ends are in two projects belongs to neither); one that is deleted, or has an end that is deleted, shown nowhere (below a deleted project) or not an item the document holds, is left out unless `include_deleted`, and restoring the item brings it back without a write; of two live rows for one `(from, to)` pair (two replicas added it concurrently) the earlier by `(created_at, id)` is listed and the other is not; a row that cannot be read is reported beside the readable ones, in every answer. Added by the migration from version 4 (`add-dependencies`), which writes nothing but the version: a root map exists without being created, so two replicas that migrate concurrently share one map |
 
 **Node (tree item)** — stored as the tree node's metadata map:
 
@@ -375,11 +375,12 @@ of the deleted item, in the same commit. A node is deleted when it has a tombsto
 mark. Restoring the item clears its tombstone and every mark in its project that names it, so
 exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
 Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
-shows that subtree again. The document schema version is 4; the migration from version 1
+shows that subtree again. The document schema version is 5; the migration from version 1
 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
 document, and leaves a node whose only deleted ancestor is a project unmarked; the migration from
 version 2 (`add-views`) adds the `views` root map; the migration from version 3
-(`record-schema-versions`) adds the `meta.schema_versions` set.
+(`record-schema-versions`) adds the `meta.schema_versions` set; the migration from version 4
+(`add-dependencies`) adds the `dependencies` root map.
 The schema version of a document is the highest of the `meta.schema_version` register and the
 members of the `meta.schema_versions` set, never the register alone. The register is one value
 that the library resolves by last writer, so when two replicas migrate concurrently to different
@@ -526,7 +527,7 @@ without a list of nodes.
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
 | Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
-| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 4); `keel-store::migrate` |
+| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 5); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |

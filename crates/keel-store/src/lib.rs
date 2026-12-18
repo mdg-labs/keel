@@ -29,7 +29,7 @@ mod text;
 mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
-pub use entities::StoredViews;
+pub use entities::{StoredDependencies, StoredViews};
 pub use error::StoreError;
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;

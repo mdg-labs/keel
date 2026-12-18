@@ -307,6 +307,31 @@ mod migrate {
         doc
     }
 
+    /// The document `schema-v4.bin` is a snapshot of: the content of `v3_document` and two dated
+    /// tasks, written by the code of schema version 4 with fixed IDs, peer and timestamps. It
+    /// holds people (one deleted), a workflow, a field, a view, items with dates, tombstones and
+    /// deletion marks. The committed file is never rewritten; this builds the same content at the
+    /// current version, and `the_v4_fixture_holds_what_the_generator_writes` compares the two
+    /// but for the version and the set.
+    fn v4_document() -> WorkspaceDoc {
+        use crate::common::node;
+        use keel_domain::{LocalDate, NodeKind};
+
+        let mut doc = v3_document();
+        let mut first = node(NodeKind::Task, 7, "KEEL-7", "Dated first");
+        first.start_date = Some(LocalDate::new(2026, 3, 2).unwrap());
+        first.due_date = Some(LocalDate::new(2026, 3, 6).unwrap());
+        let mut second = node(NodeKind::Task, 8, "KEEL-8", "Dated second");
+        second.start_date = Some(LocalDate::new(2026, 3, 6).unwrap());
+        second.due_date = Some(LocalDate::new(2026, 3, 13).unwrap());
+        doc.create_node(&first, Some(node_id(1)), Position::Last)
+            .unwrap();
+        doc.create_node(&second, Some(node_id(1)), Position::Last)
+            .unwrap();
+        commit(&mut doc, 5);
+        doc
+    }
+
     /// An export without the `meta.schema_versions` set, which the documents of versions 1 to 3
     /// do not have and the generators, which build a document at the current version, do.
     fn remove_set(export: &mut serde_json::Value) {
@@ -586,7 +611,8 @@ mod migrate {
             .unwrap()
             .canonical_export();
 
-        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        // A build whose registry ends at version 4: the step under test is its last.
+        let (store, report) = open_with(&dir, &shipped_until(4), 1);
         assert!(!report.read_only);
         assert_eq!(report.migrated.len(), 1, "only the step from version 3 ran");
         let applied: AppliedMigration = report.migrated[0];
@@ -627,11 +653,160 @@ mod migrate {
 
         // It is on disk: a later open finds version 4 and writes nothing.
         let before = folder_state(&dir);
-        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        let (store, again) = open_with(&dir, &shipped_until(4), 1);
         assert_eq!(again.migrated.len(), 0);
         assert_eq!(store.doc().schema_version().unwrap(), 4);
         drop(store);
         assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn the_v4_fixture_holds_what_the_generator_writes() {
+        let committed = WorkspaceDoc::from_snapshot(&fixture(4)).unwrap();
+        assert_eq!(committed.schema_version().unwrap(), 4);
+        assert_eq!(committed.schema_register().unwrap(), 4);
+        let mut generated = v4_document().canonical_export();
+        generated["meta"]["schema_version"] = serde_json::json!(4);
+        generated["meta"]["schema_versions"] = serde_json::json!({ "4": true });
+        assert_eq!(
+            committed.canonical_export(),
+            generated,
+            "schema-v4.bin differs from what `v4_document` builds"
+        );
+        // It is a document with content: people, a workflow, a field, a view, items with dates,
+        // tombstones and deletion marks, and no dependency.
+        assert_eq!(committed.people().unwrap().len(), 2);
+        assert_eq!(committed.workflows().unwrap().len(), 1);
+        assert_eq!(committed.fields().unwrap().len(), 1);
+        assert_eq!(committed.views().unwrap().views.len(), 1);
+        assert_eq!(committed.nodes().unwrap().len(), 8);
+        assert_eq!(committed.mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        let dated = committed.get_node(node_id(7)).unwrap().unwrap();
+        assert!(dated.start_date.is_some() && dated.due_date.is_some());
+        assert!(
+            committed
+                .get_node(node_id(3))
+                .unwrap()
+                .unwrap()
+                .tombstone
+                .is_some()
+        );
+        assert_eq!(
+            committed.canonical_export()["dependencies"],
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn v4_to_v5_adds_dependencies() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(4));
+        let v4_export = WorkspaceDoc::from_snapshot(&fixture(4))
+            .unwrap()
+            .canonical_export();
+        assert_eq!(v4_export["meta"]["schema_version"], serde_json::json!(4));
+
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only);
+        assert_eq!(report.migrated.len(), 1, "only the step from version 4 ran");
+        let applied: AppliedMigration = report.migrated[0];
+        assert_eq!(
+            (applied.name, applied.from, applied.to),
+            ("add-dependencies", 4, 5)
+        );
+        let commit_meta = store
+            .doc()
+            .read_commit_meta(applied.change)
+            .unwrap()
+            .expect("the commit is in the document");
+        assert_eq!(commit_meta.author, SYSTEM_PERSON);
+        assert_eq!(commit_meta.client, Client::System);
+        assert_eq!(commit_meta.command, "migrate:add-dependencies");
+
+        // The document is the version 4 document at version 5 and nothing else: every person,
+        // the workflow, the field, the view, the dated items with their tombstones and marks, and
+        // an empty `dependencies` map.
+        assert_eq!(store.doc().schema_version().unwrap(), 5);
+        assert_eq!(store.doc().schema_register().unwrap(), 5);
+        let mut expected = v4_export;
+        expected["meta"]["schema_version"] = serde_json::json!(5);
+        expected["meta"]["schema_versions"] = serde_json::json!({ "4": true, "5": true });
+        assert_eq!(store.doc().canonical_export(), expected);
+        let stored = store.doc().dependencies().unwrap();
+        assert!(stored.dependencies.is_empty() && stored.unreadable.is_empty());
+        assert_eq!(store.doc().views().unwrap().views.len(), 1);
+        assert_eq!(store.doc().nodes().unwrap().len(), 8);
+        assert_eq!(store.doc().mark_of(node_id(4)).unwrap(), Some(node_id(3)));
+        assert_eq!(repairs(&store), 0, "the register needed no rewrite");
+        drop(store);
+
+        // It is on disk: a later open finds version 5 and writes nothing.
+        let before = folder_state(&dir);
+        let (store, again) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(again.migrated.len(), 0);
+        assert_eq!(store.doc().schema_version().unwrap(), 5);
+        drop(store);
+        assert_eq!(folder_state(&dir), before);
+    }
+
+    #[test]
+    fn v5_document_is_read_only_for_v4() {
+        use keel_domain::{Dependency, DependencyKind};
+
+        // A client that knows schema version 4: this build's registry without its last step.
+        let v4_client = shipped_until(4);
+        v4_client.check().unwrap();
+
+        // A version 5 workspace that already holds a dependency.
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(4));
+        let (mut store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(report.migrated.len(), 1);
+        let written = Dependency {
+            id: id(0x7001),
+            from: node_id(7),
+            to: node_id(8),
+            kind: DependencyKind::FinishToStart,
+            created_at: Timestamp::from_millis(2_000),
+            created_by: id(0x10),
+            tombstone: None,
+        };
+        store
+            .command(&meta(1), |doc| doc.put_dependency(&written))
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let before = folder_state(&dir);
+
+        // Another person than the one that wrote it: a read-only open takes no slot either.
+        let (mut store, report) =
+            Store::open_with_registry(&dir, &policy(2), &v4_client, &clock()).unwrap();
+        assert!(report.read_only);
+        assert_eq!(report.migrated.len(), 0);
+        assert!(store.is_read_only());
+        assert_eq!(store.doc().schema_version().unwrap(), 5);
+        // Reads work, the dependency included.
+        assert_eq!(store.doc().dependencies().unwrap().dependencies, [written]);
+        assert_eq!(store.doc().nodes().unwrap().len(), 8);
+
+        // Every write API refuses, and the write closure never runs.
+        let expected = StoreError::ReadOnly {
+            doc_version: 5,
+            supported: 4,
+        };
+        let mut ran = false;
+        let refused = store.command(&meta(2), |_| {
+            ran = true;
+            Ok(())
+        });
+        assert_eq!(refused, Err(expected.clone()));
+        assert!(!ran);
+        assert_eq!(store.compact().unwrap_err(), expected);
+        drop(store);
+
+        assert_eq!(folder_state(&dir), before, "no file of the folder changed");
     }
 
     #[test]
@@ -854,10 +1029,11 @@ mod migrate {
         let dir = tmp.path("ws");
         folder_from(&dir, &bytes);
         let (store, report) = Store::open(&dir, &policy(1)).unwrap();
-        assert_eq!(report.migrated.len(), 3);
+        assert_eq!(report.migrated.len(), 4);
         assert_eq!(report.migrated[0].name, "mark-descendants-of-deleted-nodes");
         assert_eq!(report.migrated[1].name, "add-views");
         assert_eq!(report.migrated[2].name, "record-schema-versions");
+        assert_eq!(report.migrated[3].name, "add-dependencies");
         let doc = store.doc();
         assert_eq!(doc.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         // The nearest deleted ancestor marks every live node below it, however deep.
@@ -1097,7 +1273,7 @@ mod migrate {
         let (migrated, first) = Store::open(&dir, &policy(1)).unwrap();
         assert_eq!(
             first.migrated.len(),
-            3,
+            4,
             "the version 1 fixture is migrated by each step once"
         );
         drop(migrated);

@@ -30,6 +30,12 @@ pub(super) const SHIPPED: &[Migration] = &[
         name: "record-schema-versions",
         apply: super::record_versions::apply,
     },
+    Migration {
+        from: 4,
+        to: 5,
+        name: "add-dependencies",
+        apply: super::add_dependencies::apply,
+    },
 ];
 
 /// The first schema version any document has had; the oldest a migration can start from.

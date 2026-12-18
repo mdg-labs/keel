@@ -3512,7 +3512,7 @@ mod query {
             panic!("a workspace row");
         };
         assert_eq!(workspace.schema_version, keel_store::CURRENT_SCHEMA_VERSION);
-        assert_eq!(workspace.schema_version, 4, "migrated from 2");
+        assert_eq!(workspace.schema_version, 5, "migrated from 2");
 
         for include_deleted in [false, true] {
             for scope in [None, Some(project_id(&core, "KEEL"))] {

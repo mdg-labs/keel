@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use loro::{LoroMap, LoroValue, TreeID, TreeParentId};
 
-use crate::doc::{FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS, WorkspaceDoc};
+use crate::doc::{DEPENDENCIES, FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS, WorkspaceDoc};
 
 /// The key of the object that stands for a value JSON cannot hold. Its value names why.
 const UNSUPPORTED: &str = "$unsupported";
@@ -49,7 +49,7 @@ fn plain(value: &LoroValue) -> serde_json::Value {
 
 impl WorkspaceDoc {
     /// The document as sorted-key JSON, with one entry for every root it stores: `meta`,
-    /// `people`, `peers`, `workflows`, `fields`, `views` and `tree`, which the schema defines
+    /// `people`, `peers`, `workflows`, `fields`, `views`, `dependencies` and `tree`, which the schema defines
     /// and which are always present, and any other root, such as one a newer client wrote.
     #[must_use]
     pub fn canonical_export(&self) -> serde_json::Value {
@@ -57,15 +57,24 @@ impl WorkspaceDoc {
             LoroValue::Map(stored) => stored,
             _ => loro::LoroMapValue::default(),
         };
-        let mut names: BTreeSet<&str> = [FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS]
-            .into_iter()
-            .collect();
+        let mut names: BTreeSet<&str> = [
+            DEPENDENCIES,
+            FIELDS,
+            META,
+            PEERS,
+            PEOPLE,
+            TREE,
+            VIEWS,
+            WORKFLOWS,
+        ]
+        .into_iter()
+        .collect();
         names.extend(stored.keys().map(String::as_str));
         let mut export = serde_json::Map::new();
         for name in names {
             let value = match name {
                 TREE => self.export_children(TreeParentId::Root),
-                FIELDS | META | PEERS | PEOPLE | VIEWS | WORKFLOWS => {
+                DEPENDENCIES | FIELDS | META | PEERS | PEOPLE | VIEWS | WORKFLOWS => {
                     plain(&self.doc.get_map(name).get_deep_value())
                 }
                 _ => stored.get(name).map_or(serde_json::Value::Null, plain),
@@ -182,6 +191,7 @@ mod tests {
         assert_eq!(
             known,
             [
+                "dependencies",
                 "fields",
                 "meta",
                 "peers",
@@ -205,6 +215,7 @@ mod tests {
             names,
             [
                 "aa_future",
+                "dependencies",
                 "fields",
                 "meta",
                 "peers",

@@ -9,7 +9,8 @@
 //! saved views were added, and for the view commands (`view_*`) and the view forms of
 //! `ChangedEntity` and `HistoryEntity`, recorded when those commands were added. The `place` of
 //! `CreateItem` and `MoveItem` (`item_create`, `item_create_first`, `item_move`,
-//! `item_move_first`) was recorded when it replaced their `after`.
+//! `item_move_first`) was recorded when it replaced their `after`. `ListDependencies` and its
+//! answer (`list_dependencies`, `dependencies`) were recorded when dependencies were added.
 
 #![allow(clippy::too_many_lines)]
 
@@ -21,7 +22,7 @@ use keel_core::{
     ChangedEntity, Command, CustomOp, DateFilter, Direction, FieldType, Filter, HistoryEntity,
     HistoryPage, ItemDetail, ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page,
     Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult, SearchExcerpt, SearchMatch,
-    SearchQuery, SortKey, SortSpec, StatusCategory, TextRange,
+    SearchQuery, SortKey, SortSpec, StatusCategory, TextRange, Timestamp,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -275,6 +276,13 @@ fn queries() -> Vec<(&'static str, Query)> {
         ),
         ("get_view", Query::GetView { id: id(9) }),
         (
+            "list_dependencies",
+            Query::ListDependencies {
+                project: id(1),
+                include_deleted: true,
+            },
+        ),
+        (
             "get_item",
             Query::GetItem {
                 id: id(6),
@@ -407,6 +415,31 @@ fn results() -> Vec<(&'static str, QueryResult)> {
         ),
         ("view", QueryResult::View(Some(Box::new(saved_view())))),
         ("view_absent", QueryResult::View(None)),
+        (
+            "dependencies",
+            QueryResult::Dependencies(keel_core::DependencyList {
+                dependencies: vec![keel_core::DependencyRow {
+                    dependency: keel_core::Dependency {
+                        id: id(11),
+                        from: id(6),
+                        to: id(12),
+                        kind: keel_core::DependencyKind::FinishToStart,
+                        created_at: Timestamp::from_millis(1_700_000_000_003),
+                        created_by: id(4),
+                        tombstone: None,
+                    },
+                    predecessor: Some(node()),
+                    successor: None,
+                    state: keel_core::DependencyState::Unscheduled,
+                }],
+                unreadable: vec![keel_core::UnreadableDependency {
+                    id: id(13),
+                    reason:
+                        "dependency 018f0000-0000-7000-8000-00000000000d is malformed: to: missing"
+                            .to_owned(),
+                }],
+            }),
+        ),
         (
             "items",
             QueryResult::Items(ItemPage {
@@ -615,6 +648,10 @@ const QUERY_FIXTURES: &[(&str, &str)] = &[
         "get_view",
         r#"{"type":"get_view","id":"018f0000-0000-7000-8000-000000000009"}"#,
     ),
+    (
+        "list_dependencies",
+        r#"{"type":"list_dependencies","project":"018f0000-0000-7000-8000-000000000001","include_deleted":true}"#,
+    ),
 ];
 
 const RESULT_FIXTURES: &[(&str, &str)] = &[
@@ -640,6 +677,10 @@ const RESULT_FIXTURES: &[(&str, &str)] = &[
         r#"{"type":"view","value":{"id":"018f0000-0000-7000-8000-000000000009","name":"Open work","kind":"board","scope":{"type":"project","project":"018f0000-0000-7000-8000-000000000001"},"filter":{"type":"predicate","value":{"type":"status","statuses":["018f0000-0000-7000-8000-000000000003"]}},"sort":[{"key":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"direction":"descending"}],"group_by":{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"},"columns":[{"type":"due_date"},{"type":"custom","field":"018f0000-0000-7000-8000-000000000005"}],"rank":"80","audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000000,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":null}}"#,
     ),
     ("view_absent", r#"{"type":"view","value":null}"#),
+    (
+        "dependencies",
+        r#"{"type":"dependencies","value":{"dependencies":[{"dependency":{"id":"018f0000-0000-7000-8000-00000000000b","from":"018f0000-0000-7000-8000-000000000006","to":"018f0000-0000-7000-8000-00000000000c","kind":"finish_to_start","created_at":1700000000003,"created_by":"018f0000-0000-7000-8000-000000000004","tombstone":null},"predecessor":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"successor":null,"state":"unscheduled"}],"unreadable":[{"id":"018f0000-0000-7000-8000-00000000000d","reason":"dependency 018f0000-0000-7000-8000-00000000000d is malformed: to: missing"}]}}"#,
+    ),
     (
         "items",
         r#"{"type":"items","value":{"rows":[{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"shown_status":"018f0000-0000-7000-8000-000000000008","shown_parent":"018f0000-0000-7000-8000-000000000001","project":"018f0000-0000-7000-8000-000000000001"}],"total":5}}"#,

@@ -170,6 +170,10 @@ entity_id!(
     ViewId
 );
 entity_id!(
+    /// A dependency between two items.
+    DependencyId
+);
+entity_id!(
     /// One command execution; it names the command's commit in the document.
     CommandId
 );

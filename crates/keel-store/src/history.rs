@@ -144,10 +144,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use keel_domain::{
-    Attribution, Client, CommandId, CommitMeta, FieldChange, HistoryChange, HistoryEntity,
-    HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH, MAX_HISTORY_VALUE_SIZE,
-    NodeId, PeerId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId, WorkspaceId, cap_changes,
-    derived_id,
+    Attribution, Client, CommandId, CommitMeta, DependencyId, FieldChange, HistoryChange,
+    HistoryEntity, HistoryRecord, MAX_FIELD_CHANGES_PER_RECORD, MAX_HISTORY_VALUE_DEPTH,
+    MAX_HISTORY_VALUE_SIZE, NodeId, PeerId, PersonId, SYSTEM_PERSON, SizeDelta, Timestamp, ViewId,
+    WorkspaceId, cap_changes, derived_id,
 };
 use loro::event::{Diff, DiffBatch, ListDiffItem, MapDelta};
 use loro::{
@@ -539,6 +539,19 @@ pub enum ForeignEdit {
     MapInListUnderMeta,
     /// A row in `views` that holds only a name, so that it is not a whole view.
     HalfView(ViewId),
+    /// A whole row in `dependencies`, written by `created_by` at `created_at` (milliseconds),
+    /// and deleted by the same person at `deleted_at` when that is set.
+    Dependency {
+        id: DependencyId,
+        from: NodeId,
+        to: NodeId,
+        created_by: PersonId,
+        created_at: i64,
+        deleted_at: Option<i64>,
+    },
+    /// A row in `dependencies` that holds only its predecessor, so that it is not a whole
+    /// dependency.
+    HalfDependency(DependencyId, NodeId),
     /// A key no entity defines on the node, holding a plain value.
     UnknownKey(NodeId),
     /// A key on the node holding a number that is not finite.
@@ -599,6 +612,37 @@ pub fn foreign_update(
                 .insert_container(&view.to_string(), loro::LoroMap::new())
                 .map_err(StoreError::crdt)?;
             row.insert("name", "Half").map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::Dependency {
+            id,
+            from,
+            to,
+            created_by,
+            created_at,
+            deleted_at,
+        } => {
+            let row = doc
+                .get_map("dependencies")
+                .insert_container(&id.to_string(), loro::LoroMap::new())
+                .map_err(StoreError::crdt)?;
+            let set = |key: &str, value: loro::LoroValue| row.insert(key, value);
+            set("from", from.to_string().into()).map_err(StoreError::crdt)?;
+            set("to", to.to_string().into()).map_err(StoreError::crdt)?;
+            set("kind", "finish_to_start".into()).map_err(StoreError::crdt)?;
+            set("created_at", created_at.into()).map_err(StoreError::crdt)?;
+            set("created_by", created_by.to_string().into()).map_err(StoreError::crdt)?;
+            if let Some(at) = deleted_at {
+                set("deleted_at", at.into()).map_err(StoreError::crdt)?;
+                set("deleted_by", created_by.to_string().into()).map_err(StoreError::crdt)?;
+            }
+        }
+        ForeignEdit::HalfDependency(id, from) => {
+            let row = doc
+                .get_map("dependencies")
+                .insert_container(&id.to_string(), loro::LoroMap::new())
+                .map_err(StoreError::crdt)?;
+            row.insert("from", from.to_string())
+                .map_err(StoreError::crdt)?;
         }
         ForeignEdit::MapInListUnderMeta => {
             let list = doc

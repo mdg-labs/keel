@@ -61,6 +61,7 @@ const READS: Record<Query_Deserialize["type"], readonly EntityKind[] | typeof EV
   activity: EVERYTHING,
   list_views: ["view"],
   get_view: ["view"],
+  list_dependencies: EVERYTHING,
 };
 
 /**

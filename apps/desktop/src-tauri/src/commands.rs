@@ -847,6 +847,22 @@ mod tests {
             panic!("a view answer");
         };
         assert_eq!(absent, None);
+        queries.push(Query::ListDependencies {
+            project,
+            include_deleted: false,
+        });
+        let QueryResult::Dependencies(dependencies) = query(
+            &fixture,
+            Query::ListDependencies {
+                project,
+                include_deleted: false,
+            },
+        )
+        .unwrap() else {
+            panic!("a dependency answer");
+        };
+        assert_eq!(dependencies.dependencies.len(), 0);
+        assert_eq!(dependencies.unreadable.len(), 0);
 
         // The run above used every variant of `Query` the core has.
         assert_eq!(

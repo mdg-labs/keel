@@ -156,8 +156,8 @@ pub use event::{
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use normalize::Normalized;
 pub use query::{
-    ItemDetail, ItemPage, ItemRow, Query, QueryResult, SearchExcerpt, SearchMatch, TextRange,
-    ViewList,
+    DependencyList, DependencyRow, ItemDetail, ItemPage, ItemRow, Query, QueryResult,
+    SearchExcerpt, SearchMatch, TextRange, ViewList,
 };
 pub use readable::{
     AuditView, AuthorRef, ChangeView, DeletionView, EntityView, FieldRef, FieldValueView,
@@ -190,6 +190,10 @@ pub use keel_domain::{
 };
 pub use keel_domain::{
     ColumnKey, GroupKey, SavedView, UnreadableView, ViewError, ViewKind, ViewScope,
+};
+pub use keel_domain::{
+    Dependency, DependencyEnd, DependencyError, DependencyId, DependencyKind, DependencyState,
+    UnreadableDependency, check_ends,
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
 
