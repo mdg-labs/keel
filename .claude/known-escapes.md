@@ -15,23 +15,26 @@ existing line by adding its PR number.
 - **Overstated evidence** — an ADR or spike report says more than the spike code did (an edit
   "routed through a command" that was only recorded and vetoed; a guarantee stated for every
   command that holds only for commands that write an operation; a decision row that calls
-  scripted pointer events a drag) — PR 42, PR 175
+  scripted pointer events a drag) — PR 42, PR 175, PR 243
 - **Missing prerequisite** — a guide lists a command that only works after a step the gate runs
   (dependency install) without naming that step — PR 42
 - **ADR allows what the code must refuse** — a design record describes continuing past a
   damaged artefact that the implementation has to stop on — PR 118
+- **Docs left behind by the change** — a command, hint or classification changes and the guide
+  or ARCHITECTURE still shows the old form (key-based restore commands, the old list of
+  destructive tools) — PR 243
 
 ## CI and scripts
 
 - **Check narrower than its rule** — a script enforces fewer cases than the rule the docs state
-  for it (a forbidden list that omits a crate the "only X" rule excludes) — PR 42
+  for it (a forbidden list that omits a crate the "only X" rule excludes) — PR 42, PR 243
 
 ## UI
 
 - **Wrapper drops caller classes** — a component sets a fixed `className` and then spreads
   `props`, so a caller's `className` replaces the defaults instead of merging through `cn` — PR 42
 - **Unnamed or hidden-but-focusable UI** — a dialog without an accessible name; content moved off
-  screen that stays in the tab order — PR 42
+  screen that stays in the tab order — PR 42, PR 243
 - **Dead side effect in copied code** — a copied component keeps a write nothing reads (a cookie
   no code loads) — PR 42
 
@@ -50,7 +53,7 @@ existing line by adding its PR number.
   version, a partly replayed compaction stays writable, or a compaction goes on past a damaged
   newer snapshot — PR 118
 - **Unbounded work on stored input** — a search, an allocation or a counter driven by what is on
-  disk has no budget, or panics at its limit instead of returning an error — PR 118
+  disk has no budget, or panics at its limit instead of returning an error — PR 118, PR 243
 - **Lenient decoding** — a reader accepts a shape the format does not allow (a container in a
   scalar field, a set entry that is not `true`, a non-map row, a malformed ID read as absent)
   instead of reporting it — PR 118
@@ -61,6 +64,10 @@ existing line by adding its PR number.
 - **New value accepted where it means nothing** — a variant added to a shared type for one query
   can also be stored by commands that take the type, where it has no effect and a build without it
   cannot read the row — PR 204
+- **Report of an open dropped** — what an open or a reopen found (damage in another process's
+  log that no later scan meets again) is bound to `_` and never reaches a caller — PR 243
+- **Transient error kept as standing damage** — a read error the next scan retries is reported
+  and kept like a log that stopped for good, or worded as damage — PR 243
 
 ## Commands and domain
 
@@ -74,10 +81,15 @@ existing line by adding its PR number.
 - **Changed set narrower than what reads differently** — a command, an import replay or a write
   recovery reports only what it wrote, while other entities now read differently (a tombstone
   derived from a mark, item values that a new option makes readable, changes a reopen loaded)
-  — PR 118
+  — PR 118, PR 243
 - **Repair or marker misclassified** — a repair counted as a no-op, a marker computed from the
   stored place instead of the resolved one, or an invariant check that omits a state the repair
   handles — PR 118
+- **Absent values compared equal** — two `None` lookups (no project above either end) count as
+  the same owner, so unrelated items are judged together — PR 243
+- **Resolution narrower than the command** — an adapter refuses an input the command would
+  accept (a deleted person or option written back unchanged by ID; a key-shaped project name
+  because only items were tried) — PR 243
 
 ## Index
 
@@ -100,21 +112,25 @@ existing line by adding its PR number.
   agreement, one variant's tally standing in for another, a generator that never makes the
   targeted shape, a blur that sends what the unmount was to send, a mock answer built after
   the state it should predate changed, an optimistic state that already satisfies the
-  assertion, a swallowed rejection that lets a no-op pass) — PR 118, PR 175, PR 204
+  assertion, a swallowed rejection that lets a no-op pass) — PR 118, PR 175, PR 204, PR 243
 - **Fix without its test** — a corrected link, parameter or default that no test would miss if it
   were taken out again — PR 204
 - **Child-process inputs through text** — several values joined into one environment variable,
   or paths converted to UTF-8, instead of one variable per value set from a `Path` — PR 118
 - **Cleanup and ordering in tests** — a helper thread or lock not released when the test
   unwinds, a temporary directory removed before its handles close (Windows), a lock released
-  before contention was observed, setup timed with the operation — PR 118
+  before contention was observed, setup timed with the operation — PR 118, PR 243
 - **Mock looser than the core** — the test double ignores a predicate the app sends, answers
   another inverse than the core, accepts what the core refuses, or runs a held call on state that
   changed after the call was judged, so a test passes on behaviour the product does not have
   — PR 175, PR 204
 - **Partial assertion** — a test compares part of a value whose whole is the contract (the error
   kind only, one of several renamed values, inserted nodes not checked exactly once, an event
-  matched to the wrong write) — PR 118
+  matched to the wrong write) — PR 118, PR 243
+- **Minimum a correct run can miss** — a property suite requires a count of a rare outcome that
+  sampling can fall short of; add a fixed case or a bound no correct run misses — PR 243
+- **Readiness accepted before failure checked** — a start helper takes "ready" before reading the
+  failure it recorded for the same attempt — PR 243
 
 ## UI and desktop shell
 
@@ -128,7 +144,7 @@ existing line by adding its PR number.
 - **Failed refetch read as nothing loaded, or as empty** — a query that keeps its data after a
   failed refetch is treated as unloaded, which unmounts a form or editor with what was typed in
   it, or its cached empty result shows the empty state with no error and no retry; a pending or
-  failed list rendered as "none" — PR 175
+  failed list rendered as "none" — PR 175, PR 243
 - **Late answer applied over newer state** — the code after an awaited command or read clears
   a field, restores a value, sets an error or a notice, closes a dialog or sends the next command
   without checking that the user typed, a newer request ran, another dialog opened, or the
@@ -164,6 +180,37 @@ existing line by adding its PR number.
 - **Input changed before an exact comparison** — text is trimmed on its way to a filter that the
   core compares as stored — PR 204
 - **Local time set before the date moves** — midnight is set on a day and the date moved after it,
-  so a day whose clock skips midnight gives the target day a later start — PR 204
+  so a day whose clock skips midnight gives the target day a later start — PR 204, PR 243
 - **Scroll margin on another element** — a row has the margin that clears a sticky header, and the
   code scrolls or focuses a child that has none — PR 204
+- **Position from where the drag began** — a drop target computed from the activation point plus
+  the drag delta drifts once the page scrolls; hit-test the pointer's own coordinates — PR 243
+- **Out of view read as gone** — a queued action stops because its item left the rows drawn,
+  instead of reading the item, and a failed read is taken as deleted — PR 243
+- **Two-digit years** — `Date.UTC` or `new Date(y, …)` maps years 0–99 to 1900–1999 in
+  `LocalDate` arithmetic — PR 243
+- **Query narrower than what is drawn** — a range query misses rows the view would draw (a due
+  date before the start), or one view's reserve is applied to every view's loaded filters — PR 243
+- **Derived flag kept on a preview** — a preview replaces dates but keeps a flag computed from the
+  old ones (overdue) — PR 243
+- **Library cascade on delete** — rows still in the new outline are deleted with a gone parent
+  (DHTMLX `deleteTask`) and re-created without their state — PR 243
+- **Release tied to a render that may not come** — a turn is released on the next commit of a
+  component the edit may not re-render, so queued keys stall — PR 243
+- **Key handled on one child only** — Escape or another key is handled on one control of a group,
+  so focus on a sibling lets it reach the enclosing panel — PR 243
+- **Projected value sent as stored** — a command is built from what the view shows (the nearest
+  live ancestor) where the core checks the stored value (the anchor's real parent) — PR 243
+- **Overflow out of reach** — a popover list grows past the space it has with no scroll — PR 243
+
+## Agent adapters
+
+- **Printed follow-up that does not replay** — a restore or recovery command printed for an agent
+  names display keys or relies on the default workspace, or is offered when the core gave no
+  inverse, so running it acts elsewhere or is refused — PR 243
+- **Unknown option read as input** — a positional that accepts hyphen values takes an unknown
+  flag as its data and reports a data error instead of wrong usage — PR 243
+- **Timestamp parsed narrower or rounded the wrong way** — an RFC 3339 form refused (lowercase
+  `t`/`z`), or a finer fraction truncated so a `since` cutoff moves earlier — PR 243
+- **Escape or hint list incomplete** — a sanitizer misses one bidi control, or a tool that
+  overwrites or clears values is not marked destructive — PR 243
