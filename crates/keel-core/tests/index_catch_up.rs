@@ -14,6 +14,7 @@ mod support;
 
 mod index_catch_up {
     use std::collections::BTreeMap;
+    use std::fmt::Write as _;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -71,6 +72,26 @@ mod index_catch_up {
                 }
             })
             .collect()
+    }
+
+    /// A version as a client reads it: the lower-case hex of its bytes.
+    fn hex_of(version: &Version) -> String {
+        serde_json::to_value(version)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The document version the index file in `dir` records as hex, read while no core holds the
+    /// file.
+    fn recorded_version(dir: &Path) -> Option<String> {
+        let (index, _) = Index::open(&dir.join("index.sqlite"), &[]).unwrap();
+        let bytes = index.doc_version().unwrap()?;
+        Some(bytes.iter().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        }))
     }
 
     /// Takes what `from` holds and `to` lacks into `to`.
@@ -905,7 +926,12 @@ mod index_catch_up {
 
     // ---- the property ------------------------------------------------------------------------
 
+    /// Indexes that were behind the document and were brought current without a rebuild, by an
+    /// import or at a reopen.
     static CATCH_UPS: AtomicU64 = AtomicU64::new(0);
+    /// Reopens that found the file recording the version of the document and used it as it was:
+    /// not a catch-up.
+    static REUSED: AtomicU64 = AtomicU64::new(0);
     static REBUILDS: AtomicU64 = AtomicU64::new(0);
     static UNPLACED: AtomicU64 = AtomicU64::new(0);
     /// Key prefix changes the core accepted.
@@ -1045,14 +1071,20 @@ mod index_catch_up {
                 _ => {
                     // The process ends and starts again: the file is brought current at open.
                     self.reopened += 1;
+                    let held = hex_of(&self.core(at).version().unwrap());
                     drop(self.cores[at].take());
+                    let behind = recorded_version(&self.dirs[at]).as_deref() != Some(held.as_str());
                     let core = Core::open(
                         &self.dirs[at],
                         config(person, 5_000 + self.reopened).with_compaction(POLICY),
                     )
                     .unwrap();
-                    if core.index_rebuilds() == 0 {
+                    if core.index_rebuilds() > 0 {
+                        REBUILDS.fetch_add(1, Ordering::Relaxed);
+                    } else if behind {
                         CATCH_UPS.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        REUSED.fetch_add(1, Ordering::Relaxed);
                     }
                     self.cores[at] = Some(core);
                 }
@@ -1089,7 +1121,10 @@ mod index_catch_up {
     /// action, the replica and the four selectors of the generator, so every command the
     /// generator builds (key prefix changes among them) is reachable.
     ///
-    /// The run must have caught indexes up more often than rebuilt them, and have rebuilt after
+    /// The run must have brought an index current without a rebuild at least once for every two
+    /// cases (an index that a reopen found current and used as it was is tallied apart and does
+    /// not count; a file that lags at open is the case of
+    /// `open_catches_up_a_file_that_lags_by_commits_of_the_document`), have rebuilt after
     /// changes history cannot place and, from 128 cases on, have accepted a key prefix change.
     #[test]
     fn the_index_equals_a_rebuild_after_any_commands_imports_and_reopens() {
@@ -1105,14 +1140,15 @@ mod index_catch_up {
         if let Err(error) = result {
             panic!("{error}");
         }
-        let (caught_up, rebuilt, unplaced, prefixes) = (
+        let (caught_up, reused, rebuilt, unplaced, prefixes) = (
             CATCH_UPS.load(Ordering::Relaxed),
+            REUSED.load(Ordering::Relaxed),
             REBUILDS.load(Ordering::Relaxed),
             UNPLACED.load(Ordering::Relaxed),
             PREFIX_CHANGES.load(Ordering::Relaxed),
         );
         eprintln!(
-            "caught up {caught_up}, rebuilt {rebuilt}, of those after unplaced \
+            "caught up {caught_up}, reused {reused}, rebuilt {rebuilt}, of those after unplaced \
              {unplaced}; key prefix changes {prefixes}"
         );
         if cases >= 16 {
