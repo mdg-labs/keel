@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { datesText } from "@/features/calendar/dnd/drop";
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "@/features/calendar/dnd/send-turn";
@@ -119,6 +119,9 @@ export function useGanttCommands({
   const client = useQueryClient();
   const readOnly = useReadOnly();
   const [pending, setPending] = useState<Pending | null>(null);
+  // A link edit shows nothing meanwhile, so nothing changes when it ends if its reads return what
+  // they held: `drawn` makes the commit that the turn is given back after.
+  const [, drawn] = useReducer((count: number) => count + 1, 0);
   const turn = useSendTurn();
 
   /** Sends the edit of a pointer, which is not picked up while another edit is on its way. */
@@ -173,6 +176,7 @@ export function useGanttCommands({
       return { type: "done" };
     } finally {
       setPending(null);
+      if (next === null) drawn();
       await turn.release();
     }
   }
