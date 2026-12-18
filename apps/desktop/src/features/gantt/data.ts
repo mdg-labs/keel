@@ -1,5 +1,5 @@
 import type { ItemKind } from "@/components/marks";
-import { utcDate } from "@/features/filters/ast";
+import { addDays, utcDate } from "@/features/filters/ast";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -60,11 +60,20 @@ export function spanOf(item: Pick<GanttItem, "start" | "due">): { first: LocalDa
   return start <= due ? { first: start, last: due } : { first: due, last: start };
 }
 
+/**
+ * Whether `time` is nearer to the midnight that ends its day (`after`) than to the one that starts
+ * it (`before`); halfway goes to the later one. A day is 23 or 25 hours long where the clocks change.
+ */
+export function nearerTheEnd(time: number, before: number, after: number): boolean {
+  return after - time <= time - before;
+}
+
 /** The calendar day that the local time `date` is nearest to: a date a drag leaves between two midnights goes to the closer one. */
 export function dayOf(date: Date): LocalDate {
-  const nearest = new Date(date.getTime() + DAY_MS / 2);
   const pad = (value: number, width: number) => String(value).padStart(width, "0");
-  return `${pad(nearest.getFullYear(), 4)}-${pad(nearest.getMonth() + 1, 2)}-${pad(nearest.getDate(), 2)}`;
+  const day: LocalDate = `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1, 2)}-${pad(date.getDate(), 2)}`;
+  const time = date.getTime();
+  return nearerTheEnd(time, dateOf(day).getTime(), dateOf(day, 1).getTime()) ? addDays(day, 1) : day;
 }
 
 /** The whole days from `from` to `to`, negative when `to` is the earlier one. */

@@ -8,6 +8,7 @@ import {
   type GanttItem,
   dateOf,
   lengthOf,
+  nearerTheEnd,
   sameItem,
   spanOf,
 } from "./data";
@@ -148,6 +149,20 @@ describe("days of a drag", () => {
     expect(dayOf(new Date(2026, 11, 17, 11, 59))).toBe("2026-12-17");
     expect(dayOf(new Date(2026, 11, 17, 12, 1))).toBe("2026-12-18");
     expect(dayOf(new Date(2026, 11, 31, 23, 0))).toBe("2027-01-01");
+  });
+
+  it("goes to the later midnight halfway between two, whatever the length of the day", () => {
+    const hour = 3_600_000;
+    // A day of 25 hours, where the clocks go back: noon and a half is halfway.
+    expect(nearerTheEnd(12.4 * hour, 0, 25 * hour)).toBe(false);
+    expect(nearerTheEnd(12.5 * hour, 0, 25 * hour)).toBe(true);
+    expect(nearerTheEnd(12.6 * hour, 0, 25 * hour)).toBe(true);
+    // A day of 23 hours, where they go forward.
+    expect(nearerTheEnd(11.4 * hour, 0, 23 * hour)).toBe(false);
+    expect(nearerTheEnd(11.5 * hour, 0, 23 * hour)).toBe(true);
+    // The ordinary day: noon is halfway.
+    expect(nearerTheEnd(12 * hour, 0, 24 * hour)).toBe(true);
+    expect(nearerTheEnd(12 * hour - 1, 0, 24 * hour)).toBe(false);
   });
 
   it("reads the day of a time between the midnights of its own day, in any year", () => {
