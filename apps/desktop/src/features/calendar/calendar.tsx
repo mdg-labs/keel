@@ -156,6 +156,16 @@ export function Calendar({
   const onChipKeys = useChipKeys((command, id) => void reschedule.byKey(command, id));
 
   const nav = <CalendarNav anchor={date} layout={layout} onAnchor={onAnchor} onLayout={onLayout} />;
+  const refreshFailed =
+    data.state === "ready" && data.stale ? (
+      <div className="shrink-0 border-b px-3">
+        <ErrorState
+          error={data.stale.error}
+          onRetry={data.stale.retry}
+          title="The calendar could not be refreshed"
+        />
+      </div>
+    ) : null;
 
   if (data.state === "error") {
     return (
@@ -174,6 +184,7 @@ export function Calendar({
     return (
       <>
         {nav}
+        {refreshFailed}
         <EmptyState
           description="Give an item a start or a due date to see it here."
           icon={CalendarIcon}
@@ -186,6 +197,7 @@ export function Calendar({
     return (
       <>
         {nav}
+        {refreshFailed}
         <EmptyState
           action={
             <Button onClick={onClearFilters} size="sm" variant="outline">
@@ -215,15 +227,7 @@ export function Calendar({
   return (
     <>
       {nav}
-      {data.state === "ready" && data.stale ? (
-        <div className="shrink-0 border-b px-3">
-          <ErrorState
-            error={data.stale.error}
-            onRetry={data.stale.retry}
-            title="The calendar could not be refreshed"
-          />
-        </div>
-      ) : null}
+      {refreshFailed}
       <CalendarDnd pending={reschedule.pending} rowOf={rowOf} send={reschedule.send} today={todayDay}>
         <div
           aria-busy={pending || undefined}

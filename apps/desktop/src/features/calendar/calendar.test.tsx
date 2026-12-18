@@ -94,6 +94,36 @@ function tokenColor(token: string): string {
 
 const count = () => document.querySelector("[data-slot=toolbar-start] [data-slot=count]")?.textContent;
 
+/**
+ * Refuses the items queries whose page has the `limit` once `fail` is called: the counts of dated
+ * items ask for a page of one, the range for pages of 1,000. Call it after `seed`.
+ */
+function refuseItemsOfPage(limit: number) {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+    }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals.invoke;
+  let failing = false;
+  internals.invoke = async (command, args, options) => {
+    const query =
+      command === "core_query" ? (args as { query: { type: string; page?: { limit?: number } } }).query : null;
+    if (failing && query?.type === "items" && query.page?.limit === limit) {
+      throw { kind: "storage", message: "storage: the index is busy" };
+    }
+    return invoke(command, args, options);
+  };
+  return {
+    fail: () => {
+      failing = true;
+    },
+    recover: () => {
+      failing = false;
+    },
+  };
+}
+
 function hold(shell: Shell, key: string) {
   let release = () => {};
   shell.state.gates.set(
@@ -642,6 +672,44 @@ describe("the states", () => {
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect.element(page.getByText("The calendar could not be refreshed")).not.toBeInTheDocument();
     await vi.waitFor(() => expect(chipsIn("2026-12-11")).toHaveLength(1));
+  });
+
+  it("does not say there are no dated items from a count it could not refresh, and shows the rows it read", async () => {
+    const shell = seed();
+    const item = task(shell, "Dated since", {});
+    const counts = refuseItemsOfPage(1);
+    await renderApp("/projects/p1/calendar");
+    await expect.element(page.getByText("No dated items", { exact: true })).toBeInTheDocument();
+
+    item.due_date = "2026-12-11";
+    counts.fail();
+    await shell.emitChange([{ type: "item", id: item.id }]);
+    await expect.element(page.getByText("The calendar could not be refreshed", { exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Dated since", exact: true })).toBeInTheDocument();
+    expect(page.getByText("No dated items").elements()).toEqual([]);
+
+    counts.recover();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("The calendar could not be refreshed")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Dated since", exact: true })).toBeInTheDocument();
+  });
+
+  it("keeps the refresh error beside the empty state when the count that says it is empty was refreshed", async () => {
+    const shell = seed();
+    const item = task(shell, "Undated", {});
+    const range = refuseItemsOfPage(1000);
+    await renderApp("/projects/p1/calendar");
+    await expect.element(page.getByText("No dated items", { exact: true })).toBeInTheDocument();
+
+    range.fail();
+    await shell.emitChange([{ type: "item", id: item.id }]);
+    await expect.element(page.getByText("The calendar could not be refreshed", { exact: true })).toBeInTheDocument();
+    expect(page.getByText("No dated items").elements()).toHaveLength(1);
+
+    range.recover();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("The calendar could not be refreshed")).not.toBeInTheDocument();
+    expect(page.getByText("No dated items").elements()).toHaveLength(1);
   });
 
   it("shows the error with the core's message and a retry, and never an empty calendar", async () => {
