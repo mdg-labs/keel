@@ -184,6 +184,7 @@ mod convergence {
         // The processes share one index file: a replica whose index is current has what a rebuild
         // holds, and the rebuilds, being derived from equal documents, are equal.
         let mut rebuilt = None;
+        let mut current = 0;
         for (at, core) in cluster.cores().into_iter().enumerate() {
             let fresh = core
                 .rebuilt_index_dump()
@@ -194,8 +195,17 @@ mod convergence {
                 ));
             }
             if core.index_is_current() {
+                current += 1;
                 checks::index_of(core, &format!("replica {at}"), "after the final exchange")?;
             }
+        }
+        // The index file records the version of whoever wrote it last, so a handle may find it
+        // recorded for another version; at least one handle holds a current index, and that one
+        // has to equal a rebuild before the observer opens.
+        if current == 0 {
+            return Err(
+                "[index] no replica holds a current index after the final exchange".to_owned(),
+            );
         }
         // A process that starts now reads every log: nothing was lost on the way, and nothing
         // the replicas took in from each other's logs was written to their own.
