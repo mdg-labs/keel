@@ -202,6 +202,17 @@ export default function GanttView({
   useEffect(() => onTotal?.(count), [count, onTotal]);
   useEffect(() => () => onTotal?.(null), [onTotal]);
 
+  const refreshFailed =
+    data.state === "ready" && data.stale ? (
+      <div className="shrink-0 border-b px-3">
+        <ErrorState
+          error={data.stale.error}
+          onRetry={data.stale.retry}
+          title="The timeline could not be refreshed"
+        />
+      </div>
+    ) : null;
+
   if (data.state === "pending") return <GanttLoading />;
   if (data.state === "error") {
     return (
@@ -215,38 +226,36 @@ export default function GanttView({
   }
   if (data.empty === "none") {
     return (
-      <EmptyState
-        description="Give an item a start or a due date to see it on the timeline."
-        icon={GanttChartIcon}
-        title="No dated items"
-      />
+      <>
+        {refreshFailed}
+        <EmptyState
+          description="Give an item a start or a due date to see it on the timeline."
+          icon={GanttChartIcon}
+          title="No dated items"
+        />
+      </>
     );
   }
   if (data.empty === "filtered") {
     return (
-      <EmptyState
-        action={
-          <Button onClick={onClearFilters} size="sm" variant="outline">
-            Clear filters
-          </Button>
-        }
-        icon={FunnelXIcon}
-        title="Nothing matches the filter"
-      />
+      <>
+        {refreshFailed}
+        <EmptyState
+          action={
+            <Button onClick={onClearFilters} size="sm" variant="outline">
+              Clear filters
+            </Button>
+          }
+          icon={FunnelXIcon}
+          title="Nothing matches the filter"
+        />
+      </>
     );
   }
   if (!dependencies.settled && linksRead !== projectId) return <GanttLoading />;
   return (
     <>
-      {data.stale ? (
-        <div className="shrink-0 border-b px-3">
-          <ErrorState
-            error={data.stale.error}
-            onRetry={data.stale.retry}
-            title="The timeline could not be refreshed"
-          />
-        </div>
-      ) : null}
+      {refreshFailed}
       {dependencies.failed ? (
         <div className="shrink-0 border-b px-3">
           <ErrorState

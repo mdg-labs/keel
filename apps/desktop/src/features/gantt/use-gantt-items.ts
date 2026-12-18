@@ -33,7 +33,10 @@ export type GanttItems =
       state: "ready";
       /** The items that match the conditions, as the outline: every page of them is loaded. */
       items: readonly GanttItem[];
-      /** Whether the project has no item with a date, or the conditions hide every one that has. */
+      /**
+       * Whether the project has no item with a date, or the conditions hide every one that has;
+       * `null` when a count that says so could not be refreshed.
+       */
       empty: "none" | "filtered" | null;
       /** A refresh or a further page failed while the rows read before are still shown. */
       stale: { error: CoreError; retry: () => void } | null;
@@ -140,9 +143,12 @@ export function useGanttItems(
   if (!allRead || !(ordered || orderRead)) return { state: "pending" };
 
   const stale = [...reads, ...siblings.reads].find((read) => read.isError);
+  // A count whose refresh failed is the one read before, so it says nothing about what is there now.
   let empty: "none" | "filtered" | null = null;
-  if (dated.total === 0) empty = "none";
-  else if (filtered && datedMatching.total === 0) empty = "filtered";
+  if (!dated.isError && dated.total === 0) empty = "none";
+  else if (filtered && !datedMatching.isError && !dated.isError && datedMatching.total === 0) {
+    empty = "filtered";
+  }
   return {
     state: "ready",
     items,

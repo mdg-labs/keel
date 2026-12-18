@@ -41,6 +41,38 @@ afterEach(async () => {
   window.localStorage.clear();
 });
 
+/**
+ * Refuses the `items` queries `match` selects once `fail` is called: the counts of dated items ask
+ * for a page of one, the rows of the chart for pages of 1,000. Call it after `seed`.
+ */
+function refuseItems(match: (query: { filter: unknown; page?: { limit?: number } }) => boolean) {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+    }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals.invoke;
+  let failing = false;
+  internals.invoke = async (command, args, options) => {
+    const query =
+      command === "core_query"
+        ? (args as { query: { type: string; filter: unknown; page?: { limit?: number } } }).query
+        : null;
+    if (failing && query?.type === "items" && match(query)) {
+      throw { kind: "storage", message: "storage: the index is busy" };
+    }
+    return invoke(command, args, options);
+  };
+  return {
+    fail: () => {
+      failing = true;
+    },
+    recover: () => {
+      failing = false;
+    },
+  };
+}
+
 async function ready(path = "/projects/p1/gantt") {
   const app = await renderApp(path);
   await vi.waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
@@ -342,6 +374,67 @@ describe("loading, empty and failed", () => {
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect.element(page.getByText("The timeline could not be refreshed")).not.toBeInTheDocument();
     expect(rowIds()).toHaveLength(6);
+  });
+
+  it("does not say there are no dated items from a count it could not refresh, and draws the rows it read", async () => {
+    const shell = seed();
+    const item = addItem(shell, { id: "a", title: "Dated since" });
+    const counts = refuseItems((query) => query.page?.limit === 1);
+    await renderApp("/projects/p1/gantt");
+    await expect.element(page.getByText("No dated items", { exact: true })).toBeInTheDocument();
+
+    item.due_date = "2026-12-11";
+    counts.fail();
+    await shell.emitChange([{ type: "item", id: "a" }]);
+    await expect.element(page.getByText("The timeline could not be refreshed", { exact: true })).toBeInTheDocument();
+    await vi.waitFor(() => expect(rowIds()).toEqual(["a"]));
+    expect(page.getByText("No dated items").elements()).toEqual([]);
+
+    counts.recover();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("The timeline could not be refreshed")).not.toBeInTheDocument();
+    expect(rowIds()).toEqual(["a"]);
+  });
+
+  it("does not say that nothing matches the filter from a count it could not refresh, and draws the rows it read", async () => {
+    const shell = seed();
+    const item = addItem(shell, { id: "a", title: "Moves on", start: "2026-12-10", due: "2026-12-11" });
+    addItem(shell, { id: "b", title: "Stays", start: "2026-12-12", due: "2026-12-13" });
+    const filter = encodeURIComponent(JSON.stringify({ v: 1, all: [{ field: "status", is: [DOING] }] }));
+    // Only the count of the dated items that match the filter fails: the count of every dated item still answers.
+    const counts = refuseItems((query) => query.page?.limit === 1 && JSON.stringify(query.filter).includes('"type":"status"'));
+    await renderApp(`/projects/p1/gantt?filter=${filter}`);
+    await expect.element(page.getByText("Nothing matches the filter", { exact: true })).toBeInTheDocument();
+
+    item.status = DOING;
+    counts.fail();
+    await shell.emitChange([{ type: "item", id: "a" }]);
+    await expect.element(page.getByText("The timeline could not be refreshed", { exact: true })).toBeInTheDocument();
+    await vi.waitFor(() => expect(rowIds()).toEqual(["a"]));
+    expect(page.getByText("Nothing matches the filter").elements()).toEqual([]);
+
+    counts.recover();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("The timeline could not be refreshed")).not.toBeInTheDocument();
+    expect(rowIds()).toEqual(["a"]);
+  });
+
+  it("keeps the refresh error beside the empty state when the count that says it is empty was refreshed", async () => {
+    const shell = seed();
+    addItem(shell, { id: "a", title: "Undated" });
+    const range = refuseItems((query) => query.page?.limit === 1000);
+    await renderApp("/projects/p1/gantt");
+    await expect.element(page.getByText("No dated items", { exact: true })).toBeInTheDocument();
+
+    range.fail();
+    await shell.emitChange([{ type: "item", id: "a" }]);
+    await expect.element(page.getByText("The timeline could not be refreshed", { exact: true })).toBeInTheDocument();
+    expect(page.getByText("No dated items").elements()).toHaveLength(1);
+
+    range.recover();
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect.element(page.getByText("The timeline could not be refreshed")).not.toBeInTheDocument();
+    expect(page.getByText("No dated items").elements()).toHaveLength(1);
   });
 
   it("shows an error, not an empty chart, when the chart cannot be mounted, and mounts it on retry", async () => {
