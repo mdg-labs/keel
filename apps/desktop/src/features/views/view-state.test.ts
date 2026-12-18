@@ -141,3 +141,26 @@ describe("what updating a view writes", () => {
     });
   });
 });
+
+describe("a calendar view", () => {
+  const today = "2026-01-01";
+
+  it("keeps the filter alone, as a board view does, whatever the URL or the view stores", () => {
+    const calendar = { conditions: FILTER.all, sorts: [], group: null };
+    expect(stateOfSearch(SORTED, "calendar")).toEqual(calendar);
+    expect(stateOfView(stored("calendar")).state).toEqual(calendar);
+    expect(searchOfState(stateOfView(stored("calendar")).state, "calendar")).toEqual({ filter: FILTER });
+    expect(hasState({ sort: "title", group: "status" }, "calendar")).toBe(false);
+    expect(hasState({ filter: FILTER }, "calendar")).toBe(true);
+  });
+
+  it("compares the conditions alone and keeps the stored sort and grouping when updated", () => {
+    expect(isModified(SORTED, stored("calendar"))).toBe(false);
+    expect(isModified({ ...SORTED, filter: undefined }, stored("calendar"))).toBe(true);
+    expect(viewUpdate(stateOfSearch(SORTED, "calendar"), "calendar", today)).toEqual({
+      filter: { type: "set", value: IN_PROGRESS },
+      sort: { type: "keep" },
+      group_by: { type: "keep" },
+    });
+  });
+});

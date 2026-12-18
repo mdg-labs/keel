@@ -89,7 +89,7 @@ describe("the toolbar of a project", () => {
     const end = element.querySelector("[data-slot=toolbar-end]") as HTMLElement;
     const group = start.querySelector("[data-slot=segmented-control]") as HTMLElement;
     expect(height(group)).toBe(28);
-    expect(group.textContent).toBe("ListBoard");
+    expect(group.textContent).toBe("ListBoardCalendar");
     expect(start.querySelector("[data-slot=count]")?.textContent).toBe("2 items");
     const count = getComputedStyle(start.querySelector("[data-slot=count]") as HTMLElement);
     expect(count.fontSize).toBe("12px");

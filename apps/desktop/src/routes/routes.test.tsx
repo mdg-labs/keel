@@ -67,6 +67,19 @@ describe("/", () => {
     expect(router.state.location.pathname).toBe("/projects/p2/board");
   });
 
+  it("redirects to the calendar when that was open last", async () => {
+    withProjects(installMockCore());
+    window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p2", view: "calendar" }));
+    const { router } = await renderApp("/");
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Website", exact: true }))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "Calendar", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+    expect(router.state.location.pathname).toBe("/projects/p2/calendar");
+  });
+
   it("redirects to the list view when that was open last", async () => {
     withProjects(installMockCore());
     window.localStorage.setItem(LAST_OPEN_KEY, JSON.stringify({ projectId: "p1", view: "list" }));
