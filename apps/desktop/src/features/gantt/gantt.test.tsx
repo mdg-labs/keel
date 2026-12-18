@@ -113,7 +113,7 @@ describe("the outline", () => {
     expect(router.state.location.search.item).toBeUndefined();
   });
 
-  it("puts an item whose parent the filter hides at the top, in the order of the ranks", async () => {
+  it("puts an item whose parent the filter hides at the top, in the order of the tree", async () => {
     const shell = seed();
     seedOutline(shell);
     const only = encodeURIComponent(JSON.stringify({ v: 1, all: [{ field: "status", is: ["s-doing", "s-done"] }] }));
@@ -236,6 +236,26 @@ describe("a change made elsewhere", () => {
     expect(barOf("t1")?.className).toContain("keel-focus");
   });
 
+  it("keeps the keyboard focus on its row when the pane is resized", async () => {
+    const shell = seed();
+    seedOutline(shell);
+    await openGantt();
+    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    rowOf("t1")?.focus();
+    await vi.waitFor(() => expect(barOf("t1")?.className).toContain("keel-focus"));
+    const removed: Element[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) for (const node of record.removedNodes) if (node instanceof Element) removed.push(node);
+    });
+    observer.observe(document.body, { subtree: true, childList: true });
+    // The width of the pane changes the columns the grid has room for, which draws the rows again.
+    await page.viewport(900, 800);
+    await vi.waitFor(() => expect(removed.some((node) => node.matches(".gantt_row"))).toBe(true));
+    observer.disconnect();
+    await vi.waitFor(() => expect(document.activeElement).toBe(rowOf("t1")));
+    expect(barOf("t1")?.className).toContain("keel-focus");
+  });
+
   it("moves, adds and removes rows when items change elsewhere", async () => {
     const shell = seed();
     seedOutline(shell);
@@ -246,7 +266,8 @@ describe("a change made elsewhere", () => {
     shell.state.items = shell.state.items.filter((candidate) => candidate.id !== "t3");
     addItem(shell, { id: "t4", title: "Brand new", start: "2026-12-14", due: "2026-12-15", parent: "e1", rank: "2.5" });
     await shell.emitChange([{ type: "item", id: "t2" }]);
-    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "t2", "e1", "t4", "t1", "s1"]));
+    // A new item is the last of its parent's children, whatever its rank says.
+    await vi.waitFor(() => expect(rowIds()).toEqual(["e2", "t2", "e1", "t1", "s1", "t4"]));
     expect(barOf("t4")).not.toBeNull();
     expect(count()).toBe("6 items");
   });

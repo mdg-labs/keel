@@ -13,21 +13,20 @@ import {
   ROW_HEIGHT,
   START_COLUMN_MIN_PANE,
 } from "./config";
-import { dateOf, extentOf, type GanttItem, lengthOf, sameItem, spanOf } from "./data";
+import { addDays } from "@/features/filters/ast";
+import { dateOf, dayOf, daysBetween, extentOf, type GanttItem, lengthOf, sameItem, spanOf } from "./data";
+import type { DateDrag, DateKey, GanttEdits } from "./edits";
 import type { GanttScale } from "./gantt-search";
 import "./gantt-theme.css";
 
 /**
  * Events of DHTMLX Gantt 10.1.1 that every edit of the data passes through, and that are vetoed
- * whatever causes them. The chart is read-only (`config.readonly`), and these are the second line
- * (ADR-0010): a drag of a bar, its ends or its progress, a drag of a row or of a link, the
- * lightbox, a link made, changed or removed, undo and redo, and the plugins' automatic changes.
+ * whatever causes them (ADR-0010): a row's height dragged, the lightbox, a link made, changed or
+ * removed, undo and redo, and the plugins' automatic changes. A drag of a link or of a bar's
+ * progress never starts (`drag_links` and `drag_progress` are off, and `onBeforeTaskDrag` refuses
+ * their modes).
  */
 export const VETOED_ALWAYS = [
-  "onBeforeTaskDrag",
-  "onBeforeTaskChanged",
-  "onBeforeRowDragMove",
-  "onBeforeRowDragEnd",
   "onBeforeRowResize",
   "onBeforeRowResizeEnd",
   "onBeforeLightbox",
@@ -47,6 +46,15 @@ export const VETOED_ALWAYS = [
   "onTaskDblClick",
 ] as const;
 
+/**
+ * The events of the three edits that are sent to the core, which the view answers itself: each
+ * starts only while an edit may (a writable workspace, none on its way), vetoes the library's own
+ * change of the data, and sends a command whose answer is written back. A bar dragged or resized
+ * ends in `onBeforeTaskChanged`, a row dropped in `onBeforeRowDragEnd`; `onBeforeTaskDrag` lets
+ * only those two kinds of drag start.
+ */
+export const ROUTED = ["onBeforeTaskDrag", "onBeforeTaskChanged", "onBeforeRowDragEnd"] as const;
+
 /** Events of the writes the view itself makes from what the core answered: only those pass. */
 export const VETOED_UNLESS_OURS = [
   "onBeforeTaskAdd",
@@ -58,6 +66,8 @@ export const VETOED_UNLESS_OURS = [
 /** Cancelable events that draw, load or select and change no data. */
 export const NOT_EDITS = [
   "onBeforeBranchLoading",
+  // The rows are dragged in `order_branch: "marker"` mode, which moves a marker and no data.
+  "onBeforeRowDragMove",
   "onBeforeCollapse",
   "onBeforeExpand",
   "onBeforeLinkDisplay",
@@ -66,6 +76,40 @@ export const NOT_EDITS = [
   "onBeforeTaskDisplay",
   "onBeforeTaskSelected",
 ] as const;
+
+/** `onBefore…` events of `GanttEventCallback` that the library declares without a result: they cannot veto anything, and they announce a draw, a parse or a selection. */
+export const NOT_CANCELABLE = [
+  "onBeforeBatchUpdate",
+  "onBeforeDataRender",
+  "onBeforeGanttReady",
+  "onBeforeGanttRender",
+  "onBeforeMultiSelect",
+  "onBeforeParse",
+  "onBeforeTaskMultiSelect",
+] as const;
+
+/**
+ * `onBefore…` events of the library's other event interfaces, by interface. None is reachable
+ * with Keel's configuration: the datastores of the tasks and links are written only through the
+ * methods of the chart, whose own events are listed above and vetoed, and Keel's code never
+ * calls the stores; and inline editors need an `editor` on a column, which no column has.
+ */
+export const NOT_REACHABLE = {
+  DatastoreEvents: [
+    "onBeforeParse",
+    "onBeforeUpdate",
+    "onBeforeDelete",
+    "onBeforeAdd",
+    "onBeforeRefreshItem",
+    "onBeforeRefreshAll",
+    "onBeforeIdChange",
+    "onBeforeStoreUpdate",
+    "onBeforeFilter",
+    "onBeforeSelect",
+  ],
+  TreeDatastoreEvents: ["onBeforeItemMove"],
+  InlineEditorEvents: ["onBeforeEditStart", "onBeforeSave"],
+} as const;
 
 const COMMANDS: ReadonlyMap<string, GanttCommand> = new Map(
   KEYMAP.filter((binding) => binding.scope === "gantt").flatMap((binding) =>
@@ -77,7 +121,20 @@ const COMMANDS: ReadonlyMap<string, GanttCommand> = new Map(
 );
 
 /** What a key of the keymap's `gantt` scope asks of the row that has the focus. */
-export type GanttCommand = "next-row" | "previous-row" | "first-row" | "last-row" | "open";
+export type GanttCommand =
+  | "next-row"
+  | "previous-row"
+  | "first-row"
+  | "last-row"
+  | "open"
+  | DateKey;
+
+const DATE_KEYS: ReadonlySet<string> = new Set<DateKey>([
+  "move-earlier",
+  "move-later",
+  "due-earlier",
+  "due-later",
+]);
 
 const ROW = ".gantt_grid_data .gantt_row[data-task-id]";
 
@@ -87,6 +144,8 @@ export type MountOptions = {
   scale: GanttScale;
   /** A click on a row or a bar, or Enter on a row: open the item. */
   onOpen: (id: string) => void;
+  /** What the edits the chart offers are sent to; none, and every one of them is vetoed. */
+  edits?: GanttEdits;
 };
 
 /** What the React side asks of the chart it mounted. */
@@ -100,6 +159,8 @@ export type GanttHandle = {
   /** Marks the row of the item whose panel is open; `null` for none. */
   select: (id: string | null) => void;
   resize: (paneWidth: number) => void;
+  /** Turns the handles of the bars and the dragging of rows on (a writable workspace) or off (a read-only one). */
+  setEditable: (editable: boolean) => void;
   /** Gives the keyboard focus to the row of `id`, if it is there. */
   focusRow: (id: string) => boolean;
   destroy: () => void;
@@ -144,6 +205,13 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
   let rangeTo: Date | null = null;
   let stop: string | null = null;
   let selected: string | null = null;
+  // Whether the chart takes the edits it routes: false in a read-only workspace.
+  let editable = false;
+  // True from the start of a drag until it has been sent and put on the chart: what the core
+  // answers meanwhile is kept in `latest` and shown after it, so a drag never runs under a redraw.
+  let dragging = false;
+  let latest: { items: readonly GanttItem[]; today: LocalDate } | null = null;
+  let destroyed = false;
   const cleanups: (() => void)[] = [];
 
   try {
@@ -155,6 +223,80 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       (g.attachEvent as unknown as (name: string, handler: (...args: never[]) => unknown) => string).call(g, name, handler);
     for (const name of VETOED_ALWAYS) on(name, () => false);
     for (const name of VETOED_UNLESS_OURS) on(name, () => ours);
+
+    const { edits } = options;
+
+    /**
+     * Ends a drag that was vetoed and sent: in a microtask, before the frame is painted, the chart
+     * shows what the drop asked for (`preview`, none when nothing was sent), because the veto
+     * has put the pre-drag position back and painting it for a moment would flash it.
+     */
+    const finishDrag = (preview: readonly GanttItem[] | null) => {
+      queueMicrotask(() => {
+        if (destroyed) return;
+        dragging = false;
+        if (preview !== null && latest !== null) latest = { ...latest, items: preview };
+        if (latest !== null) render(latest.items, latest.today);
+      });
+    };
+
+    /** What a drop of the bar `id` asks of its dates: the move in days, or the end that was put on a day. */
+    const routeDates = (id: string, mode: string, original: Task): readonly GanttItem[] | null => {
+      if (!edits || (mode !== "move" && mode !== "resize") || !g.isTaskExists(id)) return null;
+      const { start_date: start, end_date: end } = g.getTask(id);
+      if (!start || !end || !original.start_date || !original.end_date) return null;
+      // The bar ends the day after its last day, at midnight.
+      const first = dayOf(start);
+      const last = addDays(dayOf(end), -1);
+      const wasFirst = dayOf(original.start_date);
+      const wasLast = addDays(dayOf(original.end_date), -1);
+      let drag: DateDrag | null = null;
+      if (mode === "move") {
+        const days = daysBetween(wasFirst, first);
+        if (days !== 0) drag = { mode: "move", days };
+      } else if (first !== wasFirst) {
+        drag = { mode: "resize", edge: "left", day: first };
+      } else if (last !== wasLast) {
+        drag = { mode: "resize", edge: "right", day: last };
+      }
+      return drag === null ? null : edits.dates(id, drag);
+    };
+
+    /** What a drop of the row `id` asks of the tree: the parent and the rows above it among its children. */
+    const routeRow = (id: string, parent: string | number, index: number): readonly GanttItem[] | null => {
+      if (!edits || !g.isTaskExists(id)) return null;
+      const top = String(parent) === String(g.config.root_id);
+      // The index counts the children of the new parent without the dragged row.
+      const above = g
+        .getChildren(parent)
+        .map(String)
+        .filter((child) => child !== id)
+        .slice(0, index);
+      return edits.move(id, { parent: top ? null : String(parent), above });
+    };
+
+    // A bar is dragged or resized, never its progress or a link, and only while an edit may start.
+    on("onBeforeTaskDrag", (id: string, mode: string) =>
+      editable && edits !== undefined && (mode === "move" || mode === "resize") && shown.has(String(id)) && edits.allowed(),
+    );
+    on("onTaskDragStart", () => {
+      dragging = true;
+    });
+    // The drop is sent as a command; the library's own change of the dates is always vetoed.
+    on("onBeforeTaskChanged", (id: string, mode: string, original: Task) => {
+      finishDrag(routeDates(String(id), mode, original));
+      return false;
+    });
+    // Rows move in marker mode, so nothing moves until the core has answered.
+    on("onRowDragStart", () => {
+      if (!editable || !edits?.allowed()) return false;
+      dragging = true;
+      return true;
+    });
+    on("onBeforeRowDragEnd", (id: string, parent: string | number, index: number) => {
+      finishDrag(routeRow(String(id), parent, index));
+      return false;
+    });
 
     const rowElement = (id: string) =>
       root.querySelector<HTMLElement>(`${ROW}[data-task-id="${CSS.escape(id)}"]`);
@@ -211,8 +353,17 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       markRows();
     };
     const onFocusOut = (event: FocusEvent) => {
-      if (event.target instanceof Element && event.target.matches(ROW)) {
+      const row = event.target;
+      if (row instanceof HTMLElement && row.matches(ROW)) {
         for (const bar of root.querySelectorAll(".gantt_task_line.keel-focus")) bar.classList.remove("keel-focus");
+        // The chart draws its rows again for its own reasons (the pane is resized, a refresh), and a
+        // row that is taken out then takes the focus with it: give it to the row that replaces it.
+        const id = row.dataset.taskId;
+        queueMicrotask(() => {
+          if (id === undefined || row.isConnected || destroyed) return;
+          const active = document.activeElement;
+          if (!active || active === document.body || !root.contains(active)) rowElement(id)?.focus({ preventScroll: true });
+        });
       }
     };
 
@@ -259,6 +410,10 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       if (!command) return;
       event.preventDefault();
       const id = row.dataset.taskId as string;
+      if (DATE_KEYS.has(command)) {
+        if (!event.repeat) edits?.key(command as DateKey, id);
+        return;
+      }
       if (command === "open") {
         if (!event.repeat) options.onOpen(id);
         return;
@@ -326,44 +481,50 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       }
     };
 
+    /** Shows `items`: what changed in the rows and bars, the range of the timeline, the focus and the selection. */
+    function render(items: readonly GanttItem[], today: LocalDate) {
+      const focused = document.activeElement instanceof Element ? document.activeElement.closest<HTMLElement>(ROW) : null;
+      const focusedId = focused && root.contains(focused) ? (focused.dataset.taskId ?? null) : null;
+      ours = true;
+      try {
+        g.batchUpdate(() => applyItems(items));
+      } finally {
+        ours = false;
+      }
+      shown = new Map(items.map((item) => [item.id, item]));
+
+      const extent = extentOf(items);
+      const first = extent && extent.first < today ? extent.first : today;
+      const last = extent && extent.last > today ? extent.last : today;
+      const from = dateOf(first, -14);
+      const to = dateOf(last, 30);
+      const widened = rangeFrom === null || from < rangeFrom || rangeTo === null || to > rangeTo;
+      if (widened) {
+        rangeFrom = rangeFrom === null || from < rangeFrom ? from : rangeFrom;
+        rangeTo = rangeTo === null || to > rangeTo ? to : rangeTo;
+        g.config.start_date = rangeFrom;
+        g.config.end_date = rangeTo;
+        if (synced) redraw();
+        else g.render();
+      }
+      if (!synced) {
+        synced = true;
+        const clamped = extent === null ? today : today < extent.first ? extent.first : today > extent.last ? extent.last : today;
+        scrollToDate(clamped);
+      }
+      if (selected !== null && g.isTaskExists(selected) && g.getSelectedId() !== selected) g.selectTask(selected);
+      markRows();
+      if (focusedId !== null && document.activeElement !== rowElement(focusedId)) {
+        const active = document.activeElement;
+        if (!active || active === document.body || !root.contains(active)) rowElement(focusedId)?.focus({ preventScroll: true });
+      }
+    }
+
     return {
       instance: g,
       sync(items, today) {
-        const focused = document.activeElement instanceof Element ? document.activeElement.closest<HTMLElement>(ROW) : null;
-        const focusedId = focused && root.contains(focused) ? (focused.dataset.taskId ?? null) : null;
-        ours = true;
-        try {
-          g.batchUpdate(() => applyItems(items));
-        } finally {
-          ours = false;
-        }
-        shown = new Map(items.map((item) => [item.id, item]));
-
-        const extent = extentOf(items);
-        const first = extent && extent.first < today ? extent.first : today;
-        const last = extent && extent.last > today ? extent.last : today;
-        const from = dateOf(first, -14);
-        const to = dateOf(last, 30);
-        const widened = rangeFrom === null || from < rangeFrom || rangeTo === null || to > rangeTo;
-        if (widened) {
-          rangeFrom = rangeFrom === null || from < rangeFrom ? from : rangeFrom;
-          rangeTo = rangeTo === null || to > rangeTo ? to : rangeTo;
-          g.config.start_date = rangeFrom;
-          g.config.end_date = rangeTo;
-          if (synced) redraw();
-          else g.render();
-        }
-        if (!synced) {
-          synced = true;
-          const clamped = extent === null ? today : today < extent.first ? extent.first : today > extent.last ? extent.last : today;
-          scrollToDate(clamped);
-        }
-        if (selected !== null && g.isTaskExists(selected) && g.getSelectedId() !== selected) g.selectTask(selected);
-        markRows();
-        if (focusedId !== null && document.activeElement !== rowElement(focusedId)) {
-          const active = document.activeElement;
-          if (!active || active === document.body || !root.contains(active)) rowElement(focusedId)?.focus({ preventScroll: true });
-        }
+        latest = { items, today };
+        if (!dragging) render(items, today);
       },
       setScale(next) {
         if (next === scale) return;
@@ -396,8 +557,15 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
           redraw();
         }
       },
+      setEditable(next) {
+        if (next === editable) return;
+        editable = next;
+        g.config.readonly = !next;
+        redraw();
+      },
       focusRow,
       destroy() {
+        destroyed = true;
         for (const cleanup of cleanups) cleanup();
         g.destructor();
       },

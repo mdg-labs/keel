@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ItemRow_Serialize, Status_Serialize } from "@/lib/bindings.gen";
-import { buildItems, extentOf, type GanttItem, lengthOf, sameItem, spanOf } from "./data";
+import {
+  buildItems,
+  dayOf,
+  daysBetween,
+  extentOf,
+  type GanttItem,
+  lengthOf,
+  sameItem,
+  spanOf,
+} from "./data";
 
 const STATUSES = new Map<string, Status_Serialize>([
   ["todo", { id: "todo", name: "To do", category: "todo", color: "#000", rank: "1", tombstone: null }],
@@ -28,6 +37,25 @@ function row(
 }
 
 describe("the outline", () => {
+  it("puts the children of each parent in the order of the tree, which a move changes and the rank does not", () => {
+    // The rows come in the order of the ranks; the tree has `c` first under `a` and `e` first at the top.
+    const rows = [row("a", "p"), row("b", "a"), row("c", "a"), row("e", "p"), row("d", "a")];
+    const order = new Map([
+      ["p", new Map([["e", 0], ["a", 1]])],
+      ["a", new Map([["c", 0], ["d", 1], ["b", 2]])],
+    ]);
+    const items = buildItems(rows, STATUSES, "2026-12-16", order);
+    expect(items.map((item) => item.id)).toEqual(["e", "a", "c", "d", "b"]);
+    // A parent the tree order has no list for keeps the order of the rows, and so do rows it does not know.
+    const partial = buildItems(rows, STATUSES, "2026-12-16", new Map([["a", new Map([["d", 0]])]]));
+    expect(partial.map((item) => item.id)).toEqual(["a", "d", "b", "c", "e"]);
+  });
+
+  it("names the node each item is under in the tree, the project for an item at the top", () => {
+    const items = buildItems([row("a", "p"), row("b", "a"), row("x", "hidden")], STATUSES, "2026-12-16");
+    expect(items.map((item) => `${item.id}:${item.parent}:${item.home}`)).toEqual(["a:null:p", "b:a:a", "x:null:hidden"]);
+  });
+
   it("puts every parent before its children and keeps the order of the rows among siblings", () => {
     const items = buildItems(
       [row("a", "p"), row("c", "b"), row("b", "a"), row("e", "p"), row("d", "a"), row("f", "b")],
@@ -100,5 +128,21 @@ describe("the days of a bar", () => {
     expect(sameItem(a, { ...a, category: "done" })).toBe(false);
     expect(sameItem(a, { ...a, parent: "b" })).toBe(false);
     expect(sameItem(a, { ...a, title: "Other" })).toBe(false);
+  });
+});
+
+describe("days of a drag", () => {
+  it("reads the day a local time is nearest to", () => {
+    expect(dayOf(new Date(2026, 11, 17, 0, 0))).toBe("2026-12-17");
+    expect(dayOf(new Date(2026, 11, 17, 11, 59))).toBe("2026-12-17");
+    expect(dayOf(new Date(2026, 11, 17, 12, 1))).toBe("2026-12-18");
+    expect(dayOf(new Date(2026, 11, 31, 23, 0))).toBe("2027-01-01");
+  });
+
+  it("counts the whole days between two days, in either direction", () => {
+    expect(daysBetween("2026-12-03", "2026-12-06")).toBe(3);
+    expect(daysBetween("2026-12-06", "2026-12-03")).toBe(-3);
+    expect(daysBetween("2026-12-28", "2027-01-02")).toBe(5);
+    expect(daysBetween("2026-03-28", "2026-03-30")).toBe(2);
   });
 });
