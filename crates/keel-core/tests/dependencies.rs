@@ -124,6 +124,15 @@ mod dependencies {
             .collect()
     }
 
+    /// The ends of the live dependencies of a project, as (from, to).
+    fn live_pairs(core: &Core, project: NodeId) -> Vec<(NodeId, NodeId)> {
+        list(core, project, false)
+            .dependencies
+            .into_iter()
+            .map(|row| (row.dependency.from, row.dependency.to))
+            .collect()
+    }
+
     struct World {
         _tmp: TempDir,
         dir: PathBuf,
@@ -841,21 +850,27 @@ mod dependencies {
         run(&mut w.core, add_command(first, after));
         let done = run(&mut w.core, remove_command(first, after));
         assert_eq!(done.inverse, Some(add_command(first, after)));
-        // A batch that adds one direction and removes it again is undone by its inverses in the
-        // opposite order.
+        run(&mut w.core, done.inverse.unwrap());
+
+        // A batch that removes one direction and adds the other is undone by the inverse of the
+        // second and then the inverse of the first: the batch itself would add the pair back
+        // while the opposite one is live, and remove one that is not there.
         let done = run(
             &mut w.core,
             Command::Batch {
-                commands: vec![add_command(first, after), remove_command(first, after)],
+                commands: vec![remove_command(first, after), add_command(after, first)],
             },
         );
-        assert_eq!(ids(&w.core, w.alpha, false), []);
+        assert_eq!(live_pairs(&w.core, w.alpha), [(after, first)]);
+        let inverse = done.inverse.expect("the batch has an inverse");
         assert_eq!(
-            done.inverse,
-            Some(Command::Batch {
-                commands: vec![add_command(first, after), remove_command(first, after)]
-            })
+            inverse,
+            Command::Batch {
+                commands: vec![remove_command(after, first), add_command(first, after)]
+            }
         );
+        run(&mut w.core, inverse);
+        assert_eq!(live_pairs(&w.core, w.alpha), [(first, after)]);
     }
 
     #[test]
