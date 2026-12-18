@@ -91,7 +91,18 @@ export function DependencyPicker({
 
   const truncated = (candidates.data?.total ?? 0) > (candidates.data?.rows.length ?? 0);
   return (
-    <div className="flex flex-col gap-1" data-slot="dependency-picker">
+    <div
+      className="flex flex-col gap-1"
+      data-slot="dependency-picker"
+      onKeyDown={(event) => {
+        // With the popup closed, Escape cancels the picker instead of closing the panel, whether the
+        // focus is on a direction or in the input. An open popup closes first (`onOpenChange`).
+        if (event.key === "Escape" && !open) {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
           aria-label="Direction"
@@ -137,13 +148,6 @@ export function DependencyPicker({
             <ComboboxInput
               aria-label={side === "depends_on" ? "Item this one depends on" : "Item this one blocks"}
               autoFocus
-              onKeyDown={(event) => {
-                // With the popup closed, Escape cancels the picker instead of closing the panel.
-                if (event.key === "Escape" && !open) {
-                  event.stopPropagation();
-                  onClose();
-                }
-              }}
               placeholder="Find an item by key or title"
               showTrigger={false}
               size="sm"

@@ -371,6 +371,19 @@ describe("adding a dependency", () => {
     await expect.poll(() => document.querySelector("[data-slot=dependency-picker]")).toBeNull();
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
   });
+
+  it("closes with Escape from a direction radio, and leaves the panel open", async () => {
+    seed();
+    await open("t1");
+    await rowsDrawn().toBe(2);
+    await addAction().click();
+    await page.getByRole("radio", { name: "Blocks" }).click();
+    await expect.element(page.getByRole("radio", { name: "Blocks" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector("[data-slot=dependency-picker]")).toBeNull();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
+    await expect.element(addAction()).toHaveFocus();
+  });
 });
 
 describe("removing a dependency", () => {
