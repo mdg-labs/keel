@@ -312,6 +312,29 @@ describe("the month layout", () => {
     expect(rows[0]?.textContent).toContain("Busy 1");
   });
 
+  it("scrolls the rows of a long day inside the popover, and brings a focused row into view", async () => {
+    const shell = seed();
+    for (let index = 1; index <= 40; index += 1) task(shell, `Busy ${index}`, { due: "2026-12-10" });
+    await renderApp("/projects/p1/calendar");
+    await page.getByRole("button", { name: /^\+\d+ more$/ }).click();
+    await expect.element(page.getByRole("dialog")).toBeInTheDocument();
+
+    const list = document.querySelector("[data-slot=calendar-day-list]") as HTMLElement;
+    expect(list.querySelectorAll("button")).toHaveLength(40);
+    expect(getComputedStyle(list).overflowY).toBe("auto");
+    expect(list.clientHeight).toBeLessThan(list.scrollHeight);
+    expect(list.clientHeight).toBeLessThanOrEqual(288);
+    const rows = [...list.querySelectorAll<HTMLElement>("button")];
+    expect(rows.map((row) => row.offsetHeight)).toEqual(rows.map(() => 32));
+    const last = rows[rows.length - 1] as HTMLElement;
+    expect(last.getBoundingClientRect().bottom).toBeGreaterThan(list.getBoundingClientRect().bottom);
+
+    last.focus();
+    await vi.waitFor(() => expect(list.scrollTop).toBeGreaterThan(0));
+    expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(list.getBoundingClientRect().bottom + 1);
+    expect(last.getBoundingClientRect().top).toBeGreaterThanOrEqual(list.getBoundingClientRect().top - 1);
+  });
+
   it("opens the item's panel from a chip and marks the chip selected, and redraws when the item changes elsewhere", async () => {
     const shell = seed();
     const item = task(shell, "Move me", { due: "2026-12-10" }, TODO, "move");
