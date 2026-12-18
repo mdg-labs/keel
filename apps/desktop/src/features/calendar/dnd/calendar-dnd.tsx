@@ -1,16 +1,23 @@
 import {
   type Announcements,
-  type DragEndEvent,
   DndContext,
   DragOverlay,
-  type DragMoveEvent,
   type DragStartEvent,
   PointerSensor,
   useDraggable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { type ComponentProps, createContext, type ReactNode, useContext, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ItemRow_Serialize, LocalDate, Status_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { cn } from "@/lib/utils";
@@ -59,10 +66,12 @@ function dayAt(x: number, y: number): LocalDate | null {
   return null;
 }
 
-/** Where the pointer is: where it went down, moved by what the drag has travelled. */
-function pointerAt(activator: Event | null, delta: { x: number; y: number }) {
+type Point = { x: number; y: number };
+
+/** Where the pointer went down, in the window. */
+function pointerDownAt(activator: Event | null): Point {
   const { clientX = 0, clientY = 0 } = (activator ?? {}) as Partial<PointerEvent>;
-  return { x: clientX + delta.x, y: clientY + delta.y };
+  return { x: clientX, y: clientY };
 }
 
 /**
@@ -101,27 +110,63 @@ export function CalendarDnd({
     setDrag(next);
   };
 
+  // The pointer's own place in the window while a drag lasts. The library's delta also counts what
+  // the calendar scrolled, so the day under the pointer is looked for at the pointer, not at the
+  // place the press began moved by the delta.
+  const pointer = useRef<Point | null>(null);
+  const untrack = useRef<(() => void) | null>(null);
+
+  function track(from: Point) {
+    untrack.current?.();
+    pointer.current = from;
+    const retarget = () => {
+      const current = dragRef.current;
+      const at = pointer.current;
+      if (!current || !at) return;
+      const over = dayAt(at.x, at.y);
+      if (over !== current.over) update({ ...current, over });
+    };
+    const onPointer = (event: PointerEvent) => {
+      pointer.current = { x: event.clientX, y: event.clientY };
+      retarget();
+    };
+    // A scroll moves the days under a pointer that stays where it is.
+    window.addEventListener("pointermove", onPointer, true);
+    window.addEventListener("pointerup", onPointer, true);
+    window.addEventListener("scroll", retarget, true);
+    untrack.current = () => {
+      window.removeEventListener("pointermove", onPointer, true);
+      window.removeEventListener("pointerup", onPointer, true);
+      window.removeEventListener("scroll", retarget, true);
+      untrack.current = null;
+    };
+  }
+
+  useEffect(() => () => untrack.current?.(), []);
+
   function onDragStart({ active, activatorEvent }: DragStartEvent) {
     const data = active.data.current as DragData | undefined;
     if (!data) return;
-    const at = pointerAt(activatorEvent, { x: 0, y: 0 });
+    const at = pointerDownAt(activatorEvent);
+    track(at);
     const origin = dayAt(at.x, at.y);
     update({ ...data, origin, over: origin });
   }
 
-  function onDragMove({ activatorEvent, delta }: DragMoveEvent) {
+  function onDragMove() {
     const current = dragRef.current;
-    if (!current) return;
-    const at = pointerAt(activatorEvent, delta);
+    const at = pointer.current;
+    if (!current || !at) return;
     const over = dayAt(at.x, at.y);
     if (over !== current.over) update({ ...current, over });
   }
 
-  function onDragEnd({ activatorEvent, delta }: DragEndEvent) {
+  function onDragEnd() {
     const current = dragRef.current;
+    const at = pointer.current;
+    untrack.current?.();
     update(null);
-    if (!current) return;
-    const at = pointerAt(activatorEvent, delta);
+    if (!current || !at) return;
     const over = dayAt(at.x, at.y);
     if (over === null) return;
     let gesture: Gesture;
@@ -161,7 +206,10 @@ export function CalendarDnd({
               "Items are moved with the pointer. To move one with the keyboard, press Alt with the left or right arrow to move it a day, or with the up or down arrow to move it a week. Press Alt and Shift with the left or right arrow to move its due date.",
           },
         }}
-        onDragCancel={() => update(null)}
+        onDragCancel={() => {
+          untrack.current?.();
+          update(null);
+        }}
         onDragEnd={onDragEnd}
         onDragMove={onDragMove}
         onDragStart={onDragStart}

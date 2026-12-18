@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { setViewport } from "@/test/viewport";
 import { installMockCore, node, person, refuse, workflow } from "@/test/mock-core";
 import { dayText } from "../calendar-days";
 import { emulateDatePredicates } from "../test-core";
@@ -281,6 +282,69 @@ describe("moving a chip", () => {
     await drag(second, by, [inDay("2026-12-23")]);
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
     expect(updates(shell)).toEqual([update("i4", set("2026-12-18"), set("2026-12-24"))]);
+  });
+});
+
+describe("a calendar that scrolls during a drag", () => {
+  /** The day cell at a point of the window, as the browser lays it out now. The week rows are 96 px high at this height of the window. */
+  const dayUnder = (at: Point) =>
+    document.elementsFromPoint(at.x, at.y).find((element) => element.matches("[data-slot=calendar-day]"))
+      ?.getAttribute("data-day");
+
+  async function scrolled() {
+    await setViewport(1280, 480);
+    const shell = seed();
+    // A week of the month layout is 96 px high at least, so the chips of the busiest week do not all fit: these two do.
+    await renderApp("/projects/p1/calendar");
+    await expect.element(page.getByRole("button", { name: "Start only", exact: true })).toBeInTheDocument();
+    await vi.waitFor(() => expect(chipsOf("Span")).toHaveLength(1));
+    const grid = document.querySelector<HTMLElement>("[role=grid]") as HTMLElement;
+    expect(grid.scrollHeight - grid.clientHeight).toBeGreaterThan(SCROLL);
+    // Midway down the calendar, away from its edges, which the library scrolls the calendar from.
+    const rect = grid.getBoundingClientRect();
+    const at = { x: centre(cell("2026-12-09")).x, y: rect.top + rect.height / 2 };
+    return { shell, grid, at };
+  }
+
+  /** More than a week row, so the day under a pointer that stays is another one. */
+  const SCROLL = 100;
+
+  it("outlines and drops a chip on the day under the pointer, not under where the press began moved by the drag", async () => {
+    const { shell, grid, at } = await scrolled();
+    const from = chip("Start only");
+    const before = dayUnder(at) as string;
+    await drag(from, centre(from), [at], false);
+    await vi.waitFor(() => expect(cell(before).hasAttribute("data-drop-target")).toBe(true));
+
+    grid.scrollTop += SCROLL;
+    await settle();
+    const under = dayUnder(at);
+    expect(under).not.toBe(before);
+    await vi.waitFor(() => expect(cell(under as string).hasAttribute("data-drop-target")).toBe(true));
+    expect(document.querySelectorAll("[data-drop-target]")).toHaveLength(1);
+
+    fire(document, "pointerup", at);
+    await settle();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    expect(updates(shell)).toEqual([update("i3", set(under as string), keep)]);
+  });
+
+  it("puts a resized edge on the day under the pointer after the calendar scrolled", async () => {
+    const { shell, grid, at } = await scrolled();
+    const grip = handle("Span", "due");
+    const before = dayUnder(at) as string;
+    await drag(grip, centre(grip), [at], false);
+    await vi.waitFor(() => expect(cell(before).hasAttribute("data-drop-target")).toBe(true));
+    grid.scrollTop += SCROLL;
+    await settle();
+    const under = dayUnder(at);
+    expect(under).not.toBe(before);
+    await vi.waitFor(() => expect(cell(under as string).hasAttribute("data-drop-target")).toBe(true));
+
+    fire(document, "pointerup", at);
+    await settle();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    expect(updates(shell)).toEqual([update("i2", keep, set(under as string))]);
   });
 });
 
