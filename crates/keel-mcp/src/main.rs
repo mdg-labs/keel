@@ -130,7 +130,8 @@ fn clean(text: &str) -> String {
             c if c.is_control()
                 || matches!(
                     c,
-                    '\u{200e}'
+                    '\u{061c}'
+                        | '\u{200e}'
                         | '\u{200f}'
                         | '\u{202a}'..='\u{202e}'
                         | '\u{2066}'..='\u{2069}'
@@ -319,5 +320,6 @@ mod tests {
     #[test]
     fn a_name_from_the_workspace_stays_on_its_line() {
         assert_eq!(clean("a\nb\u{1b}[0m\u{202e}"), "a\\nb\\u{1b}[0m\\u{202e}");
+        assert_eq!(clean("a\u{61c}b"), "a\\u{61c}b");
     }
 }
