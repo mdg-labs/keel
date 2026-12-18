@@ -1,4 +1,4 @@
-import { addDays } from "@/features/filters/ast";
+import { addDays, utcDate } from "@/features/filters/ast";
 import type { ItemRow_Serialize, LocalDate } from "@/lib/bindings.gen";
 
 /** The two layouts of the calendar (docs/design.md section 6.11). */
@@ -11,9 +11,16 @@ function partsOf(date: LocalDate): Parts {
   return { year, month, day };
 }
 
-function utc(date: LocalDate): Date {
-  const { year, month, day } = partsOf(date);
-  return new Date(Date.UTC(year, month - 1, day));
+const utc = (date: LocalDate): Date => utcDate(date);
+
+/**
+ * The UTC midnight of a year, a month index and a day, which may run over the month. `Date.UTC`
+ * reads the years 0 to 99 as 1900 to 1999, so the year is set on its own.
+ */
+function utcOf(year: number, monthIndex: number, day: number): Date {
+  const moved = new Date(0);
+  moved.setUTCFullYear(year, monthIndex, day);
+  return moved;
 }
 
 function fromUtc(date: Date): LocalDate {
@@ -75,21 +82,21 @@ export function weekEnd(date: LocalDate, first: number): LocalDate {
 /** The first day of the month that holds `date`. */
 export function monthStart(date: LocalDate): LocalDate {
   const { year, month } = partsOf(date);
-  return fromUtc(new Date(Date.UTC(year, month - 1, 1)));
+  return fromUtc(utcOf(year, month - 1, 1));
 }
 
 /** The last day of the month that holds `date`. */
 export function monthEnd(date: LocalDate): LocalDate {
   const { year, month } = partsOf(date);
-  return fromUtc(new Date(Date.UTC(year, month, 0)));
+  return fromUtc(utcOf(year, month, 0));
 }
 
 /** The day `months` months from `date`, on the same day of the month or the last one of a shorter month. */
 export function addMonths(date: LocalDate, months: number): LocalDate {
   const { year, month, day } = partsOf(date);
-  const first = new Date(Date.UTC(year, month - 1 + months, 1));
-  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
-  return fromUtc(new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(day, last))));
+  const first = utcOf(year, month - 1 + months, 1);
+  const last = utcOf(first.getUTCFullYear(), first.getUTCMonth() + 1, 0).getUTCDate();
+  return fromUtc(utcOf(first.getUTCFullYear(), first.getUTCMonth(), Math.min(day, last)));
 }
 
 /** The shown range of a layout around `anchor`: whole weeks, the month layout's from the month's first week to its last. */

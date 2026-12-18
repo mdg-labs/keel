@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ItemRow_Serialize } from "@/lib/bindings.gen";
 import {
   addMonths,
+  daysBetween,
   fitWeek,
   firstDayOfWeek,
   itemsOn,
@@ -72,6 +73,53 @@ describe("months", () => {
   it("steps by a month in the month layout and by a week in the week layout", () => {
     expect(stepAnchor("month", "2026-12-16", 1)).toBe("2027-01-16");
     expect(stepAnchor("week", "2026-12-16", -1)).toBe("2026-12-09");
+  });
+});
+
+describe("the days of the years 0001 to 0099", () => {
+  // The weekday of an ISO date, which reads the year as written, as the one to compare with.
+  const weekdayByDate = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
+
+  it("keeps the year across 31 December 0099 and 1 January 0100", () => {
+    expect(weekdayOf("0099-12-31")).toBe(weekdayByDate("0099-12-31"));
+    expect(weekdayOf("0100-01-01")).toBe(weekdayByDate("0100-01-01"));
+    expect(weekdayOf("0100-01-01")).toBe((weekdayOf("0099-12-31") + 1) % 7);
+    expect(daysBetween("0099-12-31", "0100-01-01")).toBe(1);
+    // Years 1 to 99 hold 24 leap years: 4, 8 and so on to 96.
+    expect(daysBetween("0001-01-01", "0100-01-01")).toBe(99 * 365 + 24);
+  });
+
+  it("finds the edges of a month and adds months across them", () => {
+    expect(monthStart("0099-12-15")).toBe("0099-12-01");
+    expect(monthEnd("0099-12-15")).toBe("0099-12-31");
+    expect(monthEnd("0096-02-10")).toBe("0096-02-29");
+    expect(monthEnd("0100-02-10")).toBe("0100-02-28");
+    expect(addMonths("0099-12-31", 1)).toBe("0100-01-31");
+    expect(addMonths("0100-01-31", 1)).toBe("0100-02-28");
+    expect(addMonths("0100-01-15", -1)).toBe("0099-12-15");
+    expect(addMonths("0001-01-31", 1)).toBe("0001-02-28");
+    expect(stepAnchor("month", "0099-12-31", 1)).toBe("0100-01-31");
+  });
+
+  it("draws the weeks of a range that crosses the turn of the century, with no year of the twentieth", () => {
+    const week = rangeOf("week", "0099-12-31", 1);
+    expect(week.weeks).toHaveLength(1);
+    expect(week.weeks[0]).toContain("0099-12-31");
+    expect(week.from).toBe(weekStart("0099-12-31", 1));
+    expect(weekdayOf(week.from)).toBe(1);
+    expect(week.to).toBe(weekEnd("0099-12-31", 1));
+    const month = rangeOf("month", "0099-12-15", 1);
+    const days = month.weeks.flat();
+    expect(days.every((day) => day.startsWith("0099-") || day.startsWith("0100-"))).toBe(true);
+    expect(days.slice(1).map((day, at) => daysBetween(days[at] as string, day))).toEqual(days.slice(1).map(() => 1));
+    expect(days).toContain("0099-12-01");
+    expect(days).toContain("0099-12-31");
+    expect(month.weeks.every((days) => weekdayOf(days[0] as string) === 1)).toBe(true);
+  });
+
+  it("names a month of the year 0099 and its days", () => {
+    expect(rangeLabel("month", "0099-12-15", 1)).toContain("99");
+    expect(rangeLabel("month", "0099-12-15", 1)).not.toContain("1999");
   });
 });
 
