@@ -721,3 +721,198 @@ describe("the keyboard", () => {
     expect(list).toContain("Open the day's items");
   });
 });
+
+describe("keys pressed without waiting for the answer to the one before", () => {
+  /** Writes down every text the live region of the calendar holds, in order. */
+  function listen() {
+    const texts: string[] = [];
+    const read = () => {
+      const text = announcer();
+      if (text && texts[texts.length - 1] !== text) texts.push(text);
+    };
+    const observer = new MutationObserver(read);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { texts, stop: () => observer.disconnect() };
+  }
+
+  /** Runs `after` once the core has run an `UpdateItem`, as the core's own answer to it. */
+  function afterUpdate(after: (id: string, count: number) => void) {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let count = 0;
+    internals.invoke = async (command, args, options) => {
+      const answer = await invoke(command, args, options);
+      const edit = command === "core_execute" ? (args as { command: { type: string; id: string } }).command : null;
+      if (edit?.type === "update_item") after(edit.id, (count += 1));
+      return answer;
+    };
+  }
+
+  it.each([
+    ["Alt and the left arrow", "Due only", alt("ArrowLeft"), "i1", [[keep, set("2026-12-09")], [keep, set("2026-12-08")]]],
+    ["Alt and the right arrow", "Due only", alt("ArrowRight"), "i1", [[keep, set("2026-12-11")], [keep, set("2026-12-12")]]],
+    [
+      "Alt and the up arrow",
+      "Span",
+      alt("ArrowUp"),
+      "i2",
+      [[set("2026-12-01"), set("2026-12-04")], [set("2026-11-24"), set("2026-11-27")]],
+    ],
+    [
+      "Alt and the down arrow",
+      "Span",
+      alt("ArrowDown"),
+      "i2",
+      [[set("2026-12-15"), set("2026-12-18")], [set("2026-12-22"), set("2026-12-25")]],
+    ],
+    ["Alt, Shift and the left arrow", "Span", altShift("ArrowLeft"), "i2", [[keep, set("2026-12-10")], [keep, set("2026-12-09")]]],
+    ["Alt, Shift and the right arrow", "Span", altShift("ArrowRight"), "i2", [[keep, set("2026-12-12")], [keep, set("2026-12-13")]]],
+  ])("sends both changes, in order, for %s pressed twice while the first is on its way", async (_name, title, keys, id, expected) => {
+    const shell = seed();
+    await ready();
+    const release = hold(shell, "core_execute:update_item");
+    chip(title).focus();
+    await userEvent.keyboard(keys + keys);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await quiet();
+    // The second key waits: nothing else is sent until the first is answered.
+    expect(updates(shell)).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)).toEqual(expected.map(([start, due]) => update(id, start, due)));
+  });
+
+  it("plans the second key from the core's answer to the first, not from the day the chip was shown on", async () => {
+    const shell = seed();
+    await ready();
+    // The core makes the due date the 13th whatever it was asked for.
+    afterUpdate((id, count) => {
+      const item = shell.state.items.find((candidate) => candidate.id === id);
+      if (item && count === 1) item.due_date = "2026-12-13";
+    });
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("i1", keep, set("2026-12-14")));
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-14"));
+    await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-14")}.`));
+  });
+
+  it("announces each key's move in turn", async () => {
+    const shell = seed();
+    await ready();
+    const heard = listen();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-12")}.`));
+    heard.stop();
+    expect(heard.texts).toEqual([
+      `Due only moved to ${dayText("2026-12-11")}.`,
+      `Due only moved to ${dayText("2026-12-12")}.`,
+    ]);
+  });
+
+  it("says that a key moves nothing when the key before it brought the due date to the start", async () => {
+    const shell = seed();
+    await ready();
+    const heard = listen();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Span").focus();
+    // The span runs from the 8th to the 11th: three keys end it on the 8th, the fourth cannot.
+    await userEvent.keyboard(altShift("ArrowLeft").repeat(4));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toBe("Span stays where it is: it cannot end before it starts."),
+    );
+    expect(updates(shell)).toHaveLength(3);
+    expect(shell.state.items.find((item) => item.id === "i2")?.due_date).toBe("2026-12-08");
+    heard.stop();
+  });
+
+  it("does not send the keys behind one the core refuses, and says so with the core's message", async () => {
+    const shell = seed();
+    await ready();
+    const heard = listen();
+    const release = hold(shell, "core_execute:update_item");
+    shell.state.failNext.set(
+      "core_execute:update_item",
+      refuse({ kind: "validation", message: "invalid: item i1 is deleted" }),
+    );
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toBe(
+        "Due only was not moved. invalid: item i1 is deleted. The key pressed after it was not sent.",
+      ),
+    );
+    await quiet();
+    heard.stop();
+    expect(updates(shell)).toHaveLength(1);
+    expect(chipDay("Due only")).toBe("2026-12-10");
+  });
+
+  it("says that an item is no longer there when the core removed it after the key before", async () => {
+    const shell = seed();
+    await ready();
+    const heard = listen();
+    afterUpdate((id) => {
+      const item = shell.state.items.find((candidate) => candidate.id === id);
+      if (item) item.tombstone = { deleted_at: 1, deleted_by: "u1" };
+    });
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(heard.texts).toContain("Due only was not moved: it is no longer on the calendar."),
+    );
+    heard.stop();
+    expect(updates(shell)).toHaveLength(1);
+  });
+
+  it("sends a key pressed while a dropped chip's change is on its way after the answer to it", async () => {
+    const shell = seed();
+    await ready();
+    const release = hold(shell, "core_execute:update_item");
+    await moveChip("Due only", "2026-12-15");
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await quiet();
+    expect(updates(shell)).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)).toEqual([
+      update("i1", keep, set("2026-12-15")),
+      update("i1", keep, set("2026-12-16")),
+    ]);
+    await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-16")}.`));
+  });
+
+  it("does not send the keys that wait when the calendar goes away", async () => {
+    const shell = seed();
+    await ready();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await cleanup();
+    release();
+    await quiet();
+    expect(updates(shell)).toHaveLength(1);
+  });
+});

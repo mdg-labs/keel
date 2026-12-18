@@ -714,6 +714,157 @@ describe("the keyboard", () => {
   });
 });
 
+describe("keys pressed without waiting for the answer to the one before", () => {
+  const alt = (key: string) => `{Alt>}{${key}}{/Alt}`;
+  const altShift = (key: string) => `{Alt>}{Shift>}{${key}}{/Shift}{/Alt}`;
+  const announcer = () => document.querySelector("[data-testid=gantt-announcer]")?.textContent;
+
+  /** Runs `after` once the core has run an `UpdateItem`, as the core's own answer to it. */
+  function afterUpdate(after: (id: string, count: number) => void) {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let count = 0;
+    internals.invoke = async (command, args, options) => {
+      const answer = await invoke(command, args, options);
+      const edit = command === "core_execute" ? (args as { command: { type: string; id: string } }).command : null;
+      if (edit?.type === "update_item") after(edit.id, (count += 1));
+      return answer;
+    };
+  }
+
+  it.each([
+    ["Alt and the left arrow", alt("ArrowLeft"), [[set("2026-12-02"), set("2026-12-09")], [set("2026-12-01"), set("2026-12-08")]]],
+    ["Alt and the right arrow", alt("ArrowRight"), [[set("2026-12-04"), set("2026-12-11")], [set("2026-12-05"), set("2026-12-12")]]],
+    ["Alt, Shift and the left arrow", altShift("ArrowLeft"), [[keep, set("2026-12-09")], [keep, set("2026-12-08")]]],
+    ["Alt, Shift and the right arrow", altShift("ArrowRight"), [[keep, set("2026-12-11")], [keep, set("2026-12-12")]]],
+  ])("sends both changes, in order, for %s pressed twice while the first is on its way", async (_name, keys, expected) => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(keys + keys);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // The second key waits: nothing else is sent until the first is answered.
+    expect(updates(shell)).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)).toEqual(expected.map(([start, due]) => update("t1", start, due)));
+  });
+
+  it("plans the second key from the core's answer to the first, not from the days the bar was shown on", async () => {
+    const { shell } = await outline();
+    // The core makes the due date the 13th whatever it was asked for.
+    afterUpdate((id, count) => {
+      const item = shell.state.items.find((candidate) => candidate.id === id);
+      if (item && count === 1) item.due_date = "2026-12-13";
+    });
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("t1", set("2026-12-05"), set("2026-12-14")));
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-05..2026-12-14"));
+    await vi.waitFor(() => expect(announcer()).toContain("Design moved to"));
+  });
+
+  it("says that a key moves nothing when the key before it brought the due date to the start", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("s1")?.focus();
+    // "Sketch" runs from the 4th to the 6th: two keys end it on the 4th, the third cannot.
+    await userEvent.keyboard(altShift("ArrowLeft").repeat(3));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(announcer()).toBe("Sketch stays where it is: it cannot end before it starts."));
+    expect(updates(shell)).toHaveLength(2);
+    expect(stored(shell, "s1")).toBe("2026-12-04..2026-12-04");
+  });
+
+  it("does not send the keys behind one the core refuses, and says so with the core's message", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    shell.state.failNext.set(
+      "core_execute:update_item",
+      refuse({ kind: "validation", message: "invalid: item t1 is deleted" }),
+    );
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toBe("Design was not moved. invalid: item t1 is deleted. The key pressed after it was not sent."),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(updates(shell)).toHaveLength(1);
+    expect(daysOf("t1")).toBe("2026-12-03..2026-12-10");
+  });
+
+  it("says that an item is no longer there when the core removed it after the key before", async () => {
+    const { shell } = await outline();
+    afterUpdate((id) => {
+      const item = shell.state.items.find((candidate) => candidate.id === id);
+      if (item) item.tombstone = { deleted_at: 1, deleted_by: "u1" };
+    });
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(announcer()).toBe("Design was not moved: it is no longer on the chart."));
+    expect(updates(shell)).toHaveLength(1);
+  });
+
+  it("sends a key pressed while a dragged bar's change is on its way after the answer to it", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    await dragBar("t1", 3);
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(updates(shell)).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)).toEqual([
+      update("t1", set("2026-12-06"), set("2026-12-13")),
+      update("t1", set("2026-12-07"), set("2026-12-14")),
+    ]);
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-07..2026-12-14"));
+  });
+
+  it("does not pick up a drag of a bar while a key is waiting for its turn", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await dragBar("t2", 2);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(updates(shell)).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell).map((command) => (command as { id: string }).id)).toEqual(["t1", "t1"]);
+  });
+
+  it("does not send the keys that wait when the chart goes away", async () => {
+    const { shell } = await outline();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await cleanup();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(updates(shell)).toHaveLength(1);
+  });
+});
+
 describe("the item panel", () => {
   it("gives the focus back to the row of the item whose bar opened it when it is closed with Esc, and the keys of the rows go on", async () => {
     const { router } = await outline();

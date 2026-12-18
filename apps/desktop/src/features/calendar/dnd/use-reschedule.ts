@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { announceDestructive } from "@/features/undo/announce";
 import type { ItemRow_Serialize, Query_Deserialize } from "@/lib/bindings.gen";
@@ -15,16 +15,19 @@ import {
   datesText,
   keyGesture,
 } from "./drop";
+import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "./send-turn";
 
 /**
  * How a send ended: the core made the change, the core refused it with `message` (none for a
  * read-only refusal, which has its toast), or another change was still on its way and nothing was
  * sent.
  */
-export type Outcome =
-  | { type: "done" }
-  | { type: "refused"; message: string | null }
-  | { type: "busy" };
+export type Outcome = Sent | { type: "busy" };
+
+type Sent = { type: "done" } | { type: "refused"; message: string | null };
+
+/** A key of a chip, waiting for its turn. */
+type ChipPress = Press & { command: ChipCommand };
 
 /** The change that is on its way: the item and the dates the calendar shows it on until the answer is read. */
 export type Pending = { id: string; dates: Dates };
@@ -44,6 +47,10 @@ const SWITCHED = "The workspace was switched before the change was sent.";
  * fails after the workspace was switched is about the workspace that was left, so it says nothing
  * over the one that is open now. `rowOf` reads an item as the core last answered it; `announce`
  * tells assistive technology what a key did.
+ *
+ * A pointer drop is not picked up while a change is on its way. A key is: it waits, and is planned
+ * from the item as the core answered the change before it, so that two keys pressed one after the
+ * other move the item twice.
  */
 export function useReschedule({
   rowOf,
@@ -56,11 +63,22 @@ export function useReschedule({
   const client = useQueryClient();
   const readOnly = useReadOnly();
   const [pending, setPending] = useState<Pending | null>(null);
-  const busy = useRef(false);
+  const turn = useSendTurn();
+  // The chip of the key that is being sent: drawn again on its new days, it gets the focus back
+  // before the next key can be pressed.
+  const keyed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (keyed.current !== null) focusChip(keyed.current);
+  });
 
+  /** Sends `change` for a pointer drop, which is not picked up while another change is on its way. */
   async function send(change: Change): Promise<Outcome> {
-    if (busy.current) return { type: "busy" };
-    busy.current = true;
+    if (!turn.take()) return { type: "busy" };
+    return perform(change);
+  }
+
+  /** Sends `change`, which holds the turn, and gives the turn back once the answer is drawn. */
+  async function perform(change: Change): Promise<Sent> {
     setPending({ id: change.id, dates: change.after });
     const switches = workspaceSwitches();
     try {
@@ -96,36 +114,57 @@ export function useReschedule({
       });
       return { type: "done" };
     } finally {
-      busy.current = false;
       setPending(null);
+      await turn.release();
     }
   }
 
-  /** The keys of a focused chip: the same command as a drop, announced in the live region. */
-  async function byKey(command: ChipCommand, id: string) {
+  /** One key of a focused chip, when its turn has come: the same command as a drop, announced in the live region. */
+  async function moveByKey({ command, id, name }: ChipPress): Promise<KeyEnd> {
     const row = rowOf(id);
-    if (!row) return;
-    const name = row.node.title;
+    if (!row) {
+      announce(`${name} was not moved: it is no longer on the calendar.`);
+      return { type: "stays" };
+    }
     if (readOnly) {
       announce(`${name} stays where it is: the workspace is read-only.`);
-      return;
+      return { type: "stays" };
     }
     const asked = keyGesture(row, command);
     if ("stays" in asked) {
       announce(`${name} stays where it is: ${asked.stays}.`);
-      return;
+      return { type: "stays" };
     }
     const change = changeOf(row, asked.gesture);
-    if (!change) return;
+    if (!change) {
+      announce(`${name} stays where it is.`);
+      return { type: "stays" };
+    }
     restoreChipFocus(id);
-    const outcome = await send(change);
-    if (outcome.type === "busy") return;
-    announce(
+    // Nothing has been awaited since the turn was free, so it is ours.
+    turn.take();
+    keyed.current = id;
+    let outcome: Sent;
+    try {
+      outcome = await perform(change);
+    } finally {
+      keyed.current = null;
+    }
+    const said =
       outcome.type === "done"
         ? `${name} moved to ${datesText(change.after)}.`
-        : `${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`,
-    );
+        : `${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`;
+    announce(said);
     restoreChipFocus(id);
+    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+  }
+
+  const press = useKeyQueue<ChipPress>({ turn, announce, run: moveByKey });
+
+  /** The keys of a focused chip: taken in the order they are pressed, each planned from the core's answer to the one before. */
+  function byKey(command: ChipCommand, id: string) {
+    const row = rowOf(id);
+    if (row) press({ command, id, name: row.node.title });
   }
 
   return { pending, send, byKey };
@@ -141,13 +180,18 @@ const RESTORE_FRAMES = 60;
 export function restoreChipFocus(id: string) {
   let frames = 0;
   const attempt = () => {
-    const active = document.activeElement;
-    if (active && active !== document.body) return;
-    const chip = document.querySelector<HTMLElement>(
-      `[data-slot=calendar-chip][data-item-id="${CSS.escape(id)}"]`,
-    );
-    if (chip) chip.focus();
-    else if ((frames += 1) < RESTORE_FRAMES) requestAnimationFrame(attempt);
+    if (!focusChip(id) && (frames += 1) < RESTORE_FRAMES) requestAnimationFrame(attempt);
   };
   requestAnimationFrame(attempt);
+}
+
+/** Puts the focus on the chip of item `id` when it has been lost; `false` when it has, and the chip is not drawn. */
+function focusChip(id: string): boolean {
+  const active = document.activeElement;
+  if (active && active !== document.body) return true;
+  const chip = document.querySelector<HTMLElement>(
+    `[data-slot=calendar-chip][data-item-id="${CSS.escape(id)}"]`,
+  );
+  chip?.focus();
+  return chip !== null;
 }
