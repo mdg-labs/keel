@@ -57,6 +57,11 @@ export function weekendDays(locale?: string): ReadonlySet<number> {
   return new Set([6, 0]);
 }
 
+/** The number of days from `from` to `to`, negative when `to` is the earlier day. */
+export function daysBetween(from: LocalDate, to: LocalDate): number {
+  return Math.round((utc(to).getTime() - utc(from).getTime()) / 86_400_000);
+}
+
 /** The first day of the week that holds `date`, for weeks that start on `first`. */
 export function weekStart(date: LocalDate, first: number): LocalDate {
   return addDays(date, -((weekdayOf(date) - first + 7) % 7));
@@ -140,6 +145,13 @@ export function dayLabel(date: LocalDate): string {
 /** A day in full, for the name of a cell and the heading of a popover. */
 export function fullDayLabel(date: LocalDate): string {
   return fullDay.format(utc(date));
+}
+
+const mediumDay = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+/** A day as short text with its year, for a toast and the live region. */
+export function dayText(date: LocalDate): string {
+  return mediumDay.format(utc(date));
 }
 
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" });

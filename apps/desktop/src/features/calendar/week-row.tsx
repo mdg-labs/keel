@@ -13,7 +13,7 @@ import {
   type Segment,
   weekdayOf,
 } from "./calendar-days";
-import { ItemChip } from "./item-chip";
+import { DraggableChip, useCalendarDnd } from "./dnd/calendar-dnd";
 
 /** The height of a chip and the gap between two lines of them, in px (docs/design.md section 6.11). */
 export const CHIP_HEIGHT = 22;
@@ -105,6 +105,7 @@ export function WeekRow({
     [segments, capacity],
   );
   const lines = capacity === null ? null : Math.max(1, capacity);
+  const { over } = useCalendarDnd();
   return (
     <div className={cn("flex min-h-0 min-w-0", className)} ref={ref} role="row">
       {week.map((day, column) => {
@@ -117,11 +118,12 @@ export function WeekRow({
             aria-current={isToday ? "date" : undefined}
             aria-label={`${fullDayLabel(day)}${count > 0 ? `, ${count} ${count === 1 ? "item" : "items"}` : ""}`}
             className={cn(
-              "flex min-w-0 flex-1 basis-0 flex-col gap-0.5 border-e border-b bg-background pb-0.5 outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-brand-ring",
+              "flex min-w-0 flex-1 basis-0 flex-col gap-0.5 border-e border-b bg-background pb-0.5 outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-brand-ring data-drop-target:inset-ring-2 data-drop-target:inset-ring-brand-ring",
               isWeekend && "bg-surface-sunken",
               isToday && "bg-brand-subtle",
             )}
             data-day={day}
+            data-drop-target={day === over || undefined}
             data-outside={outside || undefined}
             data-slot="calendar-day"
             data-today={isToday || undefined}
@@ -149,12 +151,11 @@ export function WeekRow({
                 const { segment } = slot;
                 const { node } = segment.placed.row;
                 return (
-                  <ItemChip
-                    continuesAfter={segment.continuesAfter}
-                    continuesBefore={segment.continuesBefore}
+                  <DraggableChip
+                    day={day}
                     key={node.id}
                     onClick={() => onOpenItem(node.id)}
-                    row={segment.placed.row}
+                    segment={segment}
                     selected={node.id === openItem}
                     status={
                       segment.placed.row.shown_status

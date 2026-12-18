@@ -172,6 +172,48 @@ export const KEYMAP: readonly Binding[] = [
     scope: "calendar",
     keys: ["Enter"],
   },
+  {
+    id: "calendar:move-earlier",
+    title: "Move the item a day earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowLeft"],
+  },
+  {
+    id: "calendar:move-later",
+    title: "Move the item a day later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowRight"],
+  },
+  {
+    id: "calendar:move-week-earlier",
+    title: "Move the item a week earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowUp"],
+  },
+  {
+    id: "calendar:move-week-later",
+    title: "Move the item a week later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+ArrowDown"],
+  },
+  {
+    id: "calendar:due-earlier",
+    title: "Move the item's due date a day earlier",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+shift+ArrowLeft"],
+  },
+  {
+    id: "calendar:due-later",
+    title: "Move the item's due date a day later",
+    group: "Calendar",
+    scope: "calendar",
+    keys: ["alt+shift+ArrowRight"],
+  },
 
   { id: "gantt:next-row", title: "Next row", group: "Gantt", scope: "gantt", keys: ["j", "ArrowDown"] },
   {

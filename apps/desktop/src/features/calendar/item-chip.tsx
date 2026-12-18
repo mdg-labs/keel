@@ -1,5 +1,5 @@
 import { ClockIcon } from "lucide-react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { ItemKey, StatusMark } from "@/components/marks";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ItemRow_Serialize, LocalDate, Status_Serialize } from "@/lib/bindings.gen";
@@ -14,7 +14,10 @@ import { isOverdue } from "./calendar-days";
  * done carries a clock in `--overdue` before its key. `selected` is an item whose panel is open;
  * `continuesBefore` and `continuesAfter` are the ends of a bar that goes on in the week before or
  * after, drawn square. The chip is the button that opens the item: the rest of `props` and its
- * `ref` go to that button, so that a wrapper can make it draggable.
+ * `ref` go to that button, so that a wrapper can make it draggable. `dragging` is the chip that
+ * is being dragged, which leaves a dashed outline of its place; `lifted` is the one in the hand
+ * of a drag (6.4); neither shows the tooltip. `handles` are the drag handles at the ends of a
+ * span, drawn over the chip and shown on hover and on keyboard focus.
  */
 export function ItemChip({
   row,
@@ -23,6 +26,9 @@ export function ItemChip({
   selected = false,
   continuesBefore = false,
   continuesAfter = false,
+  dragging = false,
+  lifted = false,
+  handles,
   className,
   ...props
 }: ComponentProps<"button"> & {
@@ -32,24 +38,30 @@ export function ItemChip({
   selected?: boolean;
   continuesBefore?: boolean;
   continuesAfter?: boolean;
+  dragging?: boolean;
+  lifted?: boolean;
+  handles?: ReactNode;
 }) {
   const { node } = row;
   const done = status?.category === "done";
   const overdue = isOverdue(node, status?.category, today);
   return (
-    <Tooltip>
+    <Tooltip disabled={dragging || lifted}>
       <TooltipTrigger
         render={
           <button
             aria-label={node.title}
             className={cn(
-              "relative z-10 flex h-5.5 min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden rounded-control border border-card-border bg-card px-1.5 text-left text-card-foreground text-ui leading-5 outline-none transition-colors duration-(--motion-fast) hover:border-card-border-hover focus-visible:ring-2 focus-visible:ring-ring",
+              "group/chip relative z-10 flex h-5.5 min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden rounded-control border border-card-border bg-card px-1.5 text-left text-card-foreground text-ui leading-5 outline-none transition-colors duration-(--motion-fast) hover:border-card-border-hover focus-visible:ring-2 focus-visible:ring-ring",
               selected && "bg-brand-subtle",
               continuesBefore && "rounded-s-none border-s-0",
               continuesAfter && "rounded-e-none border-e-0",
+              dragging && "border-card-border-hover border-dashed bg-transparent *:invisible",
+              lifted && "rotate-2 cursor-grabbing shadow-lg/5 motion-reduce:rotate-0",
               className,
             )}
             data-done={done || undefined}
+            data-dragging={dragging || undefined}
             data-item-id={node.id}
             data-selected={selected || undefined}
             data-slot="calendar-chip"
@@ -70,6 +82,7 @@ export function ItemChip({
           ) : null}
           <ItemKey>{node.key}</ItemKey>
         </span>
+        {handles}
       </TooltipTrigger>
       <TooltipPopup>
         <span className="font-mono text-muted-foreground">{node.key}</span> {node.title}

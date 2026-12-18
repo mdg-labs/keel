@@ -17,7 +17,10 @@ import {
 } from "./calendar-days";
 import { CalendarNav } from "./calendar-nav";
 import { DayPopover } from "./day-popover";
-import { useDayKeys } from "./keyboard";
+import { CalendarDnd } from "./dnd/calendar-dnd";
+import { withPending } from "./dnd/drop";
+import { useReschedule } from "./dnd/use-reschedule";
+import { useChipKeys, useDayKeys } from "./keyboard";
 import { MonthGrid } from "./month-grid";
 import { useCalendarItems } from "./use-calendar-items";
 import { WeekGrid } from "./week-grid";
@@ -48,7 +51,9 @@ function useElapsed(active: boolean): boolean {
  * navigation row (`CalendarNav`) is the calendar's first element in every state: empty, loading and
  * failed too. `onTotal` is told how many items are drawn, or
  * `null` while that is not known. The days take the keyboard (`useDayKeys`), and the focus stays
- * on the day that was moved to when the range changes under it.
+ * on the day that was moved to when the range changes under it. A chip is dragged to another day,
+ * and a span by either end, and takes Alt with the arrows (`CalendarDnd`, `useChipKeys`): each is
+ * one `UpdateItem`, and the chip is drawn on the days the core has answered.
  */
 export function Calendar({
   projectId,
@@ -82,9 +87,21 @@ export function Calendar({
   const range = useMemo(() => rangeOf(layout, date, first), [layout, date, first]);
   const data = useCalendarItems(projectId, conditions, todayDay, range.from, range.to);
   const rows = data.state === "ready" ? data.rows : null;
+  // The items as the core last answered them, for what a drop or a key changes.
+  const answered = useRef(rows);
+  useEffect(() => {
+    answered.current = rows;
+  });
+  const [announcement, setAnnouncement] = useState("");
+  const rowOf = (id: string) => answered.current?.find((row) => row.node.id === id);
+  const reschedule = useReschedule({ rowOf, announce: setAnnouncement });
+  const shown = useMemo(
+    () => (rows === null ? null : withPending(rows, reschedule.pending)),
+    [rows, reschedule.pending],
+  );
   const placed = useMemo(
-    () => (rows === null ? NO_ITEMS : placeItems(rows, range.from, range.to)),
-    [rows, range],
+    () => (shown === null ? NO_ITEMS : placeItems(shown, range.from, range.to)),
+    [shown, range],
   );
   const pending = data.state === "pending";
   const skeleton = useElapsed(pending);
@@ -135,6 +152,8 @@ export function Calendar({
     go(target);
     if (!inRange(target)) onAnchor(target);
   });
+
+  const onChipKeys = useChipKeys((command, id) => void reschedule.byKey(command, id));
 
   const nav = <CalendarNav anchor={date} layout={layout} onAnchor={onAnchor} onLayout={onLayout} />;
 
@@ -205,37 +224,45 @@ export function Calendar({
           />
         </div>
       ) : null}
-      <div
-        aria-busy={pending || undefined}
-        aria-label="Calendar"
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
-        onFocus={(event) => {
-          const day = (event.target as HTMLElement).closest<HTMLElement>("[data-day]")?.dataset.day;
-          if (day) setFocusDay(day);
-        }}
-        onKeyDown={onKeyDown}
-        ref={grid}
-        role="grid"
-      >
+      <CalendarDnd pending={reschedule.pending} rowOf={rowOf} send={reschedule.send} today={todayDay}>
         <div
-          className="sticky top-0 z-20 grid h-7 shrink-0 grid-cols-7 border-b bg-background"
-          role="row"
+          aria-busy={pending || undefined}
+          aria-label="Calendar"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+          onFocus={(event) => {
+            const day = (event.target as HTMLElement).closest<HTMLElement>("[data-day]")?.dataset.day;
+            if (day) setFocusDay(day);
+          }}
+          onKeyDown={(event) => {
+            onKeyDown(event);
+            onChipKeys(event);
+          }}
+          ref={grid}
+          role="grid"
         >
-          {(range.weeks[0] ?? []).map((day) => (
-            <div
-              className="flex min-w-0 items-center px-1.5 text-muted-foreground text-xs"
-              key={day}
-              role="columnheader"
-            >
-              <span className="truncate">{weekdayName(day)}</span>
-            </div>
-          ))}
+          <div
+            className="sticky top-0 z-20 grid h-7 shrink-0 grid-cols-7 border-b bg-background"
+            role="row"
+          >
+            {(range.weeks[0] ?? []).map((day) => (
+              <div
+                className="flex min-w-0 items-center px-1.5 text-muted-foreground text-xs"
+                key={day}
+                role="columnheader"
+              >
+                <span className="truncate">{weekdayName(day)}</span>
+              </div>
+            ))}
+          </div>
+          {layout === "month" ? (
+            <MonthGrid anchor={date} {...shared} />
+          ) : (
+            <WeekGrid {...shared} />
+          )}
         </div>
-        {layout === "month" ? (
-          <MonthGrid anchor={date} {...shared} />
-        ) : (
-          <WeekGrid {...shared} />
-        )}
+      </CalendarDnd>
+      <div aria-atomic="true" aria-live="polite" className="sr-only" data-testid="calendar-announcer">
+        {announcement}
       </div>
       {skeleton ? (
         <p className="sr-only" role="status">

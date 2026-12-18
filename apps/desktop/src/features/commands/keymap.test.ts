@@ -56,6 +56,12 @@ describe("the keymap", () => {
       "calendar:previous-period",
       "calendar:next-period",
       "calendar:open-day",
+      "calendar:move-earlier",
+      "calendar:move-later",
+      "calendar:move-week-earlier",
+      "calendar:move-week-later",
+      "calendar:due-earlier",
+      "calendar:due-later",
     ]);
     expect(KEYMAP.find((entry) => entry.id === "view:calendar")?.keys).toEqual(["g c"]);
     expect(
