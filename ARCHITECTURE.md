@@ -608,10 +608,11 @@ How to install the two programs, register the server in Claude Code and use them
     description is missing (exit code 1, and with `--json` the error object also holds `created`
     and `missing`). A description comes from an argument, a file or standard input (`-`) and keeps
     its line breaks as given. Deletes are the core's soft deletes and the output says which
-    command restores. A write prints the key and ID of what it changed and, with `--json`, one
-    value that says whether anything changed; a command that changed nothing says so and exits
-    with 0. A workspace written by a newer Keel refuses every write with the core's read-only
-    error.
+    command restores, with the workspace and the entity named by ID (`keel --workspace <ID> task
+    restore <ID>`); a removed dependency names its restore only when the core can add it again.
+    A write prints the key and ID of what it changed and, with `--json`, one value that says
+    whether anything changed; a command that changed nothing says so and exits with 0. A
+    workspace written by a newer Keel refuses every write with the core's read-only error.
 - **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the tools are `list_projects`,
   `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
   description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
@@ -620,10 +621,13 @@ How to install the two programs, register the server in Claude Code and use them
   `set_description`, `set_status`, `set_assignees`, `set_field_value`, `move_task`,
   `add_dependency`, `remove_dependency`, `delete_task` and `restore_task`. Each tool maps to one
   core query or command, with the same validation: the read tools are annotated read-only, the
-  write tools are not, and only the deletes and `remove_dependency` are marked destructive (they
-  are the core's soft deletes, and the answer names the restore tool). Comments
-  (Q10) and the tools for workflows, field definitions, views and people (`keel exec` covers them)
-  are not offered, and no tool takes a raw command, raw document data or SQL.
+  write tools are not, and the write tools that can remove something are marked destructive: the
+  deletes and `remove_dependency` (the core's soft deletes, whose answer names the restore call,
+  `remove_dependency`'s only when adding the dependency again would be accepted) and
+  `set_description`, `set_assignees`, `set_field_value` and `update_task`, which can empty a
+  value. Comments (Q10) and the tools for workflows, field definitions, views and people
+  (`keel exec` covers them) are not offered, and no tool takes a raw command, raw document data
+  or SQL.
   - *Process:* `--workspace` (`KEEL_WORKSPACE`) and `--agent` (`KEEL_AGENT`, default `Claude`; the
     identity is "<name> via MCP", client `mcp`) mean what they mean for `keel`. A workspace that
     cannot be chosen or opened ends the server with a message on standard error that says which

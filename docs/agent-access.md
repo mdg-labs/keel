@@ -301,13 +301,18 @@ Deletes are soft. `delete_project`, `delete_task`, `keel project delete` and
 `keel task delete` are soft deletes: the item and everything below it get a mark, disappear from
 lists and from names, and stay in the document and in history.
 
-- A delete says how to undo it: `Restore it with: keel task restore GRD-3` for `keel`, and a
-  `restore` member (the tool and its arguments) in the answer of the server.
+- A delete says how to undo it. `keel` prints the command with the workspace and the entity by
+  ID, because the folder's other workspaces can hold the same keys and a key can change:
+  `Restore it with: keel --workspace <workspace ID> task restore <task ID>` (a workspace without
+  a readable ID is left out of the line). The server answers with a `restore` member, the tool
+  and its arguments.
 - `remove_dependency` and `keel task undepend` are soft deletes too: the dependency stays in the
   document and in history. To bring it back, add it again (`add_dependency`, `keel task depend`),
-  which writes a new one; the answer says how (`restore` in the answer of the server, `Restore it
-  with: keel task depend KEEL-3 --on KEEL-2` for `keel`). A dependency is hidden, not removed, while
-  one of its tasks is deleted.
+  which writes a new one. The answer says how only when the removal can be undone that way: the
+  server's `restore` member is the `add_dependency` call, and `keel` prints `Restore it with:
+  keel --workspace <workspace ID> task depend <task ID> --on <predecessor ID>`. While one of the
+  two tasks is deleted the core would refuse to add the dependency again, and the answer names no
+  restore. A dependency is hidden, not removed, while one of its tasks is deleted.
 - Deleted projects and tasks are listed with `--deleted` (`include_deleted` in the tools) and are
   marked as deleted. The app shows them in its trash.
 - A restore brings back what the delete took, as it was, including what was below it. Deleting an
