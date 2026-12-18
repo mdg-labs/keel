@@ -101,9 +101,11 @@ export async function startProcess(launch: Launch, options: StartOptions = {}): 
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (failure !== null) throw failure;
-    if (await isReady(port)) break;
-    // The app may have exited while the answer was awaited.
+    const ready = await isReady(port);
+    // The app may have exited while the answer was awaited; another process answering on the
+    // port must not pass for it.
     if (failure !== null) throw failure;
+    if (ready) break;
     if (Date.now() > deadline) {
       await stopProcess({ child, port, exited });
       throw new Error(`the app was not ready on port ${port} in time; its output is in ${logFile}`);
