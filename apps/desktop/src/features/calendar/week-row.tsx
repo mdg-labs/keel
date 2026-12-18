@@ -14,6 +14,7 @@ import {
   weekdayOf,
 } from "./calendar-days";
 import { DraggableChip, useCalendarDnd } from "./dnd/calendar-dnd";
+import type { Violations } from "./violations";
 
 /** The height of a chip and the gap between two lines of them, in px (docs/design.md section 6.11). */
 export const CHIP_HEIGHT = 22;
@@ -75,6 +76,7 @@ export function WeekRow({
   openItem,
   tabDay,
   skeleton,
+  violations,
   onOpenItem,
   onOpenDay,
   className,
@@ -91,6 +93,8 @@ export function WeekRow({
   tabDay: LocalDate;
   /** Draws chip-shaped skeletons in some day cells while the items are read. */
   skeleton: boolean;
+  /** The items that start before the due day of what they depend on, with the text of each mark. */
+  violations: Violations;
   onOpenItem: (id: string) => void;
   onOpenDay: (day: LocalDate) => void;
   className?: string;
@@ -164,6 +168,7 @@ export function WeekRow({
                     }
                     style={barStyle(segment)}
                     today={today}
+                    violations={violations.get(node.id)}
                   />
                 );
               }

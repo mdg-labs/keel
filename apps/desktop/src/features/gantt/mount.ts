@@ -13,6 +13,7 @@ import {
   type KeelFields,
   type KeelLinkFields,
   ROW_HEIGHT,
+  VIOLATION_MARK,
   START_COLUMN_MIN_PANE,
 } from "./config";
 import { addDays } from "@/features/filters/ast";
@@ -424,6 +425,14 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       html: (_event, node) => {
         const link = shownLinks.get(node.dataset.linkId ?? "");
         return link ? escapeHtml(linkText(link)) : "";
+      },
+    });
+    // A row's warning mark says why it is there, a line for each predecessor. Its text is escaped: it holds item keys.
+    g.ext.tooltips?.tooltipFor({
+      selector: `.${VIOLATION_MARK}`,
+      html: (_event, node) => {
+        const id = node.closest<HTMLElement>(ROW)?.dataset.taskId;
+        return (shown.get(id ?? "")?.violations ?? []).map(escapeHtml).join("<br>");
       },
     });
     markRows();

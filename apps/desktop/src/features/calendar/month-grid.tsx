@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { LocalDate, Status_Serialize } from "@/lib/bindings.gen";
 import type { Placed, Range } from "./calendar-days";
+import type { Violations } from "./violations";
 import { CHIP_HEIGHT, LINE_GAP, NUMBER_HEIGHT, WeekRow } from "./week-row";
 
 /** The least height of a week of the month layout, under which the grid scrolls instead of shrinking it. */
@@ -51,6 +52,7 @@ export function MonthGrid({
   openItem,
   tabDay,
   skeleton,
+  violations,
   onOpenItem,
   onOpenDay,
 }: {
@@ -63,6 +65,7 @@ export function MonthGrid({
   openItem: string | undefined;
   tabDay: LocalDate;
   skeleton: boolean;
+  violations: Violations;
   onOpenItem: (id: string) => void;
   onOpenDay: (day: LocalDate) => void;
 }) {
@@ -87,6 +90,7 @@ export function MonthGrid({
           statuses={statuses}
           tabDay={tabDay}
           today={today}
+          violations={violations}
           week={week}
           weekend={weekend}
         />

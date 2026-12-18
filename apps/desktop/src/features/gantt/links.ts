@@ -1,4 +1,6 @@
+import { startsBeforeText } from "@/features/calendar/violations";
 import type { DependencyRow_Serialize } from "@/lib/bindings.gen";
+import type { GanttItem } from "./data";
 
 /** What the chart draws of a dependency: a finish-to-start link from `from`'s bar to `to`'s. */
 export type GanttLink = {
@@ -52,4 +54,25 @@ export function sameLink(a: GanttLink, b: GanttLink): boolean {
     a.toKey === b.toKey &&
     a.violated === b.violated
   );
+}
+
+/**
+ * `items` with the warning marks of the violated links: each successor carries a text for every
+ * predecessor it starts before the due day of, in the order of `links`. The marks come from the
+ * links alone, which the core answered, and not from the dates drawn.
+ */
+export function markViolations(items: readonly GanttItem[], links: readonly GanttLink[]): readonly GanttItem[] {
+  const marks = new Map<string, string[]>();
+  for (const link of links) {
+    if (!link.violated) continue;
+    const text = startsBeforeText(link.fromKey);
+    const known = marks.get(link.to);
+    if (known) known.push(text);
+    else marks.set(link.to, [text]);
+  }
+  if (marks.size === 0) return items;
+  return items.map((item) => {
+    const violations = marks.get(item.id);
+    return violations ? { ...item, violations } : item;
+  });
 }

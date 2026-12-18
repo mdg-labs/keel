@@ -2,6 +2,7 @@ import { CalendarIcon, FunnelXIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Condition, localToday } from "@/features/filters/ast";
+import { useProjectDependencies } from "@/features/item-detail/dependencies/use-dependencies";
 import { EmptyState, ErrorState, SKELETON_DELAY_MS } from "@/features/shell/states";
 import type { LocalDate, NodeId, Status_Serialize } from "@/lib/bindings.gen";
 import {
@@ -23,6 +24,7 @@ import { useReschedule } from "./dnd/use-reschedule";
 import { useChipKeys, useDayKeys } from "./keyboard";
 import { MonthGrid } from "./month-grid";
 import { useCalendarItems } from "./use-calendar-items";
+import { violationsOf } from "./violations";
 import { WeekGrid } from "./week-grid";
 
 const NO_CONDITIONS: readonly Condition[] = [];
@@ -86,6 +88,13 @@ export function Calendar({
   const weekend = useMemo(() => weekendDays(), []);
   const range = useMemo(() => rangeOf(layout, date, first), [layout, date, first]);
   const data = useCalendarItems(projectId, conditions, todayDay, range.from, range.to);
+  // The marks of the dependencies that are violated, as the core last answered them: a mark is
+  // never worked out from the dates drawn, which a change on its way may have moved.
+  const dependencies = useProjectDependencies(projectId);
+  const violations = useMemo(
+    () => violationsOf(dependencies.data?.dependencies ?? []),
+    [dependencies.data],
+  );
   const rows = data.state === "ready" ? data.rows : null;
   // The items as the core last answered them, for what a drop or a key changes.
   const answered = useRef(rows);
@@ -166,6 +175,16 @@ export function Calendar({
         />
       </div>
     ) : null;
+  // The marks stay as the last read gave them, and the calendar says they may be out of date.
+  const dependenciesFailed = dependencies.isError ? (
+    <div className="shrink-0 border-b px-3">
+      <ErrorState
+        error={dependencies.error}
+        onRetry={() => void dependencies.refetch()}
+        title="The dependencies could not be loaded"
+      />
+    </div>
+  ) : null;
 
   if (data.state === "error") {
     return (
@@ -221,6 +240,7 @@ export function Calendar({
     openItem,
     tabDay,
     skeleton,
+    violations,
     onOpenItem,
     onOpenDay: openDay,
   };
@@ -228,6 +248,7 @@ export function Calendar({
     <>
       {nav}
       {refreshFailed}
+      {dependenciesFailed}
       <CalendarDnd pending={reschedule.pending} rowOf={rowOf} send={reschedule.send} today={todayDay}>
         <div
           aria-busy={pending || undefined}

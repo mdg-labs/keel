@@ -35,8 +35,10 @@ type ChipPress = Press & { command: ChipCommand };
 /** The change that is on its way: the item and the dates the calendar shows it on until the answer is read. */
 export type Pending = { id: string; dates: Dates };
 
+/** The reads the calendar is drawn from: the items, and the dependencies that give the marks of the violated ones. */
 function readsItems(key: readonly unknown[]): boolean {
-  return (key[1] as Query_Deserialize | undefined)?.type === "items";
+  const type = (key[1] as Query_Deserialize | undefined)?.type;
+  return type === "items" || type === "list_dependencies";
 }
 
 const SWITCHED = "The workspace was switched before the change was sent.";
