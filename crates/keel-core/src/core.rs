@@ -157,9 +157,11 @@
 //! rewrite that fails after its commit: the core reads the workspace again before it normalizes,
 //! indexes or announces).
 //!
-//! What a call could not read is in [`LocalChanges::damage`]: a log that does not check out is
-//! read up to the damage, reported once by the call that found it, and not read further, and the
-//! other logs are taken in all the same. An append another process has not finished is not
+//! What a call could not read is in [`LocalChanges::damage`]. A log that does not check out is
+//! read up to the damage, reported once by the call that found it, and not read further
+//! (`retryable` is `false`), and the other logs are taken in all the same. A log that could not
+//! be read (an I/O error) is reported with `retryable` set, by every call that meets the error,
+//! since the next call reads it again. An append another process has not finished is not
 //! damage; it is read again by the next call. Changes that raise the schema version above what
 //! this build understands make the workspace read-only (queries answer, [`Core::execute`]
 //! returns [`KeelError::ReadOnly`], and the event is sent); a read-only workspace takes in
@@ -224,7 +226,9 @@ use keel_domain::{
     AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
     Timestamp, WorkspaceId,
 };
-use keel_store::{CURRENT_SCHEMA_VERSION, CreateStage, Store, StoreError};
+use keel_store::{
+    CURRENT_SCHEMA_VERSION, CreateStage, SkipKind, Skipped, Source, Store, StoreError,
+};
 use serde::Serialize;
 
 use crate::agent::AgentIdentity;
@@ -308,6 +312,27 @@ pub struct LogDamage {
     pub offset: u64,
     /// What is wrong, in words.
     pub detail: String,
+    /// Whether the read failed in a way the next call reads again (the file could not be opened
+    /// or read) and the trouble may be gone by then. `false` for a log that does not check out:
+    /// it is not read further, and what it holds from `offset` on stays out of the document.
+    pub retryable: bool,
+}
+
+impl LogDamage {
+    /// What a store skipped in a log, as damage; `None` for a skipped snapshot.
+    fn of(skipped: Skipped) -> Option<Self> {
+        let retryable = skipped.kind == SkipKind::Unreadable;
+        match skipped.source {
+            Source::Log(at) => Some(Self {
+                peer: at.peer,
+                segment: at.segment,
+                offset: at.offset,
+                detail: skipped.detail,
+                retryable,
+            }),
+            Source::Snapshot { .. } => None,
+        }
+    }
 }
 
 /// One open workspace.
@@ -1051,15 +1076,7 @@ impl Core {
         let damage = taken
             .skipped
             .into_iter()
-            .filter_map(|skipped| match skipped.source {
-                keel_store::Source::Log(at) => Some(LogDamage {
-                    peer: at.peer,
-                    segment: at.segment,
-                    offset: at.offset,
-                    detail: skipped.detail,
-                }),
-                keel_store::Source::Snapshot { .. } => None,
-            })
+            .filter_map(LogDamage::of)
             .collect();
         if !taken.changed {
             return Ok(LocalChanges {

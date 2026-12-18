@@ -689,6 +689,7 @@ mod local_changes {
             (damage.peer, damage.segment, damage.offset),
             (b_peer, 0, second as u64)
         );
+        assert!(!damage.retryable, "a log that does not check out is final");
         assert_eq!(name_of(&a), "B1", "what precedes the damage was taken in");
         assert_eq!(titles_of(&a, task), "From C", "the other log was taken in");
 
@@ -760,6 +761,7 @@ mod local_changes {
         assert!(taken.changed, "what could be read was taken in: {taken:?}");
         assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
         assert_eq!(taken.damage[0].peer, b_peer);
+        assert!(taken.damage[0].retryable, "the next call reads it again");
         assert_eq!(titles_of(&a, task), "From C");
         assert_eq!(name_of(&a), "Home");
         let sent = events(&subscription);

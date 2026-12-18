@@ -75,6 +75,10 @@
 //!   usual and carry a note in the content of the result that names the log and where the
 //!   reading stopped, since what that log holds after that point is missing from every answer
 //!   from then on.
+//! * **A log of another process could not be read** (an I/O error, which the core marks as
+//!   retryable and reads again at the next call): only the call that met the error carries a
+//!   note for it. The note is not kept: if the next call meets the error again it carries the
+//!   note again, and if it reads the log, nothing more is said.
 //! * **The changes were repaired** (normalization after a merge made commits of the system
 //!   author, or could not make them): the call carries a note once. The answer is read after the
 //!   repair.
@@ -208,8 +212,9 @@ impl Tool {
 /// The workspace this server holds open, and what it has to keep telling about it.
 pub struct Session {
     core: Core,
-    /// The logs of other processes that could not be read to the end: one entry per log, with
-    /// the place where reading stopped. Reported by every answer from the call that found it on.
+    /// The logs of other processes that are read no further: one entry per log, with the place
+    /// where reading stopped. Reported by every answer from the call that found it on. A log
+    /// that could not be read and is read again by the next call is not kept.
     damaged: Vec<LogDamage>,
 }
 
@@ -275,9 +280,18 @@ impl Session {
         );
         result
     }
-    /// What the notes of this call say about the changes it took in; damage is also kept.
+    /// What the notes of this call say about the changes it took in; damage that stops the
+    /// reading of a log is also kept.
     fn note_changes(&mut self, changes: &LocalChanges, notes: &mut Vec<String>) {
         for damage in &changes.damage {
+            if damage.retryable {
+                notes.push(format!(
+                    "the log of peer {} (segment {}) could not be read: {}; what it holds from \
+                     byte {} on is not in this answer, and the next call reads it again",
+                    damage.peer, damage.segment, damage.detail, damage.offset
+                ));
+                continue;
+            }
             match self
                 .damaged
                 .iter_mut()
@@ -712,6 +726,15 @@ mod tests {
             segment,
             offset,
             detail: "a record does not check out".to_owned(),
+            retryable: false,
+        }
+    }
+
+    fn unreadable(peer: u64, segment: u64, offset: u64) -> LogDamage {
+        LogDamage {
+            detail: "access is denied".to_owned(),
+            retryable: true,
+            ..damage(peer, segment, offset)
         }
     }
 
@@ -797,6 +820,39 @@ mod tests {
         let notes = texts(&moved);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[1].contains("byte 300"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_read_is_noted_by_the_call_that_met_it_and_not_kept() {
+        let data = TempDir::new();
+        let mut session = Session::new(open(&data));
+        let looked = changes(&session, vec![unreadable(7, 0, 120)], Normalized::default());
+        let first = session.respond(Ok(looked), Op::ListProjects, None);
+        assert_eq!(first.is_error, Some(false));
+        let notes = texts(&first);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[1].starts_with("note: the log of peer 7")
+                && notes[1].contains("access is denied"),
+            "{notes:?}"
+        );
+        assert!(notes[1].contains("reads it again"), "{notes:?}");
+        // The next call read the log, or meets the error again and says so itself.
+        let later = session.call(Op::ListProjects, None);
+        assert_eq!(texts(&later).len(), 1, "{:?}", texts(&later));
+        let looked = changes(&session, vec![unreadable(7, 0, 120)], Normalized::default());
+        let again = session.respond(Ok(looked), Op::ListProjects, None);
+        assert_eq!(texts(&again).len(), 2, "{:?}", texts(&again));
+        assert_eq!(texts(&session.call(Op::ListProjects, None)).len(), 1);
+        // Damage that stops the reading of a log is kept next to it.
+        let looked = changes(
+            &session,
+            vec![unreadable(7, 0, 120), damage(8, 0, 40)],
+            Normalized::default(),
+        );
+        let both = session.respond(Ok(looked), Op::ListProjects, None);
+        assert_eq!(texts(&both).len(), 3, "{:?}", texts(&both));
+        assert_eq!(texts(&session.call(Op::ListProjects, None)).len(), 2);
     }
 
     #[test]
