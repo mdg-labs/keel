@@ -9,7 +9,7 @@ mod review_import {
     use keel_core::normalize::MAX_PASSES;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use keel_core::{
         ChangeEvent, Clock, CompactionPolicy, Core, CoreConfig, NodeId, NodeKind, SteppingClock,
@@ -18,6 +18,7 @@ mod review_import {
 
     use crate::common::{
         TempDir, author, config, copy_dir, create, create_item, create_project, item, project_id,
+        projects,
     };
 
     /// Two replicas of a workspace with the project `KEEL`, each of which created one task
@@ -252,19 +253,36 @@ mod review_import {
         assert_eq!(events.len(), 1, "{events:?}");
     }
 
-    /// The clock of a core. Once armed, the next time it is read, another process writes to the
-    /// folder: a core reads the clock for each commit it makes, so that is a write between the
-    /// compaction taking in what it found and the repair it then makes failing.
+    /// What `WritesWhenArmed` holds while it waits for nothing.
+    const DISARMED: usize = usize::MAX;
+
+    /// A process that starts after the one that wrote `Other` ended and writes `Later`, with
+    /// IDs of its own. It repairs nothing before it writes: it makes no normalization pass, so
+    /// it leaves the fixture's clash as it is.
+    fn a_late_process_writes(dir: &Path) {
+        let mut late = Core::open_hooked(dir, config(4, 44), 0, None).unwrap();
+        late.execute(&author(4), create_project("Later", "LATER"))
+            .unwrap();
+    }
+
+    /// The clock of a core. Once armed with the number of reads to let pass, the read after
+    /// them makes another process write to the folder: a core reads the clock for each commit it
+    /// makes, so that is a write between one commit of the core and the next.
     struct WritesWhenArmed {
         inner: SteppingClock,
-        armed: Arc<AtomicBool>,
+        armed: Arc<AtomicUsize>,
         dir: PathBuf,
     }
 
     impl Clock for WritesWhenArmed {
         fn now(&self) -> Timestamp {
-            if self.armed.swap(false, Ordering::SeqCst) {
-                another_process_writes(&self.dir, "Later", "LATER");
+            match self.armed.load(Ordering::SeqCst) {
+                DISARMED => {}
+                0 => {
+                    self.armed.store(DISARMED, Ordering::SeqCst);
+                    a_late_process_writes(&self.dir);
+                }
+                left => self.armed.store(left - 1, Ordering::SeqCst),
             }
             self.inner.now()
         }
@@ -272,7 +290,7 @@ mod review_import {
 
     #[test]
     fn a_compaction_whose_repair_fails_announces_the_version_it_reads_back() {
-        let armed = Arc::new(AtomicBool::new(false));
+        let armed = Arc::new(AtomicUsize::new(DISARMED));
         let policy = CompactionPolicy {
             max_records: 1,
             max_bytes: u64::MAX,
@@ -304,19 +322,30 @@ mod review_import {
         let flag = Arc::clone(&armed);
         r.a.set_event_probe(move |_, event| {
             if event.command_id.is_some() {
-                flag.store(true, Ordering::SeqCst);
+                flag.store(0, Ordering::SeqCst);
             }
         });
         r.a.fail_next_repair(0, 1, MAX_PASSES);
         r.a.execute(&author(1), create_item(NodeKind::Task, keel, "Third"))
             .unwrap();
-        assert!(!armed.load(Ordering::SeqCst), "the other process wrote");
+        assert_eq!(
+            armed.load(Ordering::SeqCst),
+            DISARMED,
+            "the other process wrote"
+        );
         assert!(!r.a.normalization().settled);
 
         let events = drain(&events);
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(events[0].command_id.is_some());
         assert_last_event_names_the_version(&r.a, &events);
+        let names: Vec<String> = projects(&r.a, false)
+            .into_iter()
+            .map(|project| project.title)
+            .collect();
+        for expected in ["Other", "Later"] {
+            assert!(names.iter().any(|name| name == expected), "{names:?}");
+        }
     }
 
     #[test]
