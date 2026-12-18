@@ -94,6 +94,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await cleanup();
   clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -185,6 +186,27 @@ describe("a row", () => {
     expect(getComputedStyle(due("KEEL-1")).color).toBe(tokenColor("overdue"));
     expect(getComputedStyle(due("KEEL-2")).color).not.toBe(tokenColor("overdue"));
     expect(getComputedStyle(due("KEEL-92")).color).not.toBe(tokenColor("overdue"));
+  });
+});
+
+describe("a relative due date", () => {
+  it("keeps the overdue colour of a past day whatever its label says", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 3, 5, 12, 0, 0), toFake: ["Date"] });
+    const shell = seed(2);
+    const [late, soon] = shell.state.items as [(typeof shell.state.items)[0], (typeof shell.state.items)[0]];
+    late.due_date = "2026-04-02";
+    soon.due_date = "2026-04-06";
+    await renderList();
+    await expect.element(page.getByRole("button", { name: "Todo 1" })).toBeInTheDocument();
+    const due = (key: string) =>
+      page
+        .getByRole("row", { name: new RegExp(`${key} `) })
+        .element()
+        .querySelector("button[aria-label^='Due date']") as HTMLElement;
+    expect(due("KEEL-1").textContent).toBe("3 days ago");
+    expect(getComputedStyle(due("KEEL-1")).color).toBe(tokenColor("overdue"));
+    expect(due("KEEL-2").textContent).toBe("Tomorrow");
+    expect(getComputedStyle(due("KEEL-2")).color).not.toBe(tokenColor("overdue"));
   });
 });
 

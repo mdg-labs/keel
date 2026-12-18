@@ -53,9 +53,9 @@ describe("the outline", () => {
 
     const cells = (id: string) =>
       [...(rowOf(id)?.querySelectorAll(".gantt_cell") ?? [])].map((cell) => cell.textContent);
-    expect(cells("e1")).toEqual(["KEEL-2", "Launch", "Dec 1, 2026", "Dec 20, 2026"]);
-    expect(cells("t1")).toEqual(["KEEL-3", "Design", "Dec 3, 2026", "Dec 10, 2026"]);
-    expect(cells("t2")).toEqual(["KEEL-5", "Review <b>docs</b>", "\u2014", "Dec 12, 2026"]);
+    expect(cells("e1")).toEqual(["KEEL-2", "Launch", "Dec 1, 2026", "in 4 days"]);
+    expect(cells("t1")).toEqual(["KEEL-3", "Design", "Dec 3, 2026", "6 days ago"]);
+    expect(cells("t2")).toEqual(["KEEL-5", "Review <b>docs</b>", "\u2014", "4 days ago"]);
     expect(cells("t3")).toEqual(["KEEL-6", "Undated", "\u2014", "\u2014"]);
     expect([...document.querySelectorAll(".gantt_grid_head_cell")].map((cell) => cell.textContent)).toEqual([
       "Key",
@@ -64,6 +64,23 @@ describe("the outline", () => {
       "Due",
     ]);
     expect(count()).toBe("6 items");
+  });
+
+  it("writes a date relative to today within a week, with its exact date on hover and its day in the markup", async () => {
+    const shell = seed();
+    seedOutline(shell);
+    await openGantt();
+    await vi.waitFor(() => expect(rowOf("t1")).not.toBeNull());
+    const due = rowOf("t1")?.querySelector(".gantt_cell:last-child time");
+    expect(due?.textContent).toBe("6 days ago");
+    expect(due?.getAttribute("datetime")).toBe("2026-12-10");
+    expect(due?.getAttribute("title")).toBe("Dec 10, 2026");
+    const start = rowOf("e1")?.querySelector(".gantt_cell:nth-child(3) time");
+    expect(start?.textContent).toBe("Dec 1, 2026");
+    expect(start?.getAttribute("title")).toBe("Dec 1, 2026");
+    // The overdue mark does not depend on the words: "6 days ago" is overdue, "in 4 days" is not.
+    expect(rowOf("t1")?.querySelector(".keel-overdue time")?.textContent).toBe("6 days ago");
+    expect(rowOf("e1")?.querySelector(".keel-overdue")).toBeNull();
   });
 
   it("writes a title as text, never as markup", async () => {

@@ -105,6 +105,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await cleanup();
   clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -259,6 +260,20 @@ describe("the board", () => {
     expect(getComputedStyle(chip("Late")).color).toBe(tokenColor("overdue"));
     expect(getComputedStyle(chip("Later")).color).not.toBe(tokenColor("overdue"));
     expect(getComputedStyle(chip("Finished")).color).not.toBe(tokenColor("overdue"));
+  });
+
+  it("shows a due date relative to today within a week, with the exact date on hover", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 3, 5, 12, 0, 0), toFake: ["Date"] });
+    const shell = seed();
+    task(shell, "1", "Soon", TODO).due_date = "2026-04-06";
+    task(shell, "2", "Far", TODO).due_date = "2026-05-20";
+    await renderBoard();
+    await expect.element(page.getByRole("button", { name: "Far" })).toBeInTheDocument();
+    const time = (title: string) => cardOf(title).querySelector("time") as HTMLElement;
+    expect(time("Soon").textContent).toBe("Tomorrow");
+    expect(time("Soon").getAttribute("datetime")).toBe("2026-04-06");
+    expect(time("Soon").getAttribute("title")).toBe("Apr 6, 2026");
+    expect(time("Far").textContent).toBe("May 20, 2026");
   });
 
   it("dims a card of a done status and keeps its title in the muted colour", async () => {

@@ -233,11 +233,14 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
   let dragging = false;
   let latest: { items: readonly GanttItem[]; today: LocalDate; links: readonly GanttLink[] } | null = null;
   let destroyed = false;
+  // The day the grid's dates are shown relative to: the `today` of the last drawing.
+  let gridToday: LocalDate | null = null;
+  const todayOf = () => gridToday;
   const cleanups: (() => void)[] = [];
 
   try {
     g.plugins({ tooltip: true });
-    configure(g, options.paneWidth);
+    configure(g, options.paneWidth, todayOf);
     applyScale(g, options.scale);
 
     const on = (name: string, handler: (...args: never[]) => unknown) =>
@@ -664,6 +667,8 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     function render(items: readonly GanttItem[], today: LocalDate, links: readonly GanttLink[]) {
       const focused = document.activeElement instanceof Element ? document.activeElement.closest<HTMLElement>(ROW) : null;
       const focusedId = focused && root.contains(focused) ? (focused.dataset.taskId ?? null) : null;
+      const dayMoved = gridToday !== null && gridToday !== today;
+      gridToday = today;
       ours = true;
       try {
         g.batchUpdate(() => {
@@ -689,6 +694,9 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
         g.config.end_date = rangeTo;
         if (synced) redraw();
         else g.render();
+      } else if (dayMoved) {
+        // The labels of the grid's dates follow the day, whether or not an item changed.
+        redraw();
       }
       if (!synced) {
         synced = true;
@@ -732,7 +740,7 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
         g.setSizes();
         if (next !== columnSet) {
           columnSet = next;
-          g.config.columns = columnsFor(paneWidth);
+          g.config.columns = columnsFor(paneWidth, todayOf);
           g.config.grid_width = gridWidthFor(paneWidth);
           // The layout made its grid cell at the width of the first drawing.
           (g.$ui.getView("grid") as unknown as { $config: { width: number } }).$config.width =

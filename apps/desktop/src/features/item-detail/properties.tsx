@@ -2,7 +2,8 @@ import { type ReactNode, useState } from "react";
 import { AvatarStack, PriorityMark, StatusMark } from "@/components/marks";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { AssigneesEditor, personName } from "@/features/items/editors/assignees";
-import { DateEditor, formatLocalDate, toLocalDate } from "@/features/items/editors/date";
+import { DateText } from "@/features/items/date-text";
+import { DateEditor, toLocalDate } from "@/features/items/editors/date";
 import { PriorityEditor } from "@/features/items/editors/priority";
 import { StatusEditor } from "@/features/items/editors/status";
 import type {
@@ -57,19 +58,27 @@ function Stamp({
   );
 }
 
-/** A date property's value: the day, in the overdue colour when a due date is past and not done. */
-function DateValue({ date, overdue = false }: { date: LocalDate | null; overdue?: boolean }) {
+/** A date property's value: the day relative to `today`, in the overdue colour when a due date is past and not done. */
+function DateValue({
+  date,
+  today,
+  overdue = false,
+}: {
+  date: LocalDate | null;
+  today: LocalDate;
+  overdue?: boolean;
+}) {
   if (date === null) return <NoValue />;
-  return (
-    <time className={cn(overdue && "text-overdue")} dateTime={date}>
-      {formatLocalDate(date)}
-    </time>
-  );
+  return <DateText className={cn(overdue && "text-overdue")} date={date} today={today} />;
 }
 
-/** Whether a due date is before today in a status that is not done: the due date of finished work is not late. */
-function isOverdue(due: LocalDate | null, category: StatusCategory | undefined): boolean {
-  return due !== null && category !== "done" && due < toLocalDate(new Date());
+/** Whether a due date is before `today` in a status that is not done: the due date of finished work is not late. */
+function isOverdue(
+  due: LocalDate | null,
+  category: StatusCategory | undefined,
+  today: LocalDate,
+): boolean {
+  return due !== null && category !== "done" && due < today;
 }
 
 function AssigneesValue({
@@ -140,6 +149,7 @@ export function ItemProperties({
   errors,
   onEdit,
   fields,
+  today: reference,
 }: {
   detail: ItemDetail_Serialize;
   workflow: Workflow_Serialize | null;
@@ -154,8 +164,11 @@ export function ItemProperties({
     assignees: (persons: PersonId[]) => void;
   };
   fields?: ReactNode;
+  /** The day dates are shown relative to and overdue is judged on; the current local day by default. */
+  today?: LocalDate;
 }) {
   const { node, shown_status } = detail;
+  const today = reference ?? toLocalDate(new Date());
   const readOnly = useReadOnly();
   const status = statuses.find((candidate) => candidate.id === shown_status);
   return (
@@ -214,7 +227,7 @@ export function ItemProperties({
             onChange={onEdit.startDate}
             trigger={
               <ValueButton aria-label="Start date">
-                <DateValue date={node.start_date} />
+                <DateValue date={node.start_date} today={today} />
               </ValueButton>
             }
             value={node.start_date}
@@ -226,7 +239,11 @@ export function ItemProperties({
             onChange={onEdit.dueDate}
             trigger={
               <ValueButton aria-label="Due date">
-                <DateValue date={node.due_date} overdue={isOverdue(node.due_date, status?.category)} />
+                <DateValue
+                  date={node.due_date}
+                  overdue={isOverdue(node.due_date, status?.category, today)}
+                  today={today}
+                />
               </ValueButton>
             }
             value={node.due_date}

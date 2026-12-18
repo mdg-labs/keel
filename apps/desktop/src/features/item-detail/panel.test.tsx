@@ -71,6 +71,7 @@ beforeEach(() => {
 afterEach(async () => {
   await cleanup();
   clearMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -89,6 +90,20 @@ describe("the item detail panel", () => {
     await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace" })).toBeInTheDocument();
     await expect.element(page.getByText(/Created by Me on/)).toBeInTheDocument();
     await expect.element(page.getByText(/Updated by Me on/)).toBeInTheDocument();
+  });
+
+  it("shows the start and due dates relative to today within a week, with the exact date on hover", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 3, 1, 12, 0, 0), toFake: ["Date"] });
+    seed();
+    await open();
+    const start = page.getByRole("button", { name: "Start date" });
+    const due = page.getByRole("button", { name: "Due date" });
+    await expect.element(start).toHaveTextContent("Mar 10, 2026");
+    await expect.element(due).toHaveTextContent("Tomorrow");
+    const time = due.element().querySelector("time");
+    expect(time?.getAttribute("datetime")).toBe("2026-04-02");
+    expect(time?.getAttribute("title")).toBe("Apr 2, 2026");
+    expect(start.element().querySelector("time")?.getAttribute("title")).toBe("Mar 10, 2026");
   });
 
   it("copies the key", async () => {

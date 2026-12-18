@@ -3,6 +3,7 @@ import { Gantt } from "dhtmlx-gantt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { CoreProvider } from "@/lib/core-provider";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { renderWithCore } from "@/test/render-core";
@@ -251,6 +252,26 @@ describe("drawing the items", () => {
     expect(shell.callsOf("core_query:list_children")).not.toHaveLength(0);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(drawn).toBe(1);
+  });
+});
+
+describe("the day the grid's dates are relative to", () => {
+  it("relabels the dates when the day changes, with no item changed", async () => {
+    const shell = seed();
+    seedOutline(shell);
+    const view = (today: string) => (
+      <div className="flex h-150 flex-col">
+        <GanttView onOpenItem={() => {}} projectId="p1" scale="week" today={today} />
+      </div>
+    );
+    const screen = await renderWithCore(view("2026-12-16"));
+    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    const due = () => rowOf("t1")?.querySelector(".gantt_cell:last-child time")?.textContent;
+    expect(due()).toBe("6 days ago");
+    await screen.rerender(<CoreProvider client={screen.client}>{view("2026-12-17")}</CoreProvider>);
+    await vi.waitFor(() => expect(due()).toBe("7 days ago"));
+    await screen.rerender(<CoreProvider client={screen.client}>{view("2026-12-18")}</CoreProvider>);
+    await vi.waitFor(() => expect(due()).toBe("Dec 10, 2026"));
   });
 });
 

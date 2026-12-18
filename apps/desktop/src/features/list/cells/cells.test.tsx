@@ -114,6 +114,32 @@ afterEach(async () => {
   window.localStorage.clear();
 });
 
+describe("the dates", () => {
+  const timeOf = (cell: string) =>
+    full().element().querySelector(`[role=cell] ${cell}`) as HTMLElement;
+
+  it("shows the start and due dates relative to today within a week, with the exact date on hover", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 3, 1, 12, 0, 0), toFake: ["Date"] });
+    const shell = seed();
+    shell.state.items[0]!.start_date = "2026-03-28";
+    await open();
+    const times = [...full().element().querySelectorAll("[role=cell] time")] as HTMLElement[];
+    expect(times.map((time) => time.textContent)).toEqual(["4 days ago", "Tomorrow"]);
+    expect(times.map((time) => time.getAttribute("datetime"))).toEqual(["2026-03-28", "2026-04-02"]);
+    expect(times.map((time) => time.getAttribute("title"))).toEqual(["Mar 28, 2026", "Apr 2, 2026"]);
+    expect(timeOf("time")).toBe(times[0]);
+  });
+
+  it("shows the absolute date beyond a week", async () => {
+    vi.useFakeTimers({ now: new Date(2026, 3, 5, 12, 0, 0), toFake: ["Date"] });
+    const shell = seed();
+    shell.state.items[0]!.start_date = "2026-03-20";
+    await open();
+    const times = [...full().element().querySelectorAll("[role=cell] time")] as HTMLElement[];
+    expect(times.map((time) => time.textContent)).toEqual(["Mar 20, 2026", "3 days ago"]);
+  });
+});
+
 describe("the status cell", () => {
   it("shows the status as a mark in its category's shape and colour, beside its name", async () => {
     seed();

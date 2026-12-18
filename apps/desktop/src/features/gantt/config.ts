@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { KindIcon } from "@/components/marks";
 import type { GridColumn, GanttStatic } from "dhtmlx-gantt";
 import type { LocalDate } from "@/lib/bindings.gen";
+import { formatAbsoluteDate, formatRelativeDate } from "@/lib/relative-date";
 import type { GanttItem } from "./data";
 import type { GanttScale } from "./gantt-search";
 import type { GanttLink } from "./links";
@@ -35,17 +36,21 @@ export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (character) => escapes[character] as string);
 }
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
-
 /** A date-only value as the calendar day it names in any time zone, written as in the list. */
 export function formatDay(day: LocalDate): string {
-  const parsed = new Date(`${day}T00:00:00Z`);
-  return Number.isNaN(parsed.getTime()) ? day : dateFormat.format(parsed);
+  return formatAbsoluteDate(day);
 }
 
-function dateCell(day: LocalDate | null, overdue = false): string {
+/**
+ * The day the grid's dates are shown relative to: the view's today, which the mount keeps; none
+ * before the first drawing, when the dates are written in full.
+ */
+export type TodayOf = () => LocalDate | null;
+
+function dateCell(day: LocalDate | null, today: LocalDate | null, overdue = false): string {
   if (day === null) return '<span class="keel-none">&mdash;</span>';
-  const text = `<time datetime="${escapeHtml(day)}">${escapeHtml(formatDay(day))}</time>`;
+  const label = today === null ? formatDay(day) : formatRelativeDate(day, today);
+  const text = `<time datetime="${escapeHtml(day)}" title="${escapeHtml(formatDay(day))}">${escapeHtml(label)}</time>`;
   return overdue ? `<span class="keel-overdue">${text}</span>` : text;
 }
 
@@ -71,7 +76,7 @@ export function gridWidthFor(width: number): number {
 }
 
 /** The grid's columns for a pane of `width` pixels: key, title, start and due. */
-export function columnsFor(width: number): GridColumn[] {
+export function columnsFor(width: number, todayOf: TodayOf): GridColumn[] {
   const columns: GridColumn[] = [];
   if (width >= KEY_COLUMN_MIN_PANE) {
     columns.push({
@@ -97,7 +102,7 @@ export function columnsFor(width: number): GridColumn[] {
       name: "start",
       label: "Start",
       width: 104,
-      template: (task: unknown) => dateCell(itemOf(task).start),
+      template: (task: unknown) => dateCell(itemOf(task).start, todayOf()),
     });
   }
   columns.push({
@@ -106,7 +111,7 @@ export function columnsFor(width: number): GridColumn[] {
     width: 104,
     template: (task: unknown) => {
       const item = itemOf(task);
-      return dateCell(item.due, item.overdue);
+      return dateCell(item.due, todayOf(), item.overdue);
     },
   });
   return columns;
@@ -143,7 +148,7 @@ export function applyScale(g: GanttStatic, scale: GanttScale): void {
  * lightbox and inline editors are closed outright. The events that route or veto an edit are
  * attached by the mount.
  */
-export function configure(g: GanttStatic, paneWidth: number): void {
+export function configure(g: GanttStatic, paneWidth: number, todayOf: TodayOf): void {
   const { config, templates } = g;
   config.readonly = true;
   config.details_on_dblclick = false;
@@ -165,7 +170,7 @@ export function configure(g: GanttStatic, paneWidth: number): void {
   config.bar_height = BAR_HEIGHT;
   config.scale_height = HEADER_HEIGHT;
   config.grid_width = gridWidthFor(paneWidth);
-  config.columns = columnsFor(paneWidth);
+  config.columns = columnsFor(paneWidth, todayOf);
 
   templates.task_text = () => "";
   templates.task_class = (_start: Date, _end: Date, task: unknown) => {
