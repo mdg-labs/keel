@@ -2,7 +2,7 @@
  * Where a binding is handled: by the shortcut layer, which runs the registered action with the
  * binding's ID (`global`); by the list, on the row that has the focus (`list`); by the board, on the card that has the focus
  * (`board`); by the calendar, on the day that has the focus (`calendar`); by the Gantt chart, on
- * the row that has the focus (`gantt`); or by something
+ * the row or the link that has the focus (`gantt`); or by something
  * else that owns the key already (`elsewhere`), which is listed here only so that no binding
  * takes it twice and so that the shortcuts dialog can name it.
  */
@@ -253,6 +253,13 @@ export const KEYMAP: readonly Binding[] = [
     group: "Gantt",
     scope: "gantt",
     keys: ["alt+shift+ArrowRight"],
+  },
+  {
+    id: "gantt:remove-link",
+    title: "Remove the selected dependency",
+    group: "Gantt",
+    scope: "gantt",
+    keys: ["Delete"],
   },
 
   {

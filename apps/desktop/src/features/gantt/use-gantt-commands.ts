@@ -24,6 +24,7 @@ import {
   withDates,
   withMove,
 } from "./edits";
+import { type GanttLink, pairText } from "./links";
 import { childrenRead } from "./use-gantt-items";
 
 /** The edit that is on its way: what the chart shows of it until the items have been read again. */
@@ -37,13 +38,30 @@ type Sent = { type: "done" } | { type: "refused"; message: string | null };
 /** How the send of a pointer edit ended: it was sent, or another edit was on its way. */
 type Outcome = Sent | { type: "busy" };
 
-/** A key of a row, waiting for its turn. */
-type RowPress = Press & { key: DateKey };
+/** What waits for its turn: a key of a row, or a link that was dragged or asked to go. */
+type RowPress = Press &
+  (
+    | { type: "key"; key: DateKey }
+    | { type: "add-link"; from: string; to: string }
+    | { type: "remove-link"; link: string }
+  );
 
-/** The reads the chart is drawn from: the items, and the children of each parent, which give their order. */
-function readsItems(key: readonly unknown[]): boolean {
-  const type = (key[1] as Query_Deserialize | undefined)?.type;
-  return type === "items" || type === "list_children";
+/** What an edit changes on the chart, and so which of the chart's reads it reads again before it lets go of the turn. */
+type Refresh = "dates" | "move" | "link";
+
+/**
+ * The reads the chart is drawn from: the items, the children of each parent, which give their
+ * order, and the dependencies, which give the links and whether each is violated. A change of
+ * dates changes all three, a move the first two, and a link the last.
+ */
+const READS: Record<Refresh, readonly string[]> = {
+  dates: ["items", "list_children", "list_dependencies"],
+  move: ["items", "list_children"],
+  link: ["list_dependencies"],
+};
+
+function readsOf(refresh: Refresh): (key: readonly unknown[]) => boolean {
+  return (key) => READS[refresh].includes((key[1] as Query_Deserialize | undefined)?.type ?? "");
 }
 
 const SWITCHED = "The workspace was switched before the change was sent.";
@@ -67,7 +85,8 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null): readon
 
 /**
  * The edits of the Gantt chart: a bar dragged or moved by a key, an end of it dragged, a row
- * dropped. Each is one core command (`UpdateItem` or `MoveItem`), so that one undo takes it back,
+ * dropped, a link dragged between two bars or removed. Each is one core command (`UpdateItem`,
+ * `MoveItem`, `AddDependency` or `RemoveDependency`), so that one undo takes it back,
  * and each is sent for the item as the core last answered it. `items` are the items read from the
  * core; `shown` is those with the edit that is on its way applied, from the moment it is sent until
  * the items have been read again, or until the core refused it, so that the chart never draws the
@@ -76,17 +95,21 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null): readon
  * the workspace that was left, so it says nothing over the one that is open now. `announce` tells
  * assistive technology what a key did.
  *
- * A pointer edit is not picked up while another edit is on its way. A key is: it waits, and is
- * planned from the item as the core answered the edit before it, so that two keys pressed one
- * after the other move the bar twice.
+ * A pointer edit of a bar or a row is not picked up while another edit is on its way. A key is: it
+ * waits, and is planned from the item as the core answered the edit before it, so that two keys
+ * pressed one after the other move the bar twice. A link is: it has no drag of the chart to hold
+ * off (the chart cannot ask), so its dependency is sent when the edit before it has been drawn,
+ * and is drawn once the dependencies have been read again.
  */
 export function useGanttCommands({
   projectId,
   items,
+  links,
   announce,
 }: {
   projectId: NodeId;
   items: readonly GanttItem[];
+  links: readonly GanttLink[];
   announce: (text: string) => void;
 }): { shown: readonly GanttItem[]; edits: GanttEdits; readOnly: boolean } {
   const command = useCoreCommand();
@@ -106,14 +129,15 @@ export function useGanttCommands({
     return perform(next, run, done, failed);
   }
 
-  /** Sends an edit, which holds the turn, and gives the turn back once the answer is drawn. */
+  /** Sends an edit, which holds the turn, and gives the turn back once the answer is drawn. `next` is what the chart shows meanwhile: nothing for a link. */
   async function perform(
-    next: Pending,
+    next: Pending | null,
     run: Command_Deserialize,
     done: { title: string; description: string },
     failed: string,
   ): Promise<Sent> {
-    setPending(next);
+    if (next !== null) setPending(next);
+    const refresh: Refresh = next === null ? "link" : next.type === "dates" ? "dates" : "move";
     const switches = workspaceSwitches();
     try {
       let executed: Awaited<ReturnType<typeof command.mutateAsync>>;
@@ -137,9 +161,9 @@ export function useGanttCommands({
         client.refetchQueries({
           queryKey: [CORE_QUERY_KEY],
           type: "active",
-          predicate: (query) => readsItems(query.queryKey),
+          predicate: (query) => readsOf(refresh)(query.queryKey),
         }),
-        next.type === "move"
+        next?.type === "move"
           ? client.fetchQuery({ ...childrenRead(next.move.home), staleTime: 0 }).catch(() => undefined)
           : undefined,
       ]);
@@ -151,7 +175,7 @@ export function useGanttCommands({
   }
 
   /** One key of a row, when its turn has come: planned from the item as the core last answered it. */
-  async function moveByKey({ key, id, name }: RowPress): Promise<KeyEnd> {
+  async function moveByKey({ key, id, name }: RowPress & { type: "key" }): Promise<KeyEnd> {
     const { items: current, readOnly: locked, announce: say } = latest.current;
     const item = current.find((candidate) => candidate.id === id);
     if (!item) {
@@ -184,11 +208,69 @@ export function useGanttCommands({
     return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
   }
 
+  /** A dependency that was dragged between two bars, when its turn has come. */
+  async function addLinkOf({ from, to }: RowPress & { type: "add-link" }): Promise<KeyEnd> {
+    const { items: current, readOnly: locked, announce: say } = latest.current;
+    const predecessor = current.find((candidate) => candidate.id === from);
+    const successor = current.find((candidate) => candidate.id === to);
+    if (!predecessor || !successor) {
+      say("The dependency was not added: an item is no longer on the chart.");
+      return { type: "stays" };
+    }
+    if (locked) {
+      say("The dependency was not added: the workspace is read-only.");
+      return { type: "stays" };
+    }
+    // Nothing has been awaited since the turn was free, so it is ours.
+    turn.take();
+    const text = pairText({ fromKey: predecessor.key, toKey: successor.key }, "waits for");
+    const outcome = await perform(
+      null,
+      { type: "add_dependency", from, to },
+      { title: "Dependency added", description: text },
+      "Could not add the dependency",
+    );
+    const said = outcome.type === "done" ? `${text}.` : `The dependency was not added. ${outcome.message ?? "The workspace is read-only."}`;
+    say(said);
+    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+  }
+
+  /** A dependency that was asked to go, when its turn has come. */
+  async function removeLinkOf({ link: id }: RowPress & { type: "remove-link" }): Promise<KeyEnd> {
+    const { links: current, readOnly: locked, announce: say } = latest.current;
+    const link = current.find((candidate) => candidate.id === id);
+    if (!link) {
+      say("The dependency was not removed: it is no longer on the chart.");
+      return { type: "stays" };
+    }
+    if (locked) {
+      say("The dependency stays: the workspace is read-only.");
+      return { type: "stays" };
+    }
+    turn.take();
+    const text = pairText(link, "no longer waits for");
+    const outcome = await perform(
+      null,
+      { type: "remove_dependency", from: link.from, to: link.to },
+      { title: "Dependency removed", description: text },
+      "Could not remove the dependency",
+    );
+    const said = outcome.type === "done" ? `${text}.` : `The dependency was not removed. ${outcome.message ?? "The workspace is read-only."}`;
+    say(said);
+    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+  }
+
+  /** What a press asks, when its turn has come. */
+  function runPress(next: RowPress): Promise<KeyEnd> {
+    if (next.type === "key") return moveByKey(next);
+    return next.type === "add-link" ? addLinkOf(next) : removeLinkOf(next);
+  }
+
   // What the chart's handlers read when the user acts: the latest of this render.
-  const press = useKeyQueue<RowPress>({ turn, announce, run: moveByKey });
-  const latest = useRef({ items, readOnly, projectId, send, announce, press });
+  const press = useKeyQueue<RowPress>({ turn, announce, run: runPress });
+  const latest = useRef({ items, links, readOnly, projectId, send, announce, press });
   useEffect(() => {
-    latest.current = { items, readOnly, projectId, send, announce, press };
+    latest.current = { items, links, readOnly, projectId, send, announce, press };
   });
 
   const edits = useMemo<GanttEdits>(() => {
@@ -232,7 +314,15 @@ export function useGanttCommands({
       key(key, id) {
         const { items: current, press: enqueue } = now();
         const item = current.find((candidate) => candidate.id === id);
-        if (item) enqueue({ key, id, name: item.title });
+        if (item) enqueue({ type: "key", key, id, name: item.title });
+      },
+      addLink(from, to) {
+        const { items: current, press: enqueue } = now();
+        const successor = current.find((candidate) => candidate.id === to);
+        enqueue({ type: "add-link", from, to, id: `link:${from}>${to}`, name: successor?.title ?? to });
+      },
+      removeLink(link) {
+        now().press({ type: "remove-link", link, id: `link:${link}`, name: link });
       },
     };
   }, []);

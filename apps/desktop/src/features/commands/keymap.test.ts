@@ -71,7 +71,7 @@ describe("the keymap", () => {
     ).toEqual([["calendar:next-period", "calendar:extra"]]);
   });
 
-  it("has the keys of the Gantt rows, which the duplicate check covers and the other views' keys do not clash with", () => {
+  it("has the keys of the Gantt rows and links, which the duplicate check covers and the other views' keys do not clash with", () => {
     const gantt = KEYMAP.filter((entry) => entry.scope === "gantt");
     expect(gantt.map((entry) => entry.id)).toEqual([
       "gantt:next-row",
@@ -83,6 +83,7 @@ describe("the keymap", () => {
       "gantt:move-later",
       "gantt:due-earlier",
       "gantt:due-later",
+      "gantt:remove-link",
     ]);
     expect(KEYMAP.find((entry) => entry.id === "view:gantt")?.keys).toEqual(["g t"]);
     expect(findConflicts(KEYMAP)).toEqual([]);

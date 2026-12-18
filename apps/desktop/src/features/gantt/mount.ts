@@ -1,4 +1,4 @@
-import { Gantt, type GanttStatic, type Task } from "dhtmlx-gantt";
+import { Gantt, type GanttStatic, type Link, type Task } from "dhtmlx-gantt";
 import "dhtmlx-gantt/codebase/dhtmlxgantt.css";
 import { KEYMAP } from "@/features/commands/keymap";
 import { stepOf } from "@/features/commands/shortcuts";
@@ -7,9 +7,11 @@ import {
   applyScale,
   columnsFor,
   configure,
+  escapeHtml,
   gridWidthFor,
   KEY_COLUMN_MIN_PANE,
   type KeelFields,
+  type KeelLinkFields,
   ROW_HEIGHT,
   START_COLUMN_MIN_PANE,
 } from "./config";
@@ -17,22 +19,20 @@ import { addDays } from "@/features/filters/ast";
 import { dateOf, dayOf, daysBetween, extentOf, type GanttItem, lengthOf, sameItem, spanOf } from "./data";
 import type { DateDrag, DateKey, GanttEdits } from "./edits";
 import type { GanttScale } from "./gantt-search";
+import { type GanttLink, linkText, sameLink } from "./links";
 import "./gantt-theme.css";
 
 /**
  * Events of DHTMLX Gantt 10.1.1 that every edit of the data passes through, and that are vetoed
- * whatever causes them (ADR-0010): a row's height dragged, the lightbox, a link made, changed or
- * removed, undo and redo, and the plugins' automatic changes. A drag of a link or of a bar's
- * progress never starts (`drag_links` and `drag_progress` are off, and `onBeforeTaskDrag` refuses
- * their modes).
+ * whatever causes them (ADR-0010): a row's height dragged, the lightbox, undo and redo, and the
+ * plugins' automatic changes; and the double click on a link, which would offer to delete it. A
+ * drag of a bar's progress never starts (`drag_progress` is off, and `onBeforeTaskDrag` refuses its
+ * mode).
  */
 export const VETOED_ALWAYS = [
   "onBeforeRowResize",
   "onBeforeRowResizeEnd",
   "onBeforeLightbox",
-  "onBeforeLinkAdd",
-  "onBeforeLinkUpdate",
-  "onBeforeLinkDelete",
   "onBeforeUndo",
   "onBeforeRedo",
   "onBeforeUndoStack",
@@ -47,13 +47,22 @@ export const VETOED_ALWAYS = [
 ] as const;
 
 /**
- * The events of the three edits that are sent to the core, which the view answers itself: each
- * starts only while an edit may (a writable workspace, none on its way), vetoes the library's own
- * change of the data, and sends a command whose answer is written back. A bar dragged or resized
- * ends in `onBeforeTaskChanged`, a row dropped in `onBeforeRowDragEnd`; `onBeforeTaskDrag` lets
- * only those two kinds of drag start.
+ * The events of the edits that are sent to the core, which the view answers itself: each vetoes
+ * the library's own change of the data and sends a command whose answer is written back. A bar
+ * dragged or resized ends in `onBeforeTaskChanged`, a row dropped in `onBeforeRowDragEnd`, a link
+ * dragged from the end of a bar to the start of another in `onBeforeLinkAdd`, and a link removed
+ * (the Delete key on a selected link) in `onBeforeLinkDelete`; a link of another type than
+ * finish-to-start is vetoed without a command. `onBeforeTaskDrag` lets only a move and a resize
+ * start, and only while an edit may (a writable workspace, none on its way). The two events of a
+ * link pass when the view itself writes what the core answered.
  */
-export const ROUTED = ["onBeforeTaskDrag", "onBeforeTaskChanged", "onBeforeRowDragEnd"] as const;
+export const ROUTED = [
+  "onBeforeTaskDrag",
+  "onBeforeTaskChanged",
+  "onBeforeRowDragEnd",
+  "onBeforeLinkAdd",
+  "onBeforeLinkDelete",
+] as const;
 
 /** Events of the writes the view itself makes from what the core answered: only those pass. */
 export const VETOED_UNLESS_OURS = [
@@ -61,6 +70,7 @@ export const VETOED_UNLESS_OURS = [
   "onBeforeTaskUpdate",
   "onBeforeTaskDelete",
   "onBeforeTaskMove",
+  "onBeforeLinkUpdate",
 ] as const;
 
 /** Cancelable events that draw, load or select and change no data. */
@@ -127,6 +137,7 @@ export type GanttCommand =
   | "first-row"
   | "last-row"
   | "open"
+  | "remove-link"
   | DateKey;
 
 const DATE_KEYS: ReadonlySet<string> = new Set<DateKey>([
@@ -137,6 +148,8 @@ const DATE_KEYS: ReadonlySet<string> = new Set<DateKey>([
 ]);
 
 const ROW = ".gantt_grid_data .gantt_row[data-task-id]";
+const LINK = ".gantt_task_link[data-link-id]";
+const NO_LINKS: readonly GanttLink[] = [];
 
 export type MountOptions = {
   /** The width of the pane, which decides the grid's columns. */
@@ -146,14 +159,19 @@ export type MountOptions = {
   onOpen: (id: string) => void;
   /** What the edits the chart offers are sent to; none, and every one of them is vetoed. */
   edits?: GanttEdits;
+  /** A link was asked for its menu (a right click, or the menu key on it): `at` is where, in the window. */
+  onLinkMenu?: (id: string, at: { x: number; y: number }) => void;
 };
 
 /** What the React side asks of the chart it mounted. */
 export type GanttHandle = {
   /** The library's instance, which the tests look inside; nothing else reads or writes it. */
   instance: GanttStatic;
-  /** Shows `items`, keeping scroll, selection and the rows that are open. */
-  sync: (items: readonly GanttItem[], today: LocalDate) => void;
+  /**
+   * Shows `items` and the finish-to-start `links` between their bars, keeping scroll, selection and
+   * the rows that are open. A link whose end is not among the items is not drawn.
+   */
+  sync: (items: readonly GanttItem[], today: LocalDate, links?: readonly GanttLink[]) => void;
   setScale: (scale: GanttScale) => void;
   scrollToToday: (today: LocalDate) => void;
   /** Marks the row of the item whose panel is open; `null` for none. */
@@ -199,6 +217,9 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
   let ours = false;
   let columnSet = columnSetOf(options.paneWidth);
   let shown = new Map<string, GanttItem>();
+  const shownLinks = new Map<string, GanttLink>();
+  // The link that Delete and the context menu act on: it has the keyboard focus.
+  let selectedLink: string | null = null;
   let synced = false;
   let scale = options.scale;
   let rangeFrom: Date | null = null;
@@ -210,7 +231,7 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
   // True from the start of a drag until it has been sent and put on the chart: what the core
   // answers meanwhile is kept in `latest` and shown after it, so a drag never runs under a redraw.
   let dragging = false;
-  let latest: { items: readonly GanttItem[]; today: LocalDate } | null = null;
+  let latest: { items: readonly GanttItem[]; today: LocalDate; links: readonly GanttLink[] } | null = null;
   let destroyed = false;
   const cleanups: (() => void)[] = [];
 
@@ -236,7 +257,7 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
         if (destroyed) return;
         dragging = false;
         if (preview !== null && latest !== null) latest = { ...latest, items: preview };
-        if (latest !== null) render(latest.items, latest.today);
+        if (latest !== null) render(latest.items, latest.today, latest.links);
       });
     };
 
@@ -297,6 +318,23 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       finishDrag(routeRow(String(id), parent, index));
       return false;
     });
+    // A link is dragged from the end of a bar to the start of another: the chart is not redrawn
+    // under the drag, and only a finish-to-start link is sent. Nothing is drawn until the core has
+    // accepted the dependency and it has been read.
+    on("onLinkDragStart", () => {
+      dragging = true;
+    });
+    on("onLinkDragEnd", () => finishDrag(null));
+    on("onBeforeLinkAdd", (_id: string, link: Link) => {
+      if (ours) return true;
+      if (edits && link.type === g.config.links.finish_to_start) edits.addLink(String(link.source), String(link.target));
+      return false;
+    });
+    on("onBeforeLinkDelete", (id: string) => {
+      if (ours) return true;
+      if (edits && shownLinks.has(String(id))) edits.removeLink(String(id));
+      return false;
+    });
 
     const rowElement = (id: string) =>
       root.querySelector<HTMLElement>(`${ROW}[data-task-id="${CSS.escape(id)}"]`);
@@ -329,6 +367,39 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
         if (!area.hasAttribute("tabindex")) area.tabIndex = -1;
       }
       markFocus();
+      markLinks();
+    };
+
+    const linkElement = (id: string) =>
+      root.querySelector<HTMLElement>(`${LINK}[data-link-id="${CSS.escape(id)}"]`);
+
+    /**
+     * Gives the links that are drawn what makes them selectable: a name, a place to take the
+     * focus (not in the tab order: the panel's Dependencies section is the way to them by keyboard),
+     * and the mark of the selected one. A selected link whose drawing was replaced by a redraw
+     * takes the focus back, so that Delete still reaches it.
+     */
+    function markLinks() {
+      for (const element of root.querySelectorAll<HTMLElement>(LINK)) {
+        const id = element.dataset.linkId as string;
+        const link = shownLinks.get(id);
+        if (!link) continue;
+        element.tabIndex = -1;
+        element.setAttribute("role", "button");
+        element.setAttribute("aria-label", `Dependency: ${linkText(link)}`);
+        element.setAttribute("aria-pressed", String(id === selectedLink));
+        element.classList.toggle("keel-link-selected", id === selectedLink);
+      }
+      if (selectedLink === null) return;
+      const active = document.activeElement;
+      if (!active || active === document.body) linkElement(selectedLink)?.focus({ preventScroll: true });
+    }
+
+    /** Selects the link `id` (none with `null`) and gives it the keyboard focus. */
+    const selectLink = (id: string | null) => {
+      selectedLink = id;
+      markLinks();
+      if (id !== null) linkElement(id)?.focus({ preventScroll: true });
     };
 
     /** Marks the bar of the row that has the keyboard focus, so that focus shows on the row and on its bar. */
@@ -344,6 +415,14 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     on("onGanttScroll", markRows);
 
     g.init(root);
+    // A link says why it is drawn red, or what it joins. Its text is escaped: it holds item keys.
+    g.ext.tooltips?.tooltipFor({
+      selector: ".gantt_task_link",
+      html: (_event, node) => {
+        const link = shownLinks.get(node.dataset.linkId ?? "");
+        return link ? escapeHtml(linkText(link)) : "";
+      },
+    });
     markRows();
 
     const onFocusIn = (event: FocusEvent) => {
@@ -354,6 +433,16 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     };
     const onFocusOut = (event: FocusEvent) => {
       const row = event.target;
+      if (row instanceof HTMLElement && row.matches(LINK)) {
+        // The link is selected while it has the focus. A link that is drawn again is taken out and
+        // its replacement is given the focus (`markLinks`); one that is still there lost the focus.
+        const id = row.dataset.linkId;
+        queueMicrotask(() => {
+          if (id === undefined || id !== selectedLink || destroyed || !row.isConnected) return;
+          selectedLink = null;
+          markLinks();
+        });
+      }
       if (row instanceof HTMLElement && row.matches(ROW)) {
         for (const bar of root.querySelectorAll(".gantt_task_line.keel-focus")) bar.classList.remove("keel-focus");
         // The chart draws its rows again for its own reasons (the pane is resized, a refresh), and a
@@ -367,9 +456,30 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       }
     };
 
+    // Where the pointer last came up: a click is dispatched on the element that holds both where it
+    // went down and where it came up, which for a press on a bar that came up on one of the ends a link
+    // is dragged from (a drag that did not start) is the bar.
+    let released: EventTarget | null = null;
+    const onPointerDown = () => {
+      released = null;
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      released = event.target;
+    };
     const onClick = (event: MouseEvent) => {
       const target = event.target;
-      if (!(target instanceof Element) || target.closest(".gantt_tree_icon")) return;
+      const up = released instanceof Element ? released : target;
+      released = null;
+      // The collapse arrow and the ends of a bar a link is dragged from open nothing.
+      if (!(target instanceof Element) || !(up instanceof Element)) return;
+      if (up.closest(".gantt_tree_icon, .gantt_link_control")) return;
+      // A click on a link selects it, and opens nothing.
+      const link = target.closest<HTMLElement>(LINK);
+      if (link) {
+        const linkId = link.dataset.linkId;
+        if (linkId !== undefined && shownLinks.has(linkId)) selectLink(linkId);
+        return;
+      }
       const hit = target.closest<HTMLElement>("[data-task-id]");
       const id = hit?.dataset.taskId;
       if (id && root.contains(hit) && g.isTaskExists(id)) options.onOpen(id);
@@ -404,10 +514,21 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLElement>(LINK) : null;
+      if (link && event.target === link) {
+        // Delete on the selected link asks for its removal, which `onBeforeLinkDelete` sends.
+        if (event.defaultPrevented || event.isComposing || event.repeat) return;
+        if (COMMANDS.get(stepOf(event)) !== "remove-link") return;
+        event.preventDefault();
+        const linkId = link.dataset.linkId;
+        if (linkId !== undefined && g.isLinkExists(linkId)) g.deleteLink(linkId);
+        return;
+      }
       const row = event.target instanceof Element ? event.target.closest<HTMLElement>(ROW) : null;
       if (!row || event.target !== row || event.defaultPrevented || event.isComposing) return;
       const command = COMMANDS.get(stepOf(event));
-      if (!command) return;
+      // Removing a link is for a link; a row that has the focus does nothing with that key.
+      if (!command || command === "remove-link") return;
       event.preventDefault();
       const id = row.dataset.taskId as string;
       if (DATE_KEYS.has(command)) {
@@ -427,11 +548,29 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
     root.addEventListener("focusin", onFocusIn);
     root.addEventListener("focusout", onFocusOut);
     // In the capture phase: DHTMLX draws the row again when it selects it, which detaches the target.
+    root.addEventListener("pointerdown", onPointerDown, true);
+    root.addEventListener("pointerup", onPointerUp, true);
     root.addEventListener("click", onClick, true);
     root.addEventListener("keydown", onKeyDown);
+    // The menu of a link replaces the browser's: DHTMLX's own context menu is vetoed.
+    const onContextMenu = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest<HTMLElement>(LINK) : null;
+      const linkId = link?.dataset.linkId;
+      if (!link || linkId === undefined || !shownLinks.has(linkId) || !options.onLinkMenu) return;
+      event.preventDefault();
+      selectLink(linkId);
+      // The menu key has no pointer position: the menu opens on the link.
+      const part = event.clientX === 0 && event.clientY === 0 ? link.querySelector(".gantt_line_wrapper") : null;
+      const box = part?.getBoundingClientRect();
+      options.onLinkMenu(linkId, box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: event.clientX, y: event.clientY });
+    };
+    root.addEventListener("contextmenu", onContextMenu, true);
     cleanups.push(() => {
+      root.removeEventListener("contextmenu", onContextMenu, true);
       root.removeEventListener("focusin", onFocusIn);
       root.removeEventListener("focusout", onFocusOut);
+      root.removeEventListener("pointerdown", onPointerDown, true);
+      root.removeEventListener("pointerup", onPointerUp, true);
       root.removeEventListener("click", onClick, true);
       root.removeEventListener("keydown", onKeyDown);
     });
@@ -481,17 +620,54 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
       }
     };
 
-    /** Shows `items`: what changed in the rows and bars, the range of the timeline, the focus and the selection. */
-    function render(items: readonly GanttItem[], today: LocalDate) {
+    /**
+     * Makes the links of the chart those of `links` whose two ends are tasks of the chart. A link
+     * with an end that has no bar (no date) or that is not in view (a collapsed parent's child) is
+     * kept by the chart and not drawn by it, and is drawn once the end is.
+     */
+    const applyLinks = (links: readonly GanttLink[]) => {
+      const wanted = new Map<string, GanttLink>();
+      for (const link of links) {
+        if (g.isTaskExists(link.from) && g.isTaskExists(link.to)) wanted.set(link.id, link);
+      }
+      for (const id of [...shownLinks.keys()]) {
+        if (wanted.has(id)) continue;
+        if (g.isLinkExists(id)) g.deleteLink(id);
+        shownLinks.delete(id);
+      }
+      for (const link of wanted.values()) {
+        const before = shownLinks.get(link.id);
+        if (!g.isLinkExists(link.id)) {
+          g.addLink({
+            id: link.id,
+            source: link.from,
+            target: link.to,
+            type: g.config.links.finish_to_start,
+            keel: link,
+          } as Link & KeelLinkFields);
+        } else if (!before || !sameLink(before, link)) {
+          Object.assign(g.getLink(link.id), { source: link.from, target: link.to, keel: link });
+          g.updateLink(link.id);
+        }
+        shownLinks.set(link.id, link);
+      }
+    };
+
+    /** Shows `items` and `links`: what changed in the rows, bars and links, the range of the timeline, the focus and the selection. */
+    function render(items: readonly GanttItem[], today: LocalDate, links: readonly GanttLink[]) {
       const focused = document.activeElement instanceof Element ? document.activeElement.closest<HTMLElement>(ROW) : null;
       const focusedId = focused && root.contains(focused) ? (focused.dataset.taskId ?? null) : null;
       ours = true;
       try {
-        g.batchUpdate(() => applyItems(items));
+        g.batchUpdate(() => {
+          applyItems(items);
+          applyLinks(links);
+        });
       } finally {
         ours = false;
       }
       shown = new Map(items.map((item) => [item.id, item]));
+      if (selectedLink !== null && !shownLinks.has(selectedLink)) selectedLink = null;
 
       const extent = extentOf(items);
       const first = extent && extent.first < today ? extent.first : today;
@@ -522,9 +698,9 @@ export function mountGantt(root: HTMLElement, options: MountOptions): GanttHandl
 
     return {
       instance: g,
-      sync(items, today) {
-        latest = { items, today };
-        if (!dragging) render(items, today);
+      sync(items, today, links = NO_LINKS) {
+        latest = { items, today, links };
+        if (!dragging) render(items, today, links);
       },
       setScale(next) {
         if (next === scale) return;
