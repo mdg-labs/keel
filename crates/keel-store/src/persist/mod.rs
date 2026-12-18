@@ -61,6 +61,13 @@
 //!   because no trusted length says where the next record starts. If the file merely ends
 //!   inside a record, that is [`SkipKind::IncompleteTail`] (a writer that died or is still
 //!   appending); anything else is [`SkipKind::Damaged`], with the peer, segment and offset.
+//!   Damaged is not always final: a record that does not check out and reaches the end of the
+//!   file, and a length that reaches past the end whose tail the search for a record could not
+//!   rule out within its budget, may be an append still landing, and a later
+//!   [`Store::take_in_local_changes`] reads it again. The entries that are final (the log is
+//!   stopped for good, the segment belongs to another workspace, the library refused a record)
+//!   are also in [`OpenReport::damage`], which a caller that has to tell the user keeps, since
+//!   no later scan reports a stopped log again.
 //! * A segment or snapshot that belongs to another workspace is never merged into the document
 //!   (the library cannot undo an import, and `meta.workspace_id` would resolve to either
 //!   workspace's value); it is [`SkipKind::WrongWorkspace`].
@@ -413,6 +420,14 @@ pub struct OpenReport {
     pub records_loaded: usize,
     /// Everything a load did not accept; empty for a clean open.
     pub skipped: Vec<Skipped>,
+    /// The part of `skipped` that is damage in a log and final: a log the load stopped reading
+    /// at a record that does not check out, a segment of another workspace, a record the
+    /// library refused. No later [`Store::take_in_local_changes`] reports these again, since a
+    /// stopped segment is not read again. An append that may still be landing is in `skipped`
+    /// (as [`SkipKind::IncompleteTail`], or [`SkipKind::Damaged`] when the search inside its tail
+    /// ran out of budget or a record that does not check out reaches the end of the file) and
+    /// not here: a later scan takes the record in when it is whole.
+    pub damage: Vec<Skipped>,
     /// Records whose predecessors are in no log: they are not part of the document.
     pub orphaned: Vec<LogPosition>,
     /// Temporary files an interrupted write left, removed by this open.
@@ -859,6 +874,7 @@ impl Store {
             snapshot,
             records_loaded: loaded.records,
             skipped,
+            damage: loaded.damage.clone(),
             orphaned: loaded.orphaned,
             removed_temp_files,
         };
@@ -908,6 +924,7 @@ impl Store {
             snapshot,
             records_loaded: loaded.records,
             skipped,
+            damage: loaded.damage.clone(),
             orphaned: loaded.orphaned,
             removed_temp_files: 0,
         };
@@ -1680,6 +1697,8 @@ struct LoadedLogs {
     foreign_to_flush: Vec<PathBuf>,
     /// How far each segment was read.
     reads: BTreeMap<SegmentKey, SegmentRead>,
+    /// The entries of `skipped` that are final damage (see [`OpenReport::damage`]).
+    damage: Vec<Skipped>,
     /// Peer IDs that records waiting on missing predecessors write as or depend on beyond what
     /// the document holds. Writing as one of them would reuse operation IDs that are taken.
     blocked: BTreeSet<PeerId>,
@@ -1708,6 +1727,7 @@ fn load_logs(
     // Each record that imported, with its segment and the version it ends at.
     let mut imported: Vec<(usize, LogPosition, RecordSpan)> = Vec::new();
     let mut blob_bytes = 0_u64;
+    let mut damage = Vec::new();
     for peer in layout.peers()? {
         for number in layout.segments(peer)? {
             let path = layout.segment(peer, number);
@@ -1730,21 +1750,24 @@ fn load_logs(
                     }
                     Err(detail) => {
                         intact = false;
-                        skipped.push(Skipped {
+                        let entry = Skipped {
                             source: Source::Log(at(record.offset)),
                             kind: SkipKind::Unimportable,
                             detail,
-                        });
+                        };
+                        damage.push(entry.clone());
+                        skipped.push(entry);
                     }
                 }
             }
+            let read = SegmentRead::after(&parsed.tail, bytes.len() as u64);
             if let Some(entry) = skip_for_tail(&parsed.tail, bytes.len(), &at) {
+                if read.is_stopped() {
+                    damage.push(entry.clone());
+                }
                 skipped.push(entry);
             }
-            reads.insert(
-                (peer, number),
-                SegmentRead::after(&parsed.tail, bytes.len() as u64),
-            );
+            reads.insert((peer, number), read);
             if Some(peer) != own && brings_new {
                 foreign_to_flush.push(path.clone());
             }
@@ -1788,6 +1811,7 @@ fn load_logs(
         orphaned,
         foreign_to_flush,
         reads,
+        damage,
         blocked,
     })
 }

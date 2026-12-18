@@ -158,12 +158,15 @@
 //! indexes or announces).
 //!
 //! What a call could not read is in [`LocalChanges::damage`]. A log that does not check out is
-//! read up to the damage, reported once by the call that found it, and not read further
-//! (`retryable` is `false`), and the other logs are taken in all the same. A log that could not
+//! read up to the damage, reported once, and not read further (`retryable` is `false`), and the
+//! other logs are taken in all the same. A call reports what its own scan found; the damage an
+//! open found (the store stops reading such a log, so no scan meets it again) is reported once,
+//! by the next call that succeeds, and so is the damage a reopen after a failure found (the
+//! call after it reports it, even if the same damage was reported before). A log that could not
 //! be read (an I/O error) is reported with `retryable` set, by every call that meets the error,
 //! since the next call reads it again. An append another process has not finished is not
-//! damage; it is read again by the next call. Changes that raise the schema version above what
-//! this build understands make the workspace read-only (queries answer, [`Core::execute`]
+//! damage, at an open or a call; it is read again by the next call. Changes that raise the
+//! schema version above what this build understands make the workspace read-only (queries answer, [`Core::execute`]
 //! returns [`KeelError::ReadOnly`], and the event is sent); a read-only workspace takes in
 //! changes too, and is not indexed. The `keel-store` persistence docs have the rules of the
 //! reading, including the order in which this process flushes what it took in.
@@ -227,7 +230,7 @@ use keel_domain::{
     Timestamp, WorkspaceId,
 };
 use keel_store::{
-    CURRENT_SCHEMA_VERSION, CreateStage, SkipKind, Skipped, Source, Store, StoreError,
+    CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
 };
 use serde::Serialize;
 
@@ -319,6 +322,12 @@ pub struct LogDamage {
 }
 
 impl LogDamage {
+    /// The final damage the load of an open found in the logs (see [`OpenReport::damage`]); a
+    /// snapshot is not a log and is left out.
+    fn found_by_open(report: OpenReport) -> Vec<Self> {
+        report.damage.into_iter().filter_map(Self::of).collect()
+    }
+
     /// What a store skipped in a log, as damage; `None` for a skipped snapshot.
     fn of(skipped: Skipped) -> Option<Self> {
         let retryable = skipped.kind == SkipKind::Unreadable;
@@ -371,6 +380,10 @@ pub struct Core {
     agent: Option<AgentSeat>,
     /// How many times a compaction was started since this core was opened or created.
     compaction_attempts: u64,
+    /// The final damage the opens of this core found in the logs (the open, and the reopens
+    /// after a failure), which the store reports once and no scan reports again; the next
+    /// `take_in_local_changes` that succeeds delivers it.
+    open_damage: Vec<LogDamage>,
 }
 
 /// An agent identity and the workspace its person is derived in.
@@ -485,6 +498,7 @@ impl Core {
             max_passes: normalize::MAX_PASSES,
             agent: None,
             compaction_attempts: 0,
+            open_damage: Vec::new(),
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
@@ -554,7 +568,8 @@ impl Core {
         fail_at: Option<(usize, usize)>,
         hold: Option<&mut dyn FnMut(Option<std::fs::File>)>,
     ) -> Result<Self, KeelError> {
-        let (mut store, _report) = Store::open(dir, &config.store_policy())?;
+        let (mut store, report) = Store::open(dir, &config.store_policy())?;
+        let mut open_damage = LogDamage::found_by_open(report);
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
         }
@@ -567,7 +582,14 @@ impl Core {
             // for its lock if its release is late, instead of writing as a new peer.
             let peer = store.peer_id();
             drop(store);
-            store = Store::open(dir, &config.store_policy().after_release_of(peer))?.0;
+            let (reopened, report) =
+                Store::open(dir, &config.store_policy().after_release_of(peer))?;
+            store = reopened;
+            for damage in LogDamage::found_by_open(report) {
+                if !open_damage.contains(&damage) {
+                    open_damage.push(damage);
+                }
+            }
         }
         let published = store.doc().version().ok().map(Version);
         let mut core = Self {
@@ -587,6 +609,7 @@ impl Core {
             max_passes,
             agent: None,
             compaction_attempts: 0,
+            open_damage,
         };
         core.start_index();
         Ok(core)
@@ -1073,18 +1096,19 @@ impl Core {
                 return Err(error);
             }
         };
-        let damage = taken
+        let found: Vec<LogDamage> = taken
             .skipped
             .into_iter()
             .filter_map(LogDamage::of)
             .collect();
         if !taken.changed {
+            let version = self.version()?;
             return Ok(LocalChanges {
                 changed: false,
                 records: taken.records,
-                version: self.version()?,
+                version,
                 normalized: Normalized::default(),
-                damage,
+                damage: self.deliver_damage(found),
             });
         }
         let (version, normalized) = self.after_taking_in(true, false)?;
@@ -1093,8 +1117,21 @@ impl Core {
             records: taken.records,
             version,
             normalized,
-            damage,
+            damage: self.deliver_damage(found),
         })
+    }
+
+    /// The damage a call reports: what the opens found and no call has delivered yet, then what
+    /// the call's own scan found and the opens did not. It is taken from `open_damage` only
+    /// here, after the call's fallible steps, so a call that fails leaves it for the next one.
+    fn deliver_damage(&mut self, found: Vec<LogDamage>) -> Vec<LogDamage> {
+        let mut damage = std::mem::take(&mut self.open_damage);
+        for entry in found {
+            if !damage.contains(&entry) {
+                damage.push(entry);
+            }
+        }
+        damage
     }
 
     /// Maps a store failure to the caller's error. A refusal that happened before anything was
@@ -1135,9 +1172,17 @@ impl Core {
             Some(peer) => self.config.store_policy().after_release_of(peer),
             None => self.config.store_policy(),
         };
-        self.store = Store::open(&self.dir, &policy)
-            .ok()
-            .map(|(store, _report)| store);
+        self.store = match Store::open(&self.dir, &policy) {
+            Ok((store, report)) => {
+                for damage in LogDamage::found_by_open(report) {
+                    if !self.open_damage.contains(&damage) {
+                        self.open_damage.push(damage);
+                    }
+                }
+                Some(store)
+            }
+            Err(_) => None,
+        };
         // What is on disk may hold a record the failed command did append: the index is
         // checked against it.
         self.sync_index();

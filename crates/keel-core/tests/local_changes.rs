@@ -20,9 +20,9 @@ mod local_changes {
 
     use keel_core::{
         AgentIdentity, Audit, AuthorContext, ChangeEvent, Client, Command, CompactionPolicy, Core,
-        HistoryEntity, IdSourceExt, KeelError, NodeId, NodeKind, Normalized, Page, PeerId, Person,
-        PersonKind, Query, QueryResult, SYSTEM_PERSON, SeededIdSource, SeededPeerIds, Subscription,
-        Timestamp, ValidationError, WorkspaceSummary,
+        HistoryEntity, IdSourceExt, KeelError, LogDamage, NodeId, NodeKind, Normalized, Page,
+        PeerId, Person, PersonKind, Query, QueryResult, SYSTEM_PERSON, SeededIdSource,
+        SeededPeerIds, Subscription, Timestamp, ValidationError, WorkspaceSummary,
     };
     use keel_domain::CommitMeta;
     use keel_store::test_support::Migration;
@@ -697,6 +697,119 @@ mod local_changes {
         a.execute(&author(1), rename("After")).unwrap();
         let later = a.take_in_local_changes().unwrap();
         assert!(!later.changed && later.damage.is_empty(), "{later:?}");
+    }
+
+    /// Writes three records as the peer of process `n` and damages the middle one while another
+    /// follows it; returns the peer and the offset of the damaged record.
+    fn log_with_damage(dir: &Path, n: u32, seed: u64) -> (PeerId, u64) {
+        let (mut b, b_by) = open_as(dir, n, seed);
+        for name in ["B1", "B2", "B3"] {
+            b.execute(&b_by, rename(name)).unwrap();
+        }
+        let peer = b.peer_id().unwrap();
+        drop(b);
+        let path = segment(dir, peer);
+        let mut bytes = fs::read(&path).unwrap();
+        let offsets = record_offsets(&bytes);
+        assert_eq!(offsets.len(), 3);
+        bytes[offsets[1] + RECORD_HEADER_LEN + 3] ^= 0xff;
+        fs::write(&path, &bytes).unwrap();
+        (peer, offsets[1] as u64)
+    }
+
+    fn position(damage: &LogDamage) -> (PeerId, u64, u64) {
+        (damage.peer, damage.segment, damage.offset)
+    }
+
+    #[test]
+    fn damage_that_an_open_found_is_reported_once_by_the_next_look() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+
+        // The open reads the damaged log and stops there; no look reads it again.
+        let mut a = Core::open(&dir, config(1, 100)).unwrap();
+        assert_eq!(name_of(&a), "B1", "what precedes the damage was read");
+        let taken = a.take_in_local_changes().unwrap();
+        assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
+        assert_eq!(position(&taken.damage[0]), (peer, 0, offset));
+        assert!(!taken.damage[0].retryable);
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+    }
+
+    #[test]
+    fn damage_that_a_reopen_found_is_reported_once_by_the_next_look() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let mut a = Core::open(&dir, config(1, 100)).unwrap();
+        let clean = a.take_in_local_changes().unwrap();
+        assert!(clean.damage.is_empty(), "{:?}", clean.damage);
+        let (peer, offset) = log_with_damage(&dir, 2, 200);
+
+        // A command that fails makes the core read the workspace again, which meets the damage.
+        a.fail_next_command_after(1);
+        assert!(a.execute(&author(1), rename("Fails")).is_err());
+        let taken = a.take_in_local_changes().unwrap();
+        assert_eq!(taken.damage.len(), 1, "{:?}", taken.damage);
+        assert_eq!(position(&taken.damage[0]), (peer, 0, offset));
+        assert!(!taken.damage[0].retryable);
+        let later = a.take_in_local_changes().unwrap();
+        assert!(later.damage.is_empty(), "{later:?}");
+    }
+
+    #[test]
+    fn an_append_that_is_not_finished_at_an_open_is_not_damage() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let (mut b, b_by) = open_as(&dir, 2, 200);
+        for name in ["B1", "B2"] {
+            b.execute(&b_by, rename(name)).unwrap();
+        }
+        let peer = b.peer_id().unwrap();
+        drop(b);
+        // The last record ends early: the writer is still appending, or died.
+        let path = segment(&dir, peer);
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
+
+        let mut a = Core::open(&dir, config(1, 100)).unwrap();
+        assert_eq!(name_of(&a), "B1");
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.damage.is_empty(), "{:?}", taken.damage);
+    }
+
+    #[test]
+    fn a_record_that_may_still_be_landing_at_an_open_is_not_damage_and_is_taken_in_later() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace(&dir);
+        let (mut b, b_by) = open_as(&dir, 2, 200);
+        for name in ["B1", "B2"] {
+            b.execute(&b_by, rename(name)).unwrap();
+        }
+        let peer = b.peer_id().unwrap();
+        drop(b);
+        // The last record's blob landed in part, and nothing follows it.
+        let path = segment(&dir, peer);
+        let whole = fs::read(&path).unwrap();
+        let last = record_offsets(&whole)[1];
+        let mut landing = whole.clone();
+        landing[last + RECORD_HEADER_LEN + 3] ^= 0xff;
+        fs::write(&path, &landing).unwrap();
+
+        let mut a = Core::open(&dir, config(1, 100)).unwrap();
+        assert_eq!(name_of(&a), "B1");
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.damage.is_empty(), "{:?}", taken.damage);
+
+        fs::write(&path, &whole).unwrap();
+        let taken = a.take_in_local_changes().unwrap();
+        assert!(taken.changed && taken.damage.is_empty(), "{taken:?}");
+        assert_eq!(name_of(&a), "B2");
     }
 
     /// Makes the file at `path` unreadable for a process that opens it afterwards, until the

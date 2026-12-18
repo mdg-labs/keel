@@ -607,23 +607,14 @@ fn segment(workspace: &Path, peer: PeerId) -> PathBuf {
 const SEGMENT_HEADER_LEN: usize = 56;
 const RECORD_HEADER_LEN: usize = 8;
 
-#[test]
-fn damage_in_another_process_log_is_reported_with_every_answer() {
-    let data = TempDir::new();
-    let home = home(&data);
-    let workspace = folder(&data, "Home");
-    let mut mcp = Mcp::start(&data);
-    assert_eq!(
-        notes(&mcp.call("list_projects", &json!({}))),
-        Vec::<String>::new()
-    );
-
-    // Another process writes three records, and the middle one is damaged while one follows it.
+/// Another process writes three records to a log of its own, and the middle one is damaged while
+/// one follows it; returns the offset of the damaged record.
+fn damage_a_log_of_another_process(workspace: &Path) -> usize {
     let other = AuthorContext::new(
         "01900000-0000-7000-8000-000000000022".parse().unwrap(),
         Client::Cli,
     );
-    let mut writer = Core::open(&workspace, CoreConfig::new(other)).unwrap();
+    let mut writer = Core::open(workspace, CoreConfig::new(other)).unwrap();
     for name in ["B1", "B2", "B3"] {
         writer
             .execute(
@@ -636,7 +627,7 @@ fn damage_in_another_process_log_is_reported_with_every_answer() {
     }
     let peer = writer.peer_id().unwrap();
     drop(writer);
-    let path = segment(&workspace, peer);
+    let path = segment(workspace, peer);
     let mut bytes = fs::read(&path).unwrap();
     let mut at = SEGMENT_HEADER_LEN;
     let mut offsets = Vec::new();
@@ -648,6 +639,21 @@ fn damage_in_another_process_log_is_reported_with_every_answer() {
     assert_eq!(offsets.len(), 3);
     bytes[offsets[1] + RECORD_HEADER_LEN + 3] ^= 0xff;
     fs::write(&path, &bytes).unwrap();
+    offsets[1]
+}
+
+#[test]
+fn damage_in_another_process_log_is_reported_with_every_answer() {
+    let data = TempDir::new();
+    let home = home(&data);
+    let workspace = folder(&data, "Home");
+    let mut mcp = Mcp::start(&data);
+    assert_eq!(
+        notes(&mcp.call("list_projects", &json!({}))),
+        Vec::<String>::new()
+    );
+
+    let damaged_at = damage_a_log_of_another_process(&workspace);
 
     let first = mcp.call("list_projects", &json!({}));
     assert_eq!(first["isError"], false, "an answer is still given: {first}");
@@ -656,7 +662,7 @@ fn damage_in_another_process_log_is_reported_with_every_answer() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].starts_with("note: the log of peer "), "{told:?}");
     assert!(
-        told[0].contains(&format!("at byte {}", offsets[1])),
+        told[0].contains(&format!("at byte {damaged_at}")),
         "{told:?}"
     );
     // The core reports damage once; the server goes on saying it.
@@ -665,6 +671,33 @@ fn damage_in_another_process_log_is_reported_with_every_answer() {
         assert_eq!(notes(&later), told, "{tool}");
     }
     drop(home);
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
+fn damage_found_when_the_server_starts_is_reported_with_every_answer() {
+    let data = TempDir::new();
+    let home = home(&data);
+    let workspace = folder(&data, "Home");
+    // The log was damaged before keel-mcp started: its open reads up to the damage and stops, so
+    // no later look meets the damage again.
+    let damaged_at = damage_a_log_of_another_process(&workspace);
+    drop(home);
+
+    let mut mcp = Mcp::start(&data);
+    let first = mcp.call("list_projects", &json!({}));
+    assert_eq!(first["isError"], false, "an answer is still given: {first}");
+    let told = notes(&first);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("note: the log of peer "), "{told:?}");
+    assert!(
+        told[0].contains(&format!("at byte {damaged_at}")),
+        "{told:?}"
+    );
+    for tool in ["list_projects", "get_activity", "list_people"] {
+        let later = mcp.call(tool, &json!({}));
+        assert_eq!(notes(&later), told, "{tool}");
+    }
     assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
 }
 

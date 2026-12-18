@@ -424,6 +424,10 @@ mod persist {
                 assert_eq!(has(&store, n), n < kept, "cut {cut}, person {n}");
             }
             assert_eq!(report.orphaned.len(), 0);
+            assert!(
+                report.damage.is_empty(),
+                "cut {cut}: an append is no damage"
+            );
             drop(store);
 
             // The writer's own next process does not cut the log; it writes as another peer.
@@ -1058,6 +1062,10 @@ mod persist {
                 "{name}"
             );
             assert_eq!(report.records_loaded, 2, "{name}");
+            assert_eq!(
+                report.damage, report.skipped,
+                "{name}: the log was stopped at the damage"
+            );
             assert!(has(&store, 0) && has(&store, 1), "{name}");
             assert!(
                 !has(&store, 2) && !has(&store, 3) && !has(&store, 4),
@@ -1073,6 +1081,104 @@ mod persist {
             let (_, again) = open(&case, 2);
             assert!(!again.is_clean(), "{name}: still reported after compaction");
         }
+    }
+
+    /// A segment of peer `peer` with two records and, after them, a length that reaches past the
+    /// end and a tail in which every fourth offset claims a record of 20,000 bytes that fits:
+    /// the search for a record inside it runs out of its budget without finding one, which is
+    /// what a large append that is still landing looks like.
+    fn segment_with_an_append_in_flight(tmp: &TempDir) -> (PathBuf, PeerId) {
+        let dir = create(tmp);
+        let (mut writer, report) = open(&dir, 1);
+        let peer = report.peer;
+        for n in 0..2 {
+            add(&mut writer, n);
+        }
+        drop(writer);
+        let mut bytes = fs::read(segment(&dir, peer)).unwrap();
+        bytes.extend([0xff; 4]);
+        let claim = 20_000_u32.to_le_bytes();
+        while bytes.len() < SEGMENT_HEADER_LEN + 70_000 {
+            bytes.extend(claim);
+        }
+        fs::write(segment(&dir, peer), &bytes).unwrap();
+        (dir, peer)
+    }
+
+    #[test]
+    fn an_append_in_flight_is_skipped_but_not_damage_at_an_open() {
+        let tmp = TempDir::new();
+        let (dir, peer) = segment_with_an_append_in_flight(&tmp);
+        let (store, report) = open(&dir, 2);
+        assert_eq!(report.records_loaded, 2);
+        assert!(has(&store, 0) && has(&store, 1));
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert_eq!(report.skipped[0].kind, SkipKind::Damaged);
+        assert!(matches!(
+            report.skipped[0].source,
+            Source::Log(LogPosition { peer: p, segment: 0, .. }) if p == peer
+        ));
+        assert!(report.damage.is_empty(), "{:?}", report.damage);
+    }
+
+    #[test]
+    fn a_record_that_does_not_check_out_at_the_end_is_not_damage_at_an_open_until_bytes_follow() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut writer, report) = open(&dir, 1);
+        let peer = report.peer;
+        for n in 0..3 {
+            add(&mut writer, n);
+        }
+        drop(writer);
+        let bytes = fs::read(segment(&dir, peer)).unwrap();
+        let last = record_offsets(&bytes)[2];
+
+        // The last record's blob landed in part: what a reader sees of an append.
+        let landing = tmp.path("landing");
+        copy_dir(&dir, &landing);
+        let mut partly = bytes.clone();
+        partly[last + RECORD_HEADER_LEN + 2] ^= 0x40;
+        fs::write(segment(&landing, peer), &partly).unwrap();
+        let (_, report) = open(&landing, 2);
+        assert_eq!(report.skipped.len(), 1, "{:?}", report.skipped);
+        assert!(report.damage.is_empty(), "{:?}", report.damage);
+
+        // The same bytes with more after them: the writer went on, so it is damage.
+        let went_on = tmp.path("went-on");
+        copy_dir(&dir, &went_on);
+        partly.push(7);
+        fs::write(segment(&went_on, peer), &partly).unwrap();
+        let (_, report) = open(&went_on, 2);
+        assert_eq!(report.damage.len(), 1, "{:?}", report.damage);
+        assert_eq!(report.damage, report.skipped);
+        assert_eq!(
+            report.damage[0].source,
+            Source::Log(LogPosition {
+                peer,
+                segment: 0,
+                offset: last as u64
+            })
+        );
+    }
+
+    #[test]
+    fn a_segment_of_another_workspace_is_damage_at_an_open() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let other = tmp.path("other");
+        create_in(&other, 2);
+        let (mut writer, report) = open(&other, 1);
+        let peer = report.peer;
+        add(&mut writer, 0);
+        drop(writer);
+        fs::create_dir_all(peer_dir(&dir, peer)).unwrap();
+        fs::copy(segment(&other, peer), segment(&dir, peer)).unwrap();
+
+        let (_, report) = open(&dir, 2);
+        assert_eq!(report.damage.len(), 1, "{:?}", report.damage);
+        assert_eq!(report.damage[0].kind, SkipKind::WrongWorkspace);
+        assert!(report.skipped.contains(&report.damage[0]));
     }
 
     #[test]

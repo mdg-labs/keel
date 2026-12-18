@@ -71,10 +71,13 @@
 //!   not, the core is closed for good: every later call fails the same way until `keel-mcp` is
 //!   started again, and the tool error says so.
 //! * **A log of another process is damaged** (the core reports it once, by the call that finds
-//!   it, and reads that log no further): the call that found it and every later call answer as
-//!   usual and carry a note in the content of the result that names the log and where the
-//!   reading stopped, since what that log holds after that point is missing from every answer
-//!   from then on.
+//!   it, and reads that log no further; damage that was there when the server opened the
+//!   workspace, or when the core opened it again after a failure, is reported once by the first
+//!   call that looks successfully after that): the call that found it and every later call
+//!   answer as usual and carry a note in the content of the result that names the log and where
+//!   the reading stopped, since what that log holds after that point is missing from every answer
+//!   from then on. A record that may still be landing is not damage and is read again by the
+//!   next call.
 //! * **A log of another process could not be read** (an I/O error, which the core marks as
 //!   retryable and reads again at the next call): only the call that met the error carries a
 //!   note for it. The note is not kept: if the next call meets the error again it carries the
@@ -213,7 +216,8 @@ impl Tool {
 pub struct Session {
     core: Core,
     /// The logs of other processes that are read no further: one entry per log, with the place
-    /// where reading stopped. Reported by every answer from the call that found it on. A log
+    /// where reading stopped. Reported by every answer from the call that found it on (the core
+    /// hands over the damage its open found with the first successful look). A log
     /// that could not be read and is read again by the next call is not kept.
     damaged: Vec<LogDamage>,
 }

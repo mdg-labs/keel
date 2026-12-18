@@ -66,6 +66,11 @@ pub(super) struct SegmentRead {
 }
 
 impl SegmentRead {
+    /// Whether reading stopped for good at damage.
+    pub(super) const fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
     /// What is known of a segment of `len` bytes whose records were read and left `tail`.
     pub(super) const fn after(tail: &Tail, len: u64) -> Self {
         let (offset, stopped, suspect) = match tail {
