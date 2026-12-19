@@ -357,6 +357,8 @@ pub struct Core {
     subscribers: Vec<mpsc::Sender<ChangeEvent>>,
     /// A test hook: the next command fails after this many of its steps were written.
     fail_after: Option<usize>,
+    /// A test hook: how the next append of a command's record to the log fails.
+    fail_append: Option<AppendFailure>,
     /// The log size (in records) before which a failed compaction is not tried again.
     retry_compaction_at: usize,
     index: IndexPipeline,
@@ -400,6 +402,15 @@ struct AgentSeat {
     identity: AgentIdentity,
     workspace: WorkspaceId,
     person: PersonId,
+}
+
+/// A test hook: where the append of a command's record fails.
+#[derive(Debug, Clone, Copy)]
+enum AppendFailure {
+    /// Before the record is written.
+    BeforeWrite,
+    /// After the record is written, before it is flushed.
+    AfterWrite,
 }
 
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
@@ -499,6 +510,7 @@ impl Core {
             config,
             subscribers: Vec::new(),
             fail_after,
+            fail_append: None,
             retry_compaction_at: 0,
             index: IndexPipeline::off(),
             rank_cache: None,
@@ -619,6 +631,7 @@ impl Core {
             config,
             subscribers: Vec::new(),
             fail_after: None,
+            fail_append: None,
             retry_compaction_at: 0,
             index: IndexPipeline::off(),
             rank_cache: None,
@@ -807,8 +820,15 @@ impl Core {
     /// [`ValidationError::AgentPersonDeleted`] for every command of an agent identity whose
     /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
-    /// [`KeelError::Storage`] when writing fails; the workspace is then opened again, so the
-    /// failed command left nothing behind.
+    /// [`KeelError::Storage`] when writing fails and the workspace, opened again from what is
+    /// on disk, holds nothing of the command (it failed before its commit, or the reopened
+    /// document shows that the commit did not reach the log),
+    /// [`KeelError::Recovered`] when the write failed after the commit was made and the
+    /// reopened document holds the commit, found by the command's ID in its message, and
+    /// [`KeelError::OutcomeUnknown`] when it failed after the commit was made and the core
+    /// cannot tell (the workspace could not be opened again, or its document changed in other
+    /// ways too). Only a [`KeelError::Storage`] says that nothing was written; a failure of the
+    /// commit that writes an agent's person is one, since the command did not run.
     pub fn execute(
         &mut self,
         author: &AuthorContext,
@@ -856,10 +876,17 @@ impl Core {
         let creates_person = creating.is_some();
         if let Some(person) = creating {
             // The hook that fails the next command's writes is for the command, not the person.
-            let hook = self.fail_after.take();
+            let hooks = (self.fail_after.take(), self.fail_append.take());
             let created = self.commit_plan(author, &Plan::create_person(person), at);
-            self.fail_after = hook;
-            created?;
+            (self.fail_after, self.fail_append) = hooks;
+            // The command itself did not run, so whatever became of the person's commit, nothing
+            // of the command was written.
+            created.map_err(|error| match error {
+                KeelError::Recovered { message, .. } | KeelError::OutcomeUnknown(message) => {
+                    KeelError::Storage(message)
+                }
+                other => other,
+            })?;
         }
         let executed = self.commit_plan(author, &plan, at)?;
         debug_assert!(
@@ -932,6 +959,12 @@ impl Core {
             first_seen: at,
         };
         let fail_after = self.fail_after.take();
+        match self.fail_append.take() {
+            Some(AppendFailure::BeforeWrite) => store.fail_next_append(false),
+            Some(AppendFailure::AfterWrite) => store.fail_next_append(true),
+            None => {}
+        }
+        let before = store.doc().version().ok();
         let mut applied = None;
         let committed = store.command(&meta, |doc| {
             let done = commands::apply(doc, plan, at, author.person, fail_after)?;
@@ -946,6 +979,13 @@ impl Core {
             Ok(change) => change,
             Err(err) => {
                 let error = self.failed(err);
+                // A command that did not finish writing its steps never reached its commit.
+                let error = match &applied {
+                    Some(done) => {
+                        self.after_failed_commit(error, command_id, before.as_ref(), done, plan)
+                    }
+                    None => error,
+                };
                 self.announce_recovered();
                 return Err(error);
             }
@@ -982,6 +1022,58 @@ impl Core {
             changed,
             inverse,
         })
+    }
+
+    /// What a command whose write failed after its commit was made left in the workspace, which
+    /// `failed` has opened again from disk: the error as it was when `before`, the version the
+    /// command started at, is still the version (nothing of the command is in the log and
+    /// nothing else was either), [`KeelError::Recovered`] when a record of the reopened
+    /// document carries the command's ID, and [`KeelError::OutcomeUnknown`] otherwise: the
+    /// workspace could not be opened again, or it holds changes none of which is the command's.
+    fn after_failed_commit(
+        &self,
+        error: KeelError,
+        command_id: CommandId,
+        before: Option<&keel_store::Version>,
+        done: &commands::Applied,
+        plan: &Plan,
+    ) -> KeelError {
+        let KeelError::Storage(message) = error else {
+            return error;
+        };
+        let (Some(store), Some(before)) = (self.store.as_ref(), before) else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        let Ok(now) = store.doc().version() else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        if now == *before {
+            return KeelError::Storage(message);
+        }
+        let Ok(Some(since)) = store.doc().history_since(before) else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        let Some(record) = since
+            .records
+            .iter()
+            .find(|record| record.command_id == command_id)
+        else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        KeelError::Recovered {
+            message,
+            executed: Box::new(Executed {
+                command_id,
+                change: Some(ChangeRef {
+                    peer: record.change.peer,
+                    counter: record.change.counter,
+                }),
+                version: Version(now),
+                created: done.created.clone(),
+                changed: done.entities.clone(),
+                inverse: plan.inverse.clone(),
+            }),
+        }
     }
 
     /// The changes made since `since`, as one blob another replica can
@@ -1435,6 +1527,19 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: the next command's record fails to be appended to the log, before it is
+    /// written (`after_write` false) or after it is written and before it is flushed
+    /// (`after_write` true), so that the record is in the log while the command fails. Not part
+    /// of the API.
+    #[doc(hidden)]
+    pub fn fail_next_command_append(&mut self, after_write: bool) {
+        self.fail_append = Some(if after_write {
+            AppendFailure::AfterWrite
+        } else {
+            AppendFailure::BeforeWrite
+        });
     }
 
     /// A test hook: a second handle on the lock of the peer slot this core writes as, which

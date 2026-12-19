@@ -296,7 +296,7 @@ use crate::error::StoreError;
 use crate::migrate::{self, AppliedMigration, Registry};
 use follow::{Follow, SegmentKey, SegmentRead};
 use layout::{Layout, io_err, sync_dir};
-use log::{LogWriter, Tail};
+use log::{AppendFault, LogWriter, Tail};
 
 pub use create::CreateStage;
 pub use peek::{WorkspacePeek, peek_workspace};
@@ -1213,6 +1213,21 @@ impl Store {
     #[must_use]
     pub const fn is_usable(&self) -> bool {
         self.usable
+    }
+
+    /// A test hook: the next append to the log fails before it writes the record (`after_write`
+    /// false) or after it wrote it and before it flushed it (`after_write` true), so that the
+    /// record is in the file while the call that made it fails. Not part of the API.
+    #[doc(hidden)]
+    pub fn fail_next_append(&mut self, after_write: bool) {
+        let fault = if after_write {
+            AppendFault::AfterWrite
+        } else {
+            AppendFault::BeforeWrite
+        };
+        if let Ok(writing) = self.writing() {
+            writing.writer.fail_next_append(fault);
+        }
     }
 
     /// A test hook: the log cannot be appended to when the next import or compaction rewrites

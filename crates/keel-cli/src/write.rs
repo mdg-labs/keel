@@ -10,6 +10,18 @@
 //! and then described. When the second fails the task exists, and the failure is a [`Partial`]
 //! that names it.
 //!
+//! # When a write fails
+//!
+//! The error of a write is one of three kinds, and only `storage` says that nothing was written
+//! (the core read the workspace again and it holds nothing of the command, so the command may be
+//! run again). `recovered` says that the command's commit reached the log and the write failed
+//! after that: `changed` is `true`, and `command_id`, `version` and `created` (the entities the
+//! command created, with their IDs) say what the command did; the command must not be run again,
+//! and the workspace is read to see the result.
+//! `outcome_unknown` says that the commit was made and the core cannot say whether the log holds
+//! it: the workspace is read before the command is run again. The text of each says so, and the
+//! JSON carries the kind, so a script does not have to read the message.
+//!
 //! The agent's person is written by the core, by the first command that changes the document, and
 //! not by an open, a refused command or one that changes nothing; every name is resolved before
 //! the first command runs, so a refusal there leaves the workspace as it was.
@@ -104,14 +116,23 @@ pub struct Partial {
 
 impl Partial {
     pub fn message(&self) -> String {
-        format!(
-            "created {} ({}) but its description is missing: {}\n\
-             set it with: {}",
-            self.key,
-            self.id,
-            self.error,
-            command_line(self.workspace, &format!("task describe {} <TEXT>", self.id))
-        )
+        let describe = command_line(self.workspace, &format!("task describe {} <TEXT>", self.id));
+        match &self.error {
+            KeelError::Recovered { .. } => format!(
+                "created {} ({}) and its description was written all the same: {}",
+                self.key, self.id, self.error
+            ),
+            KeelError::OutcomeUnknown(_) => format!(
+                "created {} ({}), and it is not known whether its description was written: {}\n\
+                 if the task has none, set it with: {describe}",
+                self.key, self.id, self.error
+            ),
+            _ => format!(
+                "created {} ({}) but its description is missing: {}\n\
+                 set it with: {describe}",
+                self.key, self.id, self.error
+            ),
+        }
     }
 
     /// The core's error object with the message of [`message`](Self::message) and the task that
@@ -126,10 +147,15 @@ impl Partial {
                 "created".to_owned(),
                 serde_json::json!({"key": self.key, "id": self.id}),
             );
-            object.insert(
-                "missing".to_owned(),
-                Value::String("description".to_owned()),
-            );
+            if !matches!(
+                self.error,
+                KeelError::Recovered { .. } | KeelError::OutcomeUnknown(_)
+            ) {
+                object.insert(
+                    "missing".to_owned(),
+                    Value::String("description".to_owned()),
+                );
+            }
         }
         error.to_string()
     }
@@ -845,5 +871,170 @@ mod tests {
             resolve_item(&core, "KEEL-1", false).unwrap().description,
             "the text"
         );
+    }
+    /// The workspace "Home" with the project KEEL, opened as the CLI agent "Claude".
+    fn agent_home(data: &TempDir) -> (Core, keel_core::WorkspaceSummary) {
+        let data_dir = data.path("data");
+        let human = AuthorContext::new(
+            "01900000-0000-7000-8000-000000000011".parse().unwrap(),
+            Client::App,
+        );
+        let mut human_core = Core::create(
+            &data_dir.join("workspaces").join("Home"),
+            "Home",
+            &NewPerson {
+                display_name: "Ada".to_owned(),
+                email: None,
+            },
+            CoreConfig::new(human),
+        )
+        .unwrap();
+        human_core
+            .execute(
+                &human,
+                Command::CreateProject {
+                    name: "Keel".to_owned(),
+                    key_prefix: "KEEL".to_owned(),
+                    workflow: None,
+                },
+            )
+            .unwrap();
+        drop(human_core);
+        let summary = choose_workspace(&data_dir, None).unwrap();
+        let identity = AgentIdentity::new("Claude", Client::Cli).unwrap();
+        (Core::open_as_agent(&summary, &identity).unwrap(), summary)
+    }
+
+    fn create_args(name: &str, key: &str) -> ProjectCreateArgs {
+        ProjectCreateArgs {
+            name: name.to_owned(),
+            key: key.to_owned(),
+            workflow: None,
+        }
+    }
+
+    #[test]
+    fn a_write_that_fails_after_its_record_was_written_says_that_it_was_made() {
+        let data = TempDir::new();
+        let (mut core, _) = agent_home(&data);
+
+        core.fail_next_command_append(true);
+        let failure = create_project(&mut core, &create_args("Support", "SUP")).unwrap_err();
+
+        assert_eq!(failure.code(), 1);
+        let text = failure.text();
+        assert!(text.contains("do not repeat it"), "{text}");
+        let json: Value = serde_json::from_str(&failure.json()).unwrap();
+        assert_eq!(json["kind"], "recovered", "{json}");
+        assert_eq!(json["changed"], true, "{json}");
+        let project = resolve_project(&core, "SUP", false).unwrap();
+        assert_eq!(
+            json["created"],
+            serde_json::json!([{"type": "project", "id": project.id}]),
+            "{json}"
+        );
+        assert!(json["command_id"].is_string(), "{json}");
+        assert!(json["version"].is_string(), "{json}");
+    }
+
+    #[test]
+    fn a_write_that_fails_before_its_record_was_written_is_a_plain_storage_error() {
+        let data = TempDir::new();
+        let (mut core, _) = agent_home(&data);
+
+        core.fail_next_command_append(false);
+        let failure = create_project(&mut core, &create_args("Support", "SUP")).unwrap_err();
+
+        let json: Value = serde_json::from_str(&failure.json()).unwrap();
+        assert_eq!(json["kind"], "storage", "{json}");
+        assert!(json.get("changed").is_none(), "{json}");
+        assert!(resolve_project(&core, "SUP", false).is_err());
+        let text = failure.text();
+        assert!(!text.contains("do not repeat"), "{text}");
+        assert!(!text.contains("not known"), "{text}");
+    }
+
+    #[test]
+    fn a_write_whose_outcome_is_not_known_says_to_read_before_repeating_it() {
+        let failure = Failure::Keel(KeelError::OutcomeUnknown("the disk is gone".to_owned()));
+
+        let text = failure.text();
+        assert!(
+            text.contains("not known whether the command was written"),
+            "{text}"
+        );
+        assert!(
+            text.contains("read the workspace before repeating it"),
+            "{text}"
+        );
+        let json: Value = serde_json::from_str(&failure.json()).unwrap();
+        assert_eq!(json["kind"], "outcome_unknown", "{json}");
+        assert!(json.get("changed").is_none(), "{json}");
+    }
+
+    #[test]
+    fn a_description_whose_write_outcome_is_known_or_not_is_told_as_such() {
+        let data = TempDir::new();
+        let (mut core, summary) = agent_home(&data);
+        let project = resolve_project(&core, "KEEL", false).unwrap().id;
+        let added = add_task(
+            &mut core,
+            Command::CreateItem {
+                kind: NodeKind::Task,
+                parent: project,
+                title: "Half".to_owned(),
+                place: Place::Last,
+                status: None,
+                assignees: BTreeSet::new(),
+                start_date: None,
+                due_date: None,
+                priority: None,
+                fields: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+
+        // The description's record reached the log: it exists, and the error says so.
+        core.fail_next_command_append(true);
+        let failure =
+            add_description(&mut core, &added, "the text".to_owned(), summary.id).unwrap_err();
+        let text = failure.text();
+        assert!(
+            text.contains("its description was written all the same"),
+            "{text}"
+        );
+        assert!(!text.contains("description is missing"), "{text}");
+        let json: Value = serde_json::from_str(&failure.json()).unwrap();
+        assert_eq!(json["kind"], "recovered", "{json}");
+        assert_eq!(json["changed"], true, "{json}");
+        assert!(json.get("missing").is_none(), "{json}");
+        assert_eq!(
+            resolve_item(&core, "KEEL-1", false).unwrap().description,
+            "the text"
+        );
+
+        // An outcome that is not known does not claim the description is missing.
+        let Failure::Partial(partial) = failure else {
+            panic!("not a partial failure");
+        };
+        let unknown = Partial {
+            error: KeelError::OutcomeUnknown("the disk is gone".to_owned()),
+            ..*partial
+        };
+        let text = unknown.message();
+        assert!(
+            text.contains("not known whether its description was written"),
+            "{text}"
+        );
+        assert!(
+            text.contains("read the workspace before repeating it"),
+            "{text}"
+        );
+        assert!(!text.contains("description is missing"), "{text}");
+        let json: Value = serde_json::from_str(&unknown.json()).unwrap();
+        assert_eq!(json["kind"], "outcome_unknown", "{json}");
+        assert!(json.get("missing").is_none(), "{json}");
+        assert!(json.get("changed").is_none(), "{json}");
+        assert_eq!(json["created"]["key"], "KEEL-1", "{json}");
     }
 }

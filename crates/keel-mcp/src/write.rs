@@ -45,6 +45,30 @@
 //! `true` and `written` holds the action, kind and, when known, the key and ID. A client must not
 //! repeat such a call.
 //!
+//! # When the write fails
+//!
+//! A write that fails is one of three tool errors, told apart by `kind`, and only the first says
+//! that nothing was written:
+//!
+//! - `storage` (no `changed`): the core read the workspace again and it holds nothing of the
+//!   command, so the call may be repeated.
+//! - `recovered`: the command's commit reached the log and the write failed after that (its flush
+//!   may not have completed); the workspace read again holds the commit, found by the command's
+//!   ID. `changed` is `true`, and `command_id`, `version` (the document version after the command)
+//!   and `created` (the entities the command created, each with its type and ID: `project` for
+//!   `create_project`, `item` for `create_task`, `dependency` for `add_dependency`; empty for a
+//!   call that creates nothing) say what the command did. The error has none of a successful
+//!   answer's `key`, `id` or view. A client must not repeat the call; it reads the workspace to
+//!   see the result, a created project or task by the `project` or `item` ID in `created` and a
+//!   dependency through `get_task`.
+//! - `outcome_unknown` (no `changed`): the commit was made and the core cannot say whether the log
+//!   holds it (the workspace could not be read again, or it changed in other ways too). A client
+//!   reads the workspace before it repeats the call; when the workspace is closed it is opened
+//!   again first.
+//!
+//! `changed: true` is told only when the core found the command's commit; the core never infers
+//! it from a version alone.
+//!
 //! # Dependencies
 //!
 //! `add_dependency` and `remove_dependency` take the task that waits (`task`) and the task it waits
@@ -339,8 +363,9 @@ impl Op {
 /// # Errors
 ///
 /// [`Refusal::Usage`] for arguments that cannot be read, the core's refusal or failure
-/// otherwise (nothing is written then), and [`Refusal::Committed`] when the command was
-/// committed and the answer could not be completed.
+/// otherwise (nothing is written then, except after [`KeelError::Recovered`], which says that the
+/// command was, and [`KeelError::OutcomeUnknown`], which says it is not known), and
+/// [`Refusal::Committed`] when the command was committed and the answer could not be completed.
 pub fn run(core: &mut Core, op: Op, arguments: Option<JsonObject>) -> Result<Value> {
     match op {
         Op::CreateProject => create_project(core, parse(arguments)?),
@@ -1227,5 +1252,112 @@ mod tests {
         .json();
         assert!(refusal.get("changed").is_none(), "{refusal}");
         assert!(refusal.get("written").is_none(), "{refusal}");
+    }
+    /// Puts what `from` holds over `to`, as a folder replaced by a copy of another workspace
+    /// would be, except for the lock files, which the process that has `to` open holds.
+    fn replace_with(from: &std::path::Path, to: &std::path::Path) {
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                std::fs::create_dir_all(&target).unwrap();
+                replace_with(&entry.path(), &target);
+            } else if !entry.file_name().to_string_lossy().ends_with(".lock") {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn arguments(value: &Value) -> Option<JsonObject> {
+        value.as_object().cloned()
+    }
+
+    fn create_keel() -> Option<JsonObject> {
+        arguments(&json!({"name": "Keel", "key_prefix": "KEEL"}))
+    }
+
+    #[test]
+    fn a_write_that_fails_after_its_record_was_written_says_that_it_was_made() {
+        let data = crate::temp_dir::TempDir::new();
+        let mut core = open(&data);
+
+        // The first command of the agent: its person is written first, and the hook is for the
+        // command that follows.
+        core.fail_next_command_append(true);
+        let refusal = run(&mut core, Op::CreateProject, create_keel())
+            .unwrap_err()
+            .json();
+
+        assert_eq!(refusal["kind"], "recovered", "{refusal}");
+        assert_eq!(refusal["changed"], true, "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("do not repeat it"), "{message}");
+        assert!(refusal["command_id"].is_string(), "{refusal}");
+        assert!(refusal["version"].is_string(), "{refusal}");
+        let project = resolve_project(&core, "KEEL", false).unwrap();
+        assert_eq!(refusal["created"].as_array().unwrap().len(), 1, "{refusal}");
+        assert_eq!(
+            refusal["created"][0],
+            json!({"type": "project", "id": project.id}),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_write_that_fails_before_its_record_was_written_is_a_plain_storage_error() {
+        let data = crate::temp_dir::TempDir::new();
+        let mut core = open(&data);
+
+        core.fail_next_command_append(false);
+        let refusal = run(&mut core, Op::CreateProject, create_keel())
+            .unwrap_err()
+            .json();
+
+        assert_eq!(refusal["kind"], "storage", "{refusal}");
+        assert!(refusal.get("changed").is_none(), "{refusal}");
+        assert!(resolve_project(&core, "KEEL", false).is_err());
+        // Repeating the call is what the error allows.
+        let answer = run(&mut core, Op::CreateProject, create_keel()).unwrap();
+        assert_eq!(answer["changed"], true);
+    }
+
+    #[test]
+    fn a_write_whose_workspace_cannot_be_read_again_does_not_know_whether_it_was_made() {
+        use keel_core::{AuthorContext, Client, CoreConfig, NewPerson};
+        let data = crate::temp_dir::TempDir::new();
+        let mut core = open(&data);
+        // The folder the core has open is replaced by the files of another workspace, which the
+        // reopen after the failure refuses.
+        let creator = AuthorContext::new(
+            "01900000-0000-7000-8000-000000000011".parse().unwrap(),
+            Client::App,
+        );
+        let other = data.path("other");
+        drop(
+            Core::create(
+                &other,
+                "Other",
+                &NewPerson {
+                    display_name: "Ada".to_owned(),
+                    email: None,
+                },
+                CoreConfig::new(creator),
+            )
+            .unwrap(),
+        );
+        replace_with(&other, &data.path("workspaces").join("Home"));
+
+        core.fail_next_command_append(true);
+        let refusal = run(&mut core, Op::CreateProject, create_keel())
+            .unwrap_err()
+            .json();
+
+        assert_eq!(refusal["kind"], "outcome_unknown", "{refusal}");
+        assert!(refusal.get("changed").is_none(), "{refusal}");
+        let message = refusal["message"].as_str().unwrap();
+        assert!(
+            message.contains("read the workspace before repeating it"),
+            "{message}"
+        );
     }
 }

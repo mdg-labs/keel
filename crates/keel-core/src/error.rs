@@ -1,13 +1,16 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, Client, DependencyError, FieldError, FieldId, FieldType, FilterError, KeyError,
-    NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError,
-    StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, Client, CommandId, DependencyError, FieldError, FieldId, FieldType, FilterError,
+    KeyError, NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError,
+    ReadError, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
 use std::fmt;
+
+use crate::core::Executed;
+use crate::event::{ChangedEntity, Version};
 
 /// Why a command or an import is not valid. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -244,7 +247,7 @@ impl fmt::Display for Candidates {
 /// screen can act on (see `KeelErrorWire`): the error types of the domain nested in it are not
 /// part of the wire form. Its TypeScript type is that wire form, exported under the name
 /// `KeelError`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeelError {
     /// The command or input breaks a rule. The document and the logs are as they were.
@@ -260,9 +263,31 @@ pub enum KeelError {
     /// The command's input no longer fits the document, for example after a merge.
     #[error("conflict: {0}")]
     Conflict(String),
-    /// Reading or writing the workspace failed.
+    /// Reading or writing the workspace failed. For a command, the workspace was read again and
+    /// holds nothing of it: the failure came before the command's record reached the log, or the
+    /// reopened document shows that it did not.
     #[error("storage: {0}")]
     Storage(String),
+    /// A command failed after its commit was made, and the workspace read again holds that
+    /// commit: the command was written, though the write did not report success (its flush may
+    /// not have completed). `executed` is what the command did, as a successful call reports
+    /// it, except that `change` names the commit by its first operation.
+    #[error(
+        "storage: {message}; the command {} was written to the log all the same, so do not repeat it: read the workspace to see its result",
+        .executed.command_id
+    )]
+    Recovered {
+        message: String,
+        executed: Box<Executed>,
+    },
+    /// A command failed after its commit was made, and the core cannot say whether the log holds
+    /// it: the workspace could not be read again (the core is closed then), or it holds changes
+    /// that do not settle it either way. Whoever sees it reads the workspace before repeating the
+    /// command.
+    #[error(
+        "storage: {0}; it is not known whether the command was written: read the workspace before repeating it (open it again first when it is closed)"
+    )]
+    OutcomeUnknown(String),
 }
 
 impl From<StoreError> for KeelError {
@@ -313,6 +338,19 @@ enum KeelErrorWire {
     Conflict { message: String },
     /// Reading or writing the workspace failed.
     Storage { message: String },
+    /// A command failed after its commit was made, and the workspace read again holds it: the
+    /// command was written, and `changed` is `true`. `command_id`, `version` and `created` are
+    /// what a successful call would have reported.
+    Recovered {
+        message: String,
+        changed: bool,
+        command_id: CommandId,
+        version: Version,
+        created: Vec<ChangedEntity>,
+    },
+    /// A command failed after its commit was made, and it is not known whether the log holds it:
+    /// read the workspace before repeating the command.
+    OutcomeUnknown { message: String },
 }
 
 impl Serialize for KeelError {
@@ -335,6 +373,14 @@ impl Serialize for KeelError {
             },
             Self::Conflict(_) => KeelErrorWire::Conflict { message },
             Self::Storage(_) => KeelErrorWire::Storage { message },
+            Self::Recovered { executed, .. } => KeelErrorWire::Recovered {
+                message,
+                changed: true,
+                command_id: executed.command_id,
+                version: executed.version.clone(),
+                created: executed.created.clone(),
+            },
+            Self::OutcomeUnknown(_) => KeelErrorWire::OutcomeUnknown { message },
         }
         .serialize(serializer)
     }

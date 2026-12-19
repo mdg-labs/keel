@@ -159,6 +159,22 @@ Behaviour of the server worth knowing:
 - An answer to a change says `changed`. `changed: false` means it was already so, and nothing was
   written. A tool error that carries `"changed": true` means the change was made and the answer
   could not be completed: do not repeat the call.
+- A write that fails is one of three errors, and only the first says that nothing was written. Its
+  `kind` tells which. `storage` (without `changed`): the core read the workspace again and it holds
+  nothing of the command, so the call may be repeated. `recovered`: the command's commit reached
+  the log and the write failed after that (its flush may not have completed), and the workspace
+  read again holds the commit, which the core finds by the command's ID. It carries `"changed":
+  true`, and `command_id`, `version` (the document version after the command) and `created` (the
+  entities the command created, each as `{"type": …, "id": …}`: `project` for `create_project`,
+  `item` for `create_task` and `dependency` for `add_dependency`; empty for a call that creates
+  nothing, such as `update_task`). It has none of a successful answer's `key`, `id` or view: do not
+  repeat the call, and read the task or project to see the result (a created project or task by
+  the `project` or `item` ID in `created`; a `dependency` entry has no read of its own, and
+  `get_task` lists the dependency). `outcome_unknown` (without `changed`): the commit was made and
+  the core cannot say whether the log holds it, because the workspace could not be read again or it
+  changed in other ways too: read the workspace before repeating the call, and open it again first
+  when it is closed. `changed: true` is told only when the core found the commit, never from a version
+  alone.
 - A dependency makes `task` wait for `depends_on` (`keel task depend KEEL-3 --on KEEL-2`: KEEL-3
   starts after KEEL-2 is due); both are keys or IDs of tasks of one project. `get_task` and `keel
   task show` list the dependencies of a task in both directions: `depends_on` (`Depends on` in the
@@ -254,9 +270,12 @@ refused with exit code 2, so that a missing value is not taken for the text. A M
 
 Without `--json` an error is one `keel: <message>` line (or several) on standard error. With
 `--json`, standard error holds one object, `{"kind": "...", "message": "..."}`. The kinds are the
-core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`), `usage` for exit code 2 and
-`output`. An unknown or ambiguous name lists the candidates, with their IDs. A note that is not an
-error (a workspace of a newer Keel opened read-only, a repair the open made) comes first, as
+core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`, `recovered`,
+`outcome_unknown`), `usage` for exit code 2 and `output`. The last two kinds are the write failures
+the server's list above describes: `recovered` carries `"changed": true` and the command was
+written, `outcome_unknown` says to read the workspace before running the command again; the text
+of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
+not an error (a workspace of a newer Keel opened read-only, a repair the open made) comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.
 
@@ -266,8 +285,13 @@ delete` and `project restore` (and their tools) act on, the people of `task assi
 `set_assignees`, and every read with `--deleted` or `include_deleted`. Give the ID there. Elsewhere
 the live one is taken: `project show Dup` and `task list --project Dup` answer for the live project
 `Dup`. `keel task create` with a description is two commits, the task and then its
-description. When the second fails, the task exists: the error names its key and says the
-description is missing, with exit code 1 (and `created` and `missing` in the JSON error).
+description. When the second fails, the task exists, and the error names its key, with exit code 1
+and, in the JSON error, `created` (its `key` and `id`) next to the core's `kind`. What it says of
+the description follows the failure: it is missing (any kind but the next two, such as `storage`,
+with `"missing": "description"`: set it with `keel task describe`); it was written all the same
+(kind `recovered`, with `"changed": true` and no `missing`: do not set it again); or it is not
+known whether it was written (kind `outcome_unknown`, no `missing`: read the task, and set the
+description only if it has none).
 
 The MCP server reports the same way: a refusal of the core is a tool error whose structured
 content holds `kind` and `message`, a call whose arguments cannot be read is a tool error of kind
