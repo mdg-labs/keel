@@ -101,8 +101,8 @@ pub(crate) use project::{project_nodes, rekeyed};
 pub use workflow::NewStatus;
 pub(crate) use workspace::plan_create;
 pub use workspace::{
-    NewPerson, WorkspaceSummary, choose_workspace, default_data_dir, default_data_dir_with,
-    list_workspaces,
+    NewPerson, RestoreOptions, RestoreReport, WorkspaceSummary, choose_workspace, default_data_dir,
+    default_data_dir_with, list_workspaces, restore, restore_hooked,
 };
 
 /// Where an item goes among its new siblings, deleted ones included: first, last, or right after

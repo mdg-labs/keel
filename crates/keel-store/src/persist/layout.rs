@@ -17,6 +17,7 @@ pub(crate) const FORMAT_VERSION: u32 = 1;
 
 const WORKSPACE_FILE: &str = "workspace.json";
 const CREATING_FILE: &str = "workspace.creating";
+const RESTORING_FILE: &str = "workspace.restoring";
 const WORKSPACE_LOCK: &str = "workspace.lock";
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const SNAPSHOT_SUFFIX: &str = ".bin";
@@ -24,10 +25,12 @@ const SEGMENT_SUFFIX: &str = ".seg";
 const WRITES_PREFIX: &str = "writes-v";
 const WRITES_SUFFIX: &str = ".lock";
 const TEMP_SUFFIX: &str = ".tmp";
-/// The folder of a data folder that holds one folder per workspace, and the one that holds the
-/// backups Keel writes on its own (ADR-0014).
-const WORKSPACES_DIR: &str = "workspaces";
+/// The folder of a data folder that holds one folder per workspace, the one that holds the
+/// backups Keel writes on its own, and the one a restore moves the folders it replaces to
+/// (ADR-0014).
+pub(crate) const WORKSPACES_DIR: &str = "workspaces";
 const BACKUPS_DIR: &str = "backups";
+pub(crate) const REPLACED_DIR: &str = "replaced";
 
 /// The most `workspace.json` or its creation marker may hold. A real one is about 150 bytes. A
 /// read takes at most this many bytes and one more, and a file that has that one more is
@@ -67,6 +70,12 @@ impl Layout {
     /// The marker of a creation that has not finished: the content `workspace.json` will have.
     pub(crate) fn creating_file(&self) -> PathBuf {
         self.root.join(CREATING_FILE)
+    }
+
+    /// Beside the creation marker while a restore fills the folder: `attachments/` then holds
+    /// copies of the backup's files, which clearing an unfinished creation removes with the rest.
+    pub(crate) fn restoring_file(&self) -> PathBuf {
+        self.root.join(RESTORING_FILE)
     }
 
     /// The temporary file [`write_atomic`] writes the creation marker to first.
@@ -227,15 +236,21 @@ fn read_file_at(layout: &Layout, path: &Path) -> Result<(Vec<u8>, WorkspaceFile)
         }
         Err(err) => return Err(io_err(path, &err)),
     };
+    let file = parse_workspace_file(&bytes, &shown)?;
+    Ok((bytes, file))
+}
+
+/// What the bytes of a `workspace.json`, shown as `shown` in an error, say.
+pub(crate) fn parse_workspace_file(bytes: &[u8], shown: &str) -> Result<WorkspaceFile> {
     let bad = |reason: String| StoreError::BadWorkspaceFile {
-        path: shown.clone(),
+        path: shown.to_owned(),
         reason,
     };
     if bytes.len() as u64 > MAX_WORKSPACE_FILE_BYTES {
         return Err(bad(format!("larger than {MAX_WORKSPACE_FILE_BYTES} bytes")));
     }
     let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|err| bad(err.to_string()))?;
+        serde_json::from_slice(bytes).map_err(|err| bad(err.to_string()))?;
     let version = value
         .get("format_version")
         .and_then(serde_json::Value::as_u64)
@@ -251,7 +266,7 @@ fn read_file_at(layout: &Layout, path: &Path) -> Result<(Vec<u8>, WorkspaceFile)
     if file.format_version == 0 {
         return Err(bad("format_version 0".to_owned()));
     }
-    Ok((bytes, file))
+    Ok(file)
 }
 
 /// The file's first `MAX_WORKSPACE_FILE_BYTES + 1` bytes: more than the limit means too big.

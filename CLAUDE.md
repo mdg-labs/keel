@@ -48,7 +48,7 @@ crates/
   keel-store/                 CRDT document, persistence, schema version, migrations, attachments
   keel-index/                 SQLite index: schema, rebuild, incremental update, queries, FTS
   keel-core/                  command and query layer: the only public API for data
-  keel-cli/                   `keel` CLI: the read commands, the project and task write commands, `query`, `exec`
+  keel-cli/                   `keel` CLI: the read commands, the project and task write commands, `query`, `exec`, `workspace restore`
   keel-mcp/                   `keel-mcp` stdio MCP server: the read tools and the project and task write tools
 apps/desktop/
   src-tauri/                  Tauri shell crate: thin adapters from Tauri commands to keel-core

@@ -13,7 +13,8 @@ repository.
 
 ## Before you start: a workspace
 
-Neither program creates a workspace. The app creates one called "My workspace" the first time it
+Neither program creates a new workspace (`keel` can bring one back from a
+[backup](#restore)). The app creates one called "My workspace" the first time it
 starts, so start the app once (the installed one, or from the repository as
 [Development setup](development.md) describes) before you use `keel` or `keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
 `keel workspace list` prints `No workspaces.`.
@@ -307,6 +308,50 @@ workspace to a newer version, it saves the document as it was, without attachmen
 `backups/<workspace id>/pre-schema-v<version>-<time>.keelbackup` in the data folder, and Keel
 never removes it. If that file cannot be written, nothing is migrated and the open fails with the
 reason.
+
+## Restore
+
+`keel workspace restore <file>` makes a workspace in the data folder from a backup file, on this
+machine or another one. It is the same workspace: it keeps its ID, its history and the attachments
+the backup holds. The server has no tool for it, and it takes no `--workspace` and no identity: it
+is not a change inside a workspace, so the history does not record it.
+
+```bash
+keel workspace restore garden.keelbackup
+```
+
+The whole file is checked before anything is written. A file that is cut off, has a checksum that
+does not match, or has a newer backup format than this `keel` reads is refused. A backup of a
+workspace that a newer Keel wrote restores and opens read-only. The command prints where the
+workspace is; with `--json` it prints the report.
+
+**When the workspace is there already**, the restore is refused and names it. To replace it, close
+the app and every other program that has it open, and run:
+
+```bash
+keel workspace restore garden.keelbackup --set-aside-existing
+```
+
+The old folder is moved to `replaced/<workspace id>-<time>/` in the data folder, with everything in
+it. Keel never deletes it; remove it yourself once you no longer need it. If a program still has the
+workspace open, the restore is refused and nothing is moved. A restore does not merge: what was
+changed after the backup was made is only in the folder that was set aside.
+
+**A backup of the document only**, such as the one Keel writes before a migration, restores without
+attachment files, and the command says so. Those of a folder that was set aside stay there, in its
+`attachments/`. To go back to an older version of Keel after a migration, restore that backup with
+`--set-aside-existing` using the newer `keel`, and then open the workspace only with the older
+Keel: a newer one migrates it again.
+
+**If a restore fails**, it removes what it wrote and moves back what it had set aside. A folder
+named `<workspace id>-restored` with only `workspace.lock` in it may stay in `workspaces/`: it is
+not a workspace, and the next restore uses it. When the message says the workspace is restored but
+not flushed, it is in place. **If it is stopped halfway** (the machine was switched off), run it
+again: what it left is not a workspace, and the next restore clears it. If you start the app first
+and there is no other workspace, it creates "My workspace" in that place, with an ID of its own,
+and the restore still works next to it. If `keel workspace list` does not show your workspace and a
+folder for it is in `replaced/`, you can instead close Keel and move that folder back into
+`workspaces/`.
 
 ## `keel query` and `keel exec`
 

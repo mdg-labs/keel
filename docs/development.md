@@ -335,7 +335,8 @@ KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-cli -- --help
 KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-mcp -- --help
 ```
 
-Neither creates a workspace: start the app once with the same `KEEL_DATA_DIR` (see
+Neither creates a new workspace (`keel workspace restore` makes one from a backup): start the app
+once with the same `KEEL_DATA_DIR` (see
 [Everyday commands](#everyday-commands)) before you run a command that reads or writes. Their
 tests run in `cargo test --workspace`. A `keel-mcp` that runs from `target\` keeps the build from
 replacing its file on Windows, so close it before the next `cargo build`; for daily use install

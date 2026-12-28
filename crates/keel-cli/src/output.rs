@@ -17,7 +17,8 @@ use std::fmt::{Display, Write as _};
 use keel_core::{
     AuditView, AuthorRef, BackupReport, ChangeView, FieldDef, FieldRef, FieldValueView,
     HistoryEntryView, HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef,
-    ProjectView, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+    ProjectView, RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow,
+    WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -53,6 +54,8 @@ pub enum Answer {
     InFile,
     /// The backup file that was written.
     Backup(Box<BackupReport>),
+    /// The workspace that was restored from a backup.
+    Restored(Box<RestoreReport>),
     /// The names of the core's commands, one per line as text and an array as JSON.
     Names(&'static [&'static str]),
 }
@@ -82,6 +85,7 @@ impl Answer {
             Self::Json(value) => Ok(value.clone()),
             Self::InFile => Ok(String::new()),
             Self::Backup(value) => to(value),
+            Self::Restored(value) => to(value),
             Self::Names(value) => to(value),
             Self::Csv(value) => to(value),
         }
@@ -106,6 +110,7 @@ impl Answer {
             Self::Csv(value) => value.clone(),
             Self::InFile => String::new(),
             Self::Backup(report) => backup_text(report),
+            Self::Restored(report) => restored_text(report),
             Self::Names(names) => names.join("\n") + "\n",
         }
     }
@@ -272,6 +277,42 @@ fn backup_text(report: &BackupReport) -> String {
             damage.offset,
             clean(&damage.detail)
         );
+    }
+    out
+}
+
+/// Where the workspace is now, what the backup did not hold, and where a replaced folder went.
+fn restored_text(report: &RestoreReport) -> String {
+    let shown = |path: &std::path::Path| clean(&path.display().to_string());
+    let name = report
+        .name
+        .as_deref()
+        .map_or_else(|| "(no name)".to_owned(), clean);
+    let mut out = format!(
+        "Restored {name} ({}) to {}.\n",
+        report.workspace_id,
+        shown(&report.dir)
+    );
+    if report.attachments_in_backup {
+        let _ = writeln!(out, "Attachment files: {}.", report.attachments);
+    } else {
+        out.push_str(
+            "The backup holds the document only: the restored workspace has no attachment \
+             files.\n",
+        );
+    }
+    for folder in &report.set_aside {
+        let _ = writeln!(
+            out,
+            "The folder that held the workspace is now {}; nothing in it was deleted.",
+            shown(folder)
+        );
+    }
+    if !report.attachments_in_backup && !report.set_aside.is_empty() {
+        out.push_str("Any attachment files of it stay there and were not copied.\n");
+    }
+    if report.read_only {
+        out.push_str("It was written by a newer Keel and opens read-only.\n");
     }
     out
 }

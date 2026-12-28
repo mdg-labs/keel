@@ -51,6 +51,7 @@
 //!
 //! [`BackupArchive::open`] checks a backup whole before anything of it is used: the manifest,
 //! that the archive holds exactly the entries it lists, and every entry's size and checksum.
+//! A workspace is made from a backup by a restore (the `restore` module).
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -77,8 +78,8 @@ type Result<T> = std::result::Result<T, StoreError>;
 pub const BACKUP_FORMAT_VERSION: u32 = 1;
 
 const MANIFEST_ENTRY: &str = "manifest.json";
-const WORKSPACE_ENTRY: &str = "workspace.json";
-const SNAPSHOT_ENTRY: &str = "doc/snapshot.bin";
+pub(super) const WORKSPACE_ENTRY: &str = "workspace.json";
+pub(super) const SNAPSHOT_ENTRY: &str = "doc/snapshot.bin";
 const ATTACHMENTS: &str = "attachments";
 
 /// The most a manifest may hold, about 400,000 entries. A backup whose manifest would be larger

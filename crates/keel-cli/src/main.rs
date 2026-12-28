@@ -161,6 +161,20 @@ fn settings(cli: &Cli) -> Result<Settings, Failure> {
                 .to_owned(),
         ));
     }
+    if (cli.workspace.is_some() || cli.agent.is_some())
+        && matches!(
+            cli.command,
+            args::Command::Workspace {
+                command: args::WorkspaceCommand::Restore { .. }
+            }
+        )
+    {
+        return Err(Failure::Usage(
+            "`workspace restore` restores the workspace of the backup file and runs as no agent; \
+             --workspace and --agent do not apply"
+                .to_owned(),
+        ));
+    }
     if let args::Command::Exec(exec) = &cli.command
         && exec.list
         && (cli.workspace.is_some() || cli.agent.is_some())

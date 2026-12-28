@@ -171,6 +171,25 @@ pub enum ValidationError {
     /// told to replace, or the destination is inside the workspace folder.
     #[error("{0}")]
     BackupDestination(String),
+    /// A file to restore is not a whole backup: it is damaged, was cut off, or is something
+    /// else.
+    #[error("{path} is not a backup Keel can use: {reason}")]
+    BadBackup { path: String, reason: String },
+    /// A file to restore was written by a newer Keel in a newer backup format.
+    #[error("the backup has format version {found}; this Keel reads up to {supported}")]
+    NewerBackup { found: u32, supported: u32 },
+    /// A restore found the backup's workspace in the data folder already, in `folders`, and
+    /// was not asked to set it aside.
+    #[error("{}", keel_store::workspace_exists_message(.workspace, .name.as_deref(), .folders))]
+    WorkspaceExists {
+        workspace: String,
+        name: Option<String>,
+        folders: Vec<String>,
+    },
+    /// A restore was to set aside a workspace folder that a process has open, or that it
+    /// cannot tell of whether one has.
+    #[error("{folder} is not set aside: {reason}")]
+    WorkspaceInUse { folder: String, reason: String },
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]
@@ -329,6 +348,25 @@ impl From<StoreError> for KeelError {
             StoreError::MigrationBackup { from, reason } => Self::MigrationBackup { from, reason },
             StoreError::BackupExists(_) | StoreError::BackupInsideWorkspace(_) => {
                 ValidationError::BackupDestination(err.to_string()).into()
+            }
+            StoreError::BadBackup { path, reason } => {
+                ValidationError::BadBackup { path, reason }.into()
+            }
+            StoreError::NewerBackup { found, supported } => {
+                ValidationError::NewerBackup { found, supported }.into()
+            }
+            StoreError::WorkspaceExists {
+                workspace,
+                name,
+                folders,
+            } => ValidationError::WorkspaceExists {
+                workspace,
+                name,
+                folders,
+            }
+            .into(),
+            StoreError::WorkspaceInUse { folder, reason } => {
+                ValidationError::WorkspaceInUse { folder, reason }.into()
             }
             StoreError::InvalidBlob(reason) | StoreError::ImportRejected(reason) => {
                 ValidationError::InvalidUpdates(reason).into()

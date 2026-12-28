@@ -23,7 +23,9 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
-//! [`Core::backup`] writes a whole workspace, history and attachments included, to one file.
+//! [`Core::backup`] writes a whole workspace, history and attachments included, to one file, and
+//! [`restore`] makes a workspace of a data folder from such a file. A restore writes the data
+//! folder, not a document: it is no [`Command`], makes no commit and records no author.
 //!
 //! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
 //! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
@@ -152,8 +154,9 @@ pub mod test_support;
 
 pub use agent::AgentIdentity;
 pub use commands::{
-    Command, NewPerson, NewStatus, Patch, Place, WorkspaceSummary, choose_workspace,
-    default_data_dir, default_data_dir_with, list_workspaces,
+    Command, NewPerson, NewStatus, Patch, Place, RestoreOptions, RestoreReport, WorkspaceSummary,
+    choose_workspace, default_data_dir, default_data_dir_with, list_workspaces, restore,
+    restore_hooked,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{

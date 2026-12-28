@@ -35,7 +35,10 @@
 //! reads as a marker of a format this Keel understands, and `workspace.json` is not. Then
 //! `doc/` and an empty `attachments/` (the folders the creation made) and the marker's own
 //! temporary file are removed, and the marker last, so a creation interrupted while removing
-//! is recognised again. Anything else is left alone and refused: a folder with no marker that
+//! is recognised again. A restore (see the `restore` module) makes a folder by the same
+//! sequence and also copies the backup's files into `attachments/`; it writes
+//! `workspace.restoring` before it does, and what it left is removed with everything in
+//! `attachments/`. Anything else is left alone and refused: a folder with no marker that
 //! holds anything but `workspace.lock` and the marker's temporary file (`doc/` and
 //! `attachments/` included) is [`StoreError::UnrecognisedFolder`], a marker that is not
 //! readable or is of a newer format is refused as `workspace.json` would be, and files this
@@ -94,12 +97,7 @@ pub(super) fn prepare(
     lock_wait: Duration,
     hook: &dyn Fn(CreateStage),
 ) -> Result<Prepared> {
-    let layout = Layout::new(dir);
-    refuse_existing(&layout)?;
-    // Before the lock file is made, so that a folder that is refused gets no file from here.
-    if read_creating_file(&layout)?.is_none() {
-        refuse_unrecognised_entries(&layout)?;
-    }
+    check_target(&Layout::new(dir))?;
     let mut doc = WorkspaceDoc::new(workspace_id, ids, clock)?;
     let snapshot_bytes = doc.export_snapshot()?;
     let file = WorkspaceFile {
@@ -110,15 +108,7 @@ pub(super) fn prepare(
     let marker =
         serde_json::to_vec_pretty(&file).map_err(|err| StoreError::Crdt(err.to_string()))?;
 
-    let made = missing_directories(dir)?;
-    fs::create_dir_all(dir).map_err(|err| io_err(dir, &err))?;
-    // The creation is acknowledged only when the folder can be found again after a power loss.
-    sync_parents(&made)?;
-    let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), lock_wait)?
-        .ok_or_else(|| StoreError::CreationBusy(dir.display().to_string()))?;
-    // Another creation may have finished between the first check and the lock.
-    refuse_existing(&layout)?;
-    clear_unfinished(&layout)?;
+    let (layout, lock) = claim(dir, lock_wait)?;
     hook(CreateStage::FolderLocked);
 
     write_atomic(&layout.creating_file(), &marker)?;
@@ -129,6 +119,46 @@ pub(super) fn prepare(
     snapshot::write(&layout, 1, &snapshot_bytes)?;
     hook(CreateStage::SnapshotWritten);
     Ok(Prepared { layout, lock })
+}
+
+/// Refuses a folder a creation may not write to, writing nothing.
+fn check_target(layout: &Layout) -> Result<()> {
+    refuse_existing(layout)?;
+    // Before the lock file is made, so that a folder that is refused gets no file from here.
+    if read_creating_file(layout)?.is_none() {
+        refuse_unrecognised_entries(layout)?;
+    }
+    Ok(())
+}
+
+/// Steps 1 and 2 above: the folder is there, its lock is held exclusively, taken within
+/// `lock_wait`, and what an unfinished creation or restore left in it is gone.
+pub(super) fn claim(dir: &Path, lock_wait: Duration) -> Result<(Layout, File)> {
+    let layout = Layout::new(dir);
+    check_target(&layout)?;
+    let made = missing_directories(dir)?;
+    fs::create_dir_all(dir).map_err(|err| io_err(dir, &err))?;
+    // The creation is acknowledged only when the folder can be found again after a power loss.
+    sync_parents(&made)?;
+    let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), lock_wait)?
+        .ok_or_else(|| StoreError::CreationBusy(dir.display().to_string()))?;
+    // Another creation may have finished between the first check and the lock.
+    refuse_existing(&layout)?;
+    clear_unfinished(&layout)?;
+    Ok((layout, lock))
+}
+
+/// Clears what a restore wrote into the folder of `layout`, which it claimed, whose lock it
+/// still holds, and failed to finish: what clearing an unfinished creation removes. The folder
+/// and its `workspace.lock` stay. A process that waits for the lock has the file open already,
+/// so removing it would let that process lock a file that is gone while another locks a new
+/// one at the same path. A folder that is a workspace, or that is not recognised, is left as it
+/// is. Nothing is reported: what stays is not a workspace, the next restore or creation at that
+/// place clears it, and the caller has the restore's own failure to report.
+pub(super) fn discard(layout: &Layout) {
+    if refuse_existing(layout).is_ok() {
+        let _ = clear_unfinished(layout);
+    }
 }
 
 /// Step 5: the folder becomes a workspace. The caller has flushed everything the creation wrote.
@@ -168,9 +198,20 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
     if read_creating_file(layout)?.is_none() {
         return refuse_unrecognised_entries(layout);
     }
-    // The creation makes `attachments/` and never writes into it: a folder with anything in it
-    // is not what the creation left, and `remove_dir` refuses it.
-    match fs::remove_dir(layout.attachments_dir()) {
+    // A creation makes `attachments/` and never writes into it: a folder with anything in it
+    // is not what the creation left, and `remove_dir` refuses it. A restore does write into it,
+    // and says so with `workspace.restoring` before it does.
+    let restoring = match fs::symlink_metadata(layout.restoring_file()) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => return Err(io_err(&layout.restoring_file(), &err)),
+    };
+    let attachments = if restoring {
+        fs::remove_dir_all(layout.attachments_dir())
+    } else {
+        fs::remove_dir(layout.attachments_dir())
+    };
+    match attachments {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(io_err(&layout.attachments_dir(), &err)),
@@ -180,6 +221,7 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(io_err(&layout.doc_dir(), &err)),
     }
+    remove_file_if_present(&layout.restoring_file())?;
     remove_file_if_present(&layout.creating_file())
 }
 
@@ -215,7 +257,7 @@ pub(super) fn sync_parents(made: &[PathBuf]) -> Result<()> {
 /// [`StoreError::UnrecognisedFolder`] when the folder, which has no marker, holds an entry that
 /// a creation does not write before its marker (see [`Layout::is_written_before_marker`]); a
 /// folder that does not exist yet holds none. Reads only.
-fn refuse_unrecognised_entries(layout: &Layout) -> Result<()> {
+pub(super) fn refuse_unrecognised_entries(layout: &Layout) -> Result<()> {
     let entries = match fs::read_dir(layout.root()) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -236,7 +278,7 @@ fn refuse_unrecognised_entries(layout: &Layout) -> Result<()> {
     Ok(())
 }
 
-fn remove_file_if_present(path: &Path) -> Result<()> {
+pub(super) fn remove_file_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),

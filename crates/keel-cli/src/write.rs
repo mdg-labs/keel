@@ -3,6 +3,9 @@
 //! date, a status or a value may be is decided by the command, and a refusal is printed as the
 //! core words it.
 //!
+//! `workspace restore` is the one write that opens no workspace and runs no command: it calls
+//! `keel_core::restore` on the data folder, records no author and writes no person.
+//!
 //! Every command of the core is one commit, and so is every invocation that needs several of them
 //! on entities that exist (`task field` with several fields is one `Command::Batch`). The one
 //! invocation that is two commits is `task create` with a description: a batch cannot name the
@@ -33,8 +36,9 @@ use std::path::Path;
 
 use keel_core::{
     ChangedEntity, Command, Core, Executed, FieldType, ItemDetail, KeelError, NodeId, NodeKind,
-    Patch, PersonId, Place, Version, WorkspaceId, resolve_field, resolve_field_values,
-    resolve_item, resolve_person, resolve_project, resolve_status, resolve_workflow,
+    Patch, PersonId, Place, RestoreOptions, ValidationError, Version, WorkspaceId,
+    default_data_dir, resolve_field, resolve_field_values, resolve_item, resolve_person,
+    resolve_project, resolve_status, resolve_workflow, restore,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -43,7 +47,7 @@ use crate::Failure;
 use crate::args::{
     Command as Cli, FieldValue, PlaceArgs, ProjectCommand, ProjectCreateArgs, TaskAssignArgs,
     TaskCommand, TaskCreateArgs, TaskDependArgs, TaskDescribeArgs, TaskEditArgs, TaskFieldArgs,
-    TaskMoveArgs,
+    TaskMoveArgs, WorkspaceCommand,
 };
 use crate::output::{Answer, clean};
 use crate::read::{self, Done, Settings, resolve_located};
@@ -168,6 +172,17 @@ pub fn run(command: &Cli, settings: &Settings) -> Done {
 }
 
 fn answer(command: &Cli, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
+    // There is no workspace to open: the restore makes one.
+    if let Cli::Workspace {
+        command:
+            WorkspaceCommand::Restore {
+                file,
+                set_aside_existing,
+            },
+    } = command
+    {
+        return restore_workspace(file, *set_aside_existing, notes);
+    }
     let (mut core, workspace) = read::connect(settings, notes)?;
     let written = match command {
         Cli::Project { command } => project(&mut core, command, workspace)?,
@@ -177,6 +192,31 @@ fn answer(command: &Cli, settings: &Settings, notes: &mut Vec<String>) -> Result
         }
     };
     Ok(Answer::Written(Box::new(written)))
+}
+
+/// Makes a workspace of the data folder from the backup file.
+fn restore_workspace(
+    file: &Path,
+    set_aside_existing: bool,
+    notes: &mut Vec<String>,
+) -> Result<Answer> {
+    let options = RestoreOptions { set_aside_existing };
+    match restore(&default_data_dir()?, file, options) {
+        Ok(report) => Ok(Answer::Restored(Box::new(report))),
+        Err(error) => {
+            if matches!(
+                error,
+                KeelError::Validation(ValidationError::WorkspaceExists { .. })
+            ) {
+                notes.push(
+                    "--set-aside-existing moves that folder to `replaced` in the data folder and \
+                     restores; nothing is deleted"
+                        .to_owned(),
+                );
+            }
+            Err(error.into())
+        }
+    }
 }
 
 /// Runs `command` as the agent the core was opened as.

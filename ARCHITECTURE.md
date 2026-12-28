@@ -53,7 +53,8 @@ subcommand of the CLI and no write tool of the MCP server (`keel exec` reaches t
 - **One source of truth:** a CRDT document per workspace; SQLite is a rebuildable index
   ([ADR-0002](docs/adr/0002-local-first-crdt-source-of-truth.md)).
 - **One write path:** every change is a core command, whatever the client
-  ([ADR-0004](docs/adr/0004-single-write-path.md)).
+  ([ADR-0004](docs/adr/0004-single-write-path.md)). Restoring a backup is not a change to a
+  document but makes a workspace folder (section 8); it too exists only in the core.
 - **Sync-ready from day one** ([ADR-0005](docs/adr/0005-sync-ready-data-model.md)), sync itself
   later through a dumb relay ([ADR-0007](docs/adr/0007-sync-via-dumb-relay.md)).
 - **Agents are first-class clients:** a CLI and an MCP server on the same core, with their own
@@ -102,7 +103,7 @@ flowchart TB
 | `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
 | `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
-| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, `export_json(scope)`, `export_csv(project)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
+| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, `export_json(scope)`, `export_csv(project)`, change subscription, `export_updates_since` / `import_updates`, and `restore(data_dir, file, options)`, which makes a workspace from a backup. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
 | `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries, the write tools core commands. | `keel-core` only |
@@ -598,7 +599,7 @@ How to install the two programs, register the server in Claude Code and use them
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
   `view list`, `history [<task or project>] [--since]`, `export json` and `export csv`, the
   documented formats of [docs/export-format.md](docs/export-format.md), and
-  `workspace backup <file>`, section 8) and
+  `workspace backup <file>`, section 8), `workspace restore <file>` (section 8) exists and
   so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
   field|move|depend|undepend|delete|restore`); every other query and command of the core,
@@ -804,8 +805,8 @@ See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace u
 `%APPDATA%\Keel\workspaces\<id>\` (resolved by `keel-core`, so the app and the CLI agree) with snapshots, per-peer update logs, a content-addressed
 attachment store and the rebuildable `index-v<N>.sqlite`. The folder is named by the workspace ID when
 it is created, except that a creation resumed in a folder an interrupted one left keeps that
-folder's name: a workspace is identified by the ID in its `workspace.json`, never by its folder's
-name.
+folder's name, and a restored one is named `<id>-restored` (ADR-0014, point 12): a workspace is
+identified by the ID in its `workspace.json`, never by its folder's name.
 
 A backup is one zip file (`*.keelbackup`) written by `Core::backup` (`keel workspace backup`): a
 manifest with the SHA-256 and size of every other entry, `workspace.json`, one snapshot of the
@@ -814,6 +815,17 @@ document with its history, and the attachments. Writing it changes nothing in th
 
 Keel also writes one on its own, of the document only, before a migration of the document schema,
 into `backups/<workspace id>/` of the data directory (section 4; ADR-0014, point 11).
+
+A backup is restored by `keel_core::restore` (`keel workspace restore <file>`), which makes a
+workspace folder in the data directory with the workspace's ID, document, history and whatever
+attachments the backup holds; the first open builds the index. It is a write to the data directory
+and not a command: it makes no commit and records no author. The whole backup is checked before
+anything is written, and the folder comes into being as a new workspace's does, so a restore that
+is killed leaves no half workspace. One that fails clears what it wrote and leaves its folder with
+only `workspace.lock`, which is not a workspace; the lock file stays because a process that waits
+for it has it open already. A workspace that is there already is refused; on request
+(`--set-aside-existing`) its folder is moved to `replaced/` of the data directory first, only while
+no process has it open. No workspace folder is deleted (ADR-0014, point 12).
 
 ## 9. Quality: tests and CI
 

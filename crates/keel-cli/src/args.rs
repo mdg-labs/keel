@@ -64,6 +64,10 @@ that changed nothing says so and exits with 0. `keel task create` with a descrip
 commands of the core (the task, then its description): when the second fails the task exists, the
 error names its key and says the description is missing, and the exit code is 1.
 
+`keel workspace restore` is not a change inside a workspace: it makes a workspace folder from
+a backup, and no history entry records it. A folder it replaces is moved to `replaced` in the
+data folder and never removed.
+
 `keel export json` prints a workspace or one project as the documented export format
 (docs/export-format.md), and `keel export csv` one project's tasks as a CSV table, each with or
 without --json; with -o they write the file and print nothing. CSV holds titles, names and
@@ -151,7 +155,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// Whether the command changes the workspace.
+    /// Whether the command changes a workspace or makes one, so that `write` runs it.
     #[must_use]
     pub const fn writes(&self) -> bool {
         match self {
@@ -167,8 +171,8 @@ impl Command {
                 TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
             ),
             Self::Exec(args) => !args.list,
-            Self::Workspace { .. }
-            | Self::Query(_)
+            Self::Workspace { command } => matches!(command, WorkspaceCommand::Restore { .. }),
+            Self::Query(_)
             | Self::Search(_)
             | Self::Workflow { .. }
             | Self::Field { .. }
@@ -194,6 +198,20 @@ pub enum WorkspaceCommand {
         /// Replace the file if it exists
         #[arg(long)]
         force: bool,
+    },
+    /// Create a workspace in the data folder from a backup file
+    ///
+    /// The workspace keeps its ID: it is the same workspace, not a copy. The whole backup is
+    /// checked before anything is written. When the workspace is in the data folder already the
+    /// restore is refused. No workspace folder is ever deleted. It takes no --workspace and no
+    /// --agent, and it records no author.
+    Restore {
+        /// The backup file, as `workspace backup` or Keel before a migration wrote it
+        file: PathBuf,
+        /// When the workspace is there already, move its folder to `replaced` in the data
+        /// folder and restore; only while no process has that workspace open
+        #[arg(long)]
+        set_aside_existing: bool,
     },
 }
 

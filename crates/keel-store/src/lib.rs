@@ -17,7 +17,7 @@
 //! exported and logs them durably, and, when asked, the records that other processes of the
 //! workspace appended to their own logs since it last looked. The commands that write the document are another layer's work.
 //! [`Store::write_backup`] writes a workspace to one backup file, which [`BackupArchive`] reads
-//! and checks.
+//! and checks, and [`restore_workspace`] makes a workspace folder of a data folder from it.
 //! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
 
 mod codec;
@@ -34,13 +34,16 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use entities::{StoredDependencies, StoredViews};
-pub use error::{StoreError, migration_backup_message, older_writer_message};
+pub use error::{
+    StoreError, migration_backup_message, older_writer_message, workspace_exists_message,
+};
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{
     BACKUP_FORMAT_VERSION, BackupArchive, BackupEntry, BackupManifest, BackupOptions,
     BackupOutcome, CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
-    PeerPolicy, SkipKind, Skipped, Source, Store, TakenIn, WorkspacePeek, peek_workspace,
+    PeerPolicy, RestoreOptions, RestoreOutcome, RestoreStage, SkipKind, Skipped, Source, Store,
+    TakenIn, WorkspacePeek, peek_workspace, restore_workspace,
 };
 pub use tree::Position;
 

@@ -1165,7 +1165,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, mpsc};
 
-    use keel_core::{Audit, ChangedEntity, ItemQuery, NodeKind, Timestamp, Tombstone};
+    use keel_core::{
+        Audit, BackupOptions, ChangedEntity, ItemQuery, NodeKind, RestoreOptions, Timestamp,
+        Tombstone, restore, restore_hooked,
+    };
 
     use crate::commands::WorkspaceInfo;
 
@@ -1591,6 +1594,119 @@ mod tests {
         assert_eq!(workspace_folders(data.path()), ["left-over"]);
         assert_ne!(info.workspace.id.to_string(), "left-over");
         assert!(folder.join(WORKSPACE_MARKER).is_file());
+    }
+
+    /// A restore that stops leaves an unfinished folder, which the next start finishes. The
+    /// workspace made there has an ID of its own, so the backup can be restored again.
+    #[test]
+    fn a_start_after_a_stopped_restore_does_not_take_the_backups_workspace_id() {
+        // At the fourth stage of a restore every file is written; the fifth is reached once the
+        // workspace that was there is set aside.
+        for (stops_at, sets_aside) in [(4, false), (5, true)] {
+            let source = Dir::new();
+            let empty = Dir::new();
+            let home = source.path().join(WORKSPACES_DIR).join("home");
+            let author =
+                AuthorContext::new(SystemIdSource::new().next_id::<PersonId>(), Client::App);
+            let mut core = Core::create(
+                &home,
+                "Home",
+                &default_first_person(),
+                CoreConfig::new(author),
+            )
+            .unwrap();
+            fs::write(home.join("attachments").join("note.txt"), b"note").unwrap();
+            let backup = source.path().join("home.keelbackup");
+            core.backup(&backup, BackupOptions::default()).unwrap();
+            drop(core);
+            let backed_up = list_workspaces(source.path()).unwrap()[0].id.unwrap();
+            let data = if sets_aside {
+                source.path()
+            } else {
+                empty.path()
+            };
+            let stages = std::cell::Cell::new(0);
+            let stopped = catch_unwind(AssertUnwindSafe(|| {
+                restore_hooked(
+                    data,
+                    &backup,
+                    RestoreOptions {
+                        set_aside_existing: sets_aside,
+                    },
+                    &|_| {
+                        stages.set(stages.get() + 1);
+                        if stages.get() == stops_at {
+                            std::panic::resume_unwind(Box::new("stopped"));
+                        }
+                    },
+                )
+            }));
+            assert!(stopped.is_err());
+
+            let (session, events) = open_or_create(data).unwrap();
+            let made = session.info().unwrap().workspace;
+            assert_eq!(made.name, DEFAULT_WORKSPACE_NAME);
+            assert_ne!(made.id, backed_up, "stopped at stage {stops_at}");
+            drop((session, events));
+
+            let report = restore(data, &backup, RestoreOptions::default()).unwrap();
+            assert_eq!(report.workspace_id, backed_up);
+            let ids: BTreeSet<_> = list_workspaces(data)
+                .unwrap()
+                .into_iter()
+                .map(|workspace| workspace.id)
+                .collect();
+            assert_eq!(ids, BTreeSet::from([Some(made.id), Some(backed_up)]));
+            assert_eq!(data.join("replaced").is_dir(), sets_aside);
+        }
+    }
+
+    /// A restore that fails leaves its folder with only the lock file, which is no unfinished
+    /// creation: a start leaves it alone and makes its workspace in a folder of its own.
+    #[test]
+    fn a_start_after_a_failed_restore_leaves_its_folder_alone() {
+        let source = Dir::new();
+        let data = Dir::new();
+        let home = source.path().join(WORKSPACES_DIR).join("home");
+        let author = AuthorContext::new(SystemIdSource::new().next_id::<PersonId>(), Client::App);
+        let mut core = Core::create(
+            &home,
+            "Home",
+            &default_first_person(),
+            CoreConfig::new(author),
+        )
+        .unwrap();
+        fs::write(home.join("attachments").join("note.txt"), b"note").unwrap();
+        let backup = source.path().join("home.keelbackup");
+        core.backup(&backup, BackupOptions::default()).unwrap();
+        drop(core);
+        let backed_up = list_workspaces(source.path()).unwrap()[0].id.unwrap();
+        let left = format!("{backed_up}-restored");
+        let folder = data.path().join(WORKSPACES_DIR).join(&left);
+        let stages = std::cell::Cell::new(0);
+        let failed = restore_hooked(data.path(), &backup, RestoreOptions::default(), &|_| {
+            stages.set(stages.get() + 1);
+            // Once the snapshot is written, a file is in the way of the backup's attachment.
+            if stages.get() == 3 {
+                fs::write(folder.join("attachments").join("note.txt"), b"in the way").unwrap();
+            }
+        });
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(workspace_folders(data.path()), std::slice::from_ref(&left));
+
+        let (session, events) = open_or_create(data.path()).unwrap();
+        let made = session.info().unwrap().workspace;
+        assert_ne!(made.id, backed_up);
+        drop((session, events));
+
+        let mut expected = vec![left, made.id.to_string()];
+        expected.sort();
+        assert_eq!(workspace_folders(data.path()), expected);
+        let in_left: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(in_left, ["workspace.lock"]);
     }
 
     #[test]

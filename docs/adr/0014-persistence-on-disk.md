@@ -28,13 +28,15 @@ history grows, and updates remain discrete units that a future relay can carry
    identifier. `KEEL_DATA_DIR` overrides it for tests and development runs. The folder is named
    by the workspace ID when the app creates it. A workspace is identified by the ID in its
    `workspace.json`, never by the name of its folder: a creation that is resumed in the folder an
-   interrupted creation left (point 8) keeps that folder's name, so the two can differ.
+   interrupted creation left (point 8) keeps that folder's name, and a restore names its folder
+   otherwise (point 12), so the two can differ.
 
    ```text
    <workspace-id>/
      workspace.json          # format version, workspace id, created_at (no business data);
                              # the folder is a workspace once it exists (point 8)
      workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
+     workspace.restoring     # beside it while a restore fills the folder (point 12)
      workspace.lock          # held shared by every open process, exclusively by a compactor
                              # and by a creation until it has committed (point 8)
      doc/
@@ -53,7 +55,8 @@ history grows, and updates remain discrete units that a future relay can carry
    ```
 
    Next to `workspaces/`, the data directory holds the backups Keel writes on its own,
-   `backups/<workspace-id>/` (point 11).
+   `backups/<workspace-id>/` (point 11), and the workspace folders a restore replaced,
+   `replaced/` (point 12).
 
 3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
    the segment is flushed (`sync_all`). A snapshot is written to a temporary file, flushed and
@@ -221,7 +224,10 @@ history grows, and updates remain discrete units that a future relay can carry
      a format this Keel understands, and `workspace.json` is absent. It then removes `doc/`
      (the snapshot, the logs and the peer slots the creation made), an empty `attachments/`, the
      marker's temporary file and, last, the marker, so that a clearing that is interrupted is
-     recognised again. What the creation command wrote goes with it, because a creation is
+     recognised again. A restore (point 12) copies files into `attachments/` and says so with
+     `workspace.restoring` before it does; where that file is, `attachments/` is removed with
+     everything in it, and the file before the marker. What the creation command wrote goes with
+     it, because a creation is
      acknowledged only after the rename. Everything else is refused, and neither `doc/`,
      `attachments/` nor the marker is removed: a folder without a marker that holds anything
      beyond the files a creation writes before it (`doc/`, `attachments/` or any other entry;
@@ -327,6 +333,62 @@ history grows, and updates remain discrete units that a future relay can carry
       on disk when it comes to write its backup names the file after the version it then holds. A
       build that writes these backups wrote its own before its first step, and that one holds the
       document from before.
+
+12. **Restoring a backup (#252).** `keel_core::restore` (`keel workspace restore <file>
+    [--set-aside-existing]`) makes a workspace folder of the data directory from a backup (points
+    10 and 11). The workspace keeps its ID: it is the same workspace, which sync relies on. A
+    restore does not go back in time: the document is a CRDT, so an older backup merged into a
+    newer copy changes nothing. It is a write to the data directory and not a command
+    ([ADR-0004](0004-single-write-path.md)): it makes no commit, no change has it as its author,
+    and it takes no peer slot and builds no index, which the first open does.
+
+    - **Checked first.** Nothing is written before the whole archive is read once: the manifest,
+      the size and SHA-256 of every entry (point 10, reading), and that `workspace.json` and the
+      snapshot load and name the manifest's workspace. On Windows a name ending in a period or a
+      space is refused too, since the file system would keep another one. A refused file leaves
+      the data directory as it was. Each entry is checked again while it is copied; a file that
+      changed in between fails the restore like any failed step, before the commit point.
+    - **A workspace that is there.** It is every folder of `workspaces/` whose `workspace.json`
+      names the ID, and a folder named by the ID, or as a restore names it, that is damaged (no
+      readable `workspace.json`, and not an unfinished creation). The restore is refused and
+      names the workspace and its folders, unless it is asked to set them aside. Then each must be free of processes, or the
+      restore is refused before anything of the backup is written: its `workspace.lock` is taken
+      exclusively, which every open of any build holds shared, and held until the folder is
+      moved, and no `peer.lock` of it may be held. A lock that cannot be asked about counts as held.
+    - **Order.** The new folder is made by the sequence of point 8, with the backup's
+      `workspace.json` as the marker's content, and every file is written and flushed. It is
+      named `<id>-restored`, or `<id>-restored-2` and so on while that name is taken, for
+      instance by the folder about to be replaced, and never by the bare ID: a client that
+      finishes an unfinished folder (point 8) may take the workspace ID from a name that is one,
+      as the app does, and would then make a second workspace under the backup's ID. Once its
+      lock is held the folders that hold the workspace are looked for again, so that one another
+      restore made meanwhile refuses this one. Then each replaced folder is moved to
+      `<data dir>/replaced/<workspace-id>-<time>/` (`<time>` in milliseconds since 1970; a name
+      that is taken gets `-2` and so on). The rename of `workspace.creating` to `workspace.json`
+      is the commit point. Nothing in a replaced folder is changed, and no code removes it.
+    - **A restore that fails** before the commit point moves back what it had moved and clears
+      what it wrote into its own folder, under that folder's lock. The folder stays, with only
+      `workspace.lock` in it. That file is never removed: a process that waits for it has it open
+      already, and would be granted a lock on a removed file while another locks a new one at the
+      same path, so two would hold the folder. Without a marker the folder is not a workspace and
+      not an unfinished one: it is not listed, the app does not finish it, it does not count as
+      the workspace being there, and the next restore takes it. What cannot be cleared stays as
+      an unfinished folder. When only the flush after the commit point fails, the workspace is
+      restored and the error says so.
+    - **A restore that is killed** leaves the new folder unfinished, which is not a workspace; the
+      next restore or creation at that place clears it. Killed before the move, what was there is
+      untouched. Killed between the move and the commit point, no workspace in `workspaces/` has
+      this ID and the replaced folder is whole in `replaced/`: restoring again, or moving that
+      folder back into `workspaces/`, gets the workspace back. An app started in between, with no
+      other workspace, creates its default workspace in the unfinished folder under an ID of its
+      own, so the backup restores again without setting anything aside.
+    - **Document only.** A backup with `attachments: false` restores the document with an empty
+      `attachments/`, and the report says so. The attachments of a replaced folder are not copied
+      over; they stay in `replaced/`.
+    - **Newer documents** restore as they are and open read-only (point 7). `last-workspace.json`
+      is not touched: it names a workspace by ID, which the restored one keeps.
+    - **Tests.** `crates/keel-core/tests/restore.rs` kills real processes at each stage of a
+      restore and shows the refusals leaving the data directory unchanged.
 
 ## Consequences
 

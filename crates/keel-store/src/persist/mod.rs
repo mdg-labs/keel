@@ -5,6 +5,7 @@
 //! <workspace>/
 //!   workspace.json            format version, workspace ID, creation time; no business data
 //!   workspace.creating        instead of workspace.json while a creation is unfinished
+//!   workspace.restoring       beside it while a restore fills the folder
 //!   workspace.lock            held shared by every open process, exclusively by a compactor
 //!   doc/
 //!     snapshot-<n>.bin        the whole document; the newest that loads is the base of a load
@@ -296,6 +297,7 @@ mod layout;
 mod log;
 mod peek;
 mod peer_lock;
+mod restore;
 mod snapshot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -324,6 +326,7 @@ pub use backup::{
 pub use create::CreateStage;
 pub use peek::{WorkspacePeek, peek_workspace};
 pub use peer_lock::{BusyHook, LockWaits, on_lock_busy};
+pub use restore::{RestoreOptions, RestoreOutcome, RestoreStage, restore_workspace};
 
 type Result<T> = std::result::Result<T, StoreError>;
 

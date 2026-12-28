@@ -135,6 +135,19 @@ pub enum StoreError {
     /// A backup was written by a newer Keel in a newer format.
     #[error("the backup has format version {found}; this Keel reads up to {supported}")]
     NewerBackup { found: u32, supported: u32 },
+    /// A restore found the backup's workspace in the data folder already and was not asked to
+    /// set it aside, or found one that appeared while it ran; nothing of the backup was
+    /// written.
+    #[error("{}", workspace_exists_message(.workspace, .name.as_deref(), .folders))]
+    WorkspaceExists {
+        workspace: String,
+        name: Option<String>,
+        folders: Vec<String>,
+    },
+    /// A restore was to set a workspace folder aside that a process has open, or that it cannot
+    /// tell of whether one has; nothing was moved.
+    #[error("{folder} is not set aside: {reason}")]
+    WorkspaceInUse { folder: String, reason: String },
     /// An earlier write did not reach the log, or the workspace lock was lost. The document in
     /// memory may hold changes the log does not, so nothing more is accepted until the
     /// workspace is opened again.
@@ -156,6 +169,17 @@ pub fn older_writer_message(writer: Client, supported: u32) -> String {
         "an older Keel ({name}) had this workspace open when it was opened here, so it was not \
          upgraded to schema version {supported} and is read-only here; close the older Keel and \
          open the workspace again"
+    )
+}
+
+/// What a user is told when a restore finds the workspace `workspace` in `folders` already.
+#[must_use]
+pub fn workspace_exists_message(workspace: &str, name: Option<&str>, folders: &[String]) -> String {
+    let name = name.map_or_else(String::new, |name| format!(" {name:?}"));
+    format!(
+        "the workspace{name} ({workspace}) is in this data folder already, in {}; a restore does \
+         not replace it unless asked to set it aside",
+        folders.join(" and ")
     )
 }
 
