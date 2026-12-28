@@ -1,7 +1,8 @@
-// Writes the license notices the installer ships: every Rust crate linked into Keel's programs and
-// every npm package bundled into the frontend, with its license texts. It only turns the reports
-// scripts/check-notices.sh collects into text; run that script, not this one.
-// Usage: node scripts/generate-notices.mjs <report directory> <output directory>
+// Writes the license notices the installer ships: the Rust standard library and every Rust crate
+// linked into Keel's programs, and every npm package bundled into the frontend, with their license
+// texts. It only turns the reports scripts/check-notices.sh collects, and the license files of the
+// Rust toolchain, into text; run that script, not this one.
+// Usage: node scripts/generate-notices.mjs <report directory> <output directory> <rustc sysroot>
 //
 // The output must be the same bytes on Windows and Linux, so it holds no paths, no dates and no
 // locale-dependent order.
@@ -9,7 +10,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const [reports, outDir] = process.argv.slice(2);
+const [reports, outDir, sysroot] = process.argv.slice(2);
 
 // Build tools whose own code ends up in the frontend bundle (Tailwind's CSS, Vite's preload helper,
 // Rolldown's module runtime), so they are listed although they are development dependencies.
@@ -163,17 +164,61 @@ function addVendoredTexts(packages) {
   });
 }
 
+// The standard library is linked into every program but is no crate of the dependency tree. Its
+// entry comes from the files the toolchain ships, and names no toolchain version, so toolchains that
+// ship the same texts give the same bytes.
+function standardLibrary() {
+  if (!sysroot) fail("no sysroot of the Rust toolchain given");
+  const read = (name) => {
+    const file = path.join(sysroot, "share", "doc", "rust", name);
+    try {
+      return normalize(readFileSync(file, "utf8"));
+    } catch (error) {
+      return fail(`cannot read the Rust toolchain's license file ${file} (${error.code})`);
+    }
+  };
+
+  // The entry of the whole source tree (`.`) in the toolchain's copyright report of the library.
+  const tree = read("COPYRIGHT-library.html").match(
+    /<b>File\/Directory:<\/b> <code>\.<\/code>\s*<\/p>\s*<p><b>License:<\/b> ([^<]+)<\/p>((?:\s*<p><b>Copyright:<\/b> [^<]+<\/p>)+)/,
+  );
+  if (!tree) fail("the toolchain's COPYRIGHT-library.html has no license and copyright for `.`");
+  const [, license, lines] = tree;
+  if (license !== "Apache-2.0 OR MIT") {
+    fail(`the Rust standard library declares ${license}, its entry is written for Apache-2.0 OR MIT`);
+  }
+  const holders = [...lines.matchAll(/<\/b> ([^<]+)<\/p>/g)].map((line) => line[1]);
+
+  const placeholder = "Copyright (c) <year> <copyright holders>";
+  const mit = read("licenses/MIT.txt");
+  if (!mit.includes(placeholder)) fail(`the toolchain's MIT.txt has no line "${placeholder}"`);
+  const copyrightLines = holders.map((holder) => `Copyright (c) ${holder}`).join("\n");
+
+  return {
+    name: "Rust standard library",
+    license,
+    copyright: holders,
+    url: "https://github.com/rust-lang/rust",
+    files: [
+      { name: "licenses/MIT.txt of the toolchain", text: mit.replace(placeholder, () => copyrightLines) },
+      { name: "licenses/Apache-2.0.txt of the toolchain", text: read("licenses/Apache-2.0.txt") },
+    ],
+  };
+}
+
 function render(title, intro, packages) {
   const rule = "-".repeat(78);
+  const label = (pkg) => [pkg.name, pkg.version].filter(Boolean).join(" ");
   const texts = new Map();
   const list = packages.map((pkg) => {
     for (const file of pkg.files) {
       if (!texts.has(file.text)) texts.set(file.text, []);
-      texts.get(file.text).push(`${pkg.name} ${pkg.version} (${file.name})`);
+      texts.get(file.text).push(`${label(pkg)} (${file.name})`);
     }
     return [
-      `${pkg.name} ${pkg.version}`,
+      label(pkg),
       `  License: ${pkg.license}`,
+      ...(pkg.copyright ?? []).map((holder) => `  Copyright: ${holder}`),
       ...(pkg.authors ? [`  Authors: ${pkg.authors}`] : []),
       ...(pkg.url ? [`  Source: ${pkg.url}`] : []),
     ].join("\n");
@@ -253,8 +298,8 @@ writeFileSync(
   path.join(outDir, "THIRD_PARTY_LICENSES_RUST.txt"),
   render(
     "Third-party licenses: Rust crates",
-    "The Rust crates linked into the Keel programs (the desktop app, keel and keel-mcp) on Windows.\nEach license text is printed once, under the packages it applies to.",
-    addVendoredTexts(addTexts(rustPackages(), cratesWithoutText)),
+    "The Rust standard library and the Rust crates linked into the Keel programs (the desktop app,\nkeel and keel-mcp) on Windows. Each license text is printed once, under the packages it applies to.",
+    [standardLibrary(), ...addVendoredTexts(addTexts(rustPackages(), cratesWithoutText))],
   ),
 );
 writeFileSync(

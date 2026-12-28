@@ -67,7 +67,8 @@ Windows 11). The full setup (install commands, Git Bash configuration, running t
 and the tests) is in [docs/development.md](docs/development.md); the rules that bind every change
 are in [CLAUDE.md](CLAUDE.md).
 
-The installer ships the license texts of the linked Rust crates and the bundled npm packages
-(`THIRD_PARTY_LICENSES_RUST.txt`, `THIRD_PARTY_LICENSES_NPM.txt`). `bash scripts/check-notices.sh`
-generates them with Cargo, Node and pnpm, so they need no tool of their own; after a dependency
-change, run it and commit the result. The gate fails while they are stale.
+The installer ships the license texts of the Rust standard library, the linked Rust crates and the
+bundled npm packages (`THIRD_PARTY_LICENSES_RUST.txt`, `THIRD_PARTY_LICENSES_NPM.txt`).
+`bash scripts/check-notices.sh` generates them with Cargo, Node and pnpm, so they need no tool of
+their own; after a dependency change, run it and commit the result. The gate fails while they are
+stale.

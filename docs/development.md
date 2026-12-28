@@ -246,7 +246,10 @@ and `THIRD_PARTY_LICENSES_NPM.txt`, from the dependency trees of `Cargo.lock` an
 `apps/desktop/pnpm-lock.yaml`, and compares them with the two files in the git index. When they are
 stale it has already rewritten them: review and stage them, then run
 `bash scripts/check-notices.sh` again. The same command regenerates them at any time, once the
-frontend dependencies are installed.
+frontend dependencies are installed. The Rust standard library's entry in the first file comes from
+the license files of the installed toolchain (`share/doc/rust/` in its sysroot) and names no
+toolchain version: a toolchain update leaves the file as it is unless those texts or the library's
+copyright line change, and then the step fails until the file is regenerated and committed.
 
 `pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
 Vite uses `strictPort`, so the command fails when something else already holds port 1420. The

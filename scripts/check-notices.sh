@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Regenerates the license notices the installer ships (THIRD_PARTY_LICENSES_RUST.txt and
 # THIRD_PARTY_LICENSES_NPM.txt) from the dependency trees of Cargo.lock and
-# apps/desktop/pnpm-lock.yaml, and fails when the result differs from the files in the git index.
-# This is also the command that regenerates them: run it, review and stage the rewritten files, run
-# it again. It reads the installed frontend dependencies, so run
+# apps/desktop/pnpm-lock.yaml and the Rust toolchain's license files, and fails when the result
+# differs from the files in the git index. This is also the command that regenerates them: run it,
+# review and stage the rewritten files, run it again. It reads the installed frontend dependencies,
+# so run
 # `pnpm --dir apps/desktop install --frozen-lockfile` first. Runs in Git Bash on Windows and in bash
 # on Linux. Usage: bash scripts/check-notices.sh
 set -euo pipefail
@@ -20,7 +21,7 @@ fail() {
   exit 1
 }
 
-for tool in cargo git node pnpm; do
+for tool in cargo git node pnpm rustc; do
   command -v "$tool" >/dev/null 2>&1 || fail "required tool '$tool' not found on PATH"
 done
 
@@ -41,10 +42,11 @@ pnpm --dir apps/desktop licenses list --json --prod >"$tmp/pnpm-prod.json" ||
   fail "pnpm licenses list --prod failed"
 pnpm --dir apps/desktop licenses list --json --dev >"$tmp/pnpm-dev.json" ||
   fail "pnpm licenses list --dev failed"
+sysroot="$(rustc --print sysroot)" || fail "rustc --print sysroot failed"
 
 # The generator writes into the temporary folder, so a failed run leaves the committed files
 # untouched.
-node scripts/generate-notices.mjs "$tmp" "$tmp" || fail "the notices generator failed"
+node scripts/generate-notices.mjs "$tmp" "$tmp" "$sysroot" || fail "the notices generator failed"
 for file in "${notices[@]}"; do
   [[ -s "$tmp/$file" ]] || fail "the notices generator wrote no $file"
   cp -- "$tmp/$file" "$file"
