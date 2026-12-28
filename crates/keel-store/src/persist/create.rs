@@ -42,7 +42,7 @@
 //! code does not know, next to a marker, are not touched. Nothing outside the given folder is
 //! touched.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,7 +50,8 @@ use std::time::Duration;
 use keel_domain::{Clock, IdSource, WorkspaceId};
 
 use super::layout::{
-    FORMAT_VERSION, Layout, WorkspaceFile, io_err, read_creating_file, sync_dir, write_atomic,
+    FORMAT_VERSION, Layout, WorkspaceFile, flush_file, io_err, read_creating_file, sync_dir,
+    write_atomic,
 };
 use super::{peer_lock, snapshot};
 use crate::doc::WorkspaceDoc;
@@ -147,15 +148,6 @@ pub(super) fn commit(layout: &Layout) -> Result<()> {
     fs::rename(&from, &to).map_err(|err| io_err(&to, &err))?;
     flush_file(&to)?;
     sync_dir(layout.root())
-}
-
-/// Flushes the file at `path` through a handle opened for writing, without changing it.
-fn flush_file(path: &Path) -> Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|err| io_err(path, &err))
 }
 
 /// [`StoreError::AlreadyExists`] when `workspace.json` is there, whatever it holds.
@@ -257,6 +249,8 @@ mod tests {
     use std::path::PathBuf;
 
     use keel_domain::{FixedClock, IdSourceExt, SeededIdSource, Timestamp};
+
+    use std::fs::OpenOptions;
 
     use super::*;
     use crate::persist::Store;

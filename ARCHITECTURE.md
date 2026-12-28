@@ -586,8 +586,9 @@ How to install the two programs, register the server in Claude Code and use them
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
   default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
-  `view list`, `history [<task or project>] [--since]`, and `export json`, the documented format of
-  [docs/export-format.md](docs/export-format.md)) and so do the write commands for projects
+  `view list`, `history [<task or project>] [--since]`, `export json`, the documented format of
+  [docs/export-format.md](docs/export-format.md), and `workspace backup <file>`, section 8) and
+  so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
   field|move|depend|undepend|delete|restore`); every other query and command of the core,
   workflows, fields, people, views and batches included, is reachable through `keel query` and
@@ -787,6 +788,11 @@ attachment store and the rebuildable `index-v<N>.sqlite`. The folder is named by
 it is created, except that a creation resumed in a folder an interrupted one left keeps that
 folder's name: a workspace is identified by the ID in its `workspace.json`, never by its folder's
 name.
+
+A backup is one zip file (`*.keelbackup`) written by `Core::backup` (`keel workspace backup`): a
+manifest with the SHA-256 and size of every other entry, `workspace.json`, one snapshot of the
+document with its history, and the attachments. Writing it changes nothing in the workspace
+(ADR-0014, point 10).
 
 ## 9. Quality: tests and CI
 

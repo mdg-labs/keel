@@ -263,6 +263,12 @@
 //! wait or fail. The `peek` module docs have what it reads, what it refuses and what it
 //! does while a writer appends or compacts.
 //!
+//! # Backups
+//!
+//! [`Store::write_backup`] writes the document and the attachments to one file outside the
+//! workspace folder, and [`BackupArchive`] reads and checks such a file. The `backup` module
+//! docs have the format and the rules.
+//!
 //! # Waiting for `workspace.lock`
 //!
 //! A lock that is released a moment late is waited for, not refused at once: on Unix a child
@@ -281,6 +287,7 @@
 //! back to the scan and a new slot as any open does. Nothing is written before a refusal, and no wait changes which lock is taken
 //! when. The `peer_lock` module docs have the details.
 
+mod backup;
 mod create;
 mod follow;
 mod layout;
@@ -309,6 +316,9 @@ use follow::{Follow, SegmentKey, SegmentRead};
 use layout::{Layout, io_err, sync_dir};
 use log::{AppendFault, LogWriter, Tail};
 
+pub use backup::{
+    BACKUP_FORMAT_VERSION, BackupArchive, BackupEntry, BackupManifest, BackupOptions, BackupOutcome,
+};
 pub use create::CreateStage;
 pub use peek::{WorkspacePeek, peek_workspace};
 pub use peer_lock::{BusyHook, LockWaits, on_lock_busy};
@@ -510,6 +520,8 @@ pub struct Store {
     usable: bool,
     /// A test hook: the next rewrite of the schema version register finds the log unwritable.
     fail_next_rewrite: bool,
+    /// A test hook: how many bytes the next backup writes before it fails.
+    fail_next_backup: Option<u64>,
     /// What the logs hold that the snapshot does not: what this process read and appended.
     log: LogStats,
     /// How far the logs of the other processes were read, for
@@ -905,6 +917,7 @@ impl Store {
             waits: LockWaits::default(),
             usable: true,
             fail_next_rewrite: false,
+            fail_next_backup: None,
             log: LogStats {
                 records: loaded.records,
                 bytes: loaded.bytes,
@@ -992,6 +1005,7 @@ impl Store {
             waits: LockWaits::default(),
             usable: true,
             fail_next_rewrite: false,
+            fail_next_backup: None,
             log: LogStats {
                 records: loaded.records,
                 bytes: loaded.bytes,

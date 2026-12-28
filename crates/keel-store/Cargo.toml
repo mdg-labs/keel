@@ -19,7 +19,15 @@ keel-domain = { path = "../keel-domain" }
 loro = "=1.20.0"
 serde = "1.0.230"
 serde_json = "1.0.157"
+# Checksum of every entry of a backup's manifest and of the attachments' content-addressed names.
+# Already used by keel-domain, so the graph gains no crate. MIT or Apache-2.0.
+sha2 = "0.11.3"
 thiserror = "2.0.21"
+# Writes and reads the backup file: a zip archive, which a person can open with Windows Explorer.
+# No features, so entries are stored uncompressed and no compression backend comes in. Already
+# shipped through tauri-plugin-updater, so the graph gains no crate. MIT; maintained by the
+# zip-rs organization.
+zip = { version = "9.10.1", default-features = false }
 
 [lints]
 workspace = true

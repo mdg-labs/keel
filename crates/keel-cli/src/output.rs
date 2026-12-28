@@ -9,9 +9,9 @@
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, ChangeView, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
-    HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView, SavedView,
-    Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+    AuditView, AuthorRef, BackupReport, ChangeView, FieldDef, FieldRef, FieldValueView,
+    HistoryEntryView, HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef,
+    ProjectView, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -43,6 +43,8 @@ pub enum Answer {
     Json(String),
     /// What the command found went into the file it names: nothing is printed.
     InFile,
+    /// The backup file that was written.
+    Backup(Box<BackupReport>),
     /// The names of the core's commands, one per line as text and an array as JSON.
     Names(&'static [&'static str]),
 }
@@ -71,6 +73,7 @@ impl Answer {
             Self::Written(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
             Self::InFile => Ok(String::new()),
+            Self::Backup(value) => to(value),
             Self::Names(value) => to(value),
         }
     }
@@ -92,6 +95,7 @@ impl Answer {
             Self::Written(written) => written.text(),
             Self::Json(value) => format!("{value}\n"),
             Self::InFile => String::new(),
+            Self::Backup(report) => backup_text(report),
             Self::Names(names) => names.join("\n") + "\n",
         }
     }
@@ -231,6 +235,35 @@ fn footer(what: &str, rows: usize, total: u64, offset: u32) -> String {
     } else {
         format!("Showing {first}-{last} of {total} {what}.\n")
     }
+}
+
+/// Where the backup is, and a line for each thing about it that the person has to know.
+fn backup_text(report: &BackupReport) -> String {
+    let mut out = format!(
+        "Backed up to {}: {} files, {} bytes.\n",
+        clean(&report.path.display().to_string()),
+        report.entries.len(),
+        report.size
+    );
+    for path in &report.mismatched_attachments {
+        let _ = writeln!(
+            out,
+            "Warning: {} does not have the content its name says; it is in the backup as it is.",
+            clean(path)
+        );
+    }
+    for damage in &report.left_out {
+        let _ = writeln!(
+            out,
+            "Warning: the log of peer {}, segment {}, could not be read from byte {}, so what only \
+             it holds is not in the backup: {}",
+            damage.peer,
+            damage.segment,
+            damage.offset,
+            clean(&damage.detail)
+        );
+    }
+    out
 }
 
 fn workspaces_text(workspaces: &[WorkspaceSummary]) -> String {

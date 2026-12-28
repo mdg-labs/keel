@@ -273,6 +273,28 @@ keel export json --project GRD -o garden.json
 
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 
+## Backup
+
+`keel workspace backup <file>` writes the whole workspace, with its history and its attachments,
+to one file, by convention named `*.keelbackup`. It is a zip archive (rename a copy to `.zip` to
+look inside it); [ADR-0014](adr/0014-persistence-on-disk.md) describes what it holds. The server
+has no tool for it.
+
+```bash
+keel workspace backup garden.keelbackup
+```
+
+A file that exists is not replaced without `--force`, and a destination inside the workspace folder
+is refused. The command prints where the backup is, how many files it holds and its size; with
+`--json` it prints the report, which lists every file with its size and SHA-256. It warns about an
+attachment whose content does not match its name, and about a log it could not read in full, whose
+unread changes the backup therefore may lack (`mismatched_attachments` and `left_out` in the
+report); the exit code is 0 then, because the backup was written.
+
+The backup itself changes nothing in the workspace, and it works on a read-only one. Opening the
+workspace for it is the same open as for any read: it migrates a document of an older version and
+repairs what a merge left.
+
 ## `keel query` and `keel exec`
 
 `keel query` runs one core `Query` and `keel exec` one core `Command`, each given as JSON, and

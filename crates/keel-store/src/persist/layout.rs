@@ -1,7 +1,7 @@
 //! The workspace folder: its paths, `workspace.json` and the small file helpers the other
 //! persistence modules share.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -167,24 +167,29 @@ impl Layout {
     }
 }
 
+/// The bytes of `workspace.json` and what they say, for a caller that copies the file.
+pub(crate) fn read_workspace_bytes(layout: &Layout) -> Result<(Vec<u8>, WorkspaceFile)> {
+    read_file_at(layout, &layout.workspace_file())
+}
+
 /// Reads and checks `workspace.json`, writing nothing. The format version is checked before
 /// the rest of the file is read, so a newer Keel's file is refused as such even if its other
 /// fields look different.
 pub(crate) fn read_workspace_file(layout: &Layout) -> Result<WorkspaceFile> {
-    read_file_at(layout, &layout.workspace_file())
+    Ok(read_workspace_bytes(layout)?.1)
 }
 
 /// Reads and checks the marker of an unfinished creation like `workspace.json`; `None` when
 /// there is no marker.
 pub(crate) fn read_creating_file(layout: &Layout) -> Result<Option<WorkspaceFile>> {
     match read_file_at(layout, &layout.creating_file()) {
-        Ok(file) => Ok(Some(file)),
+        Ok((_, file)) => Ok(Some(file)),
         Err(StoreError::NotAWorkspace(_)) => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
+fn read_file_at(layout: &Layout, path: &Path) -> Result<(Vec<u8>, WorkspaceFile)> {
     let shown = path.display().to_string();
     let bytes = match read_bounded(path) {
         Ok(bytes) => bytes,
@@ -219,7 +224,7 @@ fn read_file_at(layout: &Layout, path: &Path) -> Result<WorkspaceFile> {
     if file.format_version == 0 {
         return Err(bad("format_version 0".to_owned()));
     }
-    Ok(file)
+    Ok((bytes, file))
 }
 
 /// The file's first `MAX_WORKSPACE_FILE_BYTES + 1` bytes: more than the limit means too big.
@@ -292,6 +297,15 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(io_err(path, &err));
     }
     path.parent().map_or(Ok(()), sync_dir)
+}
+
+/// Flushes the file at `path` through a handle opened for writing, without changing it.
+pub(crate) fn flush_file(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|err| io_err(path, &err))
 }
 
 /// Makes the directory entries of `dir` (a new or renamed file) durable. Unix syncs the

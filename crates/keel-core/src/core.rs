@@ -324,8 +324,47 @@ pub struct LocalChanges {
     pub damage: Vec<LogDamage>,
 }
 
+/// What [`Core::backup`] is asked for besides the destination. The default is a backup of
+/// everything that replaces no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BackupOptions {
+    /// Replace a file that is at the destination already.
+    pub replace: bool,
+    /// Leave the attachments out.
+    pub document_only: bool,
+}
+
+/// One file a backup holds besides its manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupEntry {
+    /// The name in the archive, with `/` between folders.
+    pub path: String,
+    pub size: u64,
+    /// Lowercase hexadecimal.
+    pub sha256: String,
+}
+
+/// What [`Core::backup`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupReport {
+    pub path: PathBuf,
+    /// The size of the backup file in bytes.
+    pub size: u64,
+    pub entries: Vec<BackupEntry>,
+    /// The version of the document in the backup.
+    pub version: Version,
+    pub schema_version: u32,
+    /// Attachment files whose content does not have the SHA-256 their path says. They are in
+    /// the backup as they are.
+    pub mismatched_attachments: Vec<String>,
+    /// Where the logs on disk could not be read, and records that wait for predecessors that
+    /// are in no log. What only they hold is not in the backup. A snapshot is never listed: a
+    /// damaged one that may hold changes fails the backup.
+    pub left_out: Vec<LogDamage>,
+}
+
 /// A log of another process the call could not take in, and where it stopped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogDamage {
     /// The peer whose log it is.
     pub peer: PeerId,
@@ -1160,6 +1199,72 @@ impl Core {
         Ok(store.export_updates_since(&since.0)?)
     }
 
+    /// Writes the whole workspace to the backup file `dest`: the document with its history,
+    /// taken with every record the logs on disk hold, and the attachments. The format is
+    /// ADR-0014's. It writes nothing to the document, the logs or the index, sends no event and
+    /// does not compact, and it works on a read-only workspace.
+    ///
+    /// The file is written under a temporary name next to `dest` and moved there once it is
+    /// whole and flushed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] when something is at `dest` and `options` does not replace it,
+    /// or `dest` is inside the workspace folder. [`KeelError::Storage`] when the core is
+    /// closed, a file of the workspace cannot be read or is not a plain file, a snapshot newer
+    /// than the one the workspace was loaded from is damaged, or the backup cannot be written.
+    /// Nothing is at `dest` then that was not there before, except when the flush after the move
+    /// fails: the whole backup is at `dest` and the error is returned.
+    pub fn backup(
+        &mut self,
+        dest: &Path,
+        options: BackupOptions,
+    ) -> Result<BackupReport, KeelError> {
+        let at = self.config.clock.now();
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        let written = store.write_backup(
+            dest,
+            at,
+            keel_store::BackupOptions {
+                replace: options.replace,
+                document_only: options.document_only,
+            },
+        )?;
+        let orphaned = written.orphaned.into_iter().map(|at| LogDamage {
+            peer: at.peer,
+            segment: at.segment,
+            offset: at.offset,
+            detail: "a record whose predecessors are in no log".to_owned(),
+            retryable: false,
+        });
+        Ok(BackupReport {
+            path: dest.to_path_buf(),
+            size: written.size,
+            entries: written
+                .manifest
+                .entries
+                .into_iter()
+                .map(|entry| BackupEntry {
+                    path: entry.path,
+                    size: entry.size,
+                    sha256: entry.sha256.to_string(),
+                })
+                .collect(),
+            version: Version(written.version),
+            schema_version: written.manifest.schema_version,
+            mismatched_attachments: written.mismatched_attachments,
+            left_out: written
+                .skipped
+                .into_iter()
+                .filter_map(LogDamage::of)
+                .chain(orphaned)
+                .collect(),
+        })
+    }
+
     /// Takes in changes another replica exported, and makes them durable before returning.
     /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
     /// document lacks is refused, and `export_updates_since` of this document's version always
@@ -1614,6 +1719,15 @@ impl Core {
         } else {
             AppendFailure::BeforeWrite
         });
+    }
+
+    /// A test hook: the next backup fails to write once its file holds `after_bytes` bytes.
+    /// Not part of the API.
+    #[doc(hidden)]
+    pub fn fail_next_backup_write(&mut self, after_bytes: u64) {
+        if let Some(store) = self.store.as_mut() {
+            store.fail_next_backup_write(after_bytes);
+        }
     }
 
     /// A test hook: a second handle on the lock of the peer slot this core writes as, which

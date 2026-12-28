@@ -255,13 +255,54 @@ history grows, and updates remain discrete units that a future relay can carry
      busy slot is skipped, as one held by a live process is, and the next is tried. Nothing is
      written before a refusal, and no wait changes which lock is taken when.
 
+10. **A backup is one file (#251).** `Core::backup` (`keel workspace backup <file>`) writes a zip
+    archive, by convention `*.keelbackup`, format version 1, with its entries stored uncompressed:
+
+    ```text
+    manifest.json       format_version, workspace_id, workspace_name, schema_version, created_at,
+                        keel_version, attachments, and entries (path, size, sha256) for every
+                        other entry
+    workspace.json      the folder's file, byte for byte
+    doc/snapshot.bin    one snapshot of the whole document, history included
+    attachments/…       every file under attachments/
+    ```
+
+    - **What it holds.** The snapshot is exported from a copy of the document in memory into which
+      every peer's log, and any newer snapshot, on disk was read, so it holds what other processes
+      wrote since this one last looked. A snapshot newer than the one the document is based on
+      that cannot be read or is damaged fails the backup, as it fails a compaction (point 4), also
+      when the open passed it over for an older one: it may hold changes whose segments are gone
+      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). Where a log on disk cannot be read
+      (damage) or a record is orphaned (point 7), the report of the backup names it: what only that
+      log holds from there on is not in the backup
+      (`a_backup_says_what_of_a_damaged_log_it_does_not_hold`). The index, the lock files and the
+      peer slots are not part of it.
+    - **It writes nothing in the workspace folder** and does not compact, so it works on a
+      read-only workspace, both a newer one and one an older build holds (point 7). A destination
+      inside the folder is refused.
+    - **Attachments** are plain files in plain folders. A link or anything else under
+      `attachments/` fails the backup rather than being followed or left out, and so does a name an
+      archive entry cannot carry. A file whose content does not match its
+      `sha256/<first two characters>/<the rest>` path is included and reported.
+      `attachments` in the manifest is `false` for a backup of the document only.
+    - **Durability.** The archive is written to `<destination>.<process id>.tmp`, flushed and moved
+      to the destination, which is then flushed as in point 3; a write that fails leaves no file
+      under the destination's name. A destination that exists is not replaced unless asked for.
+      Without that request the move is a hard link, which fails on a name that was taken
+      meanwhile; a file system without hard links is looked at once more and renamed on.
+    - **Reading.** `BackupArchive::open` checks a backup whole before anything of it is used: a
+      format newer than this Keel reads is refused, the archive has to hold exactly the entries the
+      manifest lists, no listed name can leave the folder it is unpacked into, and every size and
+      checksum has to match.
+
 ## Consequences
 
 - Load = newest snapshot + all updates not yet in it. The CRDT spike measured Loro at 10,000 tasks:
   the snapshot alone loads and answers a first read in 122 ms; importing 10,000 further single-field
   updates one by one took another 157 ms, so a log that is never compacted still loads in about
   0.3 s at that size.
-- Backup (M5) is a copy of the `doc/` and `attachments/` folders, or an export of one snapshot.
+- A backup (point 10) is an export of one snapshot with the attachments, not a copy of `doc/`,
+  whose logs other processes append to while it would be read.
 - The snapshot and update formats and APIs are Loro's (ADR-0003); see "Loro 1.20.0 notes" below.
 
 ## Alternatives considered

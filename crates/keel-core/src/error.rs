@@ -167,6 +167,10 @@ pub enum ValidationError {
         first: String,
         second: String,
     },
+    /// A backup is not written to the destination named: something is there that it was not
+    /// told to replace, or the destination is inside the workspace folder.
+    #[error("{0}")]
+    BackupDestination(String),
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]
@@ -318,6 +322,9 @@ impl From<StoreError> for KeelError {
                 doc_version,
                 supported,
             },
+            StoreError::BackupExists(_) | StoreError::BackupInsideWorkspace(_) => {
+                ValidationError::BackupDestination(err.to_string()).into()
+            }
             StoreError::InvalidBlob(reason) | StoreError::ImportRejected(reason) => {
                 ValidationError::InvalidUpdates(reason).into()
             }

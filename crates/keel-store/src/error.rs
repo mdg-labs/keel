@@ -119,6 +119,18 @@ pub enum StoreError {
     /// The list of migrations has a gap, a duplicate or does not end at the current version.
     #[error("the migration registry is not contiguous: {0}")]
     BadRegistry(String),
+    /// A backup was to be written where something is already, without replacing it.
+    #[error("{0} exists already and is not replaced")]
+    BackupExists(String),
+    /// A backup was to be written into the folder it backs up.
+    #[error("{0} is inside the workspace folder; a backup is written outside it")]
+    BackupInsideWorkspace(String),
+    /// A file is not a whole backup.
+    #[error("{path} is not a backup Keel can use: {reason}")]
+    BadBackup { path: String, reason: String },
+    /// A backup was written by a newer Keel in a newer format.
+    #[error("the backup has format version {found}; this Keel reads up to {supported}")]
+    NewerBackup { found: u32, supported: u32 },
     /// An earlier write did not reach the log, or the workspace lock was lost. The document in
     /// memory may hold changes the log does not, so nothing more is accepted until the
     /// workspace is opened again.

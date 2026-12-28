@@ -15,6 +15,8 @@
 //! build has the workspace open for writing. It also takes in updates another replica
 //! exported and logs them durably, and, when asked, the records that other processes of the
 //! workspace appended to their own logs since it last looked. The commands that write the document are another layer's work.
+//! [`Store::write_backup`] writes a workspace to one backup file, which [`BackupArchive`] reads
+//! and checks.
 //! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
 
 mod codec;
@@ -35,8 +37,9 @@ pub use error::{StoreError, older_writer_message};
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{
-    CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
-    SkipKind, Skipped, Source, Store, TakenIn, WorkspacePeek, peek_workspace,
+    BACKUP_FORMAT_VERSION, BackupArchive, BackupEntry, BackupManifest, BackupOptions,
+    BackupOutcome, CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
+    PeerPolicy, SkipKind, Skipped, Source, Store, TakenIn, WorkspacePeek, peek_workspace,
 };
 pub use tree::Position;
 

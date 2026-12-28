@@ -180,6 +180,17 @@ impl Command {
 pub enum WorkspaceCommand {
     /// List the workspaces of the data folder
     List,
+    /// Write the workspace, its history and its attachments to one backup file
+    ///
+    /// Opening the workspace for it is the same open as for any read: it can first migrate a
+    /// document of an older version and repair what a merge left.
+    Backup {
+        /// The file to write, by convention named *.keelbackup
+        file: PathBuf,
+        /// Replace the file if it exists
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -23,6 +23,8 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
+//! [`Core::backup`] writes a whole workspace, history and attachments included, to one file.
+//!
 //! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
 //! other tools read (`docs/export-format.md`).
 //!
@@ -152,7 +154,9 @@ pub use commands::{
     default_data_dir, default_data_dir_with, list_workspaces,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
-pub use core::{Core, Executed, Imported, LocalChanges, LogDamage};
+pub use core::{
+    BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported, LocalChanges, LogDamage,
+};
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,

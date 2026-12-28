@@ -6,9 +6,9 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use keel_core::{
-    AgentIdentity, Client, CompactionPolicy, Core, DateFilter, ExportScope, Filter, HistoryEntity,
-    ItemKey, ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult,
-    SearchQuery, ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace,
+    AgentIdentity, BackupOptions, Client, CompactionPolicy, Core, DateFilter, ExportScope, Filter,
+    HistoryEntity, ItemKey, ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query,
+    QueryResult, SearchQuery, ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace,
     default_data_dir, list_workspaces, resolve_item, resolve_person, resolve_project,
     resolve_status, view_history, view_item, view_item_page, view_project, view_projects,
 };
@@ -60,7 +60,20 @@ fn answer(
     ) {
         return Ok(Answer::Workspaces(list_workspaces(&default_data_dir()?)?));
     }
-    let (core, _) = connect(settings, notes)?;
+    let (mut core, _) = connect(settings, notes)?;
+    if let Command::Workspace {
+        command: WorkspaceCommand::Backup { file, force },
+    } = command
+    {
+        let report = core.backup(
+            file,
+            BackupOptions {
+                replace: *force,
+                ..BackupOptions::default()
+            },
+        )?;
+        return Ok(Answer::Backup(Box::new(report)));
+    }
     if let Command::Export {
         command: ExportCommand::Json(args),
     } = command
@@ -156,7 +169,7 @@ fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> 
 
 fn ask(core: &Core, command: &Command) -> Result<Answer> {
     match command {
-        // `run` answers it before a workspace is chosen.
+        // `answer` answers them itself.
         Command::Workspace { .. } => Err(KeelError::Storage(
             "`workspace list` does not read inside a workspace".to_owned(),
         )),
