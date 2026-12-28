@@ -22,9 +22,10 @@ mod index {
     use std::time::{Duration, Instant};
 
     use keel_core::{
-        ChangedEntity, Command, CompactionPolicy, Core, Filter, ItemQuery, KeelError, Node, NodeId,
-        NodeKind, Person, PersonId, PersonKind, Place, Predicate, Query, QueryResult,
-        SYSTEM_PERSON, SteppingClock, Timestamp, Version, ViewId,
+        ChangedEntity, Command, CompactionPolicy, Core, Direction, Filter, ItemQuery, KeelError,
+        MAX_PAGE_LIMIT, Node, NodeId, NodeKind, Page, Person, PersonId, PersonKind, Place,
+        Predicate, Query, QueryResult, SYSTEM_PERSON, SortKey, SortSpec, SteppingClock, Timestamp,
+        Version, ViewId,
     };
     use keel_index::Index;
     use keel_store::test_support::Migration;
@@ -33,7 +34,7 @@ mod index {
 
     use crate::common::{
         TempDir, author, child_ids, children, config, copy_dir, create, create_item,
-        create_project, get_item, make, people, project_id, projects, retitle,
+        create_project, get_item, make, people, project_id, projects, retitle, walked,
     };
     use crate::support::generator::{World, command, key, seed, world};
 
@@ -346,6 +347,107 @@ mod index {
         // An import that brings nothing new leaves the index alone and current.
         assert!(!replica.import_updates(&blob).unwrap().changed);
         assert_equals_rebuild(&replica, "after a repeated import");
+    }
+
+    /// The nodes in the order of the tree key, as the index of `core` answers it.
+    fn in_tree_order(core: &Core, include_deleted: bool) -> Vec<NodeId> {
+        let query = Query::Items(ItemQuery {
+            sort: vec![SortSpec {
+                key: SortKey::Tree,
+                direction: Direction::Ascending,
+            }],
+            page: Page {
+                limit: MAX_PAGE_LIMIT,
+                offset: 0,
+            },
+            include_deleted,
+            ..ItemQuery::default()
+        });
+        match core.query(&query).unwrap() {
+            QueryResult::Items(page) => page.rows.into_iter().map(|row| row.node.id).collect(),
+            other => panic!("not items: {other:?}"),
+        }
+    }
+
+    /// The index is current, holds what a rebuild writes, and its tree order is the one the
+    /// listings of the children give.
+    fn assert_tree_order(core: &Core, context: &str) {
+        assert_equals_rebuild(core, context);
+        for include_deleted in [false, true] {
+            assert_eq!(
+                in_tree_order(core, include_deleted),
+                walked(core, include_deleted),
+                "{context}: deleted ones {include_deleted}"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_order_of_an_updated_index_is_that_of_a_rebuilt_one() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let mut core = create(&dir);
+        run(&mut core, create_project("Keel", "KEEL"));
+        let keel = project_id(&core, "KEEL");
+        let first = make(&mut core, NodeKind::Epic, keel, "First");
+        let second = make(&mut core, NodeKind::Epic, keel, "Second");
+        let a = make(&mut core, NodeKind::Task, first, "a");
+        let b = make(&mut core, NodeKind::Task, first, "b");
+        let c = make(&mut core, NodeKind::Task, first, "c");
+        make(&mut core, NodeKind::Subtask, a, "s");
+        assert_tree_order(&core, "after the creates");
+
+        let moved = |id, new_parent, place| Command::MoveItem {
+            id,
+            new_parent,
+            place,
+        };
+        run(&mut core, moved(c, first, Place::First));
+        assert_tree_order(&core, "after a move among siblings");
+        run(&mut core, moved(a, second, Place::Last));
+        assert_tree_order(&core, "after a subtree moved");
+        run(&mut core, Command::DeleteItem { id: first });
+        assert_tree_order(&core, "after a delete");
+        run(&mut core, Command::RestoreItem { id: b });
+        assert_tree_order(&core, "after a restore under a deleted parent");
+        run(&mut core, Command::RestoreItem { id: first });
+        assert_tree_order(&core, "after a restore");
+
+        drop(core);
+        let other_dir = tmp.path("other");
+        copy_dir(&dir, &other_dir);
+        let mut ours = Core::open(&dir, config(1, 600)).unwrap();
+        let mut theirs = Core::open(&other_dir, config(2, 601)).unwrap();
+        let since = ours.version().unwrap();
+        // Both move `a` and `b`, each elsewhere; one deletes `second` while the other moves `c`
+        // under it.
+        run(&mut ours, moved(a, keel, Place::First));
+        run(&mut ours, moved(b, first, Place::First));
+        run(&mut ours, Command::DeleteItem { id: second });
+        for command in [
+            moved(a, first, Place::First),
+            moved(c, second, Place::Last),
+            moved(b, second, Place::Last),
+        ] {
+            theirs.execute(&author(2), command).unwrap();
+        }
+        let from_theirs = theirs.export_updates_since(&since).unwrap();
+        let from_ours = ours.export_updates_since(&since).unwrap();
+        assert!(ours.import_updates(&from_theirs).unwrap().changed);
+        assert!(theirs.import_updates(&from_ours).unwrap().changed);
+        assert_tree_order(&ours, "after a concurrent move merge");
+        assert_tree_order(&theirs, "after the merge on the other replica");
+        // `c` is live under the deleted `second`, so it is listed under the project.
+        let parent = |include_deleted| get_item(&ours, c, include_deleted).unwrap().parent;
+        assert_eq!((parent(false), parent(true)), (keel, second));
+        let merged = in_tree_order(&ours, false);
+        assert_eq!(in_tree_order(&theirs, false), merged);
+
+        drop(ours);
+        fs::remove_file(dir.join("index.sqlite")).unwrap();
+        let rebuilt = Core::open(&dir, config(1, 602)).unwrap();
+        assert_tree_order(&rebuilt, "after a rebuild from scratch");
+        assert_eq!(in_tree_order(&rebuilt, false), merged);
     }
 
     #[test]

@@ -169,23 +169,23 @@ describe("the theme", () => {
   it("restyles the chart when .dark is set, without drawing it again", async () => {
     const shell = seed();
     seedOutline(shell);
-    // The chart is drawn once the order of the children has been read, however long that takes:
-    // the read is held back until it is clear that nothing is drawn before it.
+    // The chart is drawn once the items have been read, however long that takes: the read is held
+    // back until it is clear that nothing is drawn before it.
     let release = () => {};
     shell.state.gates.set(
-      "core_query:list_children",
+      "core_query:items",
       new Promise<void>((resolve) => {
         release = resolve;
       }),
     );
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(shell.callsOf("core_query:list_children")).not.toHaveLength(0));
+    await vi.waitFor(() => expect(shell.callsOf("core_query:items")).not.toHaveLength(0));
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(document.querySelector(".gantt_container")).toBeNull();
     release();
     await vi.waitFor(() => expect(barIds()).toHaveLength(5));
     // The chart lays itself out and scrolls to its first date after it is drawn: wait until nothing of it moves
-    // any more. What it draws is final by then, as it was not drawn before the read of the order was answered.
+    // any more. What it draws is final by then, as it was not drawn before the read of the items was answered.
     let last = "";
     await vi.waitFor(async () => {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -231,7 +231,7 @@ describe("the theme", () => {
 });
 
 describe("drawing the items", () => {
-  it("draws the items once after they and the order of their children are read", async () => {
+  it("draws the items once after they are read", async () => {
     const shell = seed();
     seedOutline(shell);
     const original = Gantt.getGanttInstance.bind(Gantt);
@@ -248,8 +248,7 @@ describe("drawing the items", () => {
     });
     await renderApp("/projects/p1/gantt");
     await vi.waitFor(() => expect(barIds()).toHaveLength(5));
-    // The order of the children of "e1" was read, and a read that arrived late would draw again.
-    expect(shell.callsOf("core_query:list_children")).not.toHaveLength(0);
+    // A read that arrived late would draw again.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(drawn).toBe(1);
   });

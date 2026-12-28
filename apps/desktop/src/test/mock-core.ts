@@ -204,6 +204,7 @@ const SORT_KEY: Shape<SortKey> = {
     updated_at: { type: true },
     deleted_at: { type: true },
     rank: { type: true },
+    tree: { type: true },
     custom: { type: true, field: true },
   },
 };
@@ -835,6 +836,14 @@ const SORT_BY_DELETION =
 const sortsByDeletion = (sort: SavedView_Serialize["sort"] | undefined) =>
   (sort ?? []).some((spec) => spec.key.type === "deleted_at");
 
+/** What `SavedView::validate` says of a sort by `tree`: the list offers no such order. */
+const SORT_BY_TREE =
+  "invalid: a saved view cannot sort by the place in the tree, because the list offers no such order";
+
+/** Whether a view's sort names the place in the tree, which a saved view cannot sort by. */
+const sortsByTree = (sort: SavedView_Serialize["sort"] | undefined) =>
+  (sort ?? []).some((spec) => spec.key.type === "tree");
+
 const MAX_EMAIL_CHARS = 254;
 
 /** The core's light email rule (`Person::validate_email`): one `@` with text on both sides, no whitespace. */
@@ -1054,6 +1063,35 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     state.projects.some((project) => project.id === id) ? id : projectOf(id);
   /** The node an item is under: the one set in `parents`, else its project. */
   const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
+  /**
+   * The IDs of the items as the core walks the tree for the `tree` sort key: depth-first from each
+   * project, siblings in the order of the fixtures. Without deleted items, a live item under a
+   * deleted one comes after the own children of its nearest live ancestor, by rank and then ID;
+   * with them, every item is walked under its parent.
+   */
+  const treeOrder = (includeDeleted: boolean): string[] => {
+    const deleted = (id: string) => state.items.some((item) => item.id === id && item.tombstone);
+    const byRank = (a: Node_Serialize, b: Node_Serialize) =>
+      Number(a.rank) - Number(b.rank) || a.id.localeCompare(b.id);
+    const shownUnder = (item: Node_Serialize) => {
+      let above = parentOf(item.id);
+      while (!includeDeleted && deleted(above)) above = parentOf(above);
+      return above;
+    };
+    const listed = state.items.filter((item) => includeDeleted || !item.tombstone);
+    const found: string[] = [];
+    const walk = (parent: string) => {
+      const below = listed.filter((item) => shownUnder(item) === parent);
+      const own = below.filter((item) => parentOf(item.id) === parent);
+      const adopted = below.filter((item) => parentOf(item.id) !== parent).sort(byRank);
+      for (const item of [...own, ...adopted]) {
+        found.push(item.id);
+        walk(item.id);
+      }
+    };
+    for (const project of state.projects) walk(project.id);
+    return found;
+  };
   /**
    * Stamps an edit of an item: the core raises `audit.updated_at` of an item whose stored value a
    * command changes. Moves, reorders, deletions and restores are changes of position or lifetime,
@@ -1416,8 +1454,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
-        // Only an order by the last change, the time of deletion or rank is read; any other keeps the
-        // order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
+        // Only an order by the last change, the time of deletion, rank or the tree is read; any other
+        // keeps the order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
         // the fixtures (the core orders them by ID).
         const sign = sort?.[0]?.direction === "descending" ? -1 : 1;
         if (sort?.[0]?.key.type === "updated_at") {
@@ -1432,6 +1470,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           });
         } else if (sort?.[0]?.key.type === "rank") {
           matching.sort((a, b) => sign * (Number(a.rank) - Number(b.rank)));
+        } else if (sort?.[0]?.key.type === "tree") {
+          const place = new Map(treeOrder(include_deleted === true).map((id, at) => [id, at]));
+          matching.sort((a, b) => sign * ((place.get(a.id) ?? 0) - (place.get(b.id) ?? 0)));
         }
         const limit = page?.limit ?? matching.length;
         return {
@@ -1632,6 +1673,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         >;
         if (created.name.trim() === "") throw refusal("invalid: the name is empty");
         if (sortsByDeletion(created.sort)) throw refusal(SORT_BY_DELETION);
+        if (sortsByTree(created.sort)) throw refusal(SORT_BY_TREE);
         if (created.scope.type === "project") {
           const { project } = created.scope;
           const owner = state.projects.find((candidate) => candidate.id === project);
@@ -1694,6 +1736,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (changes.length === 0) return executed(version, []);
         // The core checks the view the update leaves, whichever part it changes.
         if (sortsByDeletion(next.sort)) throw refusal(SORT_BY_DELETION);
+        if (sortsByTree(next.sort)) throw refusal(SORT_BY_TREE);
         // The inverse sets each part that changed back, and leaves the others alone.
         const inverse: Command_Serialize = {
           type: "update_view",

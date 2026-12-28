@@ -32,10 +32,11 @@
 //! workspace, here or when a view is read.
 //!
 //! The rules of `SavedView::validate` apply to the view a command leaves: a blank name, a filter
-//! or a sort beyond the limits, and a sort by the time of deletion (a view never lists deleted
-//! items, so the key orders nothing in it) are refused with [`ValidationError::View`]. A stored
-//! view that breaks one is still read as it is; an `UpdateView` that replaces the part that
-//! breaks it is accepted, and one that changes another part and leaves it in place is refused.
+//! or a sort beyond the limits, a sort by the time of deletion (a view never lists deleted
+//! items, so the key orders nothing in it) and a sort by the place in the tree (the list offers
+//! no such order) are refused with [`ValidationError::View`]. A stored view that breaks one is
+//! still read as it is; an `UpdateView` that replaces the part that breaks it is accepted, and
+//! one that changes another part and leaves it in place is refused.
 //!
 //! # Inverses
 //!

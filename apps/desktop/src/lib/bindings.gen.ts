@@ -2630,6 +2630,18 @@ export type SortKey = { type: "title" } |
  */
 { type: "deleted_at" } | { type: "rank" } | 
 /**
+ *  The node's place in a depth-first walk of the tree: a node comes before what is shown
+ *  under it, and the nodes shown under one node keep their sibling order, which a move
+ *  changes and `rank` does not. The projects come in list order (`rank`, then ID). A query
+ *  without `include_deleted` shows the live nodes below a deleted node under their nearest
+ *  live ancestor, after its own children, by `rank` and then ID; with it, every node is
+ *  walked where the tree keeps it. The walk is of the whole tree, so the nodes a filter
+ *  leaves keep their order. No two nodes share a place, so keys after this one change
+ *  nothing. A saved view whose sort names this key is refused: the list, the one view that
+ *  applies a sort, offers no such order.
+ */
+{ type: "tree" } | 
+/**
  *  A custom field's value by the field's current type: text and URL as text, numbers,
  *  dates, a checkbox (unchecked first), a single select by the option's place in the
  *  field's order. A multi select and a person field have no order; every node counts as

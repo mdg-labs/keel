@@ -36,6 +36,8 @@ enum Key {
     None,
     Number(f64),
     Text(String, String),
+    /// The places from the root down, one per node on the way.
+    Path(Vec<(u8, usize, String, Option<NodeId>)>),
 }
 
 impl<'a> Reference<'a> {
@@ -104,6 +106,45 @@ impl<'a> Reference<'a> {
         } else {
             self.nearest_live_ancestor(id)
         }
+    }
+
+    /// The place of `id` among what is shown beside it: a root by rank and then ID; a child of
+    /// the node it is shown under by its place among that node's children; after those, a node
+    /// listed under an ancestor of its parent, by rank and then ID.
+    fn place(&self, id: NodeId, listing: bool) -> (u8, usize, String, Option<NodeId>) {
+        let node = self.nodes[self.by_id[&id]].0;
+        let by_rank = |class| (class, 0, node.rank.as_str().to_owned(), Some(id));
+        let Some(parent) = self.parent(id) else {
+            return by_rank(0);
+        };
+        if listing && !self.nodes[self.by_id[&parent]].0.is_live() {
+            return by_rank(1);
+        }
+        // The world holds the children of one parent in sibling order.
+        let position = self
+            .world
+            .nodes
+            .iter()
+            .filter(|(_, above)| *above == parent)
+            .position(|(child, _)| child.id == id)
+            .expect("a child of its parent");
+        (0, position, String::new(), None)
+    }
+
+    /// The places from the root of the tree down to `id`.
+    fn path(&self, id: NodeId, listing: bool) -> Vec<(u8, usize, String, Option<NodeId>)> {
+        let mut path = vec![self.place(id, listing)];
+        let mut at = id;
+        while let Some(up) = if listing {
+            self.effective_parent(at)
+        } else {
+            self.parent(at)
+        } {
+            path.push(self.place(up, listing));
+            at = up;
+        }
+        path.reverse();
+        path
     }
 
     /// Whether a default listing leaves the live node out because of what is above it: it has
@@ -265,7 +306,11 @@ impl<'a> Reference<'a> {
             .collect();
         found.sort_by(|a, b| {
             for spec in &query.sort {
-                let (left, right) = (self.key(a, spec.key), self.key(b, spec.key));
+                let listing = !query.include_deleted;
+                let (left, right) = (
+                    self.key(a, spec.key, listing),
+                    self.key(b, spec.key, listing),
+                );
                 let order = match (&left, &right) {
                     (Key::None, Key::None) => Ordering::Equal,
                     (Key::None, _) => Ordering::Greater,
@@ -377,7 +422,7 @@ impl<'a> Reference<'a> {
         }
     }
 
-    fn key(&self, node: &Node, key: SortKey) -> Key {
+    fn key(&self, node: &Node, key: SortKey, listing: bool) -> Key {
         let text = |text: &str| Key::Text(text.to_ascii_lowercase(), text.to_owned());
         let date = |date: Option<LocalDate>| {
             date.map_or(Key::None, |date| {
@@ -416,6 +461,7 @@ impl<'a> Reference<'a> {
                 Key::Number(tombstone.deleted_at.as_millis() as f64)
             }),
             SortKey::Rank => Key::Text(node.rank.as_str().to_owned(), String::new()),
+            SortKey::Tree => Key::Path(self.path(node.id, listing)),
             SortKey::Custom { field } => {
                 let Some(def) = self.field(field) else {
                     return Key::None;

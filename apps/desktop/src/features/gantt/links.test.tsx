@@ -811,11 +811,11 @@ describe("keeping the links current", () => {
       });
     };
     const { client } = await renderApp("/projects/p1/gantt");
-    // Every other read of the chart has been answered: the items, the outline's order and the project's statuses.
+    // Every other read of the chart has been answered: the items and the project's statuses.
     const reads = () => client.getQueryCache().findAll({ predicate: (query) => queryType(query) !== "" && queryType(query) !== "list_dependencies" });
     await vi.waitFor(() => {
       expect(shell.callsOf("core_query:list_dependencies")).toHaveLength(1);
-      expect(reads().map(queryType)).toEqual(expect.arrayContaining(["items", "list_children", "get_project", "list_workflows"]));
+      expect(reads().map(queryType)).toEqual(expect.arrayContaining(["items", "get_project", "list_workflows"]));
       expect(reads().filter((query) => query.state.status !== "success" || query.state.fetchStatus !== "idle")).toEqual([]);
     });
     await settled();

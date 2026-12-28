@@ -26,7 +26,6 @@ import {
   withMove,
 } from "./edits";
 import { type GanttLink, pairText } from "./links";
-import { childrenRead } from "./use-gantt-items";
 
 /** The edit that is on its way: what the chart shows of it until the items have been read again. */
 type Pending =
@@ -61,13 +60,13 @@ type RowPress = Press &
 type Refresh = "dates" | "move" | "link";
 
 /**
- * The reads the chart is drawn from: the items, the children of each parent, which give their
- * order, and the dependencies, which give the links and whether each is violated. A change of
- * dates changes all three, a move the first two, and a link the last.
+ * The reads the chart is drawn from: the items, in the order of the tree, and the dependencies,
+ * which give the links and whether each is violated. A change of dates changes both, a move the
+ * first and a link the last.
  */
 const READS: Record<Refresh, readonly string[]> = {
-  dates: ["items", "list_children", "list_dependencies"],
-  move: ["items", "list_children"],
+  dates: ["items", "list_dependencies"],
+  move: ["items"],
   link: ["list_dependencies"],
 };
 
@@ -229,19 +228,8 @@ export function useGanttCommands({
       }
       if (switches === workspaceSwitches()) announceDestructive(executed, done);
       // The core reports the change through `core-changed`, which reads the items again; the new
-      // place is drawn until then, so the item does not jump back for a moment. The order of the
-      // children of the parent a row went under is read with them: the chart reads it only once
-      // that parent has more than one child, which this move may be what makes it, and rows with no
-      // order read yet stand in the order of their ranks.
-      const [refreshed, children] = await Promise.all([
-        refetchConfirmed(client, readsOf(refresh)),
-        next?.type === "move"
-          ? client
-              .fetchQuery({ ...childrenRead(next.move.home), staleTime: 0 })
-              .then(() => null, (failure: unknown) => (failure instanceof Error ? failure.message : String(failure)))
-          : null,
-      ]);
-      const failure = refreshed ?? children;
+      // place is drawn until then, so the item does not jump back for a moment.
+      const failure = await refetchConfirmed(client, readsOf(refresh));
       if (failure === null) {
         unconfirmed.current = false;
         return { type: "done" };

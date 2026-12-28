@@ -33,7 +33,7 @@ mod query {
 
     use crate::common::{
         TempDir, author, config, copy_dir, create, create_item, create_project, get_item, make,
-        project_id, retitle,
+        project_id, retitle, walked,
     };
     use crate::support::generator::{
         FIELD_TYPES, World, command, date, pick, seed, value_for, world,
@@ -431,7 +431,7 @@ mod query {
         fn sort(&mut self) -> Vec<SortSpec> {
             (0..self.byte() % 4)
                 .map(|_| {
-                    let key = match self.byte() % 11 {
+                    let key = match self.byte() % 12 {
                         0 => SortKey::Title,
                         1 => SortKey::Status,
                         2 => SortKey::Priority,
@@ -441,6 +441,7 @@ mod query {
                         6 => SortKey::UpdatedAt,
                         7 => SortKey::Rank,
                         8 => SortKey::DeletedAt,
+                        9 => SortKey::Tree,
                         _ => match self.field() {
                             Some((field, ..)) => SortKey::Custom { field },
                             None => SortKey::Custom { field: unknown() },
@@ -1088,6 +1089,118 @@ mod query {
             titles(&core, ItemQuery::default()),
             ["Keel", "b", "A", "a", "B"]
         );
+    }
+
+    /// The tree key orders depth-first with siblings in the tree's order, which a move changes
+    /// and `rank` does not; it reverses, pages, keeps its order under a filter and composes with
+    /// other keys.
+    #[test]
+    fn the_tree_key_orders_depth_first_in_sibling_order() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let first = make(&mut core, NodeKind::Epic, keel, "First");
+        let second = make(&mut core, NodeKind::Epic, keel, "Second");
+        let a = make(&mut core, NodeKind::Task, first, "a");
+        let b = make(&mut core, NodeKind::Task, first, "b");
+        make(&mut core, NodeKind::Subtask, a, "s");
+        make(&mut core, NodeKind::Task, keel, "c");
+        run(&mut core, create_project("Web", "WEB"));
+        let web = project_id(&core, "WEB");
+        make(&mut core, NodeKind::Task, web, "w");
+        for (id, new_parent) in [(second, keel), (b, first)] {
+            run(
+                &mut core,
+                Command::MoveItem {
+                    id,
+                    new_parent,
+                    place: Place::First,
+                },
+            );
+        }
+        let tree = |direction| sorted(SortKey::Tree, direction);
+        let wanted = ["Keel", "Second", "First", "b", "a", "s", "c", "Web", "w"];
+        assert_eq!(titles(&core, tree(Direction::Ascending)), wanted);
+        assert_eq!(ids(&core, tree(Direction::Ascending)), walked(&core, false));
+        assert_ne!(
+            titles(&core, sorted(SortKey::Rank, Direction::Ascending)),
+            wanted,
+            "a move keeps the rank"
+        );
+        let mut reversed = wanted;
+        reversed.reverse();
+        assert_eq!(titles(&core, tree(Direction::Descending)), reversed);
+
+        let paged: Vec<String> = (0..5)
+            .flat_map(|page| {
+                titles(
+                    &core,
+                    ItemQuery {
+                        page: Page {
+                            limit: 2,
+                            offset: page * 2,
+                        },
+                        ..tree(Direction::Ascending)
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(paged, wanted);
+
+        let below_epics = ItemQuery {
+            filter: predicate(Predicate::Kind {
+                kinds: vec![NodeKind::Task, NodeKind::Subtask],
+            }),
+            ..tree(Direction::Ascending)
+        };
+        assert_eq!(titles(&core, below_epics), ["b", "a", "s", "c", "w"]);
+
+        let composed = ItemQuery {
+            sort: vec![
+                SortSpec {
+                    key: SortKey::Priority,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key: SortKey::Tree,
+                    direction: Direction::Ascending,
+                },
+            ],
+            ..tree(Direction::Ascending)
+        };
+        run(
+            &mut core,
+            Command::UpdateItem {
+                id: a,
+                title: None,
+                start_date: Patch::Keep,
+                due_date: Patch::Keep,
+                priority: Patch::Set(Priority::Low),
+            },
+        );
+        assert_eq!(
+            titles(&core, composed),
+            ["a", "Keel", "Second", "First", "b", "s", "c", "Web", "w"]
+        );
+    }
+
+    /// A live item whose parent is deleted stands where `ListChildren` lists it: after the own
+    /// children of its nearest live ancestor. With deleted nodes listed it stands where the
+    /// tree keeps it.
+    #[test]
+    fn the_tree_key_places_an_item_under_a_deleted_parent_as_the_listing_does() {
+        let (_tmp, mut core, keel) = workspace_with_items();
+        let gone = make(&mut core, NodeKind::Epic, keel, "Gone");
+        let kept = make(&mut core, NodeKind::Task, gone, "Kept");
+        make(&mut core, NodeKind::Task, keel, "Own");
+        run(&mut core, Command::DeleteItem { id: gone });
+        run(&mut core, Command::RestoreItem { id: kept });
+        let tree = |include_deleted| ItemQuery {
+            include_deleted,
+            ..sorted(SortKey::Tree, Direction::Ascending)
+        };
+        assert_eq!(titles(&core, tree(false)), ["Keel", "Own", "Kept"]);
+        assert_eq!(ids(&core, tree(false)), walked(&core, false));
+        assert_eq!(titles(&core, tree(true)), ["Keel", "Gone", "Kept", "Own"]);
+        assert_eq!(ids(&core, tree(true)), walked(&core, true));
     }
 
     #[test]
@@ -3457,6 +3570,128 @@ mod query {
             median <= Duration::from_millis(50),
             "the query took {median:?}"
         );
+    }
+
+    /// 1,000 epics of 9 tasks each under one project: 10,000 items.
+    fn deep_workspace() -> (TempDir, Core, NodeId) {
+        let (tmp, mut core, keel) = workspace_with_items();
+        let epics: Vec<NodeId> = (0..1_000)
+            .collect::<Vec<_>>()
+            .chunks(500)
+            .flat_map(|chunk| {
+                let commands = chunk
+                    .iter()
+                    .map(|n| create_item(NodeKind::Epic, keel, &format!("Epic {n}")))
+                    .collect();
+                run(&mut core, Command::Batch { commands })
+                    .created
+                    .into_iter()
+                    .map(|created| match created {
+                        ChangedEntity::Item(id) => id,
+                        other => panic!("not an item: {other:?}"),
+                    })
+            })
+            .collect();
+        for chunk in epics.chunks(50) {
+            let commands = chunk
+                .iter()
+                .flat_map(|epic| {
+                    (0..9).map(|n| create_item(NodeKind::Task, *epic, &format!("Task {n}")))
+                })
+                .collect();
+            run(&mut core, Command::Batch { commands });
+        }
+        (tmp, core, keel)
+    }
+
+    /// Every page of the items of `project` in the order of `key`.
+    fn pages(core: &Core, project: NodeId, key: SortKey) -> Vec<keel_core::ItemRow> {
+        let mut rows = Vec::new();
+        loop {
+            let page = page_of(
+                core,
+                ItemQuery {
+                    filter: Filter::And(vec![
+                        predicate(Predicate::Project {
+                            projects: vec![project],
+                        }),
+                        Filter::Not(Box::new(predicate(Predicate::Kind {
+                            kinds: vec![NodeKind::Project],
+                        }))),
+                    ]),
+                    page: Page {
+                        limit: MAX_PAGE_LIMIT,
+                        offset: u32::try_from(rows.len()).unwrap(),
+                    },
+                    ..sorted(key, Direction::Ascending)
+                },
+            );
+            rows.extend(page.rows);
+            if rows.len() as u64 >= page.total {
+                return rows;
+            }
+        }
+    }
+
+    /// The items of a project as an outline, read in rank order with the children of each
+    /// parent that has more than one asked for on their own: the order they give.
+    fn outline_by_parent(core: &Core, project: NodeId) -> Vec<NodeId> {
+        fn walk(below: &BTreeMap<NodeId, Vec<NodeId>>, parent: NodeId, found: &mut Vec<NodeId>) {
+            for child in below.get(&parent).into_iter().flatten() {
+                found.push(*child);
+                walk(below, *child, found);
+            }
+        }
+        let mut below: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        for row in pages(core, project, SortKey::Rank) {
+            below
+                .entry(row.shown_parent.unwrap())
+                .or_default()
+                .push(row.node.id);
+        }
+        for (parent, rows) in &mut below {
+            if rows.len() > 1 {
+                *rows = crate::common::child_ids(core, *parent);
+            }
+        }
+        let mut found = Vec::new();
+        walk(&below, project, &mut found);
+        found
+    }
+
+    /// The outline of 10,000 items under 1,000 parents, read with one `ListChildren` per parent
+    /// and with the tree key. Run with
+    /// `cargo test --release -p keel-core --test query -- --ignored --nocapture benchmark_tree`.
+    #[test]
+    #[ignore = "benchmark: run with --release -- --ignored"]
+    fn benchmark_tree_order_with_10k_items() {
+        let (_tmp, core, keel) = deep_workspace();
+        assert!(core.index_is_current());
+        let timed = |read: &dyn Fn() -> Vec<NodeId>| {
+            let mut times = Vec::new();
+            let mut found = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                found = read();
+                times.push(start.elapsed());
+            }
+            times.sort();
+            (found, times[times.len() / 2])
+        };
+        let ids_by = |key| -> Vec<NodeId> {
+            pages(&core, keel, key)
+                .into_iter()
+                .map(|row| row.node.id)
+                .collect()
+        };
+        let (_, by_rank) = timed(&|| ids_by(SortKey::Rank));
+        let (before, by_parent) = timed(&|| outline_by_parent(&core, keel));
+        let (after, by_key) = timed(&|| ids_by(SortKey::Tree));
+        println!(
+            "outline of 10,000 items under 1,000 parents, median of 5: one list_children per parent {by_parent:?}, tree key {by_key:?} (the pages alone in rank order: {by_rank:?})"
+        );
+        assert_eq!(after.len(), 10_000);
+        assert_eq!(after, before);
     }
 
     // ---- saved views ---------------------------------------------------------------------

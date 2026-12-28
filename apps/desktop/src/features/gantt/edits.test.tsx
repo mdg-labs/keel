@@ -482,20 +482,9 @@ async function orphaned(ids: readonly string[]) {
   const invoke = internals.invoke;
   internals.invoke = async (command, args, options) => {
     const answer = (await invoke(command, args, options)) as { type?: string; value?: { rows: { node: { id: string }; shown_parent?: string }[] } };
-    const query = command === "core_query" ? (args as { query: { type: string; parent?: string; include_deleted?: boolean } }).query : null;
+    const query = command === "core_query" ? (args as { query: { include_deleted?: boolean } }).query : null;
     if (!query || query.include_deleted || answer.type !== "items" || !answer.value) return answer;
     for (const row of answer.value.rows) if (row.shown_parent === "x") row.shown_parent = "p1";
-    if (query.type === "list_children" && query.parent === "p1") {
-      // The live children of the project: its own, then `o`, which is shown under it, in the order of the fixtures.
-      const own = answer.value.rows.filter((row) => row.node.id !== "o");
-      const orphan = shell.state.items.find((item) => item.id === "o");
-      const rows = ids.flatMap((id) =>
-        id === "o" && orphan
-          ? [{ node: orphan, shown_status: orphan.status, shown_parent: "p1", project: "p1" }]
-          : own.filter((row) => row.node.id === id),
-      );
-      answer.value = { rows, total: rows.length } as never;
-    }
     return answer;
   };
   await renderApp("/projects/p1/gantt");

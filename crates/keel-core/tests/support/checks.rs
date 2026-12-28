@@ -147,8 +147,8 @@ fn search(text: &str, filter: Filter, include_deleted: bool) -> Query {
 /// The fixed list of queries every replica answers, built from the ids the (converged) document
 /// holds. It exercises the read-time rules of ARCHITECTURE.md section 4.1:
 ///
-/// * item listings: every node, with and without deleted ones; sorted by priority, due date and
-///   title, by status and start date, and by each of the first three custom fields; filtered by
+/// * item listings: every node, with and without deleted ones; in tree order, with and without
+///   them; sorted by priority, due date and title, by status and start date, and by each of the first three custom fields; filtered by
 ///   the first two statuses of each of the first three workflows, by each status category and
 ///   by not being in a todo status, by a custom field's emptiness (and by a checked box or a
 ///   number above 100 where the field has that type), by assignee, by being unassigned, by
@@ -204,6 +204,16 @@ pub fn probes(core: &Core) -> Vec<Probe> {
             false,
         ),
     ));
+    for include_deleted in [false, true] {
+        found.push(also_without_index(
+            format!("items: in tree order, deleted ones {include_deleted}"),
+            item_query(
+                Filter::default(),
+                vec![sorted(SortKey::Tree, Direction::Ascending)],
+                include_deleted,
+            ),
+        ));
+    }
     for category in [
         StatusCategory::Todo,
         StatusCategory::InProgress,

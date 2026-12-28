@@ -191,6 +191,24 @@ statements of the one read transaction above, from the same expression the filte
 for the status; `ListChildren` and `GetItem` (which carries `shown_status` and `project` next to
 its `parent`) take the same facts from the document.
 
+**Tree order.** `SortKey::Tree` orders `Query::Items` depth-first through the tree: a node before what
+is shown under it, the nodes under one node in their sibling order (which `MoveItem` sets and `rank`
+does not follow), the projects in list order. A live node below a deleted one stands where
+`ListChildren` lists it, after the own children of its nearest live ancestor; with `include_deleted`
+every node stands where the tree keeps it. It is a sort key and not a query of its own, so that the
+filter, the paging, the row facts and the document fallback are those of `Items`, and a client reads a
+whole outline in as many reads as it has pages, whatever the number of parents (the Gantt chart does).
+The order is computed when the query runs, by a recursive walk of the `parent_id` and `position`
+columns that builds a sortable path for each node. No place in the tree is stored, so moving a subtree
+writes no row for what is under it. A saved view cannot hold the key: the list, the one view that
+applies a sort, offers no such order, so `CreateView` and `UpdateView` refuse it as they refuse a
+sort by `deleted_at`. Every page of a tree-ordered query walks the whole tree. On 10,000 items under
+1,000 parents (`benchmark_tree_order_with_10k_items` in `crates/keel-core/tests/query.rs`, release
+build, Windows) the core took 480 to 590 ms for the outline in 10 pages, against 440 to 480 ms for
+10 pages in rank order followed by one `ListChildren` for each of the 1,001 parents: the key does
+not make the core faster, it takes the number of reads a client makes from one per parent to one per
+page.
+
 `Query::Search` is a full-text search over titles and descriptions (FTS5, tokenizer `unicode61` with
 `remove_diacritics 2`, Q12). Each term of the text (a piece between whitespace or control
 characters) is quoted and matched as a prefix: the tokens it is made of must follow one another in
@@ -404,8 +422,8 @@ their later edits merge.
 
 **Hierarchy rules** (domain, enforced by commands): projects are roots; epics live under projects;
 tasks under projects or epics; subtasks under tasks. An item cannot move to another project in M1.
-The tree's own sibling order is used for the outline and is set by create and move commands;
-`rank` orders items in flat views and board columns and is set by the reorder command.
+The tree's own sibling order is used for the outline (`SortKey::Tree`, section 3.2) and is set by
+create and move commands; `rank` orders items in flat views and board columns and is set by the reorder command.
 
 **Custom field types** (M1): text, number, date, single select, multi select, person, checkbox,
 URL. Field definitions are soft-deleted; values of deleted fields stay in the document and are

@@ -130,6 +130,27 @@ describe("the outline", () => {
     expect(router.state.location.search.item).toBeUndefined();
   });
 
+  it("reads the outline without asking for the children of any parent", async () => {
+    const shell = seed();
+    for (let index = 1; index <= 12; index += 1) {
+      addItem(shell, { id: `p${index}a`, kind: "epic", title: `Parent ${index}`, start: "2026-12-01" });
+    }
+    // The children are added after every parent, in another order than their parents and with ranks that run backwards.
+    for (let index = 12; index >= 1; index -= 1) {
+      addItem(shell, { id: `p${index}x`, title: "First", parent: `p${index}a`, rank: `${900 - index}` });
+      addItem(shell, { id: `p${index}y`, title: "Second", parent: `p${index}a`, rank: `${800 - index}` });
+    }
+    await openGantt();
+    const wanted = Array.from({ length: 12 }, (_, at) => [`p${at + 1}a`, `p${at + 1}x`, `p${at + 1}y`]).flat();
+    await vi.waitFor(() => expect(rowIds().slice(0, 6)).toEqual(wanted.slice(0, 6)));
+    expect(shell.callsOf("core_query:list_children")).toEqual([]);
+    const sorts = shell
+      .callsOf("core_query:items")
+      .map((call) => (call.payload as { query: { sort?: { key: { type: string } }[] } }).query.sort?.[0]?.key.type);
+    // The one page of the outline, whatever the number of parents; the other reads only count.
+    expect(sorts.filter((key) => key === "tree")).toHaveLength(1);
+  });
+
   it("puts an item whose parent the filter hides at the top, in the order of the tree", async () => {
     const shell = seed();
     seedOutline(shell);
