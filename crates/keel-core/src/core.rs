@@ -820,7 +820,9 @@ impl Core {
     }
 
     /// The whole document as sorted-key JSON, equal for equal documents. For tests and
-    /// diagnostics.
+    /// diagnostics: its shape follows the storage layout and can change with it. A client that
+    /// hands data to another tool uses [`export_json`](Self::export_json), whose format is
+    /// documented and versioned.
     ///
     /// # Errors
     ///

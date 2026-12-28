@@ -1,10 +1,12 @@
 //! The canonical export: the whole document as JSON that is equal for equal documents.
 //!
-//! Built for tests and diagnostics. Every root container, including one the schema does not
-//! know, is rendered from the stored data, not from the typed model, so a difference the typed
-//! readers would not notice still shows. A stored value JSON cannot hold is rendered as
-//! `{"$unsupported": <why>}` where it sits. Object keys are sorted; the tree is a nested outline
-//! in the order the document resolves siblings to, each node as `{"meta": <its metadata map, description included>, "children": [...]}`.
+//! Built for tests and diagnostics. It follows the storage layout and is not a format other tools
+//! read: that is `keel-core`'s `Core::export_json` (`docs/export-format.md`). Every root
+//! container, including one the schema does not know, is rendered from the stored data, not from
+//! the typed model, so a difference the typed readers would not notice still shows. A stored value
+//! JSON cannot hold is rendered as `{"$unsupported": <why>}` where it sits. Object keys are
+//! sorted; the tree is a nested outline in the order the document resolves siblings to, each node
+//! as `{"meta": <its metadata map, description included>, "children": [...]}`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

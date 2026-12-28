@@ -23,6 +23,9 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
+//! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
+//! other tools read (`docs/export-format.md`).
+//!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
 //! ```
@@ -132,6 +135,7 @@ mod config;
 mod core;
 mod error;
 mod event;
+mod export;
 mod hazard;
 pub mod normalize;
 mod pipeline;
@@ -153,6 +157,7 @@ pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, V
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
 };
+pub use export::{Export, ExportScope};
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use normalize::Normalized;
 pub use query::{

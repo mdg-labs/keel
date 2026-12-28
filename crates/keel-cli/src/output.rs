@@ -41,6 +41,8 @@ pub enum Answer {
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
+    /// What the command found went into the file it names: nothing is printed.
+    InFile,
     /// The names of the core's commands, one per line as text and an array as JSON.
     Names(&'static [&'static str]),
 }
@@ -68,6 +70,7 @@ impl Answer {
             Self::History(value, _) => to(value),
             Self::Written(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
+            Self::InFile => Ok(String::new()),
             Self::Names(value) => to(value),
         }
     }
@@ -88,6 +91,7 @@ impl Answer {
             Self::History(page, offset) => history_text(page, *offset),
             Self::Written(written) => written.text(),
             Self::Json(value) => format!("{value}\n"),
+            Self::InFile => String::new(),
             Self::Names(names) => names.join("\n") + "\n",
         }
     }

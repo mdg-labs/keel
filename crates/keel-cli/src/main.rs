@@ -127,7 +127,9 @@ fn execute(cli: &Cli) -> (Vec<String>, Result<String, Failure>) {
         Ok(answer) => answer,
         Err(failure) => return (done.notes, Err(failure)),
     };
-    let stdout = if cli.json || matches!(answer, Answer::Json(_)) {
+    // An answer that went into a file leaves standard output empty, with --json too.
+    let as_json = cli.json || matches!(answer, Answer::Json(_));
+    let stdout = if as_json && !matches!(answer, Answer::InFile) {
         match answer.json() {
             Ok(mut json) => {
                 json.push('\n');

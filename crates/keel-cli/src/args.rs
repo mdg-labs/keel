@@ -63,6 +63,9 @@ that changed nothing says so and exits with 0. `keel task create` with a descrip
 commands of the core (the task, then its description): when the second fails the task exists, the
 error names its key and says the description is missing, and the exit code is 1.
 
+`keel export json` prints a workspace or one project as the documented export format
+(docs/export-format.md), with or without --json; with -o it writes the file and prints nothing.
+
 `keel query` and `keel exec` run any query or command of the core given as JSON, so that workflows,
 fields, people, views and batches are reachable too; see `keel exec --help`. Their answer is
 always one JSON value on standard output, with or without --json. JSON that is not a query or a
@@ -130,6 +133,11 @@ pub enum Command {
     },
     /// What changed, newest first: one task or project, or the whole workspace
     History(HistoryArgs),
+    /// Hand the data of a workspace to other tools
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
     /// Run one core query given as JSON and print its result as JSON
     #[command(after_help = QUERY_HELP)]
     Query(QueryArgs),
@@ -162,7 +170,8 @@ impl Command {
             | Self::Field { .. }
             | Self::Person { .. }
             | Self::View { .. }
-            | Self::History(_) => false,
+            | Self::History(_)
+            | Self::Export { .. } => false,
         }
     }
 }
@@ -296,6 +305,26 @@ pub enum ViewCommand {
         #[command(flatten)]
         deleted: DeletedArgs,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExportCommand {
+    /// The whole workspace, or one project, as JSON in the format of docs/export-format.md
+    Json(ExportJsonArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ExportJsonArgs {
+    /// Only this project (key prefix, name or ID), with the people, the workflow and the fields it
+    /// uses
+    #[arg(long, value_name = "KEY")]
+    pub project: Option<String>,
+    /// Include what is deleted, each entity saying who deleted it and when
+    #[arg(long)]
+    pub include_deleted: bool,
+    /// Write to this file instead of standard output; a file that is there is replaced
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Args)]

@@ -1,18 +1,23 @@
 //! The reads: open the workspace as the agent, turn the arguments into a core query, and view
 //! what it answers. Nothing here changes a workspace.
 
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::path::Path;
+
 use keel_core::{
-    AgentIdentity, Client, CompactionPolicy, Core, DateFilter, Filter, HistoryEntity, ItemKey,
-    ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult, SearchQuery,
-    ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace, default_data_dir,
-    list_workspaces, resolve_item, resolve_person, resolve_project, resolve_status, view_history,
-    view_item, view_item_page, view_project, view_projects,
+    AgentIdentity, Client, CompactionPolicy, Core, DateFilter, ExportScope, Filter, HistoryEntity,
+    ItemKey, ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult,
+    SearchQuery, ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace,
+    default_data_dir, list_workspaces, resolve_item, resolve_person, resolve_project,
+    resolve_status, view_history, view_item, view_item_page, view_project, view_projects,
 };
 
 use crate::Failure;
 use crate::args::{
-    Command, FieldCommand, HistoryArgs, PageArgs, PersonCommand, ProjectCommand, SearchArgs,
-    TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand, WorkspaceCommand,
+    Command, ExportCommand, ExportJsonArgs, FieldCommand, HistoryArgs, PageArgs, PersonCommand,
+    ProjectCommand, SearchArgs, TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand,
+    WorkspaceCommand,
 };
 use crate::dependencies;
 use crate::output::Answer;
@@ -38,11 +43,15 @@ type Result<T> = std::result::Result<T, KeelError>;
 
 pub fn run(command: &Command, settings: &Settings) -> Done {
     let mut notes = Vec::new();
-    let answer = answer(command, settings, &mut notes).map_err(Failure::from);
+    let answer = answer(command, settings, &mut notes);
     Done { answer, notes }
 }
 
-fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
+fn answer(
+    command: &Command,
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> std::result::Result<Answer, Failure> {
     if matches!(
         command,
         Command::Workspace {
@@ -52,7 +61,52 @@ fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Re
         return Ok(Answer::Workspaces(list_workspaces(&default_data_dir()?)?));
     }
     let (core, _) = connect(settings, notes)?;
-    ask(&core, command)
+    if let Command::Export {
+        command: ExportCommand::Json(args),
+    } = command
+    {
+        return export_json(&core, args);
+    }
+    Ok(ask(&core, command)?)
+}
+
+/// The export as the core builds it, printed or written to the file `-o` names.
+fn export_json(core: &Core, args: &ExportJsonArgs) -> std::result::Result<Answer, Failure> {
+    let project = named_project(core, args.project.as_deref(), args.include_deleted)?;
+    let export = core.export_json(ExportScope {
+        project,
+        include_deleted: args.include_deleted,
+    })?;
+    let json = serde_json::to_string_pretty(&export)
+        .map_err(|error| Failure::Output(format!("cannot write the export as JSON: {error}")))?;
+    let Some(path) = &args.output else {
+        return Ok(Answer::Json(json));
+    };
+    replace_file(path, &(json + "\n"))
+        .map_err(|error| Failure::Output(format!("cannot write {}: {error}", path.display())))?;
+    Ok(Answer::InFile)
+}
+
+/// Puts `text` in the file at `path`, replacing one that is there. It is written to a new file
+/// next to it, which is then moved over it, so a failure leaves what was there as it was.
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "it names no file"))?
+        .to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = path.with_file_name(name);
+    let mut file = File::create_new(&temporary)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let moved = written.and_then(|()| fs::rename(&temporary, path));
+    if moved.is_err() {
+        // The temporary file is this call's own; what is reported is why the export failed.
+        let _ = fs::remove_file(&temporary);
+    }
+    moved
 }
 
 /// The workspace `settings` names, opened as the agent, with its ID. The notes of the open are
@@ -109,6 +163,10 @@ fn ask(core: &Core, command: &Command) -> Result<Answer> {
         // `main` runs them through `json`.
         Command::Query(_) | Command::Exec(_) => Err(KeelError::Storage(
             "`query` and `exec` do not run as a read of the commands".to_owned(),
+        )),
+        // `answer` runs it: it can fail to write a file, which is no error of the core.
+        Command::Export { .. } => Err(KeelError::Storage(
+            "`export` does not run as a query of the workspace".to_owned(),
         )),
         Command::Project { command } => project(core, command),
         Command::Task { command } => task(core, command),

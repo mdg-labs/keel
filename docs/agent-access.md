@@ -260,6 +260,19 @@ Example: a call of `create_task` and the answer's first fields.
 {"action":"created","changed":true,"id":"01a2843e-c056-7342-9fa9-9ce88bda0d2a","key":"GRD-7","kind":"task", ...}
 ```
 
+## Export
+
+`keel export json` writes the workspace, or one project with `--project <key>`, as documented,
+versioned JSON for other tools: [the export format](export-format.md). It prints the JSON, with or
+without `--json`; with `-o <file>` it writes the file, replacing one that is there, and prints
+nothing. `--include-deleted` adds what is deleted. The server has no tool for it.
+
+```bash
+keel export json --project GRD -o garden.json
+```
+
+In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
+
 ## `keel query` and `keel exec`
 
 `keel query` runs one core `Query` and `keel exec` one core `Command`, each given as JSON, and

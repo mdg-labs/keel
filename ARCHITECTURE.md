@@ -102,7 +102,7 @@ flowchart TB
 | `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
 | `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
-| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
+| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, `export_json(scope)`, change subscription, `export_updates_since` / `import_updates`. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
 | `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries, the write tools core commands. | `keel-core` only |
@@ -586,7 +586,8 @@ How to install the two programs, register the server in Claude Code and use them
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
   default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
   `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
-  `view list`, `history [<task or project>] [--since]`) and so do the write commands for projects
+  `view list`, `history [<task or project>] [--since]`, and `export json`, the documented format of
+  [docs/export-format.md](docs/export-format.md)) and so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
   field|move|depend|undepend|delete|restore`); every other query and command of the core,
   workflows, fields, people, views and batches included, is reachable through `keel query` and
@@ -631,8 +632,9 @@ How to install the two programs, register the server in Claude Code and use them
     for a command that changes something. JSON that is not a command (for `exec`) or a query (for
     `query`), including the other kind, is refused before the workspace is opened, with exit
     code 1 and the kind `validation`; a file or standard input that cannot be read is wrong
-    usage. `exec --list` prints `Command::NAMES` and opens no workspace. There is no option for
-    raw document updates, document export or SQL: only a `Query` or a `Command` reaches the core.
+    usage. `exec --list` prints `Command::NAMES` and opens no workspace. Neither has an option for
+    raw document updates, document export or SQL: only a `Query` or a `Command` reaches the core
+    through them.
   - *What writing does:* every write opens the workspace as the agent (client `cli`), resolves
     each name through the core's `resolve_*` functions, builds one core command and runs it, so a
     command is one commit and what a value may be is the command's rule: a refusal is printed as
