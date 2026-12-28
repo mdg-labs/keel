@@ -235,10 +235,18 @@ The gate runs, in order and stopping at the first failure: the frontend dependen
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
 `scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
 `keel-store` or `keel-index`), `cargo fmt`,
-`cargo clippy`, `cargo test`, the frontend check (typecheck, ESLint and both Vitest projects: the
-component tests in Chromium and the unit tests in node), `cargo deny check licenses` and
-`scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
+`cargo clippy`, `cargo test`, `scripts/check-bindings.sh` (the generated `bindings.gen.ts` is
+current), the frontend check (typecheck, ESLint and both Vitest projects: the component tests in
+Chromium and the unit tests in node), `cargo deny check licenses`, `scripts/check-npm-licenses.sh`
+and `scripts/check-notices.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
 `PATH`. The first run compiles the whole dependency tree, which takes several minutes.
+
+The last step regenerates the license notices the installer ships, `THIRD_PARTY_LICENSES_RUST.txt`
+and `THIRD_PARTY_LICENSES_NPM.txt`, from the dependency trees of `Cargo.lock` and
+`apps/desktop/pnpm-lock.yaml`, and compares them with the two files in the git index. When they are
+stale it has already rewritten them: review and stage them, then run
+`bash scripts/check-notices.sh` again. The same command regenerates them at any time, once the
+frontend dependencies are installed.
 
 `pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
 Vite uses `strictPort`, so the command fails when something else already holds port 1420. The
