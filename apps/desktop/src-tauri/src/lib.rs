@@ -57,6 +57,9 @@ fn bindings<R: Runtime>() -> Builder<R> {
             workspaces::workspace_open,
             workspaces::workspace_current,
             workspaces::update_prepare,
+            workspaces::workspace_backup,
+            workspaces::workspace_restore,
+            workspaces::backups_folder,
             hazard::data_dir_hazard,
         ])
         .events(collect_events![CoreChanged])
@@ -97,7 +100,9 @@ fn host<R: Runtime>(
 }
 
 /// The plugins of the app. The updater takes its public key and endpoint from `tauri.conf.json`
-/// and installs a package only when it is signed with the matching private key.
+/// and installs a package only when it is signed with the matching private key. The dialog plugin
+/// gives the native save and open dialogs, which answer with a path; reading and writing the file
+/// is the shell's, so the webview gets no file-system permission.
 fn plugins<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(
@@ -106,6 +111,7 @@ fn plugins<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
                 .build(),
         )
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
@@ -183,6 +189,28 @@ mod tests {
             release.pointer("/build/features"),
             Some(&serde_json::json!(["updates"]))
         );
+    }
+
+    /// The webview may ask for a path and nothing more: no other dialog, and no access to files.
+    #[test]
+    fn the_webview_may_open_the_save_and_open_dialogs_and_reach_no_file() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let granted: Vec<&str> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one.as_str().or_else(|| one["identifier"].as_str()).unwrap())
+            .collect();
+        let of = |plugin: &str| -> Vec<&str> {
+            granted
+                .iter()
+                .copied()
+                .filter(|one| one.starts_with(plugin))
+                .collect()
+        };
+        assert_eq!(of("dialog:"), ["dialog:allow-save", "dialog:allow-open"]);
+        assert_eq!(of("fs:"), Vec::<&str>::new());
     }
 
     #[cfg(not(feature = "updates"))]

@@ -6,7 +6,7 @@ The Rust standard library and the Rust crates linked into the Keel programs (the
 keel and keel-mcp) on Windows. Each license text is printed once, under the packages it applies to.
 
 ------------------------------------------------------------------------------
-Packages (279)
+Packages (282)
 ------------------------------------------------------------------------------
 
 Rust standard library
@@ -824,6 +824,11 @@ reqwest 0.13.5
   Authors: Sean McArthur <sean@seanmonstar.com>
   Source: https://github.com/seanmonstar/reqwest
 
+rfd 0.18.0
+  License: MIT
+  Authors: Poly <marynczak.bartlomiej@gmail.com>
+  Source: https://github.com/PolyMeilex/rfd
+
 rmcp 3.15.0
   License: Apache-2.0
   Source: https://github.com/modelcontextprotocol/rust-sdk/
@@ -983,6 +988,16 @@ tauri 2.13.0
   License: Apache-2.0 OR MIT
   Authors: Tauri Programme within The Commons Conservancy
   Source: https://github.com/tauri-apps/tauri
+
+tauri-plugin-dialog 2.9.0
+  License: Apache-2.0 OR MIT
+  Authors: Tauri Programme within The Commons Conservancy
+  Source: https://github.com/tauri-apps/plugins-workspace
+
+tauri-plugin-fs 2.8.0
+  License: Apache-2.0 OR MIT
+  Authors: Tauri Programme within The Commons Conservancy
+  Source: https://github.com/tauri-apps/plugins-workspace
 
 tauri-plugin-opener 2.7.3
   License: Apache-2.0 OR MIT
@@ -8936,6 +8951,8 @@ Applies to:
   raw-window-handle 0.6.2 (LICENSE-APACHE.md)
   sync_wrapper 1.0.3 (LICENSE)
   tauri 2.13.0 (LICENSE-APACHE-2.0)
+  tauri-plugin-dialog 2.9.0 (LICENSE_APACHE-2.0)
+  tauri-plugin-fs 2.8.0 (LICENSE_APACHE-2.0)
   tauri-plugin-opener 2.7.3 (LICENSE_APACHE-2.0)
   tauri-plugin-process 2.4.0 (LICENSE_APACHE-2.0)
   tauri-plugin-updater 2.14.1 (LICENSE_APACHE-2.0)
@@ -11001,6 +11018,60 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 Applies to:
+  rfd 0.18.0 (LICENSE)
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2022 Bartłomiej Maryńczak
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+Applies to:
+  rfd 0.18.0 (src/backend/xdg_desktop_portal/window_identifier/LICENSE)
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2020 Bilal Elmoussaoui
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+Applies to:
   rmcp 3.15.0 (LICENSE)
 ------------------------------------------------------------------------------
 
@@ -12369,6 +12440,8 @@ Creator: Person: Daniel Thompson-Yvetot
 ------------------------------------------------------------------------------
 Applies to:
   tauri 2.13.0 (LICENSE-MIT)
+  tauri-plugin-dialog 2.9.0 (LICENSE_MIT)
+  tauri-plugin-fs 2.8.0 (LICENSE_MIT)
   tauri-plugin-opener 2.7.3 (LICENSE_MIT)
   tauri-plugin-process 2.4.0 (LICENSE_MIT)
   tauri-plugin-updater 2.14.1 (LICENSE_MIT)
@@ -12401,6 +12474,8 @@ SOFTWARE.
 
 ------------------------------------------------------------------------------
 Applies to:
+  tauri-plugin-dialog 2.9.0 (LICENSE.spdx)
+  tauri-plugin-fs 2.8.0 (LICENSE.spdx)
   tauri-plugin-opener 2.7.3 (LICENSE.spdx)
   tauri-plugin-process 2.4.0 (LICENSE.spdx)
   tauri-plugin-updater 2.14.1 (LICENSE.spdx)

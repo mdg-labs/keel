@@ -18,6 +18,10 @@
 //! Switching opens the other workspace first and lets go of the open one only when that has
 //! worked, so a switch that fails leaves the open workspace as it was.
 //!
+//! An update and a restore that sets a folder aside need the app to hold no workspace: it closes
+//! the open one once the calls running on it have finished, refuses every call meanwhile and opens
+//! the same workspace, by its ID, afterwards.
+//!
 //! Other local processes (the CLI, the MCP server) write to the same workspace folder. While a
 //! workspace is open, a thread of its own asks the core to take in what they wrote
 //! ([`Session::look`], ADR-0012), every [`Host::look_every`]; the core announces what it took in
@@ -35,10 +39,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, Client, Command, Core, CoreConfig, EntityId, Executed, IdSource, IdSourceExt,
-    KeelError, LogDamage, NewPerson, Person, PersonId, PersonKind, Query, QueryResult,
-    SYSTEM_PERSON, Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary,
-    list_workspaces,
+    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig, EntityId,
+    Executed, IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, Person, PersonId, PersonKind,
+    Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Subscription, SystemIdSource,
+    Workspace, WorkspaceId, WorkspaceSummary, list_workspaces, restore,
 };
 use uuid::Uuid;
 
@@ -53,7 +57,7 @@ const LOCK_FILE: &str = "workspaces.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// The pause between two attempts to take the lock.
 const LOCK_POLL: Duration = Duration::from_millis(25);
-/// How long closing for an update waits for the calls that are running on the workspace.
+/// How long closing the workspace waits for the calls that are running on it.
 const CLOSE_WAIT: Duration = Duration::from_secs(30);
 /// The file, directly in the data directory, that remembers the workspace that was open last.
 const REMEMBER_FILE: &str = "last-workspace.json";
@@ -181,6 +185,22 @@ impl Session {
     /// Answers `query`.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         self.core()?.query(query)
+    }
+
+    /// Writes the whole workspace to the backup file `dest`, replacing a file that is there: the
+    /// save dialog that names `dest` asks about that before it answers. Also says whether the
+    /// workspace is read-only because a newer Keel wrote it, which a restore of the file is too.
+    pub fn backup(&self, dest: &Path) -> Result<(BackupReport, bool), KeelError> {
+        let mut core = self.core()?;
+        let report = core.backup(
+            dest,
+            BackupOptions {
+                replace: true,
+                document_only: false,
+            },
+        )?;
+        let newer = core.is_read_only() && core.older_writer().is_none();
+        Ok((report, newer))
     }
 
     /// The workspace, the person the app acts as and whether commands are refused.
@@ -671,12 +691,19 @@ impl AppState {
 
     fn close_for_update_within(&self, wait: Duration) -> Result<(), CommandError> {
         let _one_change = self.changing();
+        self.close_locked("Keel closed the workspace to install an update", wait)
+            .map(drop)
+    }
+
+    /// [`close_for_update`](Self::close_for_update) for a caller that holds the lock of changes;
+    /// `why` is what the calls made meanwhile are told. Returns whether a workspace was closed.
+    fn close_locked(&self, why: &str, wait: Duration) -> Result<bool, CommandError> {
         let Some(mut session) = self.open_session() else {
-            return Ok(());
+            return Ok(false);
         };
         let closed = Phase::Failed {
             error: CommandError::Startup {
-                message: "Keel closed the workspace to install an update".to_owned(),
+                message: why.to_owned(),
             },
             reopen: Some(session.workspace_id()),
         };
@@ -687,7 +714,7 @@ impl AppState {
             match Arc::try_unwrap(session) {
                 Ok(last) => {
                     drop(last);
-                    return Ok(());
+                    return Ok(true);
                 }
                 Err(held) => session = held,
             }
@@ -699,6 +726,34 @@ impl AppState {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Restores the backup at `file` into the data folder, with `keel_core::restore`, whose
+    /// answer is the inner result.
+    ///
+    /// With `set_aside_existing` the folder that holds the backup's workspace is moved away, which
+    /// the core does only while no process has it open, this app included. The open workspace is
+    /// therefore closed first, as for an update, and opened again afterwards whether the restore
+    /// worked or not. It is opened by its ID, so when it is the one that was restored it is the
+    /// restored one that opens. The outer error is why nothing was restored at all.
+    pub fn restore(
+        &self,
+        file: &Path,
+        set_aside_existing: bool,
+    ) -> Result<Result<RestoreReport, KeelError>, CommandError> {
+        let data_dir = self.data_dir()?;
+        let run = || restore(data_dir, file, RestoreOptions { set_aside_existing });
+        if !set_aside_existing {
+            return Ok(run());
+        }
+        let _one_change = self.changing();
+        let closed =
+            self.close_locked("Keel closed the workspace to restore a backup", CLOSE_WAIT)?;
+        let restored = run();
+        if closed {
+            self.retry_locked();
+        }
+        Ok(restored)
     }
 
     /// Lets go of the open workspace and waits until every thread that looked at it has ended,
@@ -1257,6 +1312,12 @@ mod tests {
         let info = session.info().unwrap();
         assert!(info.read_only);
         assert_eq!(info.older_writer, Some(Client::Mcp));
+        // It backs up all the same, and is not said to restore read-only: the restored folder is
+        // held by nothing and migrates.
+        let file = data.path().join("home.keelbackup");
+        let (_report, restores_read_only) = session.backup(&file).unwrap();
+        assert!(!restores_read_only);
+        assert!(file.is_file());
         drop((session, events, older));
 
         let (session, _events) = open_or_create(data.path()).unwrap();

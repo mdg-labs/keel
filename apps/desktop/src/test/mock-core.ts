@@ -32,7 +32,9 @@ import type {
   Status_Serialize,
   SyncedFolder,
   ViewScope,
+  WorkspaceBackup,
   WorkspaceInfo_Serialize,
+  WorkspaceRestore_Serialize,
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
@@ -137,6 +139,15 @@ export function field(
     tombstone: null,
   };
 }
+
+/** What the mock knows of a backup file: the workspace it holds. */
+export type MockBackup = {
+  id: string;
+  name: string;
+  attachmentsInBackup?: boolean;
+  /** A newer Keel wrote the workspace. */
+  readOnly?: boolean;
+};
 
 /** The answer of `workspace_info`. */
 export function workspaceInfo(
@@ -1003,6 +1014,18 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     openWorkspaceId: "w1",
     /** The synced folder `data_dir_hazard` reports, or `null` for none. */
     dataDirHazard: null as SyncedFolder | null,
+    /** The file the save dialog answers with, or `null` for a dialog that is closed without one. */
+    savePath: "D:\\Backups\\home.keelbackup" as string | null,
+    /** The file the open dialog answers with, or `null` for a dialog that is closed without one. */
+    openPath: "D:\\Backups\\home.keelbackup" as string | null,
+    /** The folder `backups_folder` answers with, or `null` while Keel has written no backup. */
+    backupsFolder: null as string | null,
+    /** What `workspace_backup` reports beside the path, where it is not a plain backup. */
+    backupReport: {} as Partial<WorkspaceBackup>,
+    /** The files `workspace_restore` takes as backups, by path; any other is refused. */
+    backupFiles: new Map<string, MockBackup>(),
+    /** The IDs of the workspaces another program has open, whose folder cannot be set aside. */
+    heldElsewhere: new Set<string>(),
   };
 
   /**
@@ -1221,6 +1244,50 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     return rows;
   }
 
+  /** `workspace_restore`: it writes nothing unless the whole restore goes through. */
+  function restoreBackup({
+    path,
+    setAsideExisting,
+  }: {
+    path: string;
+    setAsideExisting: boolean;
+  }): WorkspaceRestore_Serialize {
+    const backup = state.backupFiles.get(path);
+    if (!backup) {
+      throw {
+        kind: "validation",
+        message: `invalid: ${path} is not a backup Keel can use: it is not a zip archive`,
+      } satisfies CommandError;
+    }
+    const existing = state.workspaces.filter((workspace) => workspace.id === backup.id);
+    const folders = existing.map((workspace) => workspace.dir);
+    if (existing.length > 0) {
+      if (!setAsideExisting) return { outcome: "exists", name: backup.name, folders };
+      if (state.heldElsewhere.has(backup.id)) {
+        return {
+          outcome: "in_use",
+          message: `invalid: a process has ${folders[0]} open; close it and restore again`,
+        };
+      }
+    }
+    for (const workspace of existing) state.workspaces.splice(state.workspaces.indexOf(workspace), 1);
+    state.workspaces.push({
+      id: backup.id,
+      dir: `C:\\data\\workspaces\\${backup.id}-restored`,
+      name: backup.name,
+      read_only: backup.readOnly === true,
+      problem: null,
+    });
+    return {
+      outcome: "restored",
+      workspace: backup.id,
+      name: backup.name,
+      read_only: backup.readOnly === true,
+      attachments_in_backup: backup.attachmentsInBackup !== false,
+      set_aside: existing.map((_, index) => `C:\\data\\replaced\\${backup.id}-${index + 1}`),
+    };
+  }
+
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
@@ -1310,6 +1377,26 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return openWorkspace();
       case "data_dir_hazard":
         return state.dataDirHazard;
+      case "plugin:dialog|save":
+        return state.savePath;
+      case "plugin:dialog|open":
+        return state.openPath;
+      case "backups_folder":
+        return state.backupsFolder;
+      case "workspace_backup": {
+        const { path } = payload as { path: string };
+        if (state.startupError) throw state.startupError;
+        return {
+          path,
+          size: "1234567",
+          restores_read_only: false,
+          unread_changes: 0,
+          mismatched_attachments: 0,
+          ...state.backupReport,
+        } satisfies WorkspaceBackup;
+      }
+      case "workspace_restore":
+        return restoreBackup(payload as { path: string; setAsideExisting: boolean });
       case "workspace_create": {
         const { name } = payload as { name: string };
         const id = `w${state.workspaces.length + 1}`;

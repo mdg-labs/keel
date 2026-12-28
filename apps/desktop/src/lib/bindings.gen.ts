@@ -61,6 +61,24 @@ export const commands = {
 	 */
 	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
 	/**
+	 * Writes the open workspace, with its history and attachments, to the backup file `path`,
+	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace.
+	 */
+	workspaceBackup: (path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { path }, options)),
+	/**
+	 * Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
+	 * without opening it. A workspace that is there already is answered as `exists`, unless
+	 * `set_aside_existing` is set: its folder is then moved to `replaced/`, for which the app closes
+	 * its open workspace and opens it again, the restored one when that is the one it was.
+	 */
+	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
+	/**
+	 * The folder of the backups Keel writes on its own before a migration (ADR-0014, point 11), when
+	 * there is one: where the dialog that picks a backup to restore starts, since the data directory
+	 * is in a hidden folder.
+	 */
+	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
+	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */
@@ -2902,6 +2920,25 @@ export type Workspace = {
 	audit: Audit,
 };
 
+/**  What `workspace_backup` wrote. */
+export type WorkspaceBackup = {
+	path: string,
+	/**  The size of the file in bytes, in decimal digits: it can pass what a number holds exactly. */
+	size: string,
+	/**  A newer Keel wrote the workspace, so a restore of this file opens read-only. */
+	restores_read_only: boolean,
+	/**
+	 *  How many places of other processes' logs could not be read; what only they hold from there
+	 *  on is not in the backup.
+	 */
+	unread_changes: number,
+	/**
+	 *  How many attachment files do not have the content their name says; they are in the backup
+	 *  as they are.
+	 */
+	mismatched_attachments: number,
+};
+
 /**  A workspace. */
 export type WorkspaceId = string;
 
@@ -2953,6 +2990,35 @@ export type WorkspaceInfo_Serialize = {
 	 */
 	older_writer?: Client,
 };
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore = WorkspaceRestore_Serialize | WorkspaceRestore_Deserialize;
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore_Deserialize = { outcome: "restored"; workspace: WorkspaceId; name?: string | null; 
+/**  A newer Keel wrote the workspace, so it opens read-only. */
+read_only: boolean; 
+/**  `false` for a backup of the document only: the restored workspace has no attachments. */
+attachments_in_backup: boolean; 
+/**  The folders that held the workspace are here now. */
+set_aside: string[] } | 
+/**  The workspace is there and was not to be set aside; nothing was written. */
+{ outcome: "exists"; name?: string | null; folders: string[] } | 
+/**  A process has the folder to set aside open; nothing of the backup was written. */
+{ outcome: "in_use"; message: string };
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore_Serialize = { outcome: "restored"; workspace: WorkspaceId; name: string | null; 
+/**  A newer Keel wrote the workspace, so it opens read-only. */
+read_only: boolean; 
+/**  `false` for a backup of the document only: the restored workspace has no attachments. */
+attachments_in_backup: boolean; 
+/**  The folders that held the workspace are here now. */
+set_aside: string[] } | 
+/**  The workspace is there and was not to be set aside; nothing was written. */
+{ outcome: "exists"; name: string | null; folders: string[] } | 
+/**  A process has the folder to set aside open; nothing of the backup was written. */
+{ outcome: "in_use"; message: string };
 
 /**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
 export type WorkspaceSummary = WorkspaceSummary_Serialize | WorkspaceSummary_Deserialize;

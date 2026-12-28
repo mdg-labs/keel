@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { SearchXIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,8 @@ import {
   storeRecentItem,
 } from "@/features/shell/device-state";
 import { EmptyState } from "@/features/shell/states";
+import { backUpWorkspace } from "@/features/workspaces/backup";
+import { useRestoreBackup } from "@/features/workspaces/restore";
 import { useReadOnly } from "@/lib/read-only";
 import { useBuiltinActions } from "./builtin-actions";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
@@ -195,6 +198,8 @@ export function CommandPalette({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { resolvedTheme, setTheme } = useTheme();
   const readOnly = useReadOnly();
+  const client = useQueryClient();
+  const restoreBackup = useRestoreBackup();
   const [creatingItemIn, setCreatingItemIn] = useState<string | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [showingShortcuts, setShowingShortcuts] = useState(false);
@@ -256,6 +261,8 @@ export function CommandPalette({
     openCreateItem: setCreatingItemIn,
     openCreateProject: () => setCreatingProject(true),
     openShortcuts: () => setShowingShortcuts(true),
+    backUpWorkspace: () => void backUpWorkspace(client),
+    restoreBackup,
   };
   useShortcuts(context, !open && creatingItemIn === null && !creatingProject && !showingShortcuts);
 

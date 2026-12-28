@@ -7,6 +7,7 @@ import { ActionRegistryProvider } from "@/features/commands/registry-context";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import type { WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
 import { useUndo } from "@/features/undo/use-undo";
+import { RestoreDialog } from "@/features/workspaces/restore-dialog";
 import { StartWorkspaces } from "@/features/workspaces/start-workspaces";
 import { useWorkspaceInfo } from "@/lib/use-core";
 import { readSidebarOpen, storeSidebarOpen } from "./device-state";
@@ -104,7 +105,7 @@ function ShellContent() {
 
 /**
  * The window: the shell, the one check for updates after start, which nothing waits for, and the
- * installation's dialog, which outlives a workspace that closes for it.
+ * dialogs of an installation and of a restore, which outlive a workspace that closes for them.
  */
 export function Shell() {
   useEffect(checkForUpdatesAtStart, []);
@@ -112,6 +113,7 @@ export function Shell() {
     <>
       <ShellContent />
       <UpdateDialog />
+      <RestoreDialog />
     </>
   );
 }

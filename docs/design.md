@@ -375,8 +375,8 @@ it too. Esc closes it, and focus returns to what had it before.
   first: "Recent items" (the last five opened here) while the field is empty, "Items" once it holds
   text. Text that is an item key (`KEEL-12`) finds that item, also by a key it had before; other text
   is searched once the typing has rested, and at most eight matches are listed. After the items come
-  the actions, in sections named by what they do: Go to, Create, Appearance, View and Projects for
-  the built-in ones, in the order they are registered. An action that does not apply where the user
+  the actions, in sections named by what they do: Go to, Create, Workspace, Appearance, View and
+  Projects for the built-in ones, in the order they are registered. An action that does not apply where the user
   is (New item outside a project) is not listed; typed text keeps the actions whose title or keywords
   have a word that begins with each of its words.
 - An item row is its kind icon (5.5), its item key (5.4) and its title in UI size, which truncates;

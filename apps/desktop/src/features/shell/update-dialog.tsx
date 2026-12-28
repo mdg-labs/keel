@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,6 +18,7 @@ import {
   type UpdateActivity,
   useUpdater,
 } from "./updater";
+import { useSwallowShortcuts } from "./use-swallow-shortcuts";
 
 const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
@@ -39,18 +40,7 @@ export function UpdateDialog() {
   const client = useQueryClient();
   const working = activity.type === "downloading" || activity.type === "installing";
   const open = working || (activity.type === "failed" && activity.stage !== "check");
-  // The palette (Ctrl K) and the sidebar of a narrow window (Ctrl B) open over a modal dialog.
-  useEffect(() => {
-    if (!working) return;
-    const swallow = (event: KeyboardEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    // On the window in the capture phase, ahead of every other listener.
-    window.addEventListener("keydown", swallow, true);
-    return () => window.removeEventListener("keydown", swallow, true);
-  }, [working]);
+  useSwallowShortcuts(working);
   // What was on show last stays while the dialog fades out.
   const [last, setLast] = useState(activity);
   if (open && last !== activity) setLast(activity);

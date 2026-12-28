@@ -19,6 +19,10 @@ export type ActionContext = {
   openCreateItem: (projectId: string) => void;
   openCreateProject: () => void;
   openShortcuts: () => void;
+  /** Backs the open workspace up to a file the person chooses. */
+  backUpWorkspace: () => void;
+  /** Restores a workspace from a backup file the person chooses. */
+  restoreBackup: () => void;
 };
 
 /** One thing the palette can do. */

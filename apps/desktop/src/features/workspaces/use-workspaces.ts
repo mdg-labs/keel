@@ -71,7 +71,7 @@ export function useStartWorkspaces(): UseQueryResult<WorkspaceSummary_Serialize[
  * project that was open last belongs to the workspace that was left, so the start page does not
  * go back to it.
  */
-function useShowOpened() {
+export function useShowOpened() {
   const client = useQueryClient();
   const navigate = useNavigate();
   return async (info: Parameters<typeof showOpenedWorkspace>[1]) => {

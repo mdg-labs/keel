@@ -1,5 +1,7 @@
 import {
   ActivityIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   CalendarIcon,
   ColumnsIcon,
   FolderIcon,
@@ -112,6 +114,22 @@ const FIXED_ACTIONS: readonly Action[] = [
     run: (context) => context.openCreateProject(),
   },
   {
+    id: "back-up-workspace",
+    title: "Back up workspace…",
+    group: "Workspace",
+    keywords: ["backup", "copy", "file"],
+    icon: ArchiveIcon,
+    run: (context) => context.backUpWorkspace(),
+  },
+  {
+    id: "restore-backup",
+    title: "Restore from a backup…",
+    group: "Workspace",
+    keywords: ["workspace", "recover", "file"],
+    icon: ArchiveRestoreIcon,
+    run: (context) => context.restoreBackup(),
+  },
+  {
     id: "toggle-theme",
     title: "Toggle theme",
     group: "Appearance",
@@ -195,7 +213,8 @@ function projectAction(project: Node_Serialize): Action {
 
 /**
  * Registers the actions the app has of its own: going to a page or a project, creating an item or
- * a project, the theme, the view of the open project and the list of shortcuts. The projects are listed from the core, so
+ * a project, backing up and restoring a workspace, the theme, the view of the open project and the
+ * list of shortcuts. The projects are listed from the core, so
  * an action exists for each live project.
  */
 export function useBuiltinActions(): void {

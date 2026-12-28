@@ -33,6 +33,7 @@ const cratesWithoutText = {
   "webview2-com-sys": { license: "MIT", holder: "the webview2-rs authors" },
 };
 const npmWithoutText = {
+  "@tauri-apps/plugin-dialog": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
   "@tauri-apps/plugin-opener": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
   "@tauri-apps/plugin-process": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
   "@tauri-apps/plugin-updater": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
