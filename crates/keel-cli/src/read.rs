@@ -195,6 +195,10 @@ fn ask(core: &Core, command: &Command) -> Result<Answer> {
         Command::Query(_) | Command::Exec(_) => Err(KeelError::Storage(
             "`query` and `exec` do not run as a read of the commands".to_owned(),
         )),
+        // `main` runs it through `write`.
+        Command::Import { .. } => Err(KeelError::Storage(
+            "`import` does not run as a read of the workspace".to_owned(),
+        )),
         // `answer` runs it: it can fail to write a file, which is no error of the core.
         Command::Export { .. } => Err(KeelError::Storage(
             "`export` does not run as a query of the workspace".to_owned(),

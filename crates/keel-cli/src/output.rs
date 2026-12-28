@@ -15,17 +15,17 @@
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, BackupReport, ChangeView, FieldDef, FieldRef, FieldValueView,
-    HistoryEntryView, HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef,
-    ProjectView, RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow,
-    WorkspaceSummary,
+    AuditView, AuthorRef, BackupReport, ChangeView, CsvImportParent, CsvImportPlan, CsvImportRow,
+    CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView, HistoryPageView,
+    ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView, RestoreReport, SavedView,
+    Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::dependencies::{Related, TaskShown};
 use crate::when;
-use crate::write::Written;
+use crate::write::{Imported, Written};
 
 /// What a command found or did.
 pub enum Answer {
@@ -45,6 +45,10 @@ pub enum Answer {
     History(HistoryPageView, u32),
     /// What a write did.
     Written(Box<Written>),
+    /// What `import csv --dry-run` would do.
+    ImportPlan(Box<CsvImportPlan>),
+    /// What `import csv` created.
+    Imported(Box<Imported>),
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
@@ -82,6 +86,8 @@ impl Answer {
             Self::Views(value) => to(value),
             Self::History(value, _) => to(value),
             Self::Written(value) => to(value),
+            Self::ImportPlan(value) => to(value),
+            Self::Imported(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
             Self::InFile => Ok(String::new()),
             Self::Backup(value) => to(value),
@@ -106,6 +112,8 @@ impl Answer {
             Self::Views(views) => views_text(views),
             Self::History(page, offset) => history_text(page, *offset),
             Self::Written(written) => written.text(),
+            Self::ImportPlan(plan) => import_plan_text(plan),
+            Self::Imported(imported) => imported_text(imported),
             Self::Json(value) => format!("{value}\n"),
             Self::Csv(value) => value.clone(),
             Self::InFile => String::new(),
@@ -113,6 +121,122 @@ impl Answer {
             Self::Restored(report) => restored_text(report),
             Self::Names(names) => names.join("\n") + "\n",
         }
+    }
+}
+
+/// One problem of an import as a line.
+#[must_use]
+pub fn problem_line(problem: &CsvProblem) -> String {
+    let column = problem.column.as_ref().map_or_else(String::new, |column| {
+        format!(", column \"{}\"", clean(column))
+    });
+    format!("row {}{column}: {}", problem.row, clean(&problem.reason))
+}
+
+fn import_plan_text(plan: &CsvImportPlan) -> String {
+    let mut out = if plan.problems.is_empty() {
+        format!(
+            "Dry run: {} would be created; nothing is written.\n",
+            items(plan.rows.len())
+        )
+    } else {
+        format!(
+            "Dry run: the import has {} problem(s) and would be refused; nothing is written.\n",
+            plan.problems.len()
+        )
+    };
+    let columns: Vec<String> = plan
+        .columns
+        .iter()
+        .map(|column| {
+            if column.column.eq_ignore_ascii_case(&column.target) {
+                clean(&column.column)
+            } else {
+                format!("{} as {}", clean(&column.column), clean(&column.target))
+            }
+        })
+        .collect();
+    let _ = writeln!(out, "Columns read: {}", columns.join(", "));
+    ignored_line(&mut out, &plan.ignored_columns);
+    for row in &plan.rows {
+        import_row_line(&mut out, row);
+    }
+    for problem in &plan.problems {
+        let _ = writeln!(out, "{}", problem_line(problem));
+    }
+    out
+}
+
+fn import_row_line(out: &mut String, row: &CsvImportRow) {
+    let kind = format!("{:?}", row.kind).to_lowercase();
+    let _ = write!(out, "  row {}  {kind}  {}", row.row, clean(&row.title));
+    match &row.parent {
+        Some(CsvImportParent::Row { row }) => {
+            let _ = write!(out, "  under row {row}");
+        }
+        Some(CsvImportParent::Item { key, .. }) => {
+            let _ = write!(out, "  under {key}");
+        }
+        None => {}
+    }
+    if let Some(status) = &row.status {
+        let _ = write!(out, "  status {}", clean(status));
+    }
+    if !row.assignees.is_empty() {
+        let names: Vec<String> = row.assignees.iter().map(|name| clean(name)).collect();
+        let _ = write!(out, "  assignees {}", names.join("; "));
+    }
+    if let Some(start) = row.start_date {
+        let _ = write!(out, "  start {start}");
+    }
+    if let Some(due) = row.due_date {
+        let _ = write!(out, "  due {due}");
+    }
+    for field in &row.fields {
+        let _ = write!(out, "  {}={}", clean(&field.name), clean(&field.value));
+    }
+    if !row.description.is_empty() {
+        let _ = write!(
+            out,
+            "  description of {} characters",
+            row.description.chars().count()
+        );
+    }
+    out.push('\n');
+}
+
+fn imported_text(imported: &Imported) -> String {
+    let project = clean(&imported.project);
+    let mut out = match (imported.items.first(), imported.items.last()) {
+        (Some(first), Some(last)) => {
+            let keys = if first.id == last.id {
+                first.key.clone()
+            } else {
+                format!("{} to {}", first.key, last.key)
+            };
+            format!(
+                "Imported {} into {project} ({keys}).\n",
+                items(imported.items.len())
+            )
+        }
+        _ => "No change: the file has no rows to import.\n".to_owned(),
+    };
+    ignored_line(&mut out, &imported.ignored_columns);
+    out
+}
+
+fn items(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} items")
+    }
+}
+
+fn ignored_line(out: &mut String, ignored: &[String]) {
+    if !ignored.is_empty() {
+        let names: Vec<String> = ignored.iter().map(|name| clean(name)).collect();
+        let _ = writeln!(out, "Ignored columns: {}", names.join(", "));
     }
 }
 

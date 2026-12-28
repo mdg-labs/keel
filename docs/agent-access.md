@@ -281,6 +281,103 @@ keel export csv --project GRD -o garden.csv
 
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 
+## Import
+
+`keel import csv <file> --project <key>` creates the tasks of a CSV file in a project. The whole
+file is checked before anything is written: when any row has a problem, **nothing is written**, the
+exit code is 1 and every problem is listed with its row, its column and the reason. A file without
+problems is written as one commit of the agent (the agent's first write also writes its person, as
+for every command). Import only creates: it changes no existing task, and it creates no person,
+status, field or option. The server has no tool for it.
+
+```bash
+keel import csv garden.csv --project GRD --dry-run    # what would be created, and every problem
+keel import csv garden.csv --project GRD
+keel import csv jira.csv --project GRD --map "Summary=title" --map "Issue key=key"
+```
+
+`--dry-run` prints the plan, writes nothing and exits with 0, also when the plan has problems; it
+works on a read-only workspace, which refuses the import itself.
+
+### Columns
+
+The first row is the header. These names, which are the ones
+[`keel export csv`](export-format.md#csv) writes, are recognised ignoring case and surrounding
+spaces. A column of any other name is ignored and listed. Only `title` is required, and a row needs
+no value in any other column (except a required custom field).
+
+| Column | What the import does with it |
+|--------|------------------------------|
+| `key` | Only names the row for the `parent` cells of the file. Keel gives each task a new key. |
+| `title` | The title. |
+| `type` | `epic`, `task` or `subtask`; `task` when the cell is empty or there is no column. |
+| `parent` | The `key` cell of another row of the file, else the key of an existing task of the project. Empty: directly under the project. |
+| `status` | The name of a status of the project's workflow. Empty: the workflow's initial status. |
+| `assignees` | Names of people, separated by `;`. An email or ID works too. |
+| `start`, `due` | A date `YYYY-MM-DD`. No other format is read. |
+| a custom field enabled for the project, by its name | See below. |
+| `description` | Markdown, as it is. |
+| `created_at`, `updated_at` | Ignored: the import does not set them. |
+
+A custom value is read by the field's type: `text` and `url` as they are; `number` with a decimal
+point (`2.5`, not `2,5`); `date` as `YYYY-MM-DD`; `single_select` as the name of an option;
+`multi_select` as names of options separated by `;`; `person` as the name of a person;
+`checkbox` as `true` or `false`, in any case. An empty cell is no value.
+
+There is no column for the priority, and the export writes none: priorities, dependencies and
+attachments do not come over.
+
+A file of another tool is read with `--map "<column>=<target>"`, repeated for several columns. A
+target is one of the names above (but not `created_at` or `updated_at`) or a field of the project
+by name or ID; `field:<name>` means the field when it is named like one of those columns. The text
+is split at its last `=`. A column that `--map` reads takes its target from a column that is named
+so.
+
+### What is a problem
+
+- A value that does not resolve: a status, person or option that the project does not have, that is
+  deleted, or whose name two of them bear. When a live and a deleted one share a name, the live one
+  is taken.
+- A name that holds a `;`, also a deleted one's, in `assignees` or a `multi_select` cell: it
+  cannot be told apart from two names. A cell with several values reports its first problem.
+- A parent that is neither a key of the file nor of a task of the project, a key two rows have and
+  a third one names, a cycle, and a place the hierarchy does not allow (a subtask goes under a
+  task).
+- What any new task is refused for: an empty title or one over 500 characters, a due date before
+  the start date, a required field without a value, a text over 10,000 characters, a URL that is not
+  `http` or `https`.
+- Two columns that are read as the same thing, and no column for the title.
+- A row with another number of cells than the header.
+
+A field can have the name of another column. A header that begins with the export's first eight
+columns and ends with its last three is read by position, as the export writes it, so the columns
+between are fields. In any other file such a name means the fixed column; use `field:` in `--map`
+for the field.
+
+### The file
+
+- UTF-8, with or without a byte order mark. In Excel, save as "CSV UTF-8".
+- Cells separated by `,` or `;`: `;` when the header line has more of them than of `,` outside
+  quotes, else `,`. `--delimiter ","` or `--delimiter ";"` says which.
+- Quoted as RFC 4180 has it, with LF or CRLF line ends. A quoted cell that is not closed, or that
+  has text after its closing quote, refuses the file.
+- The `'` that the export writes before a cell a spreadsheet would run as a formula is taken off
+  again ([the rule](export-format.md#cells-that-would-run-as-formulas)). Another apostrophe stays.
+- Rows without any text are skipped. Row numbers count the header as row 1 and a row with line
+  breaks inside quotes as one row; empty lines are not counted.
+- At most 5,000 rows, 200 columns and 32 MiB; split a larger file. The header line is at most
+  64 KiB and a column name at most 200 characters.
+
+Parents are created before the tasks under them, and tasks under one parent keep the order of their
+rows. If the workspace changes between the check and the write (the app or another agent wrote
+meanwhile), nothing is imported and the error has the kind `conflict`: run the command again.
+
+With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
+`rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
+`value`), an import prints `changed`, `project`, `items` (each with its `row`, `id` and
+`key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`
+that also holds `problems` and `ignored_columns`.
+
 ## Backup
 
 `keel workspace backup <file>` writes the whole workspace, with its history and its attachments,

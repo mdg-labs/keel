@@ -103,7 +103,7 @@ flowchart TB
 | `keel-domain` | Entity types, IDs (UUIDv7), validation, status workflow and custom field rules, hierarchy rules, filter AST. Pure: no I/O, no clock, no randomness (injected). | – |
 | `keel-store` | The CRDT document: mapping entities to containers, schema version, migrations, persistence (snapshot + per-peer update logs), peer ID allocation, attachment store, export of updates. | `keel-domain`, CRDT library |
 | `keel-index` | SQLite index: schema and version, full rebuild from the document, incremental update from changed entity IDs, filter/sort queries compiled from the filter AST, FTS5 search, history table. It reads the document only through a read trait defined in `keel-domain`, which `keel-store` implements and `keel-core` passes in. | `keel-domain`, `rusqlite` (bundled, FTS5) |
-| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, `export_json(scope)`, `export_csv(project)`, change subscription, `export_updates_since` / `import_updates`, and `restore(data_dir, file, options)`, which makes a workspace from a backup. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
+| `keel-core` | The public API: `Core::open(workspace)`, `execute(AuthorContext, Command)`, `query(Query)`, `export_json(scope)`, `export_csv(project)`, `plan_csv_import(project, source, options)` and `apply_csv_import(author, plan)`, change subscription, `export_updates_since` / `import_updates`, and `restore(data_dir, file, options)`, which makes a workspace from a backup. Orchestrates domain validation, one CRDT commit per command, index update, events. Merge normalization. | `keel-domain`, `keel-store`, `keel-index` |
 | `apps/desktop/src-tauri` | Tauri app: window, plugins, two generic Tauri commands (`core_execute` for every core `Command`, `core_query` for every `Query`), each naming the workspace the call is meant for, which the shell checks against the open one, and a start/retry command of its own, event forwarding, binding generation. No business rules. | `keel-core` only |
 | `keel-cli` | `keel` binary: parses arguments, builds commands/queries, prints human or JSON output. | `keel-core` only |
 | `keel-mcp` | `keel-mcp` binary: stdio MCP server; the read tools are core queries, the write tools core commands. | `keel-core` only |
@@ -602,7 +602,9 @@ How to install the two programs, register the server in Claude Code and use them
   `workspace backup <file>`, section 8), `workspace restore <file>` (section 8) exists and
   so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
-  field|move|depend|undepend|delete|restore`); every other query and command of the core,
+  field|move|depend|undepend|delete|restore`), as does `import csv`, which creates the tasks of a
+  CSV file as one batch after checking all of it
+  ([docs/agent-access.md](docs/agent-access.md#import)); every other query and command of the core,
   workflows, fields, people, views and batches included, is reachable through `keel query` and
   `keel exec`.
   - *Options:* `--workspace <name or ID>` (`KEEL_WORKSPACE`; without it the only workspace of the

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use keel_core::{
-    DEFAULT_PAGE_LIMIT, Direction, LocalDate, MAX_PAGE_LIMIT, NodeKind, Priority, SortKey,
-    SortSpec, StatusCategory, Timestamp,
+    CsvColumnMapping, CsvDelimiter, DEFAULT_PAGE_LIMIT, Direction, LocalDate, MAX_PAGE_LIMIT,
+    NodeKind, Priority, SortKey, SortSpec, StatusCategory, Timestamp,
 };
 
 use crate::when;
@@ -67,6 +67,10 @@ error names its key and says the description is missing, and the exit code is 1.
 `keel workspace restore` is not a change inside a workspace: it makes a workspace folder from
 a backup, and no history entry records it. A folder it replaces is moved to `replaced` in the
 data folder and never removed.
+
+`keel import csv` creates the tasks of a CSV file in a project, in one commit, or nothing: a file
+with any problem is refused with every problem, and no person, status, field or option is
+created. With --dry-run it prints the plan with its problems, writes nothing and exits with 0.
 
 `keel export json` prints a workspace or one project as the documented export format
 (docs/export-format.md), and `keel export csv` one project's tasks as a CSV table, each with or
@@ -146,6 +150,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ExportCommand,
     },
+    /// Create tasks from the data of other tools
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// Run one core query given as JSON and print its result as JSON
     #[command(after_help = QUERY_HELP)]
     Query(QueryArgs),
@@ -155,7 +164,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// Whether the command changes a workspace or makes one, so that `write` runs it.
+    /// Whether `write` runs the command: one that changes a workspace or makes one, and `import`,
+    /// which with --dry-run only says what it would change.
     #[must_use]
     pub const fn writes(&self) -> bool {
         match self {
@@ -171,6 +181,7 @@ impl Command {
                 TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
             ),
             Self::Exec(args) => !args.list,
+            Self::Import { .. } => true,
             Self::Workspace { command } => matches!(command, WorkspaceCommand::Restore { .. }),
             Self::Query(_)
             | Self::Search(_)
@@ -346,6 +357,33 @@ pub enum ExportCommand {
     Json(ExportJsonArgs),
     /// The tasks of one project as a CSV table, with the columns of docs/export-format.md
     Csv(ExportCsvArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Create the tasks of a CSV file in a project, checked in full before anything is written
+    Csv(ImportCsvArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ImportCsvArgs {
+    /// The file: UTF-8, with a header row, separated by , or ; (docs/agent-access.md has the
+    /// columns)
+    pub file: PathBuf,
+    /// The project the tasks are created in (key prefix, name or ID)
+    #[arg(long, value_name = "KEY")]
+    pub project: String,
+    /// Read a column as this target: key, title, type, parent, status, assignees, start, due,
+    /// description or a field of the project (field:NAME for a field named like one of those);
+    /// repeat for several columns
+    #[arg(long, value_name = "COLUMN=TARGET", value_parser = parse_mapping)]
+    pub map: Vec<CsvColumnMapping>,
+    /// What separates the cells, , or ; [default: read from the header line]
+    #[arg(long, value_name = "DELIMITER", value_parser = parse_delimiter)]
+    pub delimiter: Option<CsvDelimiter>,
+    /// Print what would be created and every problem, and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -852,6 +890,28 @@ fn parse_field(text: &str) -> Result<FieldValue, String> {
         field: field.to_owned(),
         text: value.to_owned(),
     })
+}
+
+/// A column and its target, split at the last `=`, so that a column whose name holds one can be
+/// mapped.
+fn parse_mapping(text: &str) -> Result<CsvColumnMapping, String> {
+    match text.rsplit_once('=') {
+        Some((column, target)) if !column.trim().is_empty() && !target.trim().is_empty() => {
+            Ok(CsvColumnMapping {
+                column: column.to_owned(),
+                target: target.to_owned(),
+            })
+        }
+        _ => Err(format!("{text:?} is not COLUMN=TARGET")),
+    }
+}
+
+fn parse_delimiter(text: &str) -> Result<CsvDelimiter, String> {
+    match text {
+        "," => Ok(CsvDelimiter::Comma),
+        ";" => Ok(CsvDelimiter::Semicolon),
+        _ => Err(format!("{text:?} is not a delimiter: use , or ;")),
+    }
 }
 
 fn parse_since(text: &str) -> Result<Timestamp, String> {

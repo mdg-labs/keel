@@ -392,3 +392,21 @@ remove one `'`. Every other cell is the value as it is.
 | `'quoted'` | `'quoted'` |
 
 Apart from that `'`, cells hold text exactly as stored, control characters included.
+
+### Reading it back
+
+`keel import csv` creates new items from such a table; [agent access](agent-access.md#import) has
+the command and every rule of the reading. It takes the `'` off by the rule above. From an export it
+brings back the titles, the hierarchy, types, statuses, assignees, dates, custom values and
+descriptions, into a project that follows a workflow with those statuses and has those fields
+enabled. It does not bring back:
+
+- the keys: Keel assigns new ones, and `parent` is followed to the row whose `key` it names;
+- `created_at` and `updated_at`, which it ignores;
+- what a CSV export does not hold, such as priorities, dependencies and attachments.
+
+A cell that names a deleted person or option, which the export still writes by name, is a problem
+of the import, as is a name that two live people, statuses or options bear, and a name that holds
+`;` among several values. A header with the first eight and the last three columns of this table
+is read by position, so a field named like one of them is read as the field.
+An export with a field whose name is longer than 200 characters is refused as a whole.

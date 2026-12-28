@@ -4,7 +4,9 @@
 //! [`Core::export_csv`] is built from the answers of [`Core::query`], so what it holds is what
 //! the queries show: the rows in the order of [`SortKey::Tree`], an item's shown status, a live
 //! item under its nearest live ancestor. It writes nothing, so it works on a read-only
-//! workspace. The columns and the text of the cells are a format: an import reads them back.
+//! workspace. The columns and the text of the cells are a format: the import
+//! (`import` module) reads them back, with the column names, the separator and the `'` rule of
+//! this module.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -25,7 +27,7 @@ use crate::readable::{ItemView, view_item_page};
 const BOM: &str = "\u{feff}";
 
 /// The columns before those of the custom fields, and after them.
-const BEFORE_FIELDS: [&str; 8] = [
+pub(crate) const BEFORE_FIELDS: [&str; 8] = [
     "key",
     "title",
     "type",
@@ -35,10 +37,10 @@ const BEFORE_FIELDS: [&str; 8] = [
     "start",
     "due",
 ];
-const AFTER_FIELDS: [&str; 3] = ["description", "created_at", "updated_at"];
+pub(crate) const AFTER_FIELDS: [&str; 3] = ["description", "created_at", "updated_at"];
 
 /// What several values of one cell are joined with.
-const SEPARATOR: &str = "; ";
+pub(crate) const SEPARATOR: &str = "; ";
 
 /// What a spreadsheet takes a cell that begins with it to be a formula.
 const FORMULA_STARTS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
@@ -131,7 +133,7 @@ fn unexpected(answer: &QueryResult) -> KeelError {
     KeelError::Storage(format!("unexpected answer to a query: {answer:?}"))
 }
 
-fn check_live_project(core: &Core, id: NodeId) -> Result<(), KeelError> {
+pub(crate) fn check_live_project(core: &Core, id: NodeId) -> Result<(), KeelError> {
     let answer = core.query(&Query::GetProject { id })?;
     let QueryResult::Project(found) = answer else {
         return Err(unexpected(&answer));
@@ -237,7 +239,7 @@ fn joined(values: impl Iterator<Item = String>) -> String {
     values.collect::<Vec<_>>().join(SEPARATOR)
 }
 
-const fn kind_text(kind: NodeKind) -> &'static str {
+pub(crate) const fn kind_text(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::Project => "project",
         NodeKind::Epic => "epic",
@@ -246,13 +248,27 @@ const fn kind_text(kind: NodeKind) -> &'static str {
     }
 }
 
-/// The text of a cell as it is written: with a `'` before it when it begins, after any
-/// apostrophes of its own, with a character of [`FORMULA_STARTS`].
+/// Whether a cell is written with a `'` before it: it begins, after any apostrophes of its own,
+/// with a character of [`FORMULA_STARTS`].
+fn needs_guard(cell: &str) -> bool {
+    cell.trim_start_matches('\'').starts_with(FORMULA_STARTS)
+}
+
+/// The text of a cell as it is written.
 fn guarded(cell: &str) -> Cow<'_, str> {
-    if cell.trim_start_matches('\'').starts_with(FORMULA_STARTS) {
+    if needs_guard(cell) {
         Cow::Owned(format!("'{cell}"))
     } else {
         Cow::Borrowed(cell)
+    }
+}
+
+/// The value of a cell that was read: without the one `'` [`guarded`] put before it, and as it is
+/// when `guarded` would not have put one before the rest.
+pub(crate) fn unguarded(cell: &str) -> &str {
+    match cell.strip_prefix('\'') {
+        Some(rest) if needs_guard(rest) => rest,
+        _ => cell,
     }
 }
 

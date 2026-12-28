@@ -84,7 +84,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use keel_domain::{
     Audit, ColumnKey, Dependency, DependencyId, FieldDef, FieldId, FieldLookup, FieldType, Filter,
-    GroupKey, LocalDate, Node, NodeId, NodeKind, NodeLookup, OptionId, Person, PersonId,
+    GroupKey, LocalDate, Node, NodeId, NodeKey, NodeKind, NodeLookup, OptionId, Person, PersonId,
     PersonKind, PlaceView, Priority, Rank, SavedView, SortSpec, Status, StatusCategory, StatusId,
     Timestamp, TreeView, ViewId, ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId,
     WorkspaceRead,
@@ -1525,42 +1525,93 @@ pub(crate) fn plan(
     last_ranks: Option<LastRanks>,
 ) -> Result<(Plan, Option<LastRanks>), KeelError> {
     let name = command.name();
-    let mut draft = Draft::with_last_ranks(doc, last_ranks);
-    let mut steps = Vec::new();
-    let inverse = match command {
+    match command {
         Command::Batch { commands } => {
             if commands.is_empty() {
                 return Err(ValidationError::EmptyBatch.into());
             }
-            // Each command's inverse is read from the draft the commands before it left. The
-            // batch is undone by the inverses in the opposite order, each of them in its own.
-            let mut inverses: Vec<Vec<Command>> = Vec::new();
-            let mut available = true;
+            let mut batch = BatchPlanner::new(doc, last_ranks);
             for inner in commands {
-                match plan_one(inner, &mut draft, env, &mut steps)? {
-                    Inverse::Nothing => {}
-                    Inverse::Command(Command::Batch { commands }) => inverses.push(commands),
-                    Inverse::Command(undo) => inverses.push(vec![undo]),
-                    Inverse::Unavailable => available = false,
-                }
+                batch.push(inner, env)?;
             }
-            let undo: Vec<Command> = inverses.into_iter().rev().flatten().collect();
-            (available && !undo.is_empty()).then_some(Command::Batch { commands: undo })
+            batch.finish()
         }
-        single => match plan_one(single, &mut draft, env, &mut steps)? {
-            Inverse::Command(undo) => Some(undo),
-            Inverse::Nothing | Inverse::Unavailable => None,
-        },
-    };
-    let after = draft.last_ranks_after()?;
-    Ok((
-        Plan {
-            name,
-            steps,
-            inverse,
-        },
-        after,
-    ))
+        single => {
+            let mut draft = Draft::with_last_ranks(doc, last_ranks);
+            let mut steps = Vec::new();
+            let inverse = match plan_one(single, &mut draft, env, &mut steps)? {
+                Inverse::Command(undo) => Some(undo),
+                Inverse::Nothing | Inverse::Unavailable => None,
+            };
+            let after = draft.last_ranks_after()?;
+            Ok((
+                Plan {
+                    name,
+                    steps,
+                    inverse,
+                },
+                after,
+            ))
+        }
+    }
+}
+
+/// A [`Command::Batch`] as it is planned, one command at a time, each against the document as the
+/// ones before it leave it. For a caller that builds a command from what an earlier one of the
+/// batch creates, whose ID only the planning knows.
+pub(crate) struct BatchPlanner<'a> {
+    draft: Draft<'a>,
+    steps: Vec<Step>,
+    /// Each command's inverse, read from the draft the commands before it left. The batch is
+    /// undone by the inverses in the opposite order, each of them in its own.
+    inverses: Vec<Vec<Command>>,
+    available: bool,
+}
+
+impl<'a> BatchPlanner<'a> {
+    pub(crate) fn new(doc: &'a WorkspaceDoc, last_ranks: Option<LastRanks>) -> Self {
+        Self {
+            draft: Draft::with_last_ranks(doc, last_ranks),
+            steps: Vec::new(),
+            inverses: Vec::new(),
+            available: true,
+        }
+    }
+
+    /// Checks `command` and adds its writes. Returns the ID and key of the item it creates, if
+    /// it creates one. After an error the batch is not to be finished.
+    pub(crate) fn push(
+        &mut self,
+        command: Command,
+        env: &Env,
+    ) -> Result<Option<(NodeId, NodeKey)>, KeelError> {
+        let before = self.steps.len();
+        match plan_one(command, &mut self.draft, env, &mut self.steps)? {
+            Inverse::Nothing => {}
+            Inverse::Command(Command::Batch { commands }) => self.inverses.push(commands),
+            Inverse::Command(undo) => self.inverses.push(vec![undo]),
+            Inverse::Unavailable => self.available = false,
+        }
+        Ok(self.steps[before..].iter().find_map(|step| match step {
+            Step::CreateItem { node, .. } => Some((node.id, node.key.clone())),
+            _ => None,
+        }))
+    }
+
+    pub(crate) fn finish(self) -> Result<(Plan, Option<LastRanks>), KeelError> {
+        let after = self.draft.last_ranks_after()?;
+        let undo: Vec<Command> = self.inverses.into_iter().rev().flatten().collect();
+        let inverse =
+            (self.available && !undo.is_empty()).then_some(Command::Batch { commands: undo });
+        Ok((
+            Plan {
+                name: "batch",
+                steps: self.steps,
+                inverse,
+            },
+            after,
+        ))
+    }
 }
 
 /// Plans one command into `draft` and `steps`, and says what undoes it. A kind that

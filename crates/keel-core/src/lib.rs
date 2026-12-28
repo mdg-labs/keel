@@ -31,6 +31,11 @@
 //! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
 //! CSV table for spreadsheets.
 //!
+//! [`Core::plan_csv_import`] reads such a table, or another one with the columns mapped, into a
+//! plan of the items it would create in a project, with every problem of the file, and
+//! [`Core::apply_csv_import`] runs a plan without problems as one batch. It adds no command:
+//! what it writes are `CreateItem` and `SetDescription`.
+//!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
 //! ```
@@ -143,6 +148,7 @@ mod error;
 mod event;
 mod export;
 mod hazard;
+mod import;
 pub mod normalize;
 mod pipeline;
 mod query;
@@ -168,6 +174,11 @@ pub use event::{
 };
 pub use export::{Export, ExportScope};
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
+pub use import::{
+    CsvColumnMapping, CsvDelimiter, CsvImportColumn, CsvImportField, CsvImportOptions,
+    CsvImportParent, CsvImportPlan, CsvImportRow, CsvImported, CsvImportedItem, CsvProblem,
+    MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS,
+};
 pub use normalize::Normalized;
 pub use query::{
     DependencyList, DependencyRow, ItemDetail, ItemPage, ItemRow, Query, QueryResult,

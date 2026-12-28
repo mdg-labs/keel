@@ -190,6 +190,13 @@ pub enum ValidationError {
     /// cannot tell of whether one has.
     #[error("{folder} is not set aside: {reason}")]
     WorkspaceInUse { folder: String, reason: String },
+    /// A file to import cannot be read as a table at all: it is too large, has too many rows or
+    /// columns, its header is not UTF-8, its quotes do not balance.
+    #[error("the file cannot be imported: {0}")]
+    ImportFile(String),
+    /// An import plan that has problems was to be applied.
+    #[error("the import has {0} problem(s), so nothing is imported")]
+    ImportProblems(usize),
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]

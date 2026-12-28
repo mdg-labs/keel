@@ -6,6 +6,9 @@
 //! `workspace restore` is the one write that opens no workspace and runs no command: it calls
 //! `keel_core::restore` on the data folder, records no author and writes no person.
 //!
+//! `import csv` hands the file to the core, which plans it and applies the plan as one batch; a
+//! plan with problems is not applied, and with `--dry-run` none is.
+//!
 //! Every command of the core is one commit, and so is every invocation that needs several of them
 //! on entities that exist (`task field` with several fields is one `Command::Batch`). The one
 //! invocation that is two commits is `task create` with a description: a batch cannot name the
@@ -31,28 +34,64 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 
 use keel_core::{
-    ChangedEntity, Command, Core, Executed, FieldType, ItemDetail, KeelError, NodeId, NodeKind,
-    Patch, PersonId, Place, RestoreOptions, ValidationError, Version, WorkspaceId,
-    default_data_dir, resolve_field, resolve_field_values, resolve_item, resolve_person,
-    resolve_project, resolve_status, resolve_workflow, restore,
+    ChangedEntity, Command, Core, CsvImportOptions, CsvImportPlan, CsvImportedItem, Executed,
+    FieldType, ItemDetail, KeelError, NodeId, NodeKind, Patch, PersonId, Place, RestoreOptions,
+    ValidationError, Version, WorkspaceId, default_data_dir, resolve_field, resolve_field_values,
+    resolve_item, resolve_person, resolve_project, resolve_status, resolve_workflow, restore,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::Failure;
 use crate::args::{
-    Command as Cli, FieldValue, PlaceArgs, ProjectCommand, ProjectCreateArgs, TaskAssignArgs,
-    TaskCommand, TaskCreateArgs, TaskDependArgs, TaskDescribeArgs, TaskEditArgs, TaskFieldArgs,
-    TaskMoveArgs, WorkspaceCommand,
+    Command as Cli, FieldValue, ImportCommand, ImportCsvArgs, PlaceArgs, ProjectCommand,
+    ProjectCreateArgs, TaskAssignArgs, TaskCommand, TaskCreateArgs, TaskDependArgs,
+    TaskDescribeArgs, TaskEditArgs, TaskFieldArgs, TaskMoveArgs, WorkspaceCommand,
 };
 use crate::output::{Answer, clean};
 use crate::read::{self, Done, Settings, resolve_located};
 
 type Result<T> = std::result::Result<T, Failure>;
+
+/// What `import csv` created.
+#[derive(Debug, Serialize)]
+pub struct Imported {
+    /// Whether anything was created; `false` for a file without rows.
+    pub changed: bool,
+    /// The key prefix of the project.
+    pub project: String,
+    /// The items, in the order they were created, which is the order of their keys.
+    pub items: Vec<CsvImportedItem>,
+    /// The columns of the file that were not read.
+    pub ignored_columns: Vec<String>,
+    /// The document version after the import.
+    pub version: Version,
+}
+
+/// The refusal of a file whose plan has problems: every problem, as text and as JSON.
+pub fn refused_import_message(plan: &CsvImportPlan) -> String {
+    let mut message = ValidationError::ImportProblems(plan.problems.len()).to_string();
+    for problem in &plan.problems {
+        message.push('\n');
+        message.push_str(&crate::output::problem_line(problem));
+    }
+    message
+}
+
+pub fn refused_import_json(plan: &CsvImportPlan) -> String {
+    serde_json::json!({
+        "kind": "validation",
+        "message": refused_import_message(plan),
+        "problems": plan.problems,
+        "ignored_columns": plan.ignored_columns,
+    })
+    .to_string()
+}
 
 /// What a write did, for the one JSON value it prints and for its text.
 #[derive(Debug, Serialize)]
@@ -183,6 +222,12 @@ fn answer(command: &Cli, settings: &Settings, notes: &mut Vec<String>) -> Result
     {
         return restore_workspace(file, *set_aside_existing, notes);
     }
+    if let Cli::Import {
+        command: ImportCommand::Csv(args),
+    } = command
+    {
+        return import_csv(args, settings, notes);
+    }
     let (mut core, workspace) = read::connect(settings, notes)?;
     let written = match command {
         Cli::Project { command } => project(&mut core, command, workspace)?,
@@ -217,6 +262,39 @@ fn restore_workspace(
             Err(error.into())
         }
     }
+}
+
+/// Plans the import of the file and, unless the plan has problems or only the plan is asked for,
+/// applies it.
+fn import_csv(
+    args: &ImportCsvArgs,
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> Result<Answer> {
+    let file = File::open(&args.file)
+        .map_err(|error| Failure::Usage(format!("cannot read {}: {error}", args.file.display())))?;
+    let (mut core, _) = read::connect(settings, notes)?;
+    let project = resolve_project(&core, &args.project, false)?;
+    let options = CsvImportOptions {
+        map: args.map.clone(),
+        delimiter: args.delimiter,
+    };
+    let plan = core.plan_csv_import(project.id, file, &options)?;
+    if args.dry_run {
+        return Ok(Answer::ImportPlan(Box::new(plan)));
+    }
+    if !plan.problems.is_empty() {
+        return Err(Failure::Import(Box::new(plan)));
+    }
+    let author = core.author();
+    let done = core.apply_csv_import(&author, &plan)?;
+    Ok(Answer::Imported(Box::new(Imported {
+        changed: done.executed.change.is_some(),
+        project: project.key.to_string(),
+        items: done.items,
+        ignored_columns: plan.ignored_columns,
+        version: done.executed.version,
+    })))
 }
 
 /// Runs `command` as the agent the core was opened as.

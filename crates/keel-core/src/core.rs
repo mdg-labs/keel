@@ -251,6 +251,7 @@ use keel_domain::{
 };
 use keel_store::{
     CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
+    WorkspaceDoc,
 };
 use serde::Serialize;
 
@@ -938,6 +939,23 @@ impl Core {
         author: &AuthorContext,
         command: Command,
     ) -> Result<Executed, KeelError> {
+        self.execute_planned(author, |doc, env, ranks| {
+            commands::plan(command, doc, env, ranks)
+        })
+    }
+
+    /// [`execute`](Self::execute) for a plan `plan` makes: the one way a command reaches the
+    /// document, with its checks of the workspace and the author. `plan` runs only when those
+    /// pass, and writes nothing.
+    pub(crate) fn execute_planned(
+        &mut self,
+        author: &AuthorContext,
+        plan: impl FnOnce(
+            &WorkspaceDoc,
+            &Env,
+            Option<LastRanks>,
+        ) -> Result<(Plan, Option<LastRanks>), KeelError>,
+    ) -> Result<Executed, KeelError> {
         let store = self
             .store
             .as_mut()
@@ -978,7 +996,7 @@ impl Core {
             ids: &ids,
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
-        let (plan, ranks_after) = commands::plan(command, store.doc(), &env, known)?;
+        let (plan, ranks_after) = plan(store.doc(), &env, known)?;
         // The command is judged before the person is written: one that is refused (above) or
         // changes nothing leaves the document as it is.
         let person_missing = missing.is_some();
@@ -1016,6 +1034,32 @@ impl Core {
         Ok(executed)
     }
 
+    /// Runs `plan` against the document as a command would be planned now, and writes nothing:
+    /// for the check of what a later command would be refused for, on a read-only workspace too.
+    pub(crate) fn plan_without_writing<T>(
+        &self,
+        plan: impl FnOnce(&WorkspaceDoc, &Env, Option<LastRanks>) -> T,
+    ) -> Result<T, KeelError> {
+        let store = self.store()?;
+        let ids = SharedIds(self.config.ids.clone());
+        let env = Env {
+            at: self.config.clock.now(),
+            by: self.config.peer_policy.author.person,
+            ids: &ids,
+        };
+        let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
+        Ok(plan(store.doc(), &env, known))
+    }
+
+    /// [`take_in_local_changes`](Self::take_in_local_changes) for a caller inside the core that
+    /// does not report the damage it finds: the damage stays pending, and the next call of
+    /// `take_in_local_changes` delivers it.
+    pub(crate) fn take_in_keeping_damage(&mut self) -> Result<(), KeelError> {
+        let taken = self.take_in_local_changes()?;
+        Self::add_pending_damage(&mut self.pending_damage, taken.damage);
+        Ok(())
+    }
+
     /// The row the core writes before its next command that changes the document: the person of
     /// the agent identity this core was opened as, when the document does not hold it. `None`
     /// for a core that is not an agent's and for a person that is in the document.
@@ -1041,10 +1085,7 @@ impl Core {
     }
 
     /// The cached item ranks when they were computed for exactly the version `doc` is at.
-    fn rank_cache_for(
-        cache: Option<&RankCache>,
-        doc: &keel_store::WorkspaceDoc,
-    ) -> Option<LastRanks> {
+    fn rank_cache_for(cache: Option<&RankCache>, doc: &WorkspaceDoc) -> Option<LastRanks> {
         let cache = cache?;
         let now = doc.version().ok()?;
         (now == cache.version).then(|| cache.ranks.clone())
