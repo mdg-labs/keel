@@ -53,6 +53,8 @@ const LOCK_FILE: &str = "workspaces.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// The pause between two attempts to take the lock.
 const LOCK_POLL: Duration = Duration::from_millis(25);
+/// How long closing for an update waits for the calls that are running on the workspace.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
 /// The file, directly in the data directory, that remembers the workspace that was open last.
 const REMEMBER_FILE: &str = "last-workspace.json";
 /// How long the thread that looks for other processes' changes waits after a failed look before
@@ -654,6 +656,48 @@ impl AppState {
         drop(lock);
         let (session, _changes) = created?;
         session.summary()
+    }
+
+    /// Closes the open workspace so that an update can replace the app: waits until a start that
+    /// is under way has ended and the calls running on the workspace have finished, then drops
+    /// the core, which releases its locks. Every later call answers with a startup error until
+    /// [`retry`](Self::retry) opens the same workspace again. Nothing is closed when no
+    /// workspace is open. When a call does not finish in time the workspace stays open and this
+    /// fails.
+    pub fn close_for_update(&self) -> Result<(), CommandError> {
+        self.close_for_update_within(CLOSE_WAIT)
+    }
+
+    fn close_for_update_within(&self, wait: Duration) -> Result<(), CommandError> {
+        let _one_change = self.changing();
+        let Some(mut session) = self.open_session() else {
+            return Ok(());
+        };
+        let closed = Phase::Failed {
+            error: CommandError::Startup {
+                message: "Keel closed the workspace to install an update".to_owned(),
+            },
+            reopen: Some(session.workspace_id()),
+        };
+        // No call takes the session from here on; the ones that have it are waited for.
+        drop(std::mem::replace(&mut *self.phase(), closed));
+        let deadline = Instant::now() + wait;
+        loop {
+            match Arc::try_unwrap(session) {
+                Ok(last) => {
+                    drop(last);
+                    return Ok(());
+                }
+                Err(held) => session = held,
+            }
+            if Instant::now() >= deadline {
+                *self.phase() = Phase::Ready(session);
+                return Err(CommandError::Other {
+                    message: "a change is still being made; the workspace stays open".to_owned(),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Lets go of the open workspace and waits until every thread that looked at it has ended,
@@ -1910,6 +1954,67 @@ mod tests {
         assert_eq!(remembered(data.path()), Some(second_id));
         assert_eq!(state.session().unwrap().workspace_id(), second_id);
         state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_waits_for_the_calls_that_are_running() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(|| state.close_for_update());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!closing.is_finished(), "closed under a running call");
+            // New calls are refused while the running one finishes.
+            assert!(matches!(
+                state.session().map(|_| ()),
+                Err(CommandError::Startup { .. })
+            ));
+            running
+                .execute(create_project_command("Alpha", "ALPHA"))
+                .unwrap();
+            drop(running);
+            closing.join().unwrap().unwrap();
+        });
+
+        state.retry();
+        let reopened = state.session().unwrap();
+        assert_eq!(project_titles(&reopened), ["Alpha"]);
+        drop(reopened);
+        state.close();
+    }
+
+    #[test]
+    fn a_call_that_does_not_finish_keeps_the_workspace_open_and_the_update_refused() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        let refused = state.close_for_update_within(Duration::from_millis(100));
+
+        assert!(
+            matches!(refused, Err(CommandError::Other { .. })),
+            "{refused:?}"
+        );
+        assert!(Arc::ptr_eq(&running, &state.session().unwrap()));
+        drop(running);
+        state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_leaves_a_failed_start_as_it_was() {
+        let data = Dir::new();
+        block(data.path());
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let failed = state.session().map(|_| ());
+
+        state.close_for_update().unwrap();
+
+        assert_eq!(state.session().map(|_| ()), failed);
     }
 
     #[test]

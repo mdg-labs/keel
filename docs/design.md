@@ -364,8 +364,9 @@ gets drag and drop.
 ### 6.10 Command palette
 
 One dialog for going somewhere or doing something without the pointer. Ctrl K opens it from
-anywhere, also from a field, and closes it again; the sidebar's button (6.2) opens it too. Esc
-closes it, and focus returns to what had it before.
+anywhere, also from a field, and closes it again, but not while an update is downloading or
+installing, when nothing that takes input opens over its dialog; the sidebar's button (6.2) opens
+it too. Esc closes it, and focus returns to what had it before.
 
 - The search field is at the top (search icon, placeholder "Search items or run a command", focused
   when the palette opens), the list is under it, and a footer line of shortcut hints, in Small,

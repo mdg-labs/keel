@@ -55,6 +55,12 @@ export const commands = {
 	 */
 	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
 	/**
+	 * Closes the open workspace before an update replaces the app, once the calls running on it
+	 * have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
+	 * same workspace again when the update was not installed.
+	 */
+	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
+	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */
@@ -103,10 +109,12 @@ export const tauriEvents = {
 };
 
 /* Types */
-/**  The app's name and version. */
+/**  The app's name and version, and whether this build looks for newer ones. */
 export type AppInfo = {
 	name: string,
 	version: string,
+	/**  Set in a release build only; a development or CI build never asks for updates. */
+	checks_for_updates: boolean,
 };
 
 /**

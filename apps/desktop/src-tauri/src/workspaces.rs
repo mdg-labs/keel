@@ -68,6 +68,15 @@ pub async fn workspace_current(
     run(state, |state| state.session()?.summary()).await
 }
 
+/// Closes the open workspace before an update replaces the app, once the calls running on it
+/// have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
+/// same workspace again when the update was not installed.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn update_prepare(state: State<'_, AppState>) -> Result<(), CommandError> {
+    run(state, AppState::close_for_update).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -400,6 +409,27 @@ mod tests {
         fs::remove_file(&file).unwrap();
         let app = App::on(data.path());
         assert_eq!(current(&app), first);
+    }
+
+    #[test]
+    fn preparing_an_update_closes_the_workspace_and_a_retry_opens_the_same_one_again() {
+        let data = Dir::new();
+        let app = App::on(data.path());
+        let second = create(&app, "Second").unwrap();
+        open(&app, id_of(&second)).unwrap();
+        create_project(&app, "Alpha", "ALPHA");
+        let session = Arc::downgrade(&app.state().session().unwrap());
+
+        block_on(update_prepare(app.state())).unwrap();
+        assert!(session.upgrade().is_none(), "the workspace was let go of");
+        let Err(error) = block_on(workspace_current(app.state())) else {
+            panic!("no workspace is open");
+        };
+        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+
+        let info = block_on(crate::commands::workspace_info(app.state(), true)).unwrap();
+        assert_eq!(info.workspace.id, id_of(&second));
+        assert_eq!(project_names(&app), ["Alpha"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ The npm packages bundled into the frontend of the Keel desktop app.
 Each license text is printed once, under the packages it applies to.
 
 ------------------------------------------------------------------------------
-Packages (66)
+Packages (68)
 ------------------------------------------------------------------------------
 
 @babel/runtime 7.29.17
@@ -203,6 +203,14 @@ Packages (66)
   Source: https://github.com/tauri-apps/tauri#readme
 
 @tauri-apps/plugin-opener 2.7.3
+  License: MIT OR Apache-2.0
+  Source: https://github.com/tauri-apps/plugins-workspace#readme
+
+@tauri-apps/plugin-process 2.4.0
+  License: MIT OR Apache-2.0
+  Source: https://github.com/tauri-apps/plugins-workspace#readme
+
+@tauri-apps/plugin-updater 2.14.1
   License: MIT OR Apache-2.0
   Source: https://github.com/tauri-apps/plugins-workspace#readme
 
@@ -853,6 +861,8 @@ SOFTWARE.
 Applies to:
   @tauri-apps/api 2.13.0 (LICENSE-APACHE-2.0)
   @tauri-apps/plugin-opener 2.7.3 (LICENSE-APACHE-2.0 of @tauri-apps/api)
+  @tauri-apps/plugin-process 2.4.0 (LICENSE-APACHE-2.0 of @tauri-apps/api)
+  @tauri-apps/plugin-updater 2.14.1 (LICENSE-APACHE-2.0 of @tauri-apps/api)
 ------------------------------------------------------------------------------
 
 
@@ -1037,6 +1047,8 @@ Applies to:
 Applies to:
   @tauri-apps/api 2.13.0 (LICENSE-MIT)
   @tauri-apps/plugin-opener 2.7.3 (LICENSE-MIT of @tauri-apps/api)
+  @tauri-apps/plugin-process 2.4.0 (LICENSE-MIT of @tauri-apps/api)
+  @tauri-apps/plugin-updater 2.14.1 (LICENSE-MIT of @tauri-apps/api)
 ------------------------------------------------------------------------------
 
 MIT License
@@ -1064,6 +1076,8 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 Applies to:
   @tauri-apps/plugin-opener 2.7.3 (LICENSE.spdx)
+  @tauri-apps/plugin-process 2.4.0 (LICENSE.spdx)
+  @tauri-apps/plugin-updater 2.14.1 (LICENSE.spdx)
 ------------------------------------------------------------------------------
 
 SPDXVersion: SPDX-2.1

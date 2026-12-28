@@ -1,5 +1,5 @@
 import { Outlet } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { KeelMark } from "@/components/keel-mark";
 import { CommandPalette } from "@/features/commands/palette";
 import { createRegistry } from "@/features/commands/registry";
@@ -15,6 +15,9 @@ import { ReadOnlyBanner } from "./read-only-banner";
 import { AppSidebar } from "./sidebar";
 import { ErrorState, Loading } from "./states";
 import { SyncedFolderBanner } from "./synced-folder-banner";
+import { UpdateDialog } from "./update-dialog";
+import { UpdateNotice } from "./update-notice";
+import { checkForUpdatesAtStart } from "./updater";
 
 function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
   const [open, setOpen] = useState(readSidebarOpen);
@@ -39,6 +42,7 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
           <HeaderBarFrame workspaceName={info.workspace.name}>
             <SyncedFolderBanner />
             <ReadOnlyBanner />
+            <UpdateNotice />
             <Outlet />
           </HeaderBarFrame>
         </SidebarInset>
@@ -58,7 +62,7 @@ function OpenShell({ info }: { info: WorkspaceInfo_Serialize }) {
  * error, which offers the other workspaces of the data folder beside its retry. The command
  * palette is part of the open shell, so it does not exist there.
  */
-export function Shell() {
+function ShellContent() {
   const workspace = useWorkspaceInfo();
 
   // A workspace that failed after it had opened keeps its last answer while a retry runs, and
@@ -96,4 +100,18 @@ export function Shell() {
     );
   }
   return <OpenShell info={workspace.data} />;
+}
+
+/**
+ * The window: the shell, the one check for updates after start, which nothing waits for, and the
+ * installation's dialog, which outlives a workspace that closes for it.
+ */
+export function Shell() {
+  useEffect(checkForUpdatesAtStart, []);
+  return (
+    <>
+      <ShellContent />
+      <UpdateDialog />
+    </>
+  );
 }

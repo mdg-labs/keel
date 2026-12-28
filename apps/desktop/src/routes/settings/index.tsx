@@ -2,6 +2,7 @@ import { createRoute } from "@tanstack/react-router";
 import { ListPlusIcon, UsersIcon, WorkflowIcon } from "lucide-react";
 import { BrandPicker } from "@/components/brand-picker";
 import { ThemeSwitch } from "@/components/theme-switch";
+import { AboutSection } from "@/features/settings/about-section";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
@@ -55,6 +56,7 @@ function SettingsIndex() {
             to="/settings/people"
           />
         </SettingsSection>
+        <AboutSection />
       </SettingsPage>
     </>
   );

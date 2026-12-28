@@ -33,6 +33,8 @@ const cratesWithoutText = {
 };
 const npmWithoutText = {
   "@tauri-apps/plugin-opener": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
+  "@tauri-apps/plugin-process": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
+  "@tauri-apps/plugin-updater": { license: "MIT OR Apache-2.0", from: "@tauri-apps/api" },
 };
 
 // Third-party code a crate ships only in binary form, without its license. The text is a file of
