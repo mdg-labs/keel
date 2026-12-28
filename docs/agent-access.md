@@ -8,14 +8,14 @@ under yours. The design is in [ARCHITECTURE.md](../ARCHITECTURE.md) section 6 an
 [ADR-0012](adr/0012-agent-access-process-model.md).
 
 This guide is for Windows 11. The commands run in Git Bash and in PowerShell unless it says
-otherwise. The installer of M5 will ship both programs; until then you build them from the
+otherwise. The Keel installer puts both programs next to the app; you can also build them from the
 repository.
 
 ## Before you start: a workspace
 
 Neither program creates a workspace. The app creates one called "My workspace" the first time it
-starts, so start the app once (see [Development setup](development.md)) before you use `keel` or
-`keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
+starts, so start the app once (the installed one, or from the repository as
+[Development setup](development.md) describes) before you use `keel` or `keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
 `keel workspace list` prints `No workspaces.`.
 
 All three programs find the workspaces in the data folder: `%APPDATA%\Keel`, or the folder in the
@@ -33,6 +33,44 @@ the folder that holds your real projects, and keep the data folder out of OneDri
 ([development setup](development.md#where-the-repository-lives)).
 
 ## Install `keel` and `keel-mcp`
+
+### With the installer
+
+The installer installs `keel.exe` and `keel-mcp.exe` in the app's install folder, next to
+`keel-desktop.exe`, built from the same commit as the app. They need no Rust toolchain. It installs
+for the current user, into `%LOCALAPPDATA%\Keel` unless you choose another folder. It does not add
+that folder to `PATH`, so run the programs by their full path. In PowerShell:
+
+```powershell
+& "$env:LOCALAPPDATA\Keel\keel.exe" --version
+& "$env:LOCALAPPDATA\Keel\keel-mcp.exe" --version
+```
+
+In Git Bash:
+
+```bash
+"$LOCALAPPDATA/Keel/keel.exe" --version
+"$LOCALAPPDATA/Keel/keel-mcp.exe" --version
+```
+
+Where this guide writes `keel` or `keel-mcp`, use that path.
+
+An update is a new run of the installer, which replaces both programs. Close the Claude Code
+sessions that use `keel-mcp` first: Windows does not let a running program's file be replaced, and
+the installer looks only for a running app.
+
+To build the installer yourself, you need the whole
+[development setup](development.md#prerequisites). From the repository root, in Git Bash:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+bash scripts/build-installer.sh
+```
+
+The installer is `target/release/bundle/nsis/Keel_<version>_x64-setup.exe`.
+`pnpm --dir apps/desktop tauri build` on its own builds one without the two programs.
+
+### From the repository
 
 You need the Rust toolchain of the [development setup](development.md#prerequisites); the two
 programs need no Node. From the repository root:
@@ -77,8 +115,22 @@ This changes your Claude Code settings, so run it yourself. The syntax is from t
 documentation, [Connect Claude Code to tools via MCP](https://code.claude.com/docs/en/mcp)
 ("Adding a local stdio server", "Scopes").
 
+For the programs built from the repository:
+
 ```bash
 claude mcp add --transport stdio --scope user keel -- keel-mcp
+```
+
+For the installed server, give its full path. In PowerShell:
+
+```powershell
+claude mcp add --transport stdio --scope user keel -- "$env:LOCALAPPDATA\Keel\keel-mcp.exe"
+```
+
+In Git Bash:
+
+```bash
+claude mcp add --transport stdio --scope user keel -- "$LOCALAPPDATA/Keel/keel-mcp.exe"
 ```
 
 Everything before `--` is for `claude`; everything after it is the server's command line, passed
@@ -96,7 +148,8 @@ claude mcp add --transport stdio --scope user keel -- keel-mcp --agent "Claude C
   between it and the server name (`--env KEEL_AGENT="Claude Code" --transport stdio keel -- keel-mcp`),
   because a name that follows `--env` directly is read as another `KEY=value`.
 - The documentation page names no Windows-specific step for a stdio server. `keel-mcp.exe` is a
-  native program that is on `PATH` after the install, so its bare name is the command.
+  native program: its full path is the command for the installed one, and its bare name is enough
+  for the one built from the repository, which is on `PATH`.
 - `claude mcp list` shows whether the server connects, `claude mcp get keel` shows its entry,
   `claude mcp remove keel` removes it, and `/mcp` in a session shows its status.
 
