@@ -425,6 +425,16 @@ one belongs to an older build, which includes every build that records nothing. 
 read-only, writes nothing, indexes nothing, and refuses every change with a message that names the
 older process; an open after that process has let go migrates. No process is told anything: an older
 build that opens the workspace after the newer one has looked is not seen.
+
+Before the first pending migration of a writing open runs, the store writes a backup of the
+document as it was, so that a person can go back to the previous Keel version with a writable
+workspace: `<data dir>/backups/<workspace id>/pre-schema-v<from>-<time>.keelbackup`, the backup
+format of section 8 without attachments, records other processes wrote included. The step runs
+only once that file is flushed; when it cannot be written, nothing is migrated and the open fails
+with an error that names the reason. An open with no pending migration, and a read-only one,
+writes none; a backup never replaces another and no code removes them
+([ADR-0014](docs/adr/0014-persistence-on-disk.md), point 11).
+
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -622,7 +632,8 @@ How to install the two programs, register the server in Claude Code and use them
     RFC 3339 timestamp with a zone, and applies to the history of the whole workspace only.
   - *What reading does:* it opens the workspace as the agent's identity, which writes no person
     and makes no commit, and the process never compacts. Opening does what the app's open does: a
-    document of an older version is migrated, the states a merge left are repaired by commits of
+    document of an older version is backed up and migrated (section 4), the states a merge left
+    are repaired by commits of
     the system author (the CLI reports a repair in a note) and a missing index is rebuilt, unless
     the workspace opens read-only (a newer Keel's, or one an older build holds back from being
     migrated, section 4), which changes none of this. A
@@ -682,8 +693,8 @@ How to install the two programs, register the server in Claude Code and use them
     workspace open until its standard input is closed, as a peer of its own, and opens it with
     the core's default compaction policy: a long-lived process that writes would otherwise leave
     its log to the next one. Opening and reading write no person; the first command that changes
-    the document does, as for `keel`. Like the app's, its open migrates a document of an older
-    schema version, rewrites a schema version that a merge left low and repairs the states a merge
+    the document does, as for `keel`. Like the app's, its open backs up and migrates a document of
+    an older schema version, rewrites a schema version that a merge left low and repairs the states a merge
     left (commits of the system author), takes a peer slot with a log segment of its own and
     builds or catches up the index file; taking in other processes' changes repairs and rewrites
     the version the same way. An open that is read-only, of a newer Keel's workspace or of one an
@@ -800,6 +811,9 @@ A backup is one zip file (`*.keelbackup`) written by `Core::backup` (`keel works
 manifest with the SHA-256 and size of every other entry, `workspace.json`, one snapshot of the
 document with its history, and the attachments. Writing it changes nothing in the workspace
 (ADR-0014, point 10).
+
+Keel also writes one on its own, of the document only, before a migration of the document schema,
+into `backups/<workspace id>/` of the data directory (section 4; ADR-0014, point 11).
 
 ## 9. Quality: tests and CI
 

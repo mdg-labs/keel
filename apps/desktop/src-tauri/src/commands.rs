@@ -84,7 +84,7 @@ impl From<KeelError> for CommandError {
                 message,
             },
             KeelError::Conflict(_) => Self::Conflict { message },
-            KeelError::Storage(_) => Self::Storage { message },
+            KeelError::Storage(_) | KeelError::MigrationBackup { .. } => Self::Storage { message },
             _ => Self::Other { message },
         }
     }
@@ -1338,6 +1338,13 @@ mod tests {
         ));
         assert!(matches!(
             CommandError::from(KeelError::Storage("x".to_owned())),
+            CommandError::Storage { .. }
+        ));
+        assert!(matches!(
+            CommandError::from(KeelError::MigrationBackup {
+                from: 1,
+                reason: "x".to_owned()
+            }),
             CommandError::Storage { .. }
         ));
     }

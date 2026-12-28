@@ -113,6 +113,10 @@ pub enum StoreError {
         to: u32,
         reason: String,
     },
+    /// The backup that comes before a migration could not be written, so no step ran and the
+    /// document on disk is as it was.
+    #[error("{}", migration_backup_message(*.from, .reason))]
+    MigrationBackup { from: u32, reason: String },
     /// The document is at a schema version no migration starts from.
     #[error("no migration starts at schema version {from}")]
     NoMigration { from: u32 },
@@ -152,6 +156,16 @@ pub fn older_writer_message(writer: Client, supported: u32) -> String {
         "an older Keel ({name}) had this workspace open when it was opened here, so it was not \
          upgraded to schema version {supported} and is read-only here; close the older Keel and \
          open the workspace again"
+    )
+}
+
+/// What a user is told when a workspace of schema version `from` was not migrated because the
+/// backup that comes first failed with `reason`.
+#[must_use]
+pub fn migration_backup_message(from: u32, reason: &str) -> String {
+    format!(
+        "the workspace was not upgraded from schema version {from}, because a backup of it could \
+         not be written first: {reason}"
     )
 }
 

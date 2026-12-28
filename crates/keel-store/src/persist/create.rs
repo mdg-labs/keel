@@ -185,7 +185,7 @@ fn clear_unfinished(layout: &Layout) -> Result<()> {
 
 /// The directories `create_dir_all(dir)` would make, deepest first: `dir` and each ancestor of
 /// it up to, not including, the first one that exists.
-fn missing_directories(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(super) fn missing_directories(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut missing = Vec::new();
     let mut at = Some(dir);
     while let Some(path) = at.filter(|path| !path.as_os_str().is_empty()) {
@@ -201,7 +201,7 @@ fn missing_directories(dir: &Path) -> Result<Vec<PathBuf>> {
 
 /// Makes the entry of each directory in `made` durable by flushing its parent. A relative path
 /// with no parent part sits in the current directory.
-fn sync_parents(made: &[PathBuf]) -> Result<()> {
+pub(super) fn sync_parents(made: &[PathBuf]) -> Result<()> {
     for path in made {
         match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => sync_dir(parent)?,

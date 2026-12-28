@@ -313,7 +313,7 @@ itself, not a `Keel` folder inside it. When the app starts it opens the workspac
 `last-workspace.json`, in the data directory itself, remembers, written each time a workspace
 opens. A missing, unreadable or stale file, or a remembered workspace that cannot be opened, is
 passed over: the app then opens the first workspace folder under `workspaces/` by folder name, and
-when the first cannot be opened the start fails and creates nothing. When there is no workspace,
+when the first cannot be opened the start fails and creates no other workspace. When there is no workspace,
 it creates one named "My workspace" with one person, "Me"
 (`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
 the reason given [above](#where-the-repository-lives).

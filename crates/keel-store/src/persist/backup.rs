@@ -32,6 +32,21 @@
 //! for one, which could lead anywhere on the machine) fails the backup, and so does a name that
 //! an archive entry cannot carry. Nothing under `attachments/` is left out silently.
 //!
+//! # Before a migration
+//!
+//! A writing open writes a backup of the document before the first pending migration runs (see
+//! the `migrate` module), to
+//! `<data folder>/backups/<workspace id>/pre-schema-v<from>-<time>.keelbackup`, where `<from>` is
+//! the schema version of the document in the file and `<time>` the open's time in milliseconds
+//! since 1970. The data folder of `<data folder>/workspaces/<folder>` is `<data folder>`; for a
+//! workspace folder that is not in a `workspaces` folder it is the folder the workspace folder is
+//! in. It holds the document only, since migrations never touch attachments, and everything above
+//! holds for it. A name that is taken gets `-2`, `-3` and so on before the extension, so no
+//! backup replaces another, and nothing in Keel removes one. `<from>` differs from the version
+//! the open started from only when another process migrated the workspace in between. A build
+//! that writes these backups wrote its own before that migration, and that one holds the
+//! document from before.
+//!
 //! # Reading
 //!
 //! [`BackupArchive::open`] checks a backup whole before anything of it is used: the manifest,
@@ -49,6 +64,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use super::create::{missing_directories, sync_parents};
 use super::layout::{Layout, flush_file, io_err, read_workspace_bytes, sync_dir};
 use super::{LogPosition, SkipKind, Skipped, Store, load_logs, snapshot};
 use crate::doc::{Version, WorkspaceDoc};
@@ -73,6 +89,9 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const LARGE_ENTRY_BYTES: u64 = 0xF000_0000;
 
 const CHUNK_BYTES: usize = 64 * 1024;
+
+/// How many names a backup before a migration is tried under: the plain one, then `-2` on.
+const PRE_MIGRATION_NAMES: u32 = 1_000;
 
 const NOT_PLAIN: &str = "is not a plain file or folder; a backup does not follow links";
 
@@ -174,11 +193,61 @@ impl Store {
         if !options.replace && occupied(dest)? {
             return Err(StoreError::BackupExists(dest.display().to_string()));
         }
+        let mut copied = self.copy_with_local_changes()?;
+        self.write_copy(&mut copied, dest, &folder, at, options)
+    }
+
+    /// Writes the backup that comes before a migration, as the module docs describe.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write_backup`](Self::write_backup), and [`StoreError::Io`] when the backups
+    /// folder cannot be made or every name in it is taken.
+    pub(crate) fn write_pre_migration_backup(&mut self, at: Timestamp) -> Result<()> {
+        let backups = self.layout.backups_dir(self.workspace)?;
+        let made = missing_directories(&backups)?;
+        fs::create_dir_all(&backups).map_err(|err| io_err(&backups, &err))?;
+        sync_parents(&made)?;
+        let mut copied = self.copy_with_local_changes()?;
+        // The name says what the file holds, which another process may have migrated since this
+        // store read it.
+        let version = copied.doc.schema_version()?;
+        let options = BackupOptions {
+            replace: false,
+            document_only: true,
+        };
+        for attempt in 1..=PRE_MIGRATION_NAMES {
+            let dest = backups.join(pre_migration_name(version, at, attempt));
+            let folder = destination_folder(&self.layout, &dest)?;
+            if occupied(&dest)? {
+                continue;
+            }
+            match self.write_copy(&mut copied, &dest, &folder, at, options) {
+                // Another process took the name since it was looked at.
+                Err(StoreError::BackupExists(_)) => {}
+                written => return written.map(drop),
+            }
+        }
+        Err(StoreError::Io {
+            path: backups.display().to_string(),
+            message: "every name for the backup is taken".to_owned(),
+        })
+    }
+
+    /// Writes `copied` to `dest`, a file in `folder`, which the caller has checked.
+    fn write_copy(
+        &mut self,
+        copied: &mut Copied,
+        dest: &Path,
+        folder: &Path,
+        at: Timestamp,
+        options: BackupOptions,
+    ) -> Result<BackupOutcome> {
         let Copied {
-            mut doc,
+            doc,
             skipped,
             orphaned,
-        } = self.copy_with_local_changes()?;
+        } = copied;
         let (workspace_file, parsed) = read_workspace_bytes(&self.layout)?;
         if parsed.workspace_id != self.workspace {
             return Err(StoreError::OtherWorkspace {
@@ -195,7 +264,7 @@ impl Store {
         let manifest = BackupManifest {
             format_version: BACKUP_FORMAT_VERSION,
             workspace_id: self.workspace,
-            workspace_name: read_workspace_row(&doc)?.map(|row| row.name),
+            workspace_name: read_workspace_row(doc)?.map(|row| row.name),
             schema_version: doc.schema_version()?,
             created_at: at,
             keel_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -231,14 +300,14 @@ impl Store {
             }
         };
         flush_file(dest)?;
-        sync_dir(&folder)?;
+        sync_dir(folder)?;
         Ok(BackupOutcome {
             size,
             manifest,
             version,
             mismatched_attachments,
-            skipped,
-            orphaned,
+            skipped: skipped.clone(),
+            orphaned: orphaned.clone(),
         })
     }
 
@@ -305,6 +374,16 @@ fn occupied(path: &Path) -> Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io_err(path, &err)),
     }
+}
+
+/// The file name of the `attempt`th try, counted from 1, at a backup before a migration.
+fn pre_migration_name(version: u32, at: Timestamp, attempt: u32) -> String {
+    let again = if attempt > 1 {
+        format!("-{attempt}")
+    } else {
+        String::new()
+    };
+    format!("pre-schema-v{version}-{}{again}.keelbackup", at.as_millis())
 }
 
 fn temporary_path(dest: &Path) -> PathBuf {
@@ -749,7 +828,73 @@ fn copy_checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::migrate::Registry;
+    use crate::persist::PeerPolicy;
     use crate::persist::layout::ScratchDir;
+    use keel_domain::{AuthorContext, Client, FixedClock, IdSourceExt, SeededIdSource};
+
+    fn copy_dir(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else if entry.path().extension().is_none_or(|ext| ext != "lock") {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// Another process migrated the workspace after this store read it: the backup holds the
+    /// migrated document, and its name says so.
+    #[test]
+    fn a_backup_before_a_migration_is_named_after_the_version_it_holds() {
+        let scratch = ScratchDir::new("backup-named");
+        let dir = scratch.path().join("workspaces").join("ws");
+        let clock = FixedClock::new(Timestamp::from_millis(5));
+        let workspace: WorkspaceId = "01900000-0000-7000-8000-000000000001".parse().unwrap();
+        Store::create(&dir, workspace, &SeededIdSource::new(7), &clock).unwrap();
+        fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!("../../tests/fixtures/schema-v4.bin"),
+        )
+        .unwrap();
+        let ids = SeededIdSource::new(9);
+        let policy = |_| PeerPolicy::new(AuthorContext::new(ids.next_id(), Client::Cli));
+        let shipped = Registry::shipped();
+        let v4 = Registry::new(&shipped.migrations()[..3], 4);
+        let (mut reader, _) = Store::open_with_registry(&dir, &policy(1), &v4, &clock).unwrap();
+
+        let replica = scratch.path().join("replica");
+        copy_dir(&dir, &replica);
+        let (migrated, report) =
+            Store::open_with_registry(&replica, &policy(2), &shipped, &clock).unwrap();
+        drop(migrated);
+        let log = |dir: &Path| {
+            dir.join("doc")
+                .join("updates")
+                .join(report.peer.to_string())
+        };
+        copy_dir(&log(&replica), &log(&dir));
+
+        reader
+            .write_pre_migration_backup(Timestamp::from_millis(6))
+            .unwrap();
+
+        let written = scratch
+            .path()
+            .join("backups")
+            .join(workspace.to_string())
+            .join("pre-schema-v5-6.keelbackup");
+        assert_eq!(
+            BackupArchive::open(&written)
+                .unwrap()
+                .manifest()
+                .schema_version,
+            5
+        );
+    }
 
     /// A file that takes the name between the check and the move is not replaced.
     #[test]

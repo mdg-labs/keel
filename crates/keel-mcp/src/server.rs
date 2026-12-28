@@ -105,12 +105,13 @@
 //! author except the files:
 //!
 //! * opening a workspace of this version or older runs the migrations of a document of an older
-//!   schema version (`Store::open`, `migrate::run_pending`), rewrites a schema version register
-//!   that a merge left below the version, and repairs the states a merge left
-//!   (`normalize::run`); it also takes a peer slot with a log segment of its own, removes the
-//!   temporary files an interrupted write left in `doc/`, and builds or catches up the index
-//!   file, which is derived data; an open that is read-only (the last point below) does none of
-//!   this;
+//!   schema version (`Store::open`, `migrate::run_pending`), after writing a backup of the
+//!   document as it was to `backups/` in the data folder, outside the workspace folder; it
+//!   rewrites a schema version register that a merge left below the version, and repairs the
+//!   states a merge left (`normalize::run`); it also takes a peer slot with a log segment of its
+//!   own, removes the temporary files an interrupted write left in `doc/`, and builds or catches
+//!   up the index file, which is derived data; an open that is read-only (the last point below)
+//!   does none of this;
 //! * a call that takes in other processes' changes repairs, and rewrites the register, the same
 //!   way ([`Core::take_in_local_changes`]);
 //! * a workspace of a newer Keel, or one an older Keel holds back from being migrated, is opened

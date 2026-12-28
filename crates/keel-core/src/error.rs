@@ -273,6 +273,10 @@ pub enum KeelError {
         doc_version: u32,
         supported: u32,
     },
+    /// The workspace was to be migrated and the backup that comes first could not be written:
+    /// nothing was migrated, and it was not opened. A client receives it as `storage`.
+    #[error("{}", keel_store::migration_backup_message(*.from, .reason))]
+    MigrationBackup { from: u32, reason: String },
     /// The command's input no longer fits the document, for example after a merge.
     #[error("conflict: {0}")]
     Conflict(String),
@@ -322,6 +326,7 @@ impl From<StoreError> for KeelError {
                 doc_version,
                 supported,
             },
+            StoreError::MigrationBackup { from, reason } => Self::MigrationBackup { from, reason },
             StoreError::BackupExists(_) | StoreError::BackupInsideWorkspace(_) => {
                 ValidationError::BackupDestination(err.to_string()).into()
             }
@@ -403,7 +408,7 @@ impl Serialize for KeelError {
                 message,
             },
             Self::Conflict(_) => KeelErrorWire::Conflict { message },
-            Self::Storage(_) => KeelErrorWire::Storage { message },
+            Self::Storage(_) | Self::MigrationBackup { .. } => KeelErrorWire::Storage { message },
             Self::Recovered { executed, .. } => KeelErrorWire::Recovered {
                 message,
                 changed: true,

@@ -27,7 +27,7 @@
 //!
 //! [`Core::open_as_agent`] opens a workspace as an [`AgentIdentity`](crate::AgentIdentity), whose
 //! person has an ID computed from the workspace, the client and the name, so the process knows its
-//! author before it opens anything. Opening writes nothing. [`Core::execute`] looks up that person
+//! author before it opens anything. Opening writes no person. [`Core::execute`] looks up that person
 //! in the document before every command:
 //!
 //! * **Live** (renamed or not): the command runs as one commit, as for any core.
@@ -599,7 +599,8 @@ impl Core {
     /// for writing, opens read-only too: it is not migrated, and every command returns
     /// [`KeelError::OlderWriter`], whose message names that process
     /// ([`older_writer_notice`](Self::older_writer_notice)). Neither is normalized or indexed.
-    /// Any other workspace is migrated when it is older, and then normalized (see the
+    /// Any other workspace is migrated when it is older, after a backup of the document as it
+    /// was is written to the data folder's `backups/`, and then normalized (see the
     /// [`normalize`](crate::normalize) module docs): the states a merge left in it are repaired
     /// by commits of the system author before the index is brought current, and a repair that
     /// cannot be made does not stop the workspace from opening
@@ -607,7 +608,9 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open.
+    /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open, and
+    /// [`KeelError::MigrationBackup`] when the workspace is to be migrated and that backup
+    /// cannot be written: nothing is migrated then.
     pub fn open(dir: &Path, config: CoreConfig) -> Result<Self, KeelError> {
         Self::open_hooked(dir, config, normalize::MAX_PASSES, None)
     }
@@ -742,7 +745,8 @@ impl Core {
     /// # Errors
     ///
     /// [`ValidationError::WorkspaceUnreadable`] for a workspace that has a `problem` or no ID,
-    /// and [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened.
+    /// [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened, and
+    /// [`KeelError::MigrationBackup`] as [`open`](Self::open) returns it.
     pub fn open_as_agent(
         workspace: &WorkspaceSummary,
         identity: &AgentIdentity,

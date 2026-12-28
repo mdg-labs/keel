@@ -209,7 +209,9 @@
 //! [`Store::open`] does (the `migrate` module has the details). A document that is current is
 //! opened as above, and its register is rewritten if a merge left it below the version. An older
 //! one gets its pending migrations as commands under this process's peer ID, each flushed
-//! before the next, before `open` returns, unless an **older build** has the workspace open for
+//! before the next, before `open` returns, after a backup of the document as it was is written
+//! to the data folder (the `backup` module has its place; when it cannot be written, the open
+//! fails and nothing is migrated), unless an **older build** has the workspace open for
 //! writing: a peer slot that is held by a process that does not show it writes this build's
 //! schema version (see `peer_lock`). Migrating under it would leave it acknowledging edits it
 //! checked against a schema the document has left, so the open migrates nothing and is read-only,
@@ -700,8 +702,10 @@ impl Store {
     }
 
     /// Opens the workspace folder `dir` and loads it: the newest snapshot that loads, then
-    /// every record of every peer's log, then runs the document migrations that are pending.
-    /// Nothing in the folder is touched when the format is newer than this Keel reads.
+    /// every record of every peer's log, then runs the document migrations that are pending,
+    /// after writing a backup of the document as it was outside the folder (see the `migrate`
+    /// module docs). Nothing in the folder is touched when the format is newer than this Keel
+    /// reads.
     ///
     /// The store is read-only (see [`is_read_only`](Self::is_read_only)) when the document's
     /// schema version is newer, and when it is older and an older build has the workspace open
@@ -719,7 +723,9 @@ impl Store {
     /// [`StoreError::WorkspaceLocked`] when a creation or a compaction in another process still
     /// holds the workspace after [`SHARED_WAIT`](peer_lock::SHARED_WAIT),
     /// [`StoreError::NoSnapshot`] when no snapshot loads, [`StoreError::Io`] for a file
-    /// operation, [`StoreError::Migration`] when a pending migration fails (the document on
+    /// operation, [`StoreError::MigrationBackup`] when a migration is pending and the backup
+    /// that comes first cannot be written (nothing is migrated),
+    /// [`StoreError::Migration`] when a pending migration fails (the document on
     /// disk is as it was before that step, unless its record reached the log whole before a
     /// flush failed; see the `migrate` module docs). Damage in logs is not an error: it is in the
     /// [`OpenReport`].
@@ -2392,7 +2398,7 @@ mod tests {
         use crate::migrate::Migration;
 
         let scratch = ScratchDir::new("late-schema");
-        let dir = scratch.path().to_path_buf();
+        let dir = scratch.path().join("ws");
         let ids = SeededIdSource::new(9);
         let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
         Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
@@ -2465,7 +2471,7 @@ mod tests {
     #[test]
     fn an_older_writer_that_opens_after_the_slot_is_taken_holds_the_migration_back() {
         let scratch = ScratchDir::new("late-older-writer");
-        let dir = scratch.path().to_path_buf();
+        let dir = scratch.path().join("ws");
         let ids = SeededIdSource::new(9);
         let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
         let workspace = "01900000-0000-7000-8000-000000000001".parse().unwrap();

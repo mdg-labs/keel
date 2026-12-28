@@ -90,8 +90,8 @@ The data model follows these rules from M1, even in single-user, single-device u
   person is written by the first command of the identity that changes the document, in a commit of
   its own named `create_person` and authored by the new person, right before that command's commit;
   opening and reading write no person (`keel-core` `agent`, `Core::open_as_agent`). Like any open,
-  an agent's open, also one that only reads, migrates a workspace of an older schema version and
-  makes the normalization repairs, unless the workspace is read-only: one newer than this build, or
+  an agent's open, also one that only reads, migrates a workspace of an older schema version
+  (after writing a backup of it, ADR-0014, point 11) and makes the normalization repairs, unless the workspace is read-only: one newer than this build, or
   one of an older schema version that an older build has open for writing, which is neither migrated
   nor repaired (ADR-0014, point 7);
   a client older than the version a migration reaches opens the workspace read-only from then on.

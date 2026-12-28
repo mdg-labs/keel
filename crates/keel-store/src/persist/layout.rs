@@ -24,6 +24,10 @@ const SEGMENT_SUFFIX: &str = ".seg";
 const WRITES_PREFIX: &str = "writes-v";
 const WRITES_SUFFIX: &str = ".lock";
 const TEMP_SUFFIX: &str = ".tmp";
+/// The folder of a data folder that holds one folder per workspace, and the one that holds the
+/// backups Keel writes on its own (ADR-0014).
+const WORKSPACES_DIR: &str = "workspaces";
+const BACKUPS_DIR: &str = "backups";
 
 /// The most `workspace.json` or its creation marker may hold. A real one is about 150 bytes. A
 /// read takes at most this many bytes and one more, and a file that has that one more is
@@ -80,6 +84,29 @@ impl Layout {
     /// its marker: the lock it takes first and the temporary file the marker is written to.
     pub(crate) fn is_written_before_marker(name: &str) -> bool {
         name == WORKSPACE_LOCK || name == format!("{CREATING_FILE}{TEMP_SUFFIX}")
+    }
+
+    /// Where the backups Keel writes of `workspace` on its own go:
+    /// `<data folder>/backups/<workspace id>`. A workspace folder lies in the data folder's
+    /// `workspaces/`; for one that lies elsewhere, the folder it is in stands for the data
+    /// folder. Either way the backups are outside the workspace folder.
+    pub(crate) fn backups_dir(&self, workspace: WorkspaceId) -> Result<PathBuf> {
+        let root = std::path::absolute(&self.root).map_err(|err| io_err(&self.root, &err))?;
+        let parent = root.parent().ok_or_else(|| StoreError::Io {
+            path: root.display().to_string(),
+            message: "it lies in no folder a backup could be written to".to_owned(),
+        })?;
+        let data = match parent.parent() {
+            Some(above)
+                if parent
+                    .file_name()
+                    .is_some_and(|name| name == WORKSPACES_DIR) =>
+            {
+                above
+            }
+            _ => parent,
+        };
+        Ok(data.join(BACKUPS_DIR).join(workspace.to_string()))
     }
 
     pub(crate) fn attachments_dir(&self) -> PathBuf {
@@ -434,6 +461,26 @@ mod tests {
         let scratch = ScratchDir::new("scratch-taken");
         fs::create_dir(scratch.path().join("taken")).unwrap();
         make_new_dir(scratch.path(), |_| "taken".to_owned());
+    }
+
+    #[test]
+    fn the_backups_of_a_workspace_folder_are_in_its_data_folder() {
+        let workspace: WorkspaceId = SeededIdSource::new(3).next_id();
+        let data = std::env::temp_dir().join("data");
+        let backups = |root: &Path| Layout::new(root).backups_dir(workspace).unwrap();
+        let expected = data.join("backups").join(workspace.to_string());
+
+        assert_eq!(backups(&data.join("workspaces").join("Home")), expected);
+        // A folder that is not in a `workspaces` folder: the folder it is in.
+        assert_eq!(backups(&data.join("Home")), expected);
+        // A relative path is read from the current directory, not taken as having no parent.
+        assert_eq!(
+            backups(Path::new("Home")),
+            std::env::current_dir()
+                .unwrap()
+                .join("backups")
+                .join(workspace.to_string())
+        );
     }
 
     #[test]

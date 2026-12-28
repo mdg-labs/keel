@@ -9,7 +9,8 @@
 //!
 //! [`Store`] is the workspace folder on disk: it creates and opens it, loads the document from
 //! the newest snapshot and the per-peer update logs, runs the document migrations that are
-//! pending (the `migrate` module docs have the rules), appends each command's update to the log
+//! pending, after writing a backup of the document as it was outside the workspace folder (the
+//! `migrate` module docs have the rules), appends each command's update to the log
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
 //! newer than this client understands opens read-only, and so does an older one while an older
 //! build has the workspace open for writing. It also takes in updates another replica
@@ -33,7 +34,7 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use entities::{StoredDependencies, StoredViews};
-pub use error::{StoreError, older_writer_message};
+pub use error::{StoreError, migration_backup_message, older_writer_message};
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{

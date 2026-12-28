@@ -302,6 +302,12 @@ The backup itself changes nothing in the workspace, and it works on a read-only 
 workspace for it is the same open as for any read: it migrates a document of an older version and
 repairs what a merge left.
 
+Keel also writes a backup on its own. Before an open (by the app, `keel` or `keel-mcp`) migrates a
+workspace to a newer version, it saves the document as it was, without attachments, to
+`backups/<workspace id>/pre-schema-v<version>-<time>.keelbackup` in the data folder, and Keel
+never removes it. If that file cannot be written, nothing is migrated and the open fails with the
+reason.
+
 ## `keel query` and `keel exec`
 
 `keel query` runs one core `Query` and `keel exec` one core `Command`, each given as JSON, and

@@ -46,8 +46,9 @@ Environment:
   KEEL_AGENT      --agent; an empty value counts as not set
 
 Reading changes no task and writes no person. Like the app, opening a workspace migrates a
-document of an older version, repairs the states a merge left (a commit of the system author,
-reported in a note) and rebuilds an index that is missing. While an older Keel has that workspace
+document of an older version (after writing a backup of it to `backups` in the data folder; if
+that cannot be written, nothing is migrated and the command fails), repairs the states a merge
+left (a commit of the system author, reported in a note) and rebuilds an index that is missing. While an older Keel has that workspace
 open for writing, it is not migrated: it opens read-only, with a note that names that process.
 
 Writing: every project and task command that changes something runs as the agent (--agent) and
@@ -185,8 +186,8 @@ pub enum WorkspaceCommand {
     List,
     /// Write the workspace, its history and its attachments to one backup file
     ///
-    /// Opening the workspace for it is the same open as for any read: it can first migrate a
-    /// document of an older version and repair what a merge left.
+    /// Opening the workspace for it is the same open as for any read: it can first back up and
+    /// migrate a document of an older version and repair what a merge left.
     Backup {
         /// The file to write, by convention named *.keelbackup
         file: PathBuf,

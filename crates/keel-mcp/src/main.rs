@@ -53,8 +53,9 @@ restores tasks (deletes are soft). Every change is one command, written as the a
 that creates the person, which stays if the command's commit fails. Reading, a refused call and
 a call that changes nothing write no commit of the agent's. It runs calls one at a time, in the
 order they were sent. Like the app, opening a workspace migrates a
-document of an older version, rewrites a schema version that a merge left low and repairs the
-states a merge left (commits of the system author; only the repairs are reported, in a note), and
+document of an older version (after writing a backup of it to `backups` in the data folder; if
+that cannot be written, nothing is migrated and the open fails), rewrites a schema version that a
+merge left low and repairs the states a merge left (commits of the system author; only the repairs are reported, in a note), and
 takes in the same repairs after other processes' changes. It keeps the workspace open until its
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
 every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
@@ -185,8 +186,8 @@ fn main() -> ExitCode {
 }
 
 /// The workspace `settings` names, opened as the agent, and the name the agent writes as. Opening
-/// writes no person (the first command that changes something does) and can migrate and repair,
-/// and the core compacts under its default policy, as the `server` module docs say.
+/// writes no person (the first command that changes something does) and can back up and migrate,
+/// and repair, and the core compacts under its default policy, as the `server` module docs say.
 fn open(settings: &Settings) -> Result<(Core, String), KeelError> {
     let data_dir = default_data_dir()?;
     let summary: WorkspaceSummary = choose_workspace(&data_dir, settings.workspace.as_deref())?;

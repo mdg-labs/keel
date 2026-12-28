@@ -33,6 +33,19 @@
 //! `open` returns, so no command can run on an old document: a store that is held back runs no
 //! step and no command. The commits are written under the process's own peer ID like any other.
 //!
+//! # The backup that comes first
+//!
+//! Before the first step a writing open runs, it writes a backup of the document as it is on
+//! disk, records other processes wrote included, into the data folder's `backups/` (see "Before
+//! a migration" in the `persist/backup.rs` docs for the file's place and name), and runs the step
+//! only once that file is flushed. A migrated document is read-only for every older build, so
+//! the backup is what lets a person go back to one with a writable workspace. When it cannot be
+//! written (a full disk, a folder that cannot be made, a damaged newer snapshot), no step runs,
+//! the document on disk is as it was and `open` returns [`StoreError::MigrationBackup`]; the next
+//! open tries again. An open with no pending migration, and a read-only one, write no backup. An
+//! open that was tried again after a step failed writes another one, and nothing in Keel removes
+//! any.
+//!
 //! # A migration that fails
 //!
 //! The library has no rollback, so a migration that fails after its first write leaves pending
@@ -161,6 +174,15 @@ pub(crate) fn run_pending(
             to: step.to,
             reason,
         };
+        if applied.is_empty() {
+            // Before the first step changes anything: the way back to the previous build.
+            store
+                .write_pre_migration_backup(clock.now())
+                .map_err(|err| StoreError::MigrationBackup {
+                    from: version,
+                    reason: err.to_string(),
+                })?;
+        }
         let meta = CommitMeta::new(
             context.derived_id::<CommandId>(&format!("command:migrate:{}", step.name)),
             AuthorContext::system(),

@@ -52,6 +52,9 @@ history grows, and updates remain discrete units that a future relay can carry
      index-v<n>.sqlite-wal
    ```
 
+   Next to `workspaces/`, the data directory holds the backups Keel writes on its own,
+   `backups/<workspace-id>/` (point 11).
+
 3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
    the segment is flushed (`sync_all`). A snapshot is written to a temporary file, flushed and
    renamed, so a file named `snapshot-<n>.bin` is whole or absent; the temporary files an
@@ -294,6 +297,36 @@ history grows, and updates remain discrete units that a future relay can carry
       format newer than this Keel reads is refused, the archive has to hold exactly the entries the
       manifest lists, no listed name can leave the folder it is unpacked into, and every size and
       checksum has to match.
+
+11. **A backup before a migration (#254).** A migrated document is read-only for every older
+    build, so a writing open with a pending migration first writes a backup of the document as it
+    was: the way back to the previous Keel version with a writable workspace.
+
+    - **Where.** `<data dir>/backups/<workspace-id>/pre-schema-v<from>-<time>.keelbackup`, next to
+      `workspaces/` and outside every workspace folder. `<from>` is the schema version of the
+      document in the file and `<time>` the time of the open in milliseconds since 1970.
+      `keel-store` derives the data directory from the folder it opens:
+      `<data dir>/workspaces/<folder>` (point 2) belongs to `<data dir>`, and for a workspace
+      folder that is not in a folder named `workspaces`, the folder it is in stands for the data
+      directory.
+    - **What.** The format of point 10, for the document only (`attachments` is `false`):
+      migrations never touch attachments. It holds what is on disk before the first step, records
+      other processes wrote included.
+    - **Order.** The first step runs only once the file is flushed (point 10, durability; the
+      folders made for it are made durable as those of a creation are, point 8).
+    - **When it cannot be written** (a full disk, a folder that cannot be made, a damaged newer
+      snapshot), no step runs, the document on disk is as it was and the open fails with
+      `StoreError::MigrationBackup` (`KeelError::MigrationBackup`), which names the reason. A
+      migration without a way back is what this point exists to prevent.
+    - **When none is written.** An open with no pending migration, and a read-only one, the open
+      an older build holds back (point 7) included.
+    - **None is replaced or removed.** A name that is taken gets `-2`, `-3` and so on before the
+      extension, so an open that is tried again after a step failed writes a further file, and no
+      code in Keel removes these backups.
+    - **Another process migrating at the same time.** A process that finds the workspace migrated
+      on disk when it comes to write its backup names the file after the version it then holds. A
+      build that writes these backups wrote its own before its first step, and that one holds the
+      document from before.
 
 ## Consequences
 
