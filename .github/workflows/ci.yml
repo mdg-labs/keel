@@ -99,6 +99,9 @@ jobs:
       - name: Install Chromium system libraries
         run: pnpm --dir apps/desktop exec playwright install-deps chromium
 
+      # The gate also regenerates the license notices the installer ships and compares them with the
+      # committed files (scripts/check-notices.sh). That takes Cargo, Node and pnpm, installed above,
+      # and no tool of its own.
       - name: Run the gate
         run: bash scripts/gate.sh
 

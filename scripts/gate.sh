@@ -43,5 +43,6 @@ run_step "bindings are current" bash scripts/check-bindings.sh
 run_step "frontend check" pnpm --dir apps/desktop run check
 run_step "cargo license check" cargo deny check licenses
 run_step "npm license check" bash scripts/check-npm-licenses.sh
+run_step "license notices are current" bash scripts/check-notices.sh
 
 echo "gate: all steps passed"
