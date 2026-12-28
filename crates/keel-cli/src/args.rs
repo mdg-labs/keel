@@ -64,7 +64,9 @@ commands of the core (the task, then its description): when the second fails the
 error names its key and says the description is missing, and the exit code is 1.
 
 `keel export json` prints a workspace or one project as the documented export format
-(docs/export-format.md), with or without --json; with -o it writes the file and prints nothing.
+(docs/export-format.md), and `keel export csv` one project's tasks as a CSV table, each with or
+without --json; with -o they write the file and print nothing. CSV holds titles, names and
+descriptions exactly, but for the ' before a cell a spreadsheet would run as a formula.
 
 `keel query` and `keel exec` run any query or command of the core given as JSON, so that workflows,
 fields, people, views and batches are reachable too; see `keel exec --help`. Their answer is
@@ -85,7 +87,8 @@ pub struct Cli {
     /// Claude]
     #[arg(long, global = true, value_name = "NAME")]
     pub agent: Option<String>,
-    /// Print one JSON value on standard output instead of text
+    /// Print one JSON value on standard output instead of text (`export csv` prints CSV either
+    /// way)
     #[arg(long, global = true)]
     pub json: bool,
     #[command(subcommand)]
@@ -322,6 +325,21 @@ pub enum ViewCommand {
 pub enum ExportCommand {
     /// The whole workspace, or one project, as JSON in the format of docs/export-format.md
     Json(ExportJsonArgs),
+    /// The tasks of one project as a CSV table, with the columns of docs/export-format.md
+    Csv(ExportCsvArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ExportCsvArgs {
+    /// The project (key prefix, name or ID)
+    #[arg(long, value_name = "KEY")]
+    pub project: String,
+    /// Leave out the byte order mark, without which Excel on Windows misreads non-ASCII text
+    #[arg(long)]
+    pub no_bom: bool,
+    /// Write to this file instead of standard output; a file that is there is replaced
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

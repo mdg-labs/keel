@@ -1,6 +1,6 @@
-//! `keel export json` of the built binary on temporary data folders: the bytes it prints or
-//! writes are the core's export, its options pick what is in it, and it changes nothing. The
-//! format itself is pinned by the tests of `keel-core`.
+//! `keel export json` and `keel export csv` of the built binary on temporary data folders: the
+//! bytes it prints or writes are the core's export, its options pick what is in it, and it
+//! changes nothing. The formats themselves are pinned by the tests of `keel-core`.
 
 mod common;
 
@@ -196,4 +196,126 @@ fn export_without_a_format_is_wrong_usage() {
     let out = run_keel(&data, &["export"]);
     assert_eq!(out.code, 2, "{out:?}");
     assert_eq!(out.stdout, "");
+}
+
+#[test]
+fn export_csv_prints_the_projects_csv_with_a_byte_order_mark_unless_told_not_to() {
+    let data = TempDir::new();
+    let home = home(&data);
+    let csv = home.core.export_csv(home.keel).unwrap();
+    let plain = csv.strip_prefix('\u{feff}').unwrap();
+    assert!(
+        plain.starts_with("key,title,type,parent,status,"),
+        "{plain}"
+    );
+    assert!(plain.contains("\r\nKEEL-1,Write docs,task,"), "{plain}");
+    assert!(!plain.contains("Patch servers") && !plain.contains("Dropped task"));
+
+    assert_eq!(ok(&data, &["export", "csv", "--project", "KEEL"]), csv);
+    // By name too, and `--json` does not change what the subcommand prints.
+    assert_eq!(
+        ok(&data, &["--json", "export", "csv", "--project", "Keel"]),
+        csv
+    );
+    assert_eq!(
+        ok(&data, &["export", "csv", "--project", "KEEL", "--no-bom"]),
+        plain
+    );
+}
+
+#[test]
+fn export_csv_writes_the_same_bytes_into_the_file_and_prints_nothing() {
+    let data = TempDir::new();
+    let home = home(&data);
+    let csv = home.core.export_csv(home.keel).unwrap();
+    let out_dir = data.path("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let file = out_dir.join("keel.csv");
+    let target = file.to_str().unwrap();
+
+    assert_eq!(
+        ok(&data, &["export", "csv", "--project", "KEEL", "-o", target]),
+        ""
+    );
+    assert_eq!(fs::read(&file).unwrap(), csv.as_bytes());
+    assert_eq!(&fs::read(&file).unwrap()[..3], [0xEF, 0xBB, 0xBF]);
+
+    fs::write(&file, "x".repeat(csv.len() * 2)).unwrap();
+    assert_eq!(
+        ok(
+            &data,
+            &[
+                "export",
+                "csv",
+                "--project",
+                "KEEL",
+                "--no-bom",
+                "--output",
+                target
+            ]
+        ),
+        ""
+    );
+    assert_eq!(fs::read(&file).unwrap(), &csv.as_bytes()[3..]);
+    assert_eq!(names_in(&out_dir), ["keel.csv"]);
+
+    let missing = out_dir.join("missing").join("keel.csv");
+    let out = run_keel(
+        &data,
+        &[
+            "--json",
+            "export",
+            "csv",
+            "--project",
+            "KEEL",
+            "-o",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.error()["kind"], "output");
+    assert_eq!(names_in(&out_dir), ["keel.csv"]);
+}
+
+#[test]
+fn export_csv_needs_one_live_project() {
+    let data = TempDir::new();
+    let _home = home(&data);
+
+    let out = run_keel(&data, &["export", "csv"]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert_eq!(out.stdout, "");
+
+    for refused in ["OLD", "NOPE"] {
+        let out = run_keel(&data, &["--json", "export", "csv", "--project", refused]);
+        assert_eq!(out.code, 1, "{refused}: {out:?}");
+        assert_eq!(out.stdout, "", "{refused}");
+        assert_eq!(out.error()["kind"], "validation", "{refused}");
+    }
+}
+
+#[test]
+fn export_csv_reads_a_read_only_workspace_and_changes_none() {
+    let data = TempDir::new();
+    let home = home(&data);
+    let csv = home.core.export_csv(home.keel).unwrap();
+    let before = home.core.canonical_export().unwrap();
+    drop(home);
+
+    ok(
+        &data,
+        &["--agent", "Reader", "export", "csv", "--project", "KEEL"],
+    );
+
+    let core = Core::open(&folder(&data, "Home"), config(2)).unwrap();
+    assert_eq!(core.canonical_export().unwrap(), before);
+    drop(core);
+    keel_core::test_support::make_newer_than_this_build(&folder(&data, "Home"), human()).unwrap();
+
+    let out = run_keel(&data, &["export", "csv", "--project", "KEEL"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, csv);
+    assert!(out.stderr.contains("read-only"), "{out:?}");
 }

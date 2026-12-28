@@ -15,9 +15,9 @@ use keel_core::{
 
 use crate::Failure;
 use crate::args::{
-    Command, ExportCommand, ExportJsonArgs, FieldCommand, HistoryArgs, PageArgs, PersonCommand,
-    ProjectCommand, SearchArgs, TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand,
-    WorkspaceCommand,
+    Command, ExportCommand, ExportCsvArgs, ExportJsonArgs, FieldCommand, HistoryArgs, PageArgs,
+    PersonCommand, ProjectCommand, SearchArgs, TaskCommand, TaskListArgs, ViewCommand,
+    WorkflowCommand, WorkspaceCommand,
 };
 use crate::dependencies;
 use crate::output::Answer;
@@ -74,11 +74,11 @@ fn answer(
         )?;
         return Ok(Answer::Backup(Box::new(report)));
     }
-    if let Command::Export {
-        command: ExportCommand::Json(args),
-    } = command
-    {
-        return export_json(&core, args);
+    if let Command::Export { command } = command {
+        return match command {
+            ExportCommand::Json(args) => export_json(&core, args),
+            ExportCommand::Csv(args) => export_csv(&core, args),
+        };
     }
     Ok(ask(&core, command)?)
 }
@@ -95,7 +95,25 @@ fn export_json(core: &Core, args: &ExportJsonArgs) -> std::result::Result<Answer
     let Some(path) = &args.output else {
         return Ok(Answer::Json(json));
     };
-    replace_file(path, &(json + "\n"))
+    into_file(path, &(json + "\n"))
+}
+
+/// The CSV as the core builds it, without its byte order mark under `--no-bom`, printed or
+/// written to the file `-o` names.
+fn export_csv(core: &Core, args: &ExportCsvArgs) -> std::result::Result<Answer, Failure> {
+    let project = resolve_project(core, &args.project, false)?.id;
+    let mut csv = core.export_csv(project)?;
+    if args.no_bom && csv.starts_with('\u{feff}') {
+        csv.remove(0);
+    }
+    let Some(path) = &args.output else {
+        return Ok(Answer::Csv(csv));
+    };
+    into_file(path, &csv)
+}
+
+fn into_file(path: &Path, text: &str) -> std::result::Result<Answer, Failure> {
+    replace_file(path, text)
         .map_err(|error| Failure::Output(format!("cannot write {}: {error}", path.display())))?;
     Ok(Answer::InFile)
 }

@@ -26,7 +26,8 @@
 //! [`Core::backup`] writes a whole workspace, history and attachments included, to one file.
 //!
 //! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
-//! other tools read (`docs/export-format.md`).
+//! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
+//! CSV table for spreadsheets.
 //!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
@@ -135,6 +136,7 @@ mod agent;
 mod commands;
 mod config;
 mod core;
+mod csv;
 mod error;
 mod event;
 mod export;

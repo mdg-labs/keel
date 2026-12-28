@@ -1,10 +1,16 @@
-//! What a command prints: one JSON value, or text for people.
+//! What a command prints: one JSON value, text for people, or the CSV of `keel export csv`.
 //!
 //! The JSON of a read is the core's own view types, serialized as they are (`task show` adds the
 //! task's dependencies, `dependencies::TaskShown`); a write prints what `write::Written`
 //! holds. The text is made here, and every piece of data in it (a title, a name, a description,
 //! a value) goes through [`clean`]: the data was written by someone else, and a line break in a
 //! title must not forge a line, nor an escape sequence drive the terminal.
+//!
+//! Two answers are handed on as they were written elsewhere and do not go through [`clean`].
+//! [`Answer::Json`] is JSON with or without `--json`, with only JSON's own escaping, so direction
+//! marks stay as stored. [`Answer::Csv`] is CSV with or without `--json`, a file's content: it
+//! holds stored text as it is, apart from the `'` before a cell a spreadsheet would run as a
+//! formula.
 
 use std::fmt::{Display, Write as _};
 
@@ -41,6 +47,8 @@ pub enum Answer {
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
+    /// The CSV of `keel export csv`, printed byte for byte whether or not `--json` is given.
+    Csv(String),
     /// What the command found went into the file it names: nothing is printed.
     InFile,
     /// The backup file that was written.
@@ -75,6 +83,7 @@ impl Answer {
             Self::InFile => Ok(String::new()),
             Self::Backup(value) => to(value),
             Self::Names(value) => to(value),
+            Self::Csv(value) => to(value),
         }
     }
 
@@ -94,6 +103,7 @@ impl Answer {
             Self::History(page, offset) => history_text(page, *offset),
             Self::Written(written) => written.text(),
             Self::Json(value) => format!("{value}\n"),
+            Self::Csv(value) => value.clone(),
             Self::InFile => String::new(),
             Self::Backup(report) => backup_text(report),
             Self::Names(names) => names.join("\n") + "\n",

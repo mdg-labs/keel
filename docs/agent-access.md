@@ -197,8 +197,9 @@ key (`GRD-7`) or ID.
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
-value on standard output. A list is one page: `--limit` (1 to 1000, default 100) and `--offset`, and
-the answer says how many there are.
+value on standard output. The [exports](#export) print their own format either way: `export json`
+JSON and `export csv` CSV. A list is one page: `--limit` (1 to 1000, default 100) and `--offset`,
+and the answer says how many there are.
 
 Creating, changing, moving, deleting and restoring workflows, custom field definitions, people and
 saved views, and batches of commands, have no tool and no subcommand of their own. They are
@@ -267,8 +268,14 @@ versioned JSON for other tools: [the export format](export-format.md). It prints
 without `--json`; with `-o <file>` it writes the file, replacing one that is there, and prints
 nothing. `--include-deleted` adds what is deleted. The server has no tool for it.
 
+`keel export csv --project <key>` writes the items of one project as a CSV table for
+spreadsheets, with [these columns](export-format.md#csv). It prints CSV with or without `--json`,
+and takes `-o <file>` in the same way; `--no-bom` leaves out the byte order mark. The server has
+no tool for it either.
+
 ```bash
 keel export json --project GRD -o garden.json
+keel export csv --project GRD -o garden.csv
 ```
 
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.

@@ -17,12 +17,17 @@ the workspace is what restores one.
 shape of the storage layout, which can change with the storage: it is for tests and diagnostics.
 A tool reads the export described here.
 
-An export writes nothing: it adds no commit and no history entry, and it works on a workspace that
+`keel export csv` writes something else for spreadsheets: a [CSV table](#csv) of one project's
+items, which `Core::export_csv` builds.
+
+An export, JSON or CSV, writes nothing: it adds no commit and no history entry, and it works on a workspace that
 is read-only (one written by a newer Keel, or one an older Keel holds back from being migrated).
 Of a newer Keel's workspace it holds what this version understands. `keel` opens the workspace as
 every read does (see [agent access](agent-access.md)).
 
 ## Conventions
+
+These hold for the JSON; the [CSV table](#csv) has its own.
 
 - The file is UTF-8 without a byte order mark, indented, and ends with a line break.
 - **Equal documents give equal bytes.** The keys of an object and the entries of an array have a
@@ -305,3 +310,85 @@ project was asked for (a dependency in every export that has a project in it).
 | `entity` | `"view"` or `"dependency"`. |
 | `id` | ID. |
 | `reason` | What could not be read, in words. |
+
+## CSV
+
+`keel export csv` writes the live items of one project as a table. It is narrower than the JSON
+export: one project, names in place of IDs, no dependencies, views or attachments, and no deleted
+items.
+
+```bash
+keel export csv --project GRD                  # on standard output
+keel export csv --project GRD -o garden.csv    # into a file, which is replaced if it is there
+keel export csv --project GRD --no-bom         # without the byte order mark
+```
+
+The first row is the header. Then comes one row per epic, task and subtask, in the order of the
+outline: an item before the items under it, and the items under one parent in their order. A
+project without items is the header row alone.
+
+### The file
+
+- UTF-8, beginning with a byte order mark, which `--no-bom` leaves out. Excel on Windows reads
+  UTF-8 without one as the local code page.
+- Cells are separated by commas and quoted as RFC 4180 has it: a cell that holds a comma, a `"` or
+  a line break is in `"`, with each `"` in it written twice.
+- Every row ends in CRLF. A line break inside a cell stays as it is stored.
+
+In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
+
+### Columns
+
+| Column | Content |
+|--------|---------|
+| `key` | Display key, such as `GRD-7`. |
+| `title` | Text. |
+| `type` | `epic`, `task` or `subtask`. |
+| `parent` | Key of the item it is under; empty for an item directly under the project. It is the parent the app shows: below a deleted item, the nearest one above that is not deleted. |
+| `status` | Name of the status the app shows, or empty when it shows none. |
+| `assignees` | Display names, joined with `; `, in the order of the people's IDs. |
+| `start`, `due` | Date `YYYY-MM-DD`, or empty. |
+| one per custom field | See below. |
+| `description` | Markdown, empty when there is none. |
+| `created_at`, `updated_at` | Time in UTC, `YYYY-MM-DDTHH:MM:SS.sssZ`. |
+
+Between `due` and `description` stands one column for each custom field that is enabled for the
+project and not deleted, in the project's order, named by the field. A field can have the name of
+another column, and two fields can have one name (copies of a workspace that were merged can
+produce that), so tell the columns apart by position: the first eight and the last three are fixed.
+
+A custom value is written by the field's type:
+
+| Type | Cell |
+|------|------|
+| `text`, `url` | The text. |
+| `number` | The number in decimal notation, such as `2.5`. |
+| `date` | Date `YYYY-MM-DD`. |
+| `single_select` | Name of the option. |
+| `multi_select` | Names of the options, joined with `; `. |
+| `person` | Display name. |
+| `checkbox` | `true` or `false`. |
+
+A cell is empty when the item has no value, or a stored one that Keel reads as empty (written
+before the field's type was changed on another copy of the workspace, for example). A deleted
+person or option is still written by name. A name that itself holds `; ` cannot be told apart
+from two names.
+
+### Cells that would run as formulas
+
+Titles, descriptions and names also come from agents and imports, and a spreadsheet runs a cell
+that begins with `=`, `+`, `-`, `@`, a tab or a carriage return as a formula. So a cell gets one
+`'` before it when **its first character that is not a `'` is one of those six**. This holds for
+every cell, the header included, and so also for a negative number (`'-5`) and a description that
+begins with a list (`'- one`).
+
+To read a cell back: when it begins with one or more `'` followed by one of the six characters,
+remove one `'`. Every other cell is the value as it is.
+
+| Value | Cell |
+|-------|------|
+| `=1+1` | `'=1+1` |
+| `'=1+1` | `''=1+1` |
+| `'quoted'` | `'quoted'` |
+
+Apart from that `'`, cells hold text exactly as stored, control characters included.
