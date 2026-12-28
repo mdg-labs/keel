@@ -4,11 +4,17 @@
 # apps/desktop/src-tauri/tauri.installer.conf.json names: Tauri requires a sidecar to exist whenever
 # the desktop crate compiles, so `tauri dev`, clippy and the tests need none of them. Needs the
 # installed frontend dependencies. Runs in Git Bash on Windows and in bash on Linux.
-# Usage: bash scripts/build-installer.sh
+# Arguments are passed on to `tauri build`, after the installer configuration. A leading `build` is
+# dropped, so tauri-action can run this script as its `tauriScript` (.github/workflows/release.yml).
+# Usage: bash scripts/build-installer.sh [build] [tauri build arguments]
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+
+if [[ "${1-}" == "build" ]]; then
+  shift
+fi
 
 fail() {
   echo "build-installer: FAILED: $*" >&2
@@ -35,4 +41,4 @@ for program in keel keel-mcp; do
   cp -- "${CARGO_TARGET_DIR:-target}/release/$program$suffix" "$sidecars/$program-$triple$suffix"
 done
 
-pnpm --dir apps/desktop tauri build --config src-tauri/tauri.installer.conf.json
+pnpm --dir apps/desktop tauri build --config src-tauri/tauri.installer.conf.json "$@"

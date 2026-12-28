@@ -36,6 +36,8 @@ fi
 
 run_step "bootstrap ($bootstrap)" bash -c "$bootstrap"
 run_step "adapter dependency rule" bash scripts/check-deps.sh
+# Before the Cargo steps, which would rewrite a Cargo.lock left behind by a version set by hand.
+run_step "versions agree" bash scripts/check-versions.sh
 run_step "cargo fmt" cargo fmt --all --check
 run_step "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
 run_step "cargo test" cargo test --workspace

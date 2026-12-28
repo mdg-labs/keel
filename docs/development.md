@@ -234,7 +234,10 @@ pnpm --dir apps/desktop install --frozen-lockfile
 The gate runs, in order and stopping at the first failure: the frontend dependency install
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
 `scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
-`keel-store` or `keel-index`), `cargo fmt`,
+`keel-store` or `keel-index`),
+`scripts/check-versions.sh` (the app, the frontend package and the crates, in their manifests and in
+`Cargo.lock`, have the same version; `scripts/set-version.sh` sets it, see
+[release.md](release.md)), `cargo fmt`,
 `cargo clippy`, `cargo test`, `scripts/check-bindings.sh` (the generated `bindings.gen.ts` is
 current), the frontend check (typecheck, ESLint and both Vitest projects: the component tests in
 Chromium and the unit tests in node), `cargo deny check licenses`, `scripts/check-npm-licenses.sh`
