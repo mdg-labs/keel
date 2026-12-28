@@ -271,6 +271,38 @@ An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` builds 
 their own give it a new folder under `target/e2e/specs`, and the helper that runs `keel` and
 `keel-mcp` on that folder refuses any folder outside `target/e2e`.
 
+## Content security policy
+
+`app.security.csp` in `apps/desktop/src-tauri/tauri.conf.json` is the content security policy of
+the app window. By default the window loads only what the app ships (`default-src 'self'`, and
+`script-src 'self'`: no inline script and no `eval`), and no remote origin is allowed. The
+relaxations beyond the app's own origin:
+
+| Source | Why |
+|--------|-----|
+| `style-src 'unsafe-inline'` | DHTMLX Gantt draws its rows and bars from HTML that carries `style` attributes, and CodeMirror and Base UI add `<style>` elements to the page |
+| `img-src data:` | The coss components and the DHTMLX stylesheet hold small images as `data:` URLs |
+| `font-src data:` | The DHTMLX stylesheet holds its icon font as a `data:` URL |
+| `connect-src http://ipc.localhost` | Tauri's IPC on Windows: a custom protocol the app serves itself, not a network address |
+
+`base-uri` and `form-action` do not fall back to `default-src`, so both are set to `'self'`.
+
+No relaxation names a remote origin, fonts included. The DHTMLX stylesheet declares a font named
+`Inter` on `fonts.gstatic.com`; Keel draws the Gantt chart in the bundled font
+(`features/gantt/gantt-theme.css`), but the webview reports a violation for a declared face whether
+or not it is used. The plugin `keel:no-remote-gantt-fonts` in `apps/desktop/vite.config.ts` drops
+those rules from the stylesheet in a build (the dev server and the component tests see it as DHTMLX
+ships it, and have no policy). It fails the build when the stylesheet does not hold the six rules
+it expects, still loads something remote without them, or is no longer read by that path, so an
+update of DHTMLX cannot bring a remote origin back unnoticed.
+
+The update check and the download are made by the Rust side of the updater plugin, and the release
+notes open in the system browser, so the policy covers neither and names no address for them.
+
+The policy applies to the built app. `tauri dev` loads the page from the Vite server, which sends
+none, so a change that loads something new is checked with `pnpm --dir apps/desktop run e2e`: the
+specs fail when a page they used has reported a violation (`apps/desktop/e2e/support/csp.ts`).
+
 ## Workspace data
 
 Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by `keel-core` (not

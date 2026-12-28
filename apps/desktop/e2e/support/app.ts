@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
 import { remote } from "webdriverio";
+import { expectNoCspViolations } from "./csp";
 import { freePort, type Process, startWithRetries, stopProcess } from "./process";
 
 // The app under test, started by the specs themselves. A spec file runs against an app of its own,
@@ -29,6 +30,8 @@ export type App = {
   dataDir: string;
   /** Ends the app and starts it again on the same data folder; `browser` is a new session. */
   restart: () => Promise<void>;
+  /** Loads the page anew. */
+  reload: () => Promise<void>;
   /** Ends the app and removes its data folder. */
   close: () => Promise<void>;
 };
@@ -71,11 +74,15 @@ export async function startApp(name: string): Promise<App> {
   const stop = async () => {
     const ending = session;
     session = null;
-    // A session that cannot be deleted belongs to an app that is going away anyway.
-    await ending?.deleteSession().catch(() => undefined);
-    const endingProcess = running;
-    running = null;
-    if (endingProcess) await stopProcess(endingProcess);
+    try {
+      if (ending) await expectNoCspViolations(ending);
+    } finally {
+      // A session that cannot be deleted belongs to an app that is going away anyway.
+      await ending?.deleteSession().catch(() => undefined);
+      const endingProcess = running;
+      running = null;
+      if (endingProcess) await stopProcess(endingProcess);
+    }
   };
   const start = async () => {
     running = await startWithRetries({
@@ -102,11 +109,18 @@ export async function startApp(name: string): Promise<App> {
       await stop();
       await start();
     },
+    reload: async () => {
+      await expectNoCspViolations(app.browser);
+      await app.browser.refresh();
+    },
     close: async () => {
       live.delete(app);
-      await stop();
-      // WebView2 processes can hold the profile for a moment after the app is gone.
-      rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+      try {
+        await stop();
+      } finally {
+        // WebView2 processes can hold the profile for a moment after the app is gone.
+        rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+      }
     },
   };
   live.add(app);

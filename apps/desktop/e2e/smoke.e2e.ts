@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { browser, expect } from "@wdio/globals";
+import { expectNoCspViolations } from "./support/csp";
 import { find, waitFor } from "./support/page";
 
 type TauriInternals = {
@@ -8,6 +9,10 @@ type TauriInternals = {
 };
 
 describe("Keel desktop app", () => {
+  after(async () => {
+    await expectNoCspViolations(browser);
+  });
+
   it("opens a workspace in the data folder of the run and renders the shell", async () => {
     // Window handles are Tauri window labels. Switching to the main window explicitly also keeps
     // the service from probing window focus through tauri-plugin-wdio, which Keel does not embed.
