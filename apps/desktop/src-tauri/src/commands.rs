@@ -11,7 +11,8 @@
 //! blocking pool.
 
 use keel_core::{
-    ChangeEvent, Command, Executed, KeelError, Person, Query, QueryResult, Workspace, WorkspaceId,
+    ChangeEvent, Client, Command, Executed, KeelError, Person, Query, QueryResult, Workspace,
+    WorkspaceId,
 };
 use serde::Serialize;
 use specta::Type;
@@ -36,7 +37,8 @@ pub enum CommandError {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel: it can be read and not changed.
+    /// The workspace was written by a newer Keel, or an older one has it open while it is still
+    /// to be migrated: it can be read and not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -71,6 +73,11 @@ impl From<KeelError> for CommandError {
             KeelError::ReadOnly {
                 doc_version,
                 supported,
+            }
+            | KeelError::OlderWriter {
+                doc_version,
+                supported,
+                ..
             } => Self::ReadOnly {
                 doc_version,
                 supported,
@@ -93,8 +100,13 @@ pub struct WorkspaceInfo {
     /// starts again or a retry opens the workspace again (after a failed start, or when the
     /// open workspace was closed by a failure), and restoring the person makes it live again.
     pub person: Person,
-    /// Whether the workspace was written by a newer Keel, so every change is refused.
+    /// Whether every change is refused: the workspace was written by a newer Keel, or an older
+    /// one has it open (see `older_writer`).
     pub read_only: bool,
+    /// The client of the older Keel that had the workspace open when it was opened and keeps it
+    /// read-only; absent for any other workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_writer: Option<Client>,
 }
 
 /// Tells the UI that the workspace changed: one event for every change event of the core. Its

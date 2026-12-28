@@ -11,7 +11,8 @@
 //! the newest snapshot and the per-peer update logs, runs the document migrations that are
 //! pending (the `migrate` module docs have the rules), appends each command's update to the log
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
-//! newer than this client understands opens read-only. It also takes in updates another replica
+//! newer than this client understands opens read-only, and so does an older one while an older
+//! build has the workspace open for writing. It also takes in updates another replica
 //! exported and logs them durably, and, when asked, the records that other processes of the
 //! workspace appended to their own logs since it last looked. The commands that write the document are another layer's work.
 //! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
@@ -30,7 +31,7 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use entities::{StoredDependencies, StoredViews};
-pub use error::StoreError;
+pub use error::{StoreError, older_writer_message};
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{

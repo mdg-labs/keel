@@ -1,5 +1,6 @@
 import { toastManager } from "@/components/ui/toast";
 import {
+  type Client,
   type CommandError,
   commands,
   type Command_Deserialize,
@@ -13,6 +14,18 @@ import {
 } from "./bindings.gen";
 
 const READ_ONLY_MESSAGE = "This workspace was written by a newer version of Keel and can only be read.";
+
+const OLDER_WRITERS: Record<Client, string> = {
+  app: "the desktop app",
+  cli: "the keel command line",
+  mcp: "the keel-mcp server",
+  system: "another process",
+};
+
+/** Why a workspace that an older Keel holds is read-only, and what to do about it. */
+export function olderWriterMessage(writer: Client): string {
+  return `An older version of Keel (${OLDER_WRITERS[writer]}) had it open when Keel opened it. Close that one and restart Keel to make changes here.`;
+}
 
 /**
  * Why a request to the core gave no result. Three kinds, told apart by `kind` (ADR-0008):
@@ -47,15 +60,16 @@ export class CoreError extends Error {
   }
 
   /** The refusal of a command that was not sent, because the open workspace is read-only. */
-  static readOnlyWorkspace(): CoreError {
-    return new CoreError("read_only", READ_ONLY_MESSAGE, null);
+  static readOnlyWorkspace(olderWriter?: Client): CoreError {
+    const message = olderWriter ? olderWriterMessage(olderWriter) : READ_ONLY_MESSAGE;
+    return new CoreError("read_only", message, null);
   }
 
   static framework(message: string, cause?: unknown): CoreError {
     return new CoreError("framework", message, null, { cause });
   }
 
-  /** The workspace was written by a newer Keel: it can be read and not changed. */
+  /** The workspace can be read and not changed: a newer Keel wrote it, or an older one holds it. */
   get readOnly(): boolean {
     return this.kind === "read_only" || this.error?.kind === "read_only";
   }
@@ -210,6 +224,8 @@ export function onCommandExecuted(listener: ExecutedListener): () => void {
  *   answer may then describe either workspace.
  */
 let workspaceReadOnly = false;
+/** The older Keel that holds the open workspace, set with `workspaceReadOnly`. */
+let olderWriter: Client | undefined;
 
 /**
  * Forgets what the answers said: the workspace is taken as writable and none is known as open, as
@@ -217,6 +233,7 @@ let workspaceReadOnly = false;
  */
 export function resetWorkspaceReadOnly(): void {
   workspaceReadOnly = false;
+  olderWriter = undefined;
   openWorkspaceId = null;
 }
 
@@ -242,7 +259,7 @@ function announceReadOnly(refused: CoreError): void {
  */
 export async function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
   if (workspaceReadOnly) {
-    const refused = CoreError.readOnlyWorkspace();
+    const refused = CoreError.readOnlyWorkspace(olderWriter);
     announceReadOnly(refused);
     throw refused;
   }
@@ -265,7 +282,7 @@ export async function execute(command: Command_Deserialize): Promise<Executed_Se
  * and refused without a toast while the workspace is read-only: an undo reports its own failure.
  */
 export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
-  if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace());
+  if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace(olderWriter));
   return settle(commands.coreExecute(openWorkspaceId, command));
 }
 
@@ -331,6 +348,7 @@ export async function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Seria
   const info = await settle(commands.workspaceInfo(retry));
   if (quiet && switchesUnderWay === 0 && asked === switches) {
     workspaceReadOnly = info.read_only === true;
+    olderWriter = info.older_writer;
     openWorkspaceId = info.workspace.id;
   }
   return info;
@@ -363,6 +381,7 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
     const info = await settle(commands.workspaceOpen(id));
     switches += 1;
     workspaceReadOnly = info.read_only === true;
+    olderWriter = info.older_writer;
     openWorkspaceId = info.workspace.id;
     for (const listener of switchListeners) listener();
     return info;

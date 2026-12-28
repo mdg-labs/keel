@@ -142,7 +142,9 @@ pub struct WorkspaceSummary {
 ///
 /// - A folder that holds a `workspace.json` is a workspace. Its name comes from its document,
 ///   `read_only` is set when the document is newer than this Keel understands (the rule
-///   [`Core::open`](crate::Core::open) opens read-only by), and `problem` is set when the folder
+///   [`Core::open`](crate::Core::open) opens a newer document read-only by; the listing does not
+///   tell whether an older build would hold an older one back from being migrated, which opens
+///   read-only too), and `problem` is set when the folder
 ///   cannot be read: a `workspace.json` that is malformed, larger than 64 KiB or of a newer
 ///   format, a document that does not load, a file that cannot be read, or a link inside the
 ///   workspace. One workspace with a problem never hides the others.

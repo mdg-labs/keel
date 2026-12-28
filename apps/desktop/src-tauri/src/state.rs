@@ -204,6 +204,7 @@ impl Session {
             workspace,
             person,
             read_only: core.is_read_only(),
+            older_writer: core.older_writer(),
         })
     }
 
@@ -1201,6 +1202,66 @@ mod tests {
         );
     }
 
+    /// A workspace "Home" under `data` of the document schema before this build's, which an older
+    /// `keel-mcp` has open for writing: it holds the workspace lock and the lock of its peer slot,
+    /// for as long as the returned files live.
+    fn held_by_an_older_build(data: &std::path::Path) -> [std::fs::File; 2] {
+        let dir = data.join("workspaces").join("Home");
+        let slot = dir.join("doc").join("updates").join("12345");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"format_version":1,"workspace_id":"01900000-0000-7000-8000-000000000001","created_at":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../crates/keel-store/tests/fixtures/schema-v4.bin"
+            )),
+        )
+        .unwrap();
+        std::fs::write(
+            slot.join("owner"),
+            "mcp\n01900000-0000-7000-8000-000000000011\n",
+        )
+        .unwrap();
+        let lock = |path: std::path::PathBuf| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let held = [
+            lock(dir.join("workspace.lock")),
+            lock(slot.join("peer.lock")),
+        ];
+        held[0].lock_shared().unwrap();
+        held[1].lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn a_workspace_an_older_build_holds_starts_read_only_and_names_it() {
+        let data = Dir::new();
+        let older = held_by_an_older_build(data.path());
+
+        let (session, events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert!(info.read_only);
+        assert_eq!(info.older_writer, Some(Client::Mcp));
+        drop((session, events, older));
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.older_writer, None);
+    }
+
     #[test]
     fn an_environment_without_a_data_directory_does_not_start() {
         // No variable at all: the lookup fails instead of picking a directory, so this test can
@@ -1219,6 +1280,7 @@ mod tests {
             workspace,
             person,
             read_only,
+            older_writer,
         } = session.info().unwrap();
         assert_eq!(workspace.name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(person.display_name, DEFAULT_PERSON_NAME);
@@ -1226,6 +1288,7 @@ mod tests {
         assert_eq!(person.id, session.author().person);
         assert_eq!(session.author().client, Client::App);
         assert!(!read_only);
+        assert_eq!(older_writer, None);
     }
 
     #[test]

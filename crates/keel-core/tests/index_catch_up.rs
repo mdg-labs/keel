@@ -1,7 +1,8 @@
 //! The index is caught up from the version it records, not rebuilt: after an import, at open and
 //! after a compaction; a file another process already brought current is used as it is, one a
 //! process is behind is left alone, and a catch-up that cannot be done safely falls back to a
-//! rebuild. The processes of one workspace share the file `index.sqlite`.
+//! rebuild. The processes of one workspace that have one index schema
+//! share one index file.
 //!
 //! Every test works in a temporary directory it creates and removes. Two cores opened on one
 //! folder stand for two processes of one workspace: each has its own document, peer and handle
@@ -21,6 +22,7 @@ mod index_catch_up {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use keel_core::index_file_name;
     use keel_core::{
         ChangedEntity, Command, CompactionPolicy, Core, ItemQuery, KeelError, NodeId, NodeKind,
         Patch, Query, QueryResult, Version, ViewId,
@@ -60,13 +62,14 @@ mod index_catch_up {
     /// (the shared-memory file changes with every reader, so it is left out, and so is a log
     /// without a frame, which opening the file leaves behind).
     fn index_files(dir: &Path) -> Files {
-        ["index.sqlite", "index.sqlite-wal"]
+        let index = index_file_name();
+        [index.clone(), format!("{index}-wal")]
             .into_iter()
             .filter_map(|name| {
-                let path = dir.join(name);
+                let path = dir.join(&name);
                 match fs::read(&path) {
                     Ok(bytes) if bytes.is_empty() => None,
-                    Ok(bytes) => Some((name.to_owned(), bytes)),
+                    Ok(bytes) => Some((name, bytes)),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                     Err(error) => panic!("{} cannot be read: {error}", path.display()),
                 }
@@ -86,7 +89,7 @@ mod index_catch_up {
     /// The document version the index file in `dir` records as hex, read while no core holds the
     /// file.
     fn recorded_version(dir: &Path) -> Option<String> {
-        let (index, _) = Index::open(&dir.join("index.sqlite"), &[]).unwrap();
+        let (index, _) = Index::open(&dir.join(index_file_name()), &[]).unwrap();
         let bytes = index.doc_version().unwrap()?;
         Some(bytes.iter().fold(String::new(), |mut hex, byte| {
             write!(hex, "{byte:02x}").unwrap();
@@ -186,7 +189,7 @@ mod index_catch_up {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         let keel = workspace(&dir);
-        let index_file = dir.join("index.sqlite");
+        let index_file = dir.join(index_file_name());
         let early = tmp.path("early.sqlite");
 
         let mut core = Core::open(&dir, config(1, 600)).unwrap();
@@ -645,7 +648,7 @@ mod index_catch_up {
         // A file that holds the rows of the later state and says it holds the earlier one: the
         // catch-up would write the history rows of the second commit again, which fails.
         let (store, _) = Store::open(&dir, &PeerPolicy::new(author(1))).unwrap();
-        let (mut index, _) = Index::open(&store.index_path(), &early).unwrap();
+        let (mut index, _) = Index::open(&dir.join(index_file_name()), &early).unwrap();
         index.rebuild_from(store.doc(), &early).unwrap();
         drop(index);
         drop(store);
@@ -668,8 +671,8 @@ mod index_catch_up {
         let mut elsewhere = create(&other);
         run(&mut elsewhere, create_project("Else", "ELSE"));
         drop(elsewhere);
-        fs::copy(other.join("index.sqlite"), dir.join("index.sqlite")).unwrap();
-        let _ = fs::remove_file(dir.join("index.sqlite-wal"));
+        fs::copy(other.join(index_file_name()), dir.join(index_file_name())).unwrap();
+        let _ = fs::remove_file(dir.join(format!("{}-wal", index_file_name())));
 
         let core = Core::open(&dir, config(1, 911)).unwrap();
         assert_eq!(core.index_rebuilds(), 1);

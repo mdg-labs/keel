@@ -21,6 +21,7 @@ mod index {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use keel_core::index_file_name;
     use keel_core::{
         ChangedEntity, Command, CompactionPolicy, Core, Direction, Filter, ItemQuery, KeelError,
         MAX_PAGE_LIMIT, Node, NodeId, NodeKind, Page, Person, PersonId, PersonKind, Place,
@@ -157,7 +158,7 @@ mod index {
         // The commit is durable and the index file was not updated for it: it still records an
         // older document version and does not hold the item.
         {
-            let (stale, _) = Index::open(&dir.join("index.sqlite"), &[]).unwrap();
+            let (stale, _) = Index::open(&dir.join(index_file_name()), &[]).unwrap();
             let nodes = &stale.canonical_dump().unwrap()["nodes"];
             assert!(
                 nodes.iter().any(|row| row.contains("'Before'")),
@@ -444,7 +445,7 @@ mod index {
         assert_eq!(in_tree_order(&theirs, false), merged);
 
         drop(ours);
-        fs::remove_file(dir.join("index.sqlite")).unwrap();
+        fs::remove_file(dir.join(index_file_name())).unwrap();
         let rebuilt = Core::open(&dir, config(1, 602)).unwrap();
         assert_tree_order(&rebuilt, "after a rebuild from scratch");
         assert_eq!(in_tree_order(&rebuilt, false), merged);
@@ -579,7 +580,7 @@ mod index {
         let keel = project_id(&core, "KEEL");
         make(&mut core, NodeKind::Task, keel, "One");
         drop(core);
-        let index_file = dir.join("index.sqlite");
+        let index_file = dir.join(index_file_name());
         let early = tmp.path("early.sqlite");
         fs::copy(&index_file, &early).unwrap();
 
@@ -607,7 +608,7 @@ mod index {
         assert_eq!(titles(&core, keel), ["One", "Two"]);
         assert_equals_rebuild(&core, "damaged index");
         assert_eq!(
-            fs::read(dir.join("index.sqlite.corrupt")).unwrap(),
+            fs::read(dir.join(format!("{}.corrupt", index_file_name()))).unwrap(),
             b"this is not an index"
         );
         drop(core);
@@ -617,7 +618,7 @@ mod index {
         let mut elsewhere = create(&other);
         run(&mut elsewhere, create_project("Else", "ELSE"));
         drop(elsewhere);
-        fs::copy(other.join("index.sqlite"), &index_file).unwrap();
+        fs::copy(other.join(index_file_name()), &index_file).unwrap();
         let core = Core::open(&dir, config(1, 604)).unwrap();
         assert_eq!(titles(&core, keel), ["One", "Two"]);
         assert_equals_rebuild(&core, "foreign index");
@@ -673,7 +674,7 @@ mod index {
         let task = make(&mut core, NodeKind::Task, epic, "Work");
         drop(core);
 
-        damage_kind(&dir.join("index.sqlite"), epic, "epic", "epix");
+        damage_kind(&dir.join(index_file_name()), epic, "epic", "epix");
 
         let core = Core::open(&dir, config(1, 700)).unwrap();
         assert!(core.index_is_current(), "the damaged file is still used");
@@ -707,7 +708,7 @@ mod index {
         let other = project_id(&core, "OTH");
         drop(core);
 
-        damage_kind(&dir.join("index.sqlite"), keel, "project", "projecx");
+        damage_kind(&dir.join(index_file_name()), keel, "project", "projecx");
 
         let core = Core::open(&dir, config(1, 700)).unwrap();
         assert!(core.index_is_current(), "the damaged file is still used");
@@ -788,7 +789,7 @@ mod index {
             .filter_map(|entry| {
                 let entry = entry.unwrap();
                 let name = entry.file_name().into_string().unwrap();
-                name.starts_with("index.sqlite")
+                name.starts_with(&index_file_name())
                     .then(|| (name, fs::read(entry.path()).unwrap()))
             })
             .collect()
@@ -816,7 +817,7 @@ mod index {
 
         // An index file that is there is not opened, read or changed.
         let files = index_files(&dir);
-        assert!(files.contains_key("index.sqlite"));
+        assert!(files.contains_key(&index_file_name()));
         let core = Core::open(&dir, config(2, 5)).unwrap();
         assert!(core.is_read_only());
         assert!(!core.index_is_current());
@@ -846,7 +847,7 @@ mod index {
     /// The document version the index file in `dir` records as hex, read once no core holds the
     /// file.
     fn recorded_version(dir: &Path) -> Option<String> {
-        let (index, _) = Index::open(&dir.join("index.sqlite"), &[]).unwrap();
+        let (index, _) = Index::open(&dir.join(index_file_name()), &[]).unwrap();
         let bytes = index.doc_version().unwrap()?;
         Some(bytes.iter().fold(String::new(), |mut hex, byte| {
             write!(hex, "{byte:02x}").unwrap();
@@ -905,7 +906,7 @@ mod index {
         assert_eq!(recorded_version(dir).as_deref(), Some(recorded));
         // The core holds no handle on the file: a newer Keel can replace it (Windows refuses to
         // delete a file that is open).
-        fs::remove_file(dir.join("index.sqlite")).unwrap();
+        fs::remove_file(dir.join(index_file_name())).unwrap();
     }
 
     #[test]
@@ -977,7 +978,7 @@ mod index {
         run(&mut core, create_project("Keel", "KEEL"));
         let keel = project_id(&core, "KEEL");
         let one = make(&mut core, NodeKind::Task, keel, "One");
-        let wal = dir.join("index.sqlite-wal");
+        let wal = dir.join(format!("{}-wal", index_file_name()));
         let before = (
             fs::metadata(&wal).map_or(0, |meta| meta.len()),
             core.index_dump().unwrap(),

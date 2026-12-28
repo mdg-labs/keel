@@ -132,7 +132,8 @@
 //! [`normalize`](crate::normalize) module): it repairs the states a merge can leave behind that
 //! no command writes, with commits of the system author (`SYSTEM_PERSON`, client `system`),
 //! and sends one more event for each repair commit. A repair that fails never fails the import;
-//! see [`Imported::normalized`]. [`Core::open`] normalizes the same way.
+//! see [`Imported::normalized`]. [`Core::open`] normalizes the same way, unless the workspace
+//! opens read-only.
 //!
 //! # Other processes' changes
 //!
@@ -177,13 +178,17 @@
 //!
 //! # The index
 //!
-//! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
+//! The workspace folder holds a SQLite index of the document (derived data), in a file of its own
+//! for each index schema version ([`index_file_name`](crate::index_file_name)), so that builds of
+//! different versions never replace each other's. An open that may write removes the files of
+//! earlier versions once no other process has the workspace open for writing. A
 //! command that made a commit updates the index with the entities it changed before the
 //! subscribers are told, so a query issued on an event sees the change; an import and a
 //! compaction that took in changes, and a call of `take_in_local_changes` that did, catch it up
 //! once, after their repairs, from the history records of the commits the file does not hold yet,
 //! which is as much work as those commits and not as much as the workspace.
-//! [`Core::open`] brings the index current before it returns the same way: a file that is
+//! [`Core::open`] of a writable workspace brings the index current before it returns the same
+//! way: a file that is
 //! missing, damaged, of another schema, or recorded at a version the document does not hold and
 //! is not behind is rebuilt in full, one recorded at the document's own version is used as it is,
 //! one recorded at an earlier version of the document is caught up, and one recorded at a version
@@ -216,6 +221,17 @@
 //! history of the document, built in memory, which walks the whole change log. A page beyond the
 //! limits is refused with [`ValidationError::Filter`] before either is read.
 //!
+//! # An older build that has the workspace open
+//!
+//! A document of an older schema version is not migrated while a build that does not write this
+//! version has the workspace open for writing: it would go on acknowledging edits it checked
+//! against a schema the document has left. The workspace then opens read-only, neither migrated
+//! nor indexed, queries answer from the document, and [`Core::execute`] returns
+//! [`KeelError::OlderWriter`], whose message names the older process
+//! ([`Core::older_writer_notice`]). It stays read-only until it is opened again; an open after the
+//! older process has let go migrates. The `keel-store` persistence docs say how such a process is
+//! told and which one is not seen.
+//!
 //! # Compaction
 //!
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
@@ -230,7 +246,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
-    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
+    AuthorContext, Client, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
     Timestamp, WorkspaceId,
 };
 use keel_store::{
@@ -539,11 +555,16 @@ impl Core {
     }
 
     /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
-    /// queries work, and every command returns [`KeelError::ReadOnly`]. Any other workspace is
-    /// normalized first (see the [`normalize`](crate::normalize) module docs): the states a
-    /// merge left in it are repaired by commits of the system author before the index is
-    /// brought current, and a repair that cannot be made does not stop the workspace from
-    /// opening ([`normalization`](Self::normalization) says what happened).
+    /// queries work, and every command returns [`KeelError::ReadOnly`]. A workspace whose
+    /// document is of an older schema version than this build's, while an older build has it open
+    /// for writing, opens read-only too: it is not migrated, and every command returns
+    /// [`KeelError::OlderWriter`], whose message names that process
+    /// ([`older_writer_notice`](Self::older_writer_notice)). Neither is normalized or indexed.
+    /// Any other workspace is migrated when it is older, and then normalized (see the
+    /// [`normalize`](crate::normalize) module docs): the states a merge left in it are repaired
+    /// by commits of the system author before the index is brought current, and a repair that
+    /// cannot be made does not stop the workspace from opening
+    /// ([`normalization`](Self::normalization) says what happened).
     ///
     /// # Errors
     ///
@@ -648,7 +669,26 @@ impl Core {
             pending_damage,
         };
         core.start_index();
+        core.remove_superseded_indexes();
         Ok(core)
+    }
+
+    /// Removes the index files of earlier schema versions, unless the workspace is read-only or
+    /// another process, which may hold one of them, has it open for writing.
+    fn remove_superseded_indexes(&self) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        // The slots are looked at only when there is something to remove, since looking at one
+        // locks it for a moment.
+        if store.is_read_only()
+            || !keel_index::has_superseded_indexes(&self.dir)
+            || !matches!(store.another_writer_is_open(), Ok(false))
+        {
+            return;
+        }
+        // Nothing reads these files; one that cannot be removed is tried again at the next open.
+        let _ = keel_index::remove_superseded_indexes(&self.dir);
     }
 
     /// Opens `workspace`, as [`choose_workspace`](crate::choose_workspace) or
@@ -737,10 +777,28 @@ impl Core {
             .ok_or_else(|| closed(self.closed_by.as_deref()))
     }
 
-    /// Whether the workspace was written by a newer Keel, so nothing can be written to it.
+    /// Whether nothing can be written to the workspace: it was written by a newer Keel, or an
+    /// older build had it open for writing when it was opened with migrations pending
+    /// ([`older_writer_notice`](Self::older_writer_notice)).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.store.as_ref().is_some_and(Store::is_read_only)
+    }
+
+    /// The client of the older build that keeps the workspace read-only; `None` for a core
+    /// that is read-only for another reason or not at all. [`Client::System`](crate::Client)
+    /// when the client could not be told.
+    #[must_use]
+    pub fn older_writer(&self) -> Option<Client> {
+        self.store.as_ref().and_then(Store::older_writer)
+    }
+
+    /// What to tell a user whose workspace is read-only because an older build has it open: the
+    /// message of [`KeelError::OlderWriter`]. `None` for any other core.
+    #[must_use]
+    pub fn older_writer_notice(&self) -> Option<String> {
+        self.older_writer()
+            .map(|writer| keel_store::older_writer_message(writer, CURRENT_SCHEMA_VERSION))
     }
 
     /// The peer ID this process writes as.
@@ -820,6 +878,7 @@ impl Core {
     /// [`ValidationError::AgentPersonDeleted`] for every command of an agent identity whose
     /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
+    /// [`KeelError::OlderWriter`] for one an older build holds back from being migrated,
     /// [`KeelError::Storage`] when writing fails and the workspace, opened again from what is
     /// on disk, holds nothing of the command (it failed before its commit, or the reopened
     /// document shows that the commit did not reach the log),
@@ -839,9 +898,18 @@ impl Core {
             .as_mut()
             .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         if store.is_read_only() {
-            return Err(KeelError::ReadOnly {
-                doc_version: store.doc().schema_version()?,
-                supported: CURRENT_SCHEMA_VERSION,
+            let doc_version = store.doc().schema_version()?;
+            let supported = CURRENT_SCHEMA_VERSION;
+            return Err(match store.older_writer() {
+                Some(writer) => KeelError::OlderWriter {
+                    writer,
+                    doc_version,
+                    supported,
+                },
+                None => KeelError::ReadOnly {
+                    doc_version,
+                    supported,
+                },
             });
         }
         let expected = self.config.peer_policy.author;
@@ -1106,7 +1174,8 @@ impl Core {
     ///
     /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
     /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
-    /// workspace and for a blob that would raise the schema version past what this Keel
+    /// workspace ([`KeelError::OlderWriter`] when an older build holds it back from being
+    /// migrated) and for a blob that would raise the schema version past what this Keel
     /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
     /// again.
     pub fn import_updates(&mut self, bytes: &[u8]) -> Result<Imported, KeelError> {
@@ -1285,7 +1354,9 @@ impl Core {
         self.rank_cache = None;
         if !matches!(
             err,
-            StoreError::ReadOnly { .. } | StoreError::InvalidBlob(_)
+            StoreError::ReadOnly { .. }
+                | StoreError::OlderWriter { .. }
+                | StoreError::InvalidBlob(_)
         ) {
             self.reopen();
         }
@@ -1383,7 +1454,8 @@ impl Core {
             return None;
         }
         let store = self.store.as_ref()?;
-        Some(step(&mut self.index, &store.index_path(), store.doc()))
+        let path = self.dir.join(keel_index::index_file_name());
+        Some(step(&mut self.index, &path, store.doc()))
     }
 
     /// When the workspace is read-only, lets go of the index and its file (a handle kept open

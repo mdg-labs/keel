@@ -34,8 +34,11 @@
 //!   newest first; [`history_in_document`] answers one from a document alone, through a temporary
 //!   index of its people and history in memory. Both are documented in the `history` module.
 //!
-//! An index schema change bumps [`INDEX_SCHEMA_VERSION`]; the next open discards the old file and
-//! reports [`RebuildReason::SchemaVersion`]. There are no index migrations.
+//! An index schema change bumps [`INDEX_SCHEMA_VERSION`]. The file is named after the version
+//! ([`index_file_name`]), so the next open finds none, builds one, and leaves the file of the
+//! earlier version to [`remove_superseded_indexes`]; a file that records another version than its
+//! name is replaced and reported as [`RebuildReason::SchemaVersion`]. There are no index
+//! migrations.
 
 mod dump;
 mod error;
@@ -53,7 +56,10 @@ pub use dump::{Dump, dump_of_rebuild};
 pub use error::IndexError;
 pub use history::{HistoryList, HistoryScope, history_in_document};
 pub use incremental::{Applied, IndexChange, IndexSource};
-pub use open::{Index, IndexState, RebuildReason};
+pub use open::{
+    Index, IndexState, RebuildReason, has_superseded_indexes, index_file_name,
+    remove_superseded_indexes,
+};
 pub use query::{
     Excerpt, Found, ItemFacts, ItemList, ItemRows, MatchRange, query_items_in_document,
     search_items_in_document,

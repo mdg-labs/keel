@@ -4,8 +4,10 @@
 //!
 //! [`peek_workspace`] reads what [`Store::open`](super::Store::open) reads (`workspace.json`,
 //! the newest snapshot that loads, every record of every log) and builds the document in
-//! memory, and it decides "read-only" with the rule `open` uses: the document's schema version
-//! is above the newest this build migrates to. What it does not do is everything `open` does
+//! memory, and it decides "read-only" with the rule `open` uses for a newer document: the
+//! document's schema version is above the newest this build migrates to. It does not look for an
+//! older build that would hold an older document back from being migrated, which makes `open`
+//! read-only too. What it does not do is everything `open` does
 //! besides reading:
 //!
 //! * It takes no lock. `workspace.lock`, `peer.lock` and the other files that a lock or a slot
@@ -191,7 +193,7 @@ fn read_document(
     if layout.snapshots()?.last().copied() != newest_before {
         return Ok(None);
     }
-    // The rule `Store::open` decides read-only with.
+    // The rule `Store::open` decides read-only with for a newer document.
     let read_only = doc.schema_version()? > Registry::shipped().current();
     let name = read_workspace_row(&doc)?.map(|row| row.name);
     Ok(Some((name, read_only)))

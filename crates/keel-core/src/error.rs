@@ -260,6 +260,15 @@ pub enum KeelError {
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
     )]
     ReadOnly { doc_version: u32, supported: u32 },
+    /// An older build had the workspace open for writing when this one opened it with
+    /// migrations pending: it can be read, and nothing is written. A client receives it as
+    /// `read_only`, with a message that names the older process.
+    #[error("{}", keel_store::older_writer_message(*.writer, *.supported))]
+    OlderWriter {
+        writer: Client,
+        doc_version: u32,
+        supported: u32,
+    },
     /// The command's input no longer fits the document, for example after a merge.
     #[error("conflict: {0}")]
     Conflict(String),
@@ -300,6 +309,15 @@ impl From<StoreError> for KeelError {
                 doc_version,
                 supported,
             },
+            StoreError::OlderWriter {
+                writer,
+                doc_version,
+                supported,
+            } => Self::OlderWriter {
+                writer,
+                doc_version,
+                supported,
+            },
             StoreError::InvalidBlob(reason) | StoreError::ImportRejected(reason) => {
                 ValidationError::InvalidUpdates(reason).into()
             }
@@ -328,7 +346,8 @@ enum KeelErrorWire {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel: it can be read and not changed.
+    /// The workspace was written by a newer Keel, or an older one has it open while it is still
+    /// to be migrated: it can be read and not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -366,6 +385,11 @@ impl Serialize for KeelError {
             Self::ReadOnly {
                 doc_version,
                 supported,
+            }
+            | Self::OlderWriter {
+                doc_version,
+                supported,
+                ..
             } => KeelErrorWire::ReadOnly {
                 doc_version: *doc_version,
                 supported: *supported,

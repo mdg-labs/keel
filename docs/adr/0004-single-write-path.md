@@ -37,7 +37,8 @@ the UI never could.
    Document schema migrations run inside `keel-store` when a workspace is opened, before any
    command can run, as one commit each with the system identity and the same commit metadata as a
    command. All of them appear in history: the imported changes under their original authors, the
-   repairs and migrations under the system identity.
+   repairs and migrations under the system identity. An open of an older document that an older
+   build has open for writing runs no migration and is read-only (ADR-0014, point 7).
 
 ## Consequences
 

@@ -14,7 +14,11 @@
 //!   is rewritten, see "The register" below; otherwise nothing is written.
 //! * **Below:** each pending migration runs as its own command through [`Store::command`], so
 //!   each is one commit, appended to the log and flushed before the next one starts, and
-//!   `open` returns only when the document is current. The commit carries the system identity
+//!   `open` returns only when the document is current, with one exception: while an older build
+//!   has the workspace open for writing, no step runs, and `open` succeeds with the document
+//!   still at its older version and the store read-only, every write API returning
+//!   [`StoreError::OlderWriter`] (see [`Store::older_writer`] and the `persist` module docs).
+//!   The commit of a step carries the system identity
 //!   ([`AuthorContext::system`]: `SYSTEM_PERSON`, client `system`) and the command
 //!   `migrate:<name>`, so history shows it like any other change (ADR-0004 rule 5). The
 //!   runner, not the migration, writes the new version into the same commit, to the register
@@ -26,8 +30,8 @@
 //! # Where in `open` they run
 //!
 //! After the snapshot and every log are loaded and this process has its peer slot, before
-//! `open` returns, so no command can run on an old document. The commits are written under the
-//! process's own peer ID like any other.
+//! `open` returns, so no command can run on an old document: a store that is held back runs no
+//! step and no command. The commits are written under the process's own peer ID like any other.
 //!
 //! # A migration that fails
 //!

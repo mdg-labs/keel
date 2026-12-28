@@ -57,7 +57,8 @@ document of an older version, rewrites a schema version that a merge left low an
 states a merge left (commits of the system author; only the repairs are reported, in a note), and
 takes in the same repairs after other processes' changes. It keeps the workspace open until its
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
-every call. A workspace of a newer Keel can be read and not changed.
+every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
+version while an older Keel has it open for writing: it is not migrated then.
 A workspace that cannot be chosen or opened ends the server with a message on standard error that
 says which workspaces there are.";
 
@@ -197,7 +198,9 @@ fn open(settings: &Settings) -> Result<(Core, String), KeelError> {
 /// What the open of the workspace has to tell.
 fn notes(core: &Core) -> Vec<String> {
     let mut notes = Vec::new();
-    if core.is_read_only() {
+    if let Some(notice) = core.older_writer_notice() {
+        notes.push(notice);
+    } else if core.is_read_only() {
         notes.push(
             "this workspace was written by a newer Keel and is opened read-only; what this \
              version understands is shown"

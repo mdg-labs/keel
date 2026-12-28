@@ -247,7 +247,8 @@ Behaviour of the server worth knowing:
   where `null` clears the field.
 - A line that starts with `note:` after an answer's JSON tells what could make the answer
   incomplete: a repair that normalization made, damage in another process's log, a workspace that a
-  newer Keel made read-only (which refuses every change).
+  newer Keel made read-only, or that is read-only because an older Keel had it open when it was to
+  be upgraded (either refuses every change).
 
 Example: a call of `create_task` and the answer's first fields.
 
@@ -328,7 +329,8 @@ core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`, `recovere
 the server's list above describes: `recovered` carries `"changed": true` and the command was
 written, `outcome_unknown` says to read the workspace before running the command again; the text
 of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
-not an error (a workspace of a newer Keel opened read-only, a repair the open made) comes first, as
+not an error (a workspace of a newer Keel, or one an older Keel had open when it was to be
+upgraded, opened read-only; a repair the open made) comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.
 

@@ -1,6 +1,6 @@
 //! Why a document operation failed.
 
-use keel_domain::{NodeId, ReadError};
+use keel_domain::{Client, NodeId, ReadError};
 
 /// Why a document operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -95,6 +95,14 @@ pub enum StoreError {
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
     )]
     ReadOnly { doc_version: u32, supported: u32 },
+    /// An older build had the workspace open for writing when the store was opened with
+    /// migrations pending, so nothing was migrated and the store is read-only.
+    #[error("{}", older_writer_message(*.writer, *.supported))]
+    OlderWriter {
+        writer: Client,
+        doc_version: u32,
+        supported: u32,
+    },
     /// A migration failed. Steps before it are kept. The document on disk is as it was before
     /// the failed step unless the step's record reached the log whole before a flush failed: the
     /// next open then finds the document at that step's version.
@@ -116,6 +124,23 @@ pub enum StoreError {
     /// workspace is opened again.
     #[error("the store is unusable after a failed write; open the workspace again")]
     Unusable,
+}
+
+/// What a user is told when `writer`, an older build, kept a workspace from being migrated to
+/// schema version `supported`.
+#[must_use]
+pub fn older_writer_message(writer: Client, supported: u32) -> String {
+    let name = match writer {
+        Client::App => "the desktop app",
+        Client::Cli => "keel",
+        Client::Mcp => "keel-mcp",
+        Client::System => "a process",
+    };
+    format!(
+        "an older Keel ({name}) had this workspace open when it was opened here, so it was not \
+         upgraded to schema version {supported} and is read-only here; close the older Keel and \
+         open the workspace again"
+    )
 }
 
 impl StoreError {

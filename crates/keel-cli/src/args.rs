@@ -47,7 +47,8 @@ Environment:
 
 Reading changes no task and writes no person. Like the app, opening a workspace migrates a
 document of an older version, repairs the states a merge left (a commit of the system author,
-reported in a note) and rebuilds an index that is missing.
+reported in a note) and rebuilds an index that is missing. While an older Keel has that workspace
+open for writing, it is not migrated: it opens read-only, with a note that names that process.
 
 Writing: every project and task command that changes something runs as the agent (--agent) and
 the client `cli`, and is one commit of the core, so it happens as a whole or not at all. The

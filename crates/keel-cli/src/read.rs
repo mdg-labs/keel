@@ -76,7 +76,9 @@ fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> 
         config.with_compaction(CompactionPolicy::never())
     })?;
     let mut notes = Vec::new();
-    if core.is_read_only() {
+    if let Some(notice) = core.older_writer_notice() {
+        notes.push(notice);
+    } else if core.is_read_only() {
         notes.push(
             "this workspace was written by a newer Keel and is opened read-only; what this \
              version understands is shown"
@@ -438,4 +440,67 @@ fn history(core: &Core, args: &HistoryArgs) -> Result<Answer> {
         view_history(core, &found)?,
         args.page.offset,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::temp_dir::TempDir;
+
+    /// A workspace "Home" under `data` of the document schema before this build's, which an older
+    /// `keel-mcp` has open for writing: it holds the workspace lock and the lock of its peer slot,
+    /// for as long as the returned files live.
+    fn held_by_an_older_build(data: &std::path::Path) -> [std::fs::File; 2] {
+        let dir = data.join("workspaces").join("Home");
+        let slot = dir.join("doc").join("updates").join("12345");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"format_version":1,"workspace_id":"01900000-0000-7000-8000-000000000001","created_at":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../keel-store/tests/fixtures/schema-v4.bin"
+            )),
+        )
+        .unwrap();
+        std::fs::write(
+            slot.join("owner"),
+            "mcp\n01900000-0000-7000-8000-000000000011\n",
+        )
+        .unwrap();
+        let lock = |path: std::path::PathBuf| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let held = [
+            lock(dir.join("workspace.lock")),
+            lock(slot.join("peer.lock")),
+        ];
+        held[0].lock_shared().unwrap();
+        held[1].lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn an_open_of_a_workspace_an_older_build_holds_notes_that_process() {
+        let data = TempDir::new();
+        let data_dir = data.path("data");
+        let _older = held_by_an_older_build(&data_dir);
+        let summary = choose_workspace(&data_dir, None).unwrap();
+
+        let (core, notes) = open(&summary, "Claude").unwrap();
+
+        assert_eq!(core.older_writer(), Some(Client::Mcp));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("older Keel (keel-mcp)"), "{notes:?}");
+    }
 }

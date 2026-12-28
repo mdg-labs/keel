@@ -43,12 +43,13 @@ history grows, and updates remain discrete units that a future relay can carry
          <peer-id>/          # one append-only log per writing peer
            peer.lock         # OS file lock held by the one process writing as <peer-id>
            owner             # client kind (app, cli, mcp or system) and person owning this peer id
+           writes-v<n>.lock  # OS file lock held with peer.lock; <n> is the schema the holder writes
            retired           # present when nobody may write as <peer-id> again (point 5)
            <n>.seg           # segments: 56-byte header, then update records (see "Loro notes")
      attachments/
        sha256/ab/cdef…       # content-addressed blobs
-     index.sqlite            # rebuildable index (ADR-0002); safe to delete
-     index.sqlite-wal
+     index-v<n>.sqlite       # rebuildable index of index schema <n> (ADR-0002); safe to delete
+     index-v<n>.sqlite-wal
    ```
 
 3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
@@ -151,6 +152,17 @@ history grows, and updates remain discrete units that a future relay can carry
      (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
      `crates/keel-store/src/persist/mod.rs`). A read-only open never rewrites a register that a
      merge left below the version (`the_version_after_concurrent_migrations_is_the_higher_whichever_wrote_last`).
+   - **An older build at work holds back the migration (#247).** A document older than this build
+     is not migrated while a peer slot is held by a process that does not hold
+     `writes-v<n>.lock` with `<n>` at least this build's schema version in it: that is an older
+     build, which would go on writing against the schema the document has left. The number is in the
+     file's name because Windows lets no other process read a locked file, and a lock file nobody
+     holds says nothing. The open is read-only and writes nothing, like that of a newer document,
+     and its message names the older process. The slots are looked at before a slot is taken and
+     once more before the migrations; an older build that opens the workspace after that is not
+     seen. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
+     taken `peer.lock` and not yet the other. An open after the older process has let go migrates
+     (`crates/keel-core/tests/mixed_versions.rs`).
    - **A log is read up to its first record that does not check out.** Nothing after it is read,
      because no trusted length says where the next record starts. A file that merely ends inside a
      record is an `IncompleteTail`; anything else, including damage in the middle of the log, is

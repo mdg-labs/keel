@@ -79,7 +79,7 @@ flowchart TB
   DOM["keel-domain<br/>entities, IDs, rules (pure)"]
   STORE["keel-store<br/>CRDT document, persistence,<br/>migrations, attachments"]
   IDX["keel-index<br/>SQLite: schema, rebuild,<br/>queries, FTS5"]
-  DISK[("Workspace folder<br/>snapshot + update logs<br/>attachments/ · index.sqlite")]
+  DISK[("Workspace folder<br/>snapshot + update logs<br/>attachments/ · index-vN.sqlite")]
 
   UI -->|invoke| TC --> CMD
   TC --> QRY
@@ -144,8 +144,8 @@ sequenceDiagram
   much of its history the document holds, as bytes; not Loro's frontiers), compared byte for byte.
   If the process dies between the commit and the index update, the recorded version is one the
   document holds and has gone past, and the next open catches the index up from it (3.3).
-- The local processes of a workspace (the app, the CLI, the MCP server) share one index file,
-  `index.sqlite`, and the version it records is the rule for who may use or write it: a process uses
+- The local processes of a workspace (the app, the CLI, the MCP server) share one index file for
+  each index schema version, `index-v<N>.sqlite`, and the version it records is the rule for who may use or write it: a process uses
   the file only when it records the version of its own document, brings it forward when it records
   an older version of that document, and leaves it alone when it records a version its document has
   not reached (it answers from its document, 3.2, until it has taken in the changes). A file another
@@ -416,6 +416,15 @@ not lower the version below the register. A client that opens a document whose v
 what it understands opens it read-only. A writing open, an import and a compaction that find the
 register below the version rewrite it in a commit of the system identity
 (`repair:schema-register`), so that a client that reads only the register sees the version.
+
+A pending migration does not run while an older build has the workspace open for writing: that
+process would go on acknowledging edits it checked against a schema the document has left. Every
+writing process holds, next to the lock of its peer slot, a lock file named after the schema version
+its build writes (`writes-v<N>.lock`); a held slot without one for this build's version or a later
+one belongs to an older build, which includes every build that records nothing. The open is then
+read-only, writes nothing, indexes nothing, and refuses every change with a message that names the
+older process; an open after that process has let go migrates. No process is told anything: an older
+build that opens the workspace after the newer one has looked is not seen.
 Containers a map creates lazily (the description, and the collections above) are created as
 mergeable children, so two peers that create one at the same time share a single container and
 their later edits merge.
@@ -491,8 +500,11 @@ index materializes it in its `history` table for the entity and activity views
 
 The index declares no foreign keys or uniqueness rules beyond a row's own identity: it mirrors the
 document as it is, including states a command would refuse. What a deleted ancestor hides is found
-when a query runs. A schema change bumps `INDEX_SCHEMA_VERSION`; the next open discards the old
-file and rebuilds, there are no index migrations.
+when a query runs. A schema change bumps `INDEX_SCHEMA_VERSION`; the file is named after it, so the
+next open finds none and builds one, and there are no index migrations. Builds of different versions
+that have one workspace open therefore never replace each other's index. An open that may write
+removes the files of earlier versions, and the `index.sqlite` of builds that did not name it by
+version, once no other process holds a peer slot.
 
 ### 4.1 Merge normalization
 
@@ -506,8 +518,9 @@ idempotent when two replicas both apply them).
   after a compaction that took in the changes of other processes; in each case before the index is
   brought current, so a repair costs no second index update. The two-replica scenarios in
   `crates/keel-core/tests/normalize.rs` exercise it; the randomized convergence tests of ADR-0006
-  are #36. A workspace written by a newer Keel is read-only and is never repaired. Ordinary
-  commands do not run it.
+  are #36. A workspace that opens read-only is never repaired: one written by a newer Keel, and one
+  of an older schema version that an older build has open for writing. Ordinary commands do not run
+  it.
 - **How:** a pass reads the whole document, computes the repairs and commits them (`normalize_keys`
   and `normalize_ranks`, authored by the system person through the client `system`). Passes repeat
   until one finds nothing to repair, at most 4. A repair that fails never fails the import or open
@@ -586,9 +599,9 @@ How to install the two programs, register the server in Claude Code and use them
     by the core's `resolve_*` functions; an unknown or ambiguous name prints the candidates.
   - *Output:* with `--json`, stdout is exactly one JSON value, the core's view types, and a page
     has `total`; an error is one `{"kind", "message"}` object on stderr (the kinds of `KeelError`,
-    plus `usage` and `output`). A note that is no error (a workspace written by a newer Keel is
-    read-only; a repair made or failed while opening) is told as soon as the workspace is open,
-    before the answer and also when the command then fails: one `{"kind": "note", ...}` object per
+    plus `usage` and `output`). A note that is no error (a workspace is read-only, written by a
+    newer Keel or held back by an older one; a repair made or failed while opening) is told as
+    soon as the workspace is open, before the answer and also when the command then fails: one `{"kind": "note", ...}` object per
     line, so standard error holds the notes and, last, the error, whose kind is never `note`.
     Without `--json`
     the output is text, every piece of stored data written with its control characters, line
@@ -601,7 +614,9 @@ How to install the two programs, register the server in Claude Code and use them
   - *What reading does:* it opens the workspace as the agent's identity, which writes no person
     and makes no commit, and the process never compacts. Opening does what the app's open does: a
     document of an older version is migrated, the states a merge left are repaired by commits of
-    the system author (the CLI reports a repair in a note) and a missing index is rebuilt. A
+    the system author (the CLI reports a repair in a note) and a missing index is rebuilt, unless
+    the workspace opens read-only (a newer Keel's, or one an older build holds back from being
+    migrated, section 4), which changes none of this. A
     workspace another process has open is read; an open waits up to 2 s for a compaction or
     creation in another process and then fails with a storage error.
   - *Query and exec:* `keel query` and `keel exec` read one core `Query` or `Command` as JSON from
@@ -633,7 +648,8 @@ How to install the two programs, register the server in Claude Code and use them
     restore <ID>`); a removed dependency names its restore only when the core can add it again.
     A write prints the key and ID of what it changed and, with `--json`, one value that says
     whether anything changed; a command that changed nothing says so and exits with 0. A
-    workspace written by a newer Keel refuses every write with the core's read-only error.
+    workspace written by a newer Keel, and one an older build holds back from being migrated,
+    refuses every write with the core's read-only error.
 - **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the tools are `list_projects`,
   `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
   description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
@@ -660,7 +676,9 @@ How to install the two programs, register the server in Claude Code and use them
     schema version, rewrites a schema version that a merge left low and repairs the states a merge
     left (commits of the system author), takes a peer slot with a log segment of its own and
     builds or catches up the index file; taking in other processes' changes repairs and rewrites
-    the version the same way. Only the repairs are reported. A compaction needs the workspace
+    the version the same way. An open that is read-only, of a newer Keel's workspace or of one an
+    older build holds back from being migrated (section 4), does none of this. Only the repairs are
+    reported. A compaction needs the workspace
     lock exclusively, which fails while another process has the workspace open. Every call can
     make the attempt, a read too: the core checks whether the log is due after every command and
     after taking in other processes' changes, and counts the records it took in. An attempt waits
@@ -763,7 +781,7 @@ How to install the two programs, register the server in Claude Code and use them
 
 See [ADR-0014](docs/adr/0014-persistence-on-disk.md): one folder per workspace under
 `%APPDATA%\Keel\workspaces\<id>\` (resolved by `keel-core`, so the app and the CLI agree) with snapshots, per-peer update logs, a content-addressed
-attachment store and the rebuildable `index.sqlite`. The folder is named by the workspace ID when
+attachment store and the rebuildable `index-v<N>.sqlite`. The folder is named by the workspace ID when
 it is created, except that a creation resumed in a folder an interrupted one left keeps that
 folder's name: a workspace is identified by the ID in its `workspace.json`, never by its folder's
 name.

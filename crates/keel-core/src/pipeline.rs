@@ -81,7 +81,9 @@
 //!
 //! A workspace written by a newer Keel opens read-only and has no index: creating or updating
 //! the file would write into a folder that open promises not to change, and its document may
-//! not be readable by this client's index code. Its queries are answered from the document. A
+//! not be readable by this client's index code. Its queries are answered from the document. Nor
+//! has a workspace an index that opens read-only because an older build holds it back from being
+//! migrated: that open writes nothing. A
 //! workspace that becomes read-only while it is open, whichever way (a compaction, including the
 //! one a command or an import triggers, `Core::take_in_local_changes`, or a reopen after a failed
 //! write; an import of a blob of a newer schema is refused and does not make it read-only), stops
@@ -97,7 +99,8 @@
 //! # Several processes on one workspace
 //!
 //! Every process of a workspace (the app, the CLI, the MCP server) has its own document and its
-//! own handle on one shared file, `index.sqlite` (ADR-0012, note of 2026-12-16). The file records
+//! own handle on one file that the processes of one index schema version share,
+//! `index-v<N>.sqlite` (ADR-0012, note of 2026-12-16). The file records
 //! one document version, written in the same SQLite transaction as the rows it describes, and
 //! that record is the rule: a process uses the file only when it records the version of its own
 //! document, brings it forward when it records an older version of that document, and does not

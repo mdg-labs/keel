@@ -15,6 +15,7 @@ mod history {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
+    use keel_core::index_file_name;
     use keel_core::{
         Attribution, AuthorContext, AuthorKind, ChangedEntity, Client, Command, CompactionPolicy,
         Core, FieldChange, FieldType, HistoryEntity, HistoryEntry, HistoryPage, KeelError, NodeId,
@@ -848,7 +849,7 @@ mod history {
             if entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with("index.sqlite")
+                .starts_with(&index_file_name())
             {
                 fs::remove_file(entry.path()).unwrap();
             }
@@ -931,11 +932,11 @@ mod history {
         let all = activity(&core, None);
         drop(core);
         assert!(
-            dir.join("index.sqlite").is_file(),
+            dir.join(index_file_name()).is_file(),
             "there is an index to remove"
         );
         remove_index(&dir);
-        assert!(!dir.join("index.sqlite").exists());
+        assert!(!dir.join(index_file_name()).exists());
         let core = Core::open(&dir, fixed(901)).unwrap();
         assert_eq!(activity(&core, None), all);
     }
@@ -1452,7 +1453,7 @@ mod history {
             if entry
                 .file_name()
                 .to_string_lossy()
-                .starts_with("index.sqlite")
+                .starts_with(&index_file_name())
             {
                 fs::remove_file(entry.path()).unwrap();
             }

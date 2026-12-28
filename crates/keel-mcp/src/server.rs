@@ -86,7 +86,8 @@
 //!   author, or could not make them): the call carries a note once. The answer is read after the
 //!   repair.
 //! * **The workspace is read-only** (a newer Keel migrated it, whether before the server opened
-//!   it or while it ran): the answers of the read tools are those of what this version
+//!   it or while it ran, or an older Keel had it open for writing when the server opened it with
+//!   migrations pending): the answers of the read tools are those of what this version
 //!   understands, every write tool answers the core's `read_only` error, and every answer
 //!   carries a note that says so while it holds.
 //!
@@ -108,10 +109,12 @@
 //!   that a merge left below the version, and repairs the states a merge left
 //!   (`normalize::run`); it also takes a peer slot with a log segment of its own, removes the
 //!   temporary files an interrupted write left in `doc/`, and builds or catches up the index
-//!   file, which is derived data;
+//!   file, which is derived data; an open that is read-only (the last point below) does none of
+//!   this;
 //! * a call that takes in other processes' changes repairs, and rewrites the register, the same
 //!   way ([`Core::take_in_local_changes`]);
-//! * a workspace of a newer Keel is opened read-only, and nothing is written.
+//! * a workspace of a newer Keel, or one an older Keel holds back from being migrated, is opened
+//!   read-only, and nothing is written.
 //!
 //! Only the repairs are reported (a note on the call, or on standard error at the open); a
 //! migration and a rewrite of the register are not.
@@ -329,7 +332,9 @@ impl Session {
                 damage.peer, damage.segment, damage.offset, damage.detail
             ));
         }
-        if self.core.is_read_only() {
+        if let Some(notice) = self.core.older_writer_notice() {
+            notes.push(notice);
+        } else if self.core.is_read_only() {
             notes.push(
                 "this workspace was written by a newer Keel and is read-only here; what this \
                  version understands is shown, so an answer can lack what the newer version \
@@ -750,6 +755,68 @@ mod tests {
             normalized,
             damage,
         }
+    }
+
+    /// A workspace "Home" under `data` of the document schema before this build's, which an older
+    /// `keel-mcp` has open for writing: it holds the workspace lock and the lock of its peer slot,
+    /// for as long as the returned files live.
+    fn held_by_an_older_build(data: &std::path::Path) -> [std::fs::File; 2] {
+        let dir = data.join("workspaces").join("Home");
+        let slot = dir.join("doc").join("updates").join("12345");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"format_version":1,"workspace_id":"01900000-0000-7000-8000-000000000001","created_at":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../keel-store/tests/fixtures/schema-v4.bin"
+            )),
+        )
+        .unwrap();
+        std::fs::write(
+            slot.join("owner"),
+            "mcp\n01900000-0000-7000-8000-000000000011\n",
+        )
+        .unwrap();
+        let lock = |path: std::path::PathBuf| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let held = [
+            lock(dir.join("workspace.lock")),
+            lock(slot.join("peer.lock")),
+        ];
+        held[0].lock_shared().unwrap();
+        held[1].lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn a_workspace_an_older_build_holds_is_noted_at_the_open_and_on_every_answer() {
+        let data = TempDir::new();
+        let _older = held_by_an_older_build(&data.path("data"));
+        let summary = choose_workspace(&data.path("data"), None).unwrap();
+        let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+        let core = Core::open_as_agent(&summary, &identity).unwrap();
+
+        let opened = crate::notes(&core);
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(opened[0].contains("older Keel (keel-mcp)"), "{opened:?}");
+        let answered = Session::new(core).call(Op::ListProjects, None);
+        let notes = texts(&answered);
+        assert!(
+            notes[1].starts_with("note: an older Keel (keel-mcp)"),
+            "{notes:?}"
+        );
     }
 
     #[test]

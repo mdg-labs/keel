@@ -46,6 +46,7 @@ const FIRST_VERSION: u32 = 1;
 pub struct Registry {
     migrations: &'static [Migration],
     current: u32,
+    waits_for_older_writers: bool,
 }
 
 impl Registry {
@@ -55,17 +56,23 @@ impl Registry {
         Self {
             migrations: SHIPPED,
             current: CURRENT_SCHEMA_VERSION,
+            waits_for_older_writers: true,
         }
     }
 
     /// A registry of `migrations` that ends at schema version `current`. Only a test needs
     /// another registry than [`shipped`](Self::shipped); [`check`](Self::check) refuses one that
     /// is not contiguous.
+    ///
+    /// An open with such a registry does not look for older writers: it stands for a build that
+    /// migrates under an open process all the same, so that a test can see what that process
+    /// does with a document that became newer than it understands.
     #[must_use]
     pub const fn new(migrations: &'static [Migration], current: u32) -> Self {
         Self {
             migrations,
             current,
+            waits_for_older_writers: false,
         }
     }
 
@@ -73,6 +80,12 @@ impl Registry {
     #[must_use]
     pub const fn current(&self) -> u32 {
         self.current
+    }
+
+    /// Whether an open with this registry migrates nothing while an older build has the
+    /// workspace open for writing.
+    pub(crate) const fn waits_for_older_writers(&self) -> bool {
+        self.waits_for_older_writers
     }
 
     #[must_use]

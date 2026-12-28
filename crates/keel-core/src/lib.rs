@@ -197,6 +197,12 @@ pub use keel_domain::{
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
 
+/// The name of this build's index file in a workspace folder.
+#[must_use]
+pub fn index_file_name() -> String {
+    keel_index::index_file_name()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -1267,6 +1267,51 @@ mod migrate {
     }
 
     #[test]
+    fn a_store_of_an_older_build_holds_the_migration_back_until_it_is_dropped() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(4));
+        let (older, report) = open_with(&dir, &shipped_until(4), 1);
+        assert!(!report.read_only, "{report:?}");
+        let record = peer_dir(&dir, older.peer_id()).join("writes-v4.lock");
+        let record = fs::File::open(record).unwrap();
+        assert!(
+            record.try_lock_shared().is_err(),
+            "the open store holds the record of the version it writes"
+        );
+        let before = folder_state(&dir);
+
+        let (mut newer, report) = Store::open(&dir, &policy(1)).unwrap();
+
+        assert!(report.read_only && report.migrated.is_empty(), "{report:?}");
+        assert_eq!(newer.older_writer(), Some(Client::Cli));
+        assert_eq!(newer.doc().schema_version().unwrap(), 4);
+        let refused = newer.command(&meta(1), |_| Ok(()));
+        assert_eq!(
+            refused.unwrap_err(),
+            StoreError::OlderWriter {
+                writer: Client::Cli,
+                doc_version: 4,
+                supported: CURRENT_SCHEMA_VERSION,
+            }
+        );
+        assert_eq!(folder_state(&dir), before, "nothing was written");
+        drop(newer);
+        drop(older);
+        record.try_lock_shared().unwrap();
+        record.unlock().unwrap();
+
+        let (migrated, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only, "{report:?}");
+        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(migrated.older_writer(), None);
+        // The same slot is taken again, and shows the version of the build that holds it now.
+        let record = peer_dir(&dir, migrated.peer_id())
+            .join(format!("writes-v{CURRENT_SCHEMA_VERSION}.lock"));
+        assert!(fs::File::open(record).unwrap().try_lock_shared().is_err());
+    }
+
+    #[test]
     fn a_current_document_opens_through_store_open_without_a_migration() {
         let tmp = TempDir::new();
         let dir = v1_folder(&tmp, "ws");

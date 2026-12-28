@@ -283,7 +283,10 @@ export type CommandError =
 { kind: "validation"; message: string } | 
 /**  The command names something that does not exist. */
 { kind: "not_found"; entity: string; id: string; message: string } | 
-/**  The workspace was written by a newer Keel: it can be read and not changed. */
+/**
+ *  The workspace was written by a newer Keel, or an older one has it open while it is still
+ *  to be migrated: it can be read and not changed. The message says which.
+ */
 { kind: "read_only"; doc_version: number; supported: number; message: string } | 
 /**  The command no longer fits the document. */
 { kind: "conflict"; message: string } | 
@@ -2916,8 +2919,16 @@ export type WorkspaceInfo_Deserialize = {
 	 *  open workspace was closed by a failure), and restoring the person makes it live again.
 	 */
 	person: Person_Deserialize,
-	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	/**
+	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
+	 *  one has it open (see `older_writer`).
+	 */
 	read_only: boolean,
+	/**
+	 *  The client of the older Keel that had the workspace open when it was opened and keeps it
+	 *  read-only; absent for any other workspace.
+	 */
+	older_writer?: Client | null,
 };
 
 /**  The open workspace and who the app acts as in it. */
@@ -2931,8 +2942,16 @@ export type WorkspaceInfo_Serialize = {
 	 *  open workspace was closed by a failure), and restoring the person makes it live again.
 	 */
 	person: Person_Serialize,
-	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	/**
+	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
+	 *  one has it open (see `older_writer`).
+	 */
 	read_only: boolean,
+	/**
+	 *  The client of the older Keel that had the workspace open when it was opened and keeps it
+	 *  read-only; absent for any other workspace.
+	 */
+	older_writer?: Client,
 };
 
 /**  One workspace folder of a data folder, as [`list_workspaces`] found it. */

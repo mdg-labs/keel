@@ -18,10 +18,11 @@ pub(crate) const FORMAT_VERSION: u32 = 1;
 const WORKSPACE_FILE: &str = "workspace.json";
 const CREATING_FILE: &str = "workspace.creating";
 const WORKSPACE_LOCK: &str = "workspace.lock";
-const INDEX_FILE: &str = "index.sqlite";
 const SNAPSHOT_PREFIX: &str = "snapshot-";
 const SNAPSHOT_SUFFIX: &str = ".bin";
 const SEGMENT_SUFFIX: &str = ".seg";
+const WRITES_PREFIX: &str = "writes-v";
+const WRITES_SUFFIX: &str = ".lock";
 const TEMP_SUFFIX: &str = ".tmp";
 
 /// The most `workspace.json` or its creation marker may hold. A real one is about 150 bytes. A
@@ -81,11 +82,6 @@ impl Layout {
         name == WORKSPACE_LOCK || name == format!("{CREATING_FILE}{TEMP_SUFFIX}")
     }
 
-    /// The SQLite index of the workspace: derived data, not part of the document.
-    pub(crate) fn index_file(&self) -> PathBuf {
-        self.root.join(INDEX_FILE)
-    }
-
     pub(crate) fn attachments_dir(&self) -> PathBuf {
         self.root.join("attachments")
     }
@@ -108,6 +104,17 @@ impl Layout {
 
     pub(crate) fn peer_owner(&self, peer: PeerId) -> PathBuf {
         self.peer_dir(peer).join("owner")
+    }
+
+    /// The lock the holder of a slot keeps to show that it writes schema version `version`.
+    pub(crate) fn peer_writes(&self, peer: PeerId, version: u32) -> PathBuf {
+        self.peer_dir(peer)
+            .join(format!("{WRITES_PREFIX}{version}{WRITES_SUFFIX}"))
+    }
+
+    /// The schema versions the slot of `peer` has a lock file for, held or left behind.
+    pub(crate) fn peer_written_versions(&self, peer: PeerId) -> Result<Vec<u64>> {
+        numbered(&self.peer_dir(peer), WRITES_PREFIX, WRITES_SUFFIX)
     }
 
     pub(crate) fn peer_retired(&self, peer: PeerId) -> PathBuf {
