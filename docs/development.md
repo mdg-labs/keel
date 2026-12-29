@@ -249,10 +249,17 @@ and `THIRD_PARTY_LICENSES_NPM.txt`, from the dependency trees of `Cargo.lock` an
 `apps/desktop/pnpm-lock.yaml`, and compares them with the two files in the git index. When they are
 stale it has already rewritten them: review and stage them, then run
 `bash scripts/check-notices.sh` again. The same command regenerates them at any time, once the
-frontend dependencies are installed. The Rust standard library's entry in the first file comes from
-the license files of the installed toolchain (`share/doc/rust/` in its sysroot) and names no
-toolchain version: a toolchain update leaves the file as it is unless those texts or the library's
-copyright line change, and then the step fails until the file is regenerated and committed.
+frontend dependencies are installed. The Rust standard library's entries in the first file come from
+the license files of the installed toolchain (`share/doc/rust/` in its sysroot): one for the library,
+and one for each in-tree exception and out-of-tree crate its `COPYRIGHT-library.html` lists. They name
+no toolchain version: a toolchain update leaves the file as it is unless what those files say about
+the library changes, and then the step fails until the file is regenerated and committed.
+
+A license text is the one in the toolchain's `licenses/` folder. Two licenses of those crates have no
+file there, so the text is one a copyright report of the toolchain reproduces: the Zlib text among the
+crate's own notices, the MPL-2.0 text from `COPYRIGHT.html`. Where a crate offers a choice, a side
+without a text is passed over only for BSL-1.0, LGPL-2.1-or-later and Unlicense. The generator stops
+on any other license without a text, and on a report it cannot parse.
 
 `pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
 Vite uses `strictPort`, so the command fails when something else already holds port 1420. The

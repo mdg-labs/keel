@@ -6,7 +6,7 @@
 //
 // The output must be the same bytes on Windows and Linux, so it holds no paths, no dates and no
 // locale-dependent order.
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -48,6 +48,23 @@ const cratesWithVendoredBinaries = {
     version: "0.39.1",
     name: "Microsoft WebView2 SDK 1.0.3800.47, the loader this crate links statically",
     file: "notices/webview2-sdk-LICENSE.txt",
+  },
+};
+
+// What the standard library's copyright report offers in an `OR` and Keel does not take up, as the
+// toolchain has no text of it. Any other license without a text fails the run.
+const alternativesNotTaken = ["BSL-1.0", "LGPL-2.1-or-later", "Unlicense"];
+
+// Licenses the toolchain has no file for in licenses/, for code that offers no other choice. The text
+// is one a copyright report of the toolchain reproduces: among the notices of the package itself, or,
+// for a text that names no holder, anywhere in the report `from`.
+const reproducedLicenses = {
+  "MPL-2.0": {
+    pattern: /^\s*Mozilla Public License,? [Vv]ersion 2\.0[\s\S]*Exhibit B/,
+    from: "COPYRIGHT.html",
+  },
+  Zlib: {
+    pattern: /This software is provided 'as-is'[\s\S]*This notice may not be removed or altered/,
   },
 };
 
@@ -165,13 +182,127 @@ function addVendoredTexts(packages) {
   });
 }
 
+const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const decode = (html) =>
+  html.replace(/&(#\d+|amp|lt|gt|quot|apos);/g, (_, entity) =>
+    entity.startsWith("#") ? String.fromCodePoint(Number(entity.slice(1))) : entities[entity],
+  );
+
+// The licenses whose texts are to be printed for a license expression: all of an `AND` and of a
+// `WITH`, and each side of an `OR` that has its texts.
+function licenseIds(expression, hasText) {
+  const tokens = expression.replaceAll("/", " OR ").match(/[()]|[A-Za-z0-9.+-]+|\S/g) ?? [];
+  const invalid = () => fail(`cannot parse the license expression "${expression}"`);
+  let next = 0;
+  const accept = (token) => tokens[next] === token && ++next > 0;
+  const license = () => {
+    const id = tokens[next++];
+    if (!/^[A-Za-z0-9]/.test(id ?? "")) return invalid();
+    if (hasText(id)) return [id];
+    if (alternativesNotTaken.includes(id)) return null;
+    return fail(`"${expression}" lists ${id}, whose text the toolchain does not ship`);
+  };
+  const operand = () => {
+    if (accept("(")) {
+      const inner = either();
+      return accept(")") ? inner : invalid();
+    }
+    const ids = license();
+    if (!accept("WITH")) return ids;
+    const exception = license();
+    return ids && exception && [...ids, ...exception];
+  };
+  const both = () => {
+    const parts = [operand()];
+    while (accept("AND")) parts.push(operand());
+    return parts.includes(null) ? null : parts.flat();
+  };
+  const either = () => {
+    const sides = [both()];
+    while (accept("OR")) sides.push(both());
+    const taken = sides.filter(Boolean);
+    return taken.length > 0 ? taken.flat() : null;
+  };
+
+  const ids = either();
+  if (next !== tokens.length) invalid();
+  if (!ids) fail(`the toolchain ships no text for any choice of "${expression}"`);
+  return [...new Set(ids)];
+}
+
+// The entries of the in-tree part of the library's copyright report: the whole source tree (`.`) and
+// the exceptions to it, each in its own box, a box inside the one it is an exception to.
+function inTreeEntries(section) {
+  const token =
+    /<div\b[^>]*>|<\/div>|<p><b>Exceptions:<\/b><\/p>|<b>File\/Directory:<\/b>((?:\s*<code>[^<]+<\/code>)*)\s*<\/p>\s*<p><b>License:<\/b> ([^<]+)<\/p>((?:\s*<p><b>Copyright:<\/b> [^<]+<\/p>)+)/g;
+  const malformed = () => fail("cannot parse the in-tree files of COPYRIGHT-library.html");
+  const boxes = [];
+  const entries = [];
+  for (const [text, names, license, copyright] of section.matchAll(token)) {
+    if (text.startsWith("<div")) boxes.push(null);
+    else if (text === "</div>") {
+      if (!boxes.pop()) malformed();
+    } else if (license) {
+      if (boxes.length === 0 || boxes.at(-1)) malformed();
+      const parent = boxes.at(-2) ?? "";
+      const paths = [...names.matchAll(/<code>([^<]+)<\/code>/g)].map(([, name]) =>
+        parent === "" || parent === "." ? decode(name) : `${parent}/${decode(name)}`,
+      );
+      const location = paths.join(", ") || "files it names no path for";
+      boxes[boxes.length - 1] = location;
+      entries.push({
+        location,
+        license: decode(license),
+        holders: [...copyright.matchAll(/<\/b> ([^<]+)<\/p>/g)].map(([, holder]) => decode(holder)),
+      });
+    }
+  }
+  if (boxes.length > 0 || /<\/?(b|code|div)\b/.test(section.replace(token, ""))) malformed();
+  return entries;
+}
+
+// The out-of-tree crates of the library's copyright report, each with the notice files it reproduces.
+function dependencyEntries(section) {
+  const close = /\s*<\/body>\s*<\/html>\s*$/;
+  if (!close.test(section)) fail("COPYRIGHT-library.html does not end where its document should");
+  const [intro, ...blocks] = section.replace(close, "").split(/(?=<h3>)/);
+  if (/<(b|code|details|pre)\b/.test(intro) || blocks.length === 0) {
+    fail("cannot parse the out-of-tree dependencies of COPYRIGHT-library.html");
+  }
+  return blocks.map((block) => {
+    const match = block.match(
+      /^<h3>📦 ([^<]+?)-(\d+\.\d+\.\d+[^<]*)<\/h3>\s*<p><b>URL:<\/b> <a href="([^"]+)">[^<]*<\/a><\/p>\s*<p><b>Authors:<\/b>([^<]*)<\/p>\s*<p><b>License:<\/b> ([^<]+)<\/p>\s*(?:<p><b>Notices:<\/b>((?:\s*<details>\s*<summary><code>[^<]+<\/code><\/summary>\s*<pre>[^<]*<\/pre>\s*<\/details>)+)\s*<\/p>\s*)?$/,
+    );
+    if (!match) {
+      fail(`cannot parse the dependency of COPYRIGHT-library.html that starts "${block.slice(0, 80)}"`);
+    }
+    const [, name, version, url, authors, license, details = ""] = match;
+    const notices = [...details.matchAll(/<code>([^<]+)<\/code><\/summary>\s*<pre>([^<]*)<\/pre>/g)]
+      .map(([, file, text]) => ({
+        name: decode(file),
+        text: normalize(decode(text).replace(/^\n+/, "")),
+      }))
+      .sort((a, b) => compare(a.name, b.name));
+    return {
+      name,
+      version,
+      url: decode(url),
+      authors: decode(authors.trim()),
+      license: decode(license),
+      notices,
+    };
+  });
+}
+
 // The standard library is linked into every program but is no crate of the dependency tree. Its
-// entry comes from the files the toolchain ships, and names no toolchain version, so toolchains that
-// ship the same texts give the same bytes.
+// entries come from the files the toolchain ships: one for the library, one for each in-tree
+// exception and out-of-tree crate its copyright report lists. They name no toolchain version, so
+// toolchains that ship the same files give the same bytes.
 function standardLibrary() {
   if (!sysroot) fail("no sysroot of the Rust toolchain given");
+  const documents = path.join(sysroot, "share", "doc", "rust");
   const read = (name) => {
-    const file = path.join(sysroot, "share", "doc", "rust", name);
+    const file = path.join(documents, name);
     try {
       return normalize(readFileSync(file, "utf8"));
     } catch (error) {
@@ -179,32 +310,86 @@ function standardLibrary() {
     }
   };
 
-  // The entry of the whole source tree (`.`) in the toolchain's copyright report of the library.
-  const tree = read("COPYRIGHT-library.html").match(
-    /<b>File\/Directory:<\/b> <code>\.<\/code>\s*<\/p>\s*<p><b>License:<\/b> ([^<]+)<\/p>((?:\s*<p><b>Copyright:<\/b> [^<]+<\/p>)+)/,
+  const report = read("COPYRIGHT-library.html").match(
+    /<h2 id="in-tree-files">([\s\S]*)<h2 id="out-of-tree-dependencies">([\s\S]*)$/,
   );
-  if (!tree) fail("the toolchain's COPYRIGHT-library.html has no license and copyright for `.`");
-  const [, license, lines] = tree;
+  if (!report) fail("the toolchain's COPYRIGHT-library.html has no in-tree and out-of-tree parts");
+  const inTree = inTreeEntries(report[1]);
+  const tree = inTree.filter((entry) => entry.location === ".");
+  if (tree.length !== 1) {
+    fail("the toolchain's COPYRIGHT-library.html has no license and copyright for `.`");
+  }
+  const [{ license, holders }] = tree;
   if (license !== "Apache-2.0 OR MIT") {
     fail(`the Rust standard library declares ${license}, its entry is written for Apache-2.0 OR MIT`);
   }
-  const holders = [...lines.matchAll(/<\/b> ([^<]+)<\/p>/g)].map((line) => line[1]);
 
-  const placeholder = "Copyright (c) <year> <copyright holders>";
-  const mit = read("licenses/MIT.txt");
-  if (!mit.includes(placeholder)) fail(`the toolchain's MIT.txt has no line "${placeholder}"`);
-  const copyrightLines = holders.map((holder) => `Copyright (c) ${holder}`).join("\n");
+  const texts = (expression, textHolders, notices) => {
+    const hasText = (id) =>
+      Object.hasOwn(reproducedLicenses, id) ||
+      existsSync(path.join(documents, "licenses", `${id}.txt`));
+    return licenseIds(expression, hasText).flatMap((id) => {
+      const reproduced = reproducedLicenses[id];
+      if (reproduced) {
+        if (notices.some((notice) => reproduced.pattern.test(notice.text))) return [];
+        const found = reproduced.from
+          ? [...read(reproduced.from).matchAll(/<pre>([^<]*)<\/pre>/g)]
+              .map(([, text]) => normalize(decode(text).replace(/^\n+/, "")))
+              .find((text) => reproduced.pattern.test(text))
+          : undefined;
+        if (!found) fail(`"${expression}" lists ${id}, whose text the toolchain does not ship`);
+        return [{ name: `${id} as ${reproduced.from} of the toolchain reproduces it`, text: found }];
+      }
+      const name = `licenses/${id}.txt of the toolchain`;
+      let text = read(`licenses/${id}.txt`);
+      if (id === "MIT" || id === "BSD-2-Clause") {
+        const placeholder = /^Copyright \(c\) <year> <[^>\n]+> *$/m;
+        if (!placeholder.test(text)) fail(`the toolchain's ${id}.txt has no copyright placeholder`);
+        text = text.replace(placeholder, () =>
+          textHolders.map((holder) => `Copyright (c) ${holder}`).join("\n"),
+        );
+      }
+      return [{ name, text }];
+    });
+  };
 
-  return {
+  const library = {
     name: "Rust standard library",
     license,
     copyright: holders,
     url: "https://github.com/rust-lang/rust",
-    files: [
-      { name: "licenses/MIT.txt of the toolchain", text: mit.replace(placeholder, () => copyrightLines) },
-      { name: "licenses/Apache-2.0.txt of the toolchain", text: read("licenses/Apache-2.0.txt") },
-    ],
+    files: texts(license, holders, []),
   };
+  const exceptions = inTree
+    .filter((entry) => entry !== tree[0])
+    .map((entry) => ({
+      name: `Rust standard library, ${entry.location}`,
+      license: entry.license,
+      copyright: entry.holders,
+      files: texts(entry.license, entry.holders, []),
+    }));
+  const dependencies = dependencyEntries(report[2]).map(({ notices, ...crate }) => {
+    // A copyright line credits the authors of a crate without notices, and of one that declares no
+    // authors, so that its entry still names someone. A crate with notices and authors has them on
+    // its `Authors` line, and the license texts it may share with others name no single holder.
+    const named = crate.authors || `the ${crate.name} authors`;
+    const copyright = notices.length > 0 && crate.authors ? undefined : [named];
+    const textHolders =
+      notices.length > 0 ? ["the authors of each package listed above"] : [named];
+    return {
+      ...crate,
+      partOf: "the Rust standard library",
+      copyright,
+      files: [
+        ...texts(crate.license, textHolders, notices),
+        ...notices.map((notice) => ({
+          name: `${notice.name} in COPYRIGHT-library.html`,
+          text: notice.text,
+        })),
+      ],
+    };
+  });
+  return [library, ...exceptions, ...dependencies];
 }
 
 function render(title, intro, packages) {
@@ -222,6 +407,7 @@ function render(title, intro, packages) {
       ...(pkg.copyright ?? []).map((holder) => `  Copyright: ${holder}`),
       ...(pkg.authors ? [`  Authors: ${pkg.authors}`] : []),
       ...(pkg.url ? [`  Source: ${pkg.url}`] : []),
+      ...(pkg.partOf ? [`  Part of: ${pkg.partOf}`] : []),
     ].join("\n");
   });
   const sections = [...texts].map(
@@ -299,8 +485,8 @@ writeFileSync(
   path.join(outDir, "THIRD_PARTY_LICENSES_RUST.txt"),
   render(
     "Third-party licenses: Rust crates",
-    "The Rust standard library and the Rust crates linked into the Keel programs (the desktop app,\nkeel and keel-mcp) on Windows. Each license text is printed once, under the packages it applies to.",
-    [standardLibrary(), ...addVendoredTexts(addTexts(rustPackages(), cratesWithoutText))],
+    "The Rust standard library and the Rust crates linked into the Keel programs (the desktop app,\nkeel and keel-mcp) on Windows. The standard library is listed with the code of others that the\ntoolchain's copyright report names for it, on any platform. Each license text is printed once,\nunder the packages it applies to.",
+    [...standardLibrary(), ...addVendoredTexts(addTexts(rustPackages(), cratesWithoutText))],
   ),
 );
 writeFileSync(
