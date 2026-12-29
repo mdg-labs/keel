@@ -169,6 +169,39 @@ struct Copied {
 }
 
 impl Store {
+    /// Whether the file `dest` is in the workspace folder `workspace`: the one rule for where
+    /// Keel does not write a file it is given a path for, a backup or an export.
+    ///
+    /// The folder `dest` is in, or as much of it as exists, is compared with the workspace
+    /// folder by their canonical paths, so `..`, a relative path, another case on Windows and a
+    /// link or junction on the way make no difference. A `dest` that is itself a link into the
+    /// folder counts as in it. A name of the folder that its canonical path does not lead back
+    /// from, a network share of it for one, is not recognised.
+    ///
+    /// # Errors
+    ///
+    /// When the workspace folder, `dest` or a folder above it cannot be looked at: what cannot
+    /// be told is not to be taken as outside.
+    pub fn lies_in_workspace(workspace: &Path, dest: &Path) -> io::Result<bool> {
+        let workspace = fs::canonicalize(workspace)?;
+        if existing_folder(dest)?.starts_with(&workspace) {
+            return Ok(true);
+        }
+        let linked = match fs::symlink_metadata(dest) {
+            Ok(metadata) => metadata.file_type().is_symlink(),
+            Err(err) if nothing_there(&err) => false,
+            Err(err) => return Err(err),
+        };
+        if !linked {
+            return Ok(false);
+        }
+        match fs::canonicalize(dest) {
+            Ok(target) => Ok(target.starts_with(&workspace)),
+            Err(err) if nothing_there(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Writes a backup of the workspace to the file `dest`, as the module docs describe, with
     /// `at` as its creation time.
     ///
@@ -369,13 +402,41 @@ fn destination_folder(layout: &Layout, dest: &Path) -> Result<PathBuf> {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let real = |path: &Path| fs::canonicalize(path).map_err(|err| io_err(path, &err));
-    if real(&folder)?.starts_with(real(layout.root())?) {
+    if Store::lies_in_workspace(layout.root(), dest).map_err(|err| io_err(&folder, &err))? {
         return Err(StoreError::BackupInsideWorkspace(
             dest.display().to_string(),
         ));
     }
+    fs::canonicalize(&folder).map_err(|err| io_err(&folder, &err))?;
     Ok(folder)
+}
+
+/// The canonical path of the folder the file `dest` is in or, when that is not there, of the
+/// nearest folder above it that is.
+fn existing_folder(dest: &Path) -> io::Result<PathBuf> {
+    let mut folder = dest.parent().unwrap_or_else(|| Path::new(""));
+    loop {
+        let named = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        };
+        match fs::canonicalize(named) {
+            Ok(real) => return Ok(real),
+            Err(err) => match folder.parent() {
+                Some(above) if nothing_there(&err) => folder = above,
+                _ => return Err(err),
+            },
+        }
+    }
+}
+
+/// Whether `err` says that a path names nothing, a path through a file included.
+fn nothing_there(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
 }
 
 /// Whether anything is at `path`, a link that leads nowhere included.

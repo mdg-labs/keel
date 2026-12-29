@@ -193,3 +193,46 @@ fn content_that_is_missing_is_said_and_writes_no_file() {
     ok(&data, &["task", "attach", "KEEL-1", &source]);
     assert_eq!(listed(&data)[0]["stored"], true);
 }
+
+#[test]
+fn an_attachment_is_not_written_into_the_workspace_folder() {
+    let data = TempDir::new();
+    setup(&data);
+    let source = file(&data, "spec.txt", b"abc");
+    ok(&data, &["task", "attach", "KEEL-1", &source]);
+    let workspace = folder(&data, "Home");
+    let manifest = workspace.join("workspace.json");
+    let before = fs::read(&manifest).unwrap();
+
+    for target in [
+        manifest.clone(),
+        workspace.join("doc").join("..").join("workspace.json"),
+        workspace.join("not there").join("copy.txt"),
+    ] {
+        let out = run_keel(
+            &data,
+            &[
+                "--json",
+                "task",
+                "attachment",
+                "KEEL-1",
+                "spec.txt",
+                "-o",
+                target.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(out.code, 1, "{target:?}: {out:?}");
+        assert_eq!(out.stdout, "", "{target:?}");
+        assert_eq!(out.error()["kind"], "validation", "{out:?}");
+        assert_eq!(
+            out.error()["message"],
+            format!(
+                "invalid: {} is inside the workspace folder; an attachment is written outside it",
+                target.display()
+            )
+        );
+    }
+
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    assert_eq!(fs::read(blob_path(&data)).unwrap(), b"abc");
+}

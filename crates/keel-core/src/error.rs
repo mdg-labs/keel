@@ -171,6 +171,14 @@ pub enum ValidationError {
     /// told to replace, or the destination is inside the workspace folder.
     #[error("{0}")]
     BackupDestination(String),
+    /// A file other than a backup is not written into the workspace folder, where it could
+    /// replace one of the workspace's own (see `lies_in_workspace`). `written` is what was to
+    /// be written.
+    #[error("{destination} is inside the workspace folder; {written} is written outside it")]
+    InsideWorkspace {
+        destination: String,
+        written: &'static str,
+    },
     /// A file to restore is not a whole backup: it is damaged, was cut off, or is something
     /// else.
     #[error("{path} is not a backup Keel can use: {reason}")]

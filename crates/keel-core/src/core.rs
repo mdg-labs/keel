@@ -1407,6 +1407,12 @@ impl Core {
         })
     }
 
+    /// The workspace folder.
+    #[must_use]
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
     /// Takes in changes another replica exported, and makes them durable before returning.
     /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
     /// document lacks is refused, and `export_updates_since` of this document's version always

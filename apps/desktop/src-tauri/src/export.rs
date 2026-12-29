@@ -17,7 +17,9 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use keel_core::{ExportScope, IdSource, KeelError, NodeId, SystemIdSource, WorkspaceId};
+use keel_core::{
+    ExportScope, IdSource, KeelError, NodeId, SystemIdSource, WorkspaceId, lies_in_workspace,
+};
 use tauri::State;
 
 use crate::commands::{CommandError, require_workspace};
@@ -87,7 +89,7 @@ async fn export(
         let unwritable = |error: io::Error| CommandError::Storage {
             message: format!("cannot write {}: {error}", path.display()),
         };
-        if is_in(session.folder(), &path).map_err(unwritable)? {
+        if lies_in_workspace(session.folder(), &path).map_err(unwritable)? {
             return Err(CommandError::Validation {
                 message: format!(
                     "invalid: an export cannot be written into the workspace folder: {}",
@@ -99,17 +101,6 @@ async fn export(
         replace_file(&path, &text).map_err(unwritable)
     })
     .await
-}
-
-/// Whether the folder `path` is in lies in the workspace folder `workspace`, by their canonical
-/// paths. `Core::backup` refuses its destination by the same comparison, which the core does not
-/// give to its callers.
-fn is_in(workspace: &Path, path: &Path) -> io::Result<bool> {
-    let folder = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    Ok(fs::canonicalize(folder)?.starts_with(fs::canonicalize(workspace)?))
 }
 
 /// Puts `text` in the file at `path`, replacing one that is there. It is written and flushed to a
@@ -399,8 +390,9 @@ mod tests {
         let manifest = folder.join("workspace.json");
         let before = fs::read(&manifest).unwrap();
         let below = folder.join("doc").join("all.json");
+        let not_there_yet = folder.join("nothing yet").join("all.json");
 
-        for path in [&manifest, &below] {
+        for path in [&manifest, &below, &not_there_yet] {
             for error in [
                 app.json(path, None).unwrap_err(),
                 app.json(path, Some(alpha)).unwrap_err(),

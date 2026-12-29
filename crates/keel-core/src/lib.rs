@@ -29,6 +29,8 @@
 //! [`Core::backup`] writes a whole workspace, history and attachments included, to one file, and
 //! [`restore`] makes a workspace of a data folder from such a file. A restore writes the data
 //! folder, not a document: it is no [`Command`], makes no commit and records no author.
+//! [`lies_in_workspace`] says whether a path a client is to write a file to is in a workspace
+//! folder, by the rule a backup refuses its destination by.
 //!
 //! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
 //! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
@@ -226,6 +228,23 @@ pub use keel_domain::{
     UnreadableDependency, check_ends,
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
+
+/// Whether the file `dest` is in the workspace folder `workspace`, where a client writes no
+/// file: it could replace one of the workspace's own. [`Core::backup`] refuses its destination by
+/// this rule. `..`, a relative path, another case on Windows, a folder that does not exist yet and
+/// a link or junction that leads into the folder are all recognised; a name of the folder that its
+/// canonical path does not lead back from, a network share of it for one, is not.
+///
+/// # Errors
+///
+/// When the workspace folder, `dest` or a folder above it cannot be looked at: the caller then
+/// writes nothing.
+pub fn lies_in_workspace(
+    workspace: &std::path::Path,
+    dest: &std::path::Path,
+) -> std::io::Result<bool> {
+    keel_store::Store::lies_in_workspace(workspace, dest)
+}
 
 /// The name of this build's index file in a workspace folder.
 #[must_use]

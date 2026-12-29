@@ -9,9 +9,9 @@ use keel_core::{
     AgentIdentity, AttachmentContent, AttachmentRef, BackupOptions, Client, CompactionPolicy, Core,
     DateFilter, ExportScope, Filter, HistoryEntity, ItemKey, ItemQuery, KeelError, NodeId,
     NodeKind, Page, Predicate, Query, QueryResult, SearchQuery, ValidationError, WorkspaceId,
-    WorkspaceSummary, choose_workspace, default_data_dir, list_workspaces, resolve_attachment,
-    resolve_item, resolve_person, resolve_project, resolve_status, view_history, view_item,
-    view_item_page, view_project, view_projects,
+    WorkspaceSummary, choose_workspace, default_data_dir, lies_in_workspace, list_workspaces,
+    resolve_attachment, resolve_item, resolve_person, resolve_project, resolve_status,
+    view_history, view_item, view_item_page, view_project, view_projects,
 };
 use serde::Serialize;
 
@@ -103,7 +103,7 @@ fn export_json(core: &Core, args: &ExportJsonArgs) -> std::result::Result<Answer
     let Some(path) = &args.output else {
         return Ok(Answer::Json(json));
     };
-    into_file(path, (json + "\n").as_bytes())
+    into_file(core, path, "an export", (json + "\n").as_bytes())
 }
 
 /// The CSV as the core builds it, without its byte order mark under `--no-bom`, printed or
@@ -117,7 +117,7 @@ fn export_csv(core: &Core, args: &ExportCsvArgs) -> std::result::Result<Answer, 
     let Some(path) = &args.output else {
         return Ok(Answer::Csv(csv));
     };
-    into_file(path, csv.as_bytes())
+    into_file(core, path, "an export", csv.as_bytes())
 }
 
 /// One attachment of a task, and whether its content can be read.
@@ -139,7 +139,7 @@ fn attachment_content(
     let detail = resolve_item(core, task, false)?;
     let held = resolve_attachment(&detail.node, name)?;
     match core.open_attachment(&held.sha256)? {
-        AttachmentContent::Present(content) => into_file(output, content),
+        AttachmentContent::Present(content) => into_file(core, output, "an attachment", content),
         AttachmentContent::Missing => Err(KeelError::NotFound {
             entity: "attachment content",
             id: held.sha256.to_string(),
@@ -148,9 +148,24 @@ fn attachment_content(
     }
 }
 
-fn into_file(path: &Path, content: impl io::Read) -> std::result::Result<Answer, Failure> {
-    replace_file(path, content)
-        .map_err(|error| Failure::Output(format!("cannot write {}: {error}", path.display())))?;
+/// Writes `content`, which is `written`, to the file at `path`, unless that is in the folder of
+/// the workspace `core` has open.
+fn into_file(
+    core: &Core,
+    path: &Path,
+    written: &'static str,
+    content: impl io::Read,
+) -> std::result::Result<Answer, Failure> {
+    let unwritable =
+        |error: io::Error| Failure::Output(format!("cannot write {}: {error}", path.display()));
+    if lies_in_workspace(core.folder(), path).map_err(unwritable)? {
+        return Err(KeelError::from(ValidationError::InsideWorkspace {
+            destination: path.display().to_string(),
+            written,
+        })
+        .into());
+    }
+    replace_file(path, content).map_err(unwritable)?;
     Ok(Answer::InFile)
 }
 

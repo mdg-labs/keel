@@ -20,6 +20,10 @@ keel export json --project GRD                    # one project (key prefix, nam
 keel export json --include-deleted -o keel.json   # with what is deleted
 ```
 
+Neither `keel` nor the app writes an export into the folder of the workspace it reads, where it
+could replace one of the workspace's own files; [agent access](agent-access.md#export) says what
+`keel` answers. This holds for the JSON export and the [CSV table](#csv) alike.
+
 The export is not a backup: Keel does not import it, and it does not hold the history. A backup of
 the workspace is what restores one.
 

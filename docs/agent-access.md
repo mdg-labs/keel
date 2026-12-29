@@ -284,6 +284,12 @@ keel export json --project GRD -o garden.json
 keel export csv --project GRD -o garden.csv
 ```
 
+A `-o` inside the folder of the workspace being read is refused and the file there stays as it is,
+as a [backup](#backup)'s destination is: it could be one of the workspace's own files. The exit code
+is 1 and the kind `validation`. This holds for every way into the folder that `keel` can follow back
+to it, such as through `..`, a relative path, another case on Windows or a link or junction; a
+network share of the folder is not recognised.
+
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 
 ## Import
@@ -446,7 +452,8 @@ the original can be moved or deleted afterwards. A task holds one content once: 
 bytes again, under any name, changes nothing. `attachments` lists name, size, media type (read from
 the extension) and SHA-256; `attachment` and `detach` take the name, ignoring case, or the SHA-256,
 which is needed when two attachments of a task have one name. `attachment` replaces a file that is
-at `-o`. An attachment whose content the workspace does not hold (a workspace restored from a
+at `-o`, and refuses a `-o` inside the workspace folder as an [export](#export) does. An attachment
+whose content the workspace does not hold (a workspace restored from a
 backup of the document only) is listed as `(content missing)` (`"stored": false` with `--json`),
 and writing it out fails with `not_found`; attaching the original file again puts the content back.
 
