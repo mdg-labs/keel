@@ -336,6 +336,23 @@ gets drag and drop.
   destructive items come last after a separator (a menu whose only item is destructive has no
   separator). A chosen item of a radio or check group shows its check at the right. A menu fades in
   over 180 ms, and appears at once under reduced motion.
+- A menu item or palette row that cannot run now and has to say why is listed disabled, with the
+  reason under its title in Small, muted; the reason wraps, and a menu does not grow wider than
+  the reason's 224 px for it.
+- "Import from CSV…" opens the system's file dialog and then one dialog, up to 768 px wide, that
+  scrolls as a whole. From the top: **Columns**, one line for each column of the file with its name
+  (truncates, full in the tooltip), an arrow and a select of what it is read as ("Ignore" first);
+  the **problems**, when there are any, under their count as a table of row, column and reason that
+  scrolls at 192 px and says how many more are not listed; and the **preview**, a table of the
+  first rows under the file's names of the columns that are read (but for the key column, which
+  only names rows for parents), one line each, scrolling sideways, a cell with a problem marked
+  "Problem" in `--destructive-foreground`. Every text of the file is drawn as text. The footer has "Cancel" and the primary "Import", which is disabled while
+  there is a problem and shows the busy state while it runs, when the dialog cannot be closed.
+  When writing the tasks reported an error, the dialog stays and shows, as an error (6.9) in place
+  of its content and with only "Close", either how many tasks were created all the same and what
+  failed, or that it cannot be told whether they were created.
+- An undo or redo that runs for more than half a second, such as that of a large import, shows a
+  loading toast, "Undoing…" or "Redoing…", until it is answered.
 - A toast is a one-line title with an icon for its kind, at most one further line that gives a
   reason, and at most one action. Refusals of the core are shown where the user acted when there is
   such a place, and as a toast otherwise.
@@ -382,7 +399,7 @@ it too. Esc closes it, and focus returns to what had it before.
 - An item row is its kind icon (5.5), its item key (5.4) and its title in UI size, which truncates;
   when the item was found by a key it had before, "was KEEL-3" stands at the right in Meta, muted.
   An action row is its icon (14 px, muted), its title in UI size and, at the right, its shortcut
-  hint when it has one.
+  hint when it has one. A row that cannot run shows why (6.7).
 - The highlighted row has `--accent` behind it. The first row is highlighted when the list
   changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
   Choosing an item opens its detail panel over the current page. An action whose work is still

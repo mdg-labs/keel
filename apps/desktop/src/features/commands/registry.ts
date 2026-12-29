@@ -1,5 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { LucideIcon } from "lucide-react";
+import type { ImportProject } from "@/features/import/import";
 import type { ExportTarget } from "@/features/projects/export";
 import type { ProjectView } from "@/features/shell/device-state";
 
@@ -15,6 +16,8 @@ export type ActionContext = {
   view: ProjectView | null;
   /** Whether the open workspace is read-only: an action that writes to it is not available then. */
   readOnly: boolean;
+  /** Why it is, for an action that stays listed then; `null` when it can be written to. */
+  readOnlyReason: string | null;
   navigate: UseNavigateResult<string>;
   toggleTheme: () => void;
   openCreateItem: (projectId: string) => void;
@@ -28,6 +31,8 @@ export type ActionContext = {
   exportToFile: (target: ExportTarget) => void;
   /** Whether that export is under way. */
   isExporting: (target: ExportTarget) => boolean;
+  /** Imports a CSV file the person chooses into a project. */
+  importCsv: (project: ImportProject) => void;
 };
 
 /** One thing the palette can do. */
@@ -49,6 +54,8 @@ export type Action = {
   isAvailable?: (context: ActionContext) => boolean;
   /** Whether what the action started is under way: it is listed and cannot be run again. */
   isBusy?: (context: ActionContext) => boolean;
+  /** Why the action cannot run now: it is listed with the reason and cannot be run. */
+  disabledReason?: (context: ActionContext) => string | null;
   run: (context: ActionContext) => void;
 };
 

@@ -59,6 +59,11 @@ export function isUpdaterBusy({ activity }: UpdaterState): boolean {
   return ["checking", "downloading", "installing"].includes(activity.type);
 }
 
+/** Whether an update is downloading or installing, when nothing that takes input opens. */
+export function isUpdateInstalling(): boolean {
+  return state.activity.type === "downloading" || state.activity.type === "installing";
+}
+
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Plain words for a failure, above the plugin's own message. */

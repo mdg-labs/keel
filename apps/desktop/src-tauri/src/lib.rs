@@ -6,6 +6,7 @@
 mod commands;
 mod export;
 mod hazard;
+mod import;
 mod state;
 mod workspaces;
 
@@ -63,6 +64,9 @@ fn bindings<R: Runtime>() -> Builder<R> {
             workspaces::backups_folder,
             export::export_json,
             export::export_csv,
+            import::import_csv_plan,
+            import::import_csv_apply,
+            import::import_csv_discard,
             hazard::data_dir_hazard,
         ])
         .events(collect_events![CoreChanged])

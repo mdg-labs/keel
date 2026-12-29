@@ -8,6 +8,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   GanttChartIcon,
+  ImportIcon,
   KeyboardIcon,
   ListIcon,
   PlusIcon,
@@ -222,10 +223,20 @@ const FIXED_ACTIONS: readonly Action[] = [
   },
 ];
 
-/** The exports of a project, offered while it is the open one. */
-function projectExports(project: Node_Serialize): Action[] {
+/** The import into a project and its exports, offered while it is the open one. */
+function projectFiles(project: Node_Serialize): Action[] {
   const isAvailable = (context: ActionContext) => context.projectId === project.id;
   return [
+    {
+      id: `import-csv:${project.id}`,
+      title: "Import from CSV…",
+      group: "Workspace",
+      keywords: ["project", project.key, "tasks", "spreadsheet", "file", "upload"],
+      icon: ImportIcon,
+      isAvailable,
+      disabledReason: (context) => context.readOnlyReason,
+      run: (context) => context.importCsv(project),
+    },
     {
       ...exportAction(`export-csv:${project.id}`, `Export ${project.title} as CSV…`, {
         format: "csv",
@@ -258,8 +269,8 @@ function projectAction(project: Node_Serialize): Action {
 
 /**
  * Registers the actions the app has of its own: going to a page or a project, creating an item or
- * a project, backing up, restoring and exporting a workspace, exporting the open project, the
- * theme, the view of the open project and the list of shortcuts. The projects are listed from the
+ * a project, backing up, restoring and exporting a workspace, importing into and exporting the
+ * open project, the theme, the view of the open project and the list of shortcuts. The projects are listed from the
  * core, so the actions of a project exist for each live one.
  */
 export function useBuiltinActions(): void {
@@ -268,7 +279,7 @@ export function useBuiltinActions(): void {
     () =>
       (projects.data ?? []).flatMap((project) => [
         projectAction(project),
-        ...projectExports(project),
+        ...projectFiles(project),
       ]),
     [projects.data],
   );

@@ -20,6 +20,9 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { Spinner } from "@/components/ui/spinner";
+import { startImport } from "@/features/import/import";
+import { ImportDialog } from "@/features/import/import-dialog";
+import { useReadOnlyReason } from "@/features/import/read-only-reason";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
 import { exportToFile, useIsExporting } from "@/features/projects/export";
@@ -133,9 +136,10 @@ function Palette({
                     );
                   }
                   const busy = entry.action.isBusy?.(context) ?? false;
+                  const reason = entry.action.disabledReason?.(context) ?? null;
                   return (
                     <CommandItem
-                      disabled={busy}
+                      disabled={busy || reason !== null}
                       key={entry.value}
                       onClick={() => {
                         onClose();
@@ -148,7 +152,14 @@ function Palette({
                       ) : entry.action.icon ? (
                         <entry.action.icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : null}
-                      <span className="ms-2 truncate">{entry.action.title}</span>
+                      {reason === null ? (
+                        <span className="ms-2 truncate">{entry.action.title}</span>
+                      ) : (
+                        <span className="ms-2 flex min-w-0 flex-col">
+                          <span className="truncate">{entry.action.title}</span>
+                          <span className="text-muted-foreground text-xs">{reason}</span>
+                        </span>
+                      )}
                       {entry.action.shortcut ? (
                         <CommandShortcut className="flex gap-1">
                           {entry.action.shortcut.map((key) => (
@@ -207,6 +218,7 @@ export function CommandPalette({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { resolvedTheme, setTheme } = useTheme();
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason();
   const client = useQueryClient();
   const restoreBackup = useRestoreBackup();
   const isExporting = useIsExporting();
@@ -266,6 +278,7 @@ export function CommandPalette({
     projectId,
     view: view ?? null,
     readOnly,
+    readOnlyReason,
     navigate,
     toggleTheme: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
     openCreateItem: setCreatingItemIn,
@@ -275,6 +288,7 @@ export function CommandPalette({
     restoreBackup,
     exportToFile: (target) => void exportToFile(client, target),
     isExporting,
+    importCsv: (project) => void startImport(client, project),
   };
   useShortcuts(context, !open && creatingItemIn === null && !creatingProject && !showingShortcuts);
 
@@ -306,6 +320,7 @@ export function CommandPalette({
         open={creatingProject}
       />
       <ShortcutsDialog onOpenChange={setShowingShortcuts} open={showingShortcuts} />
+      <ImportDialog />
     </>
   );
 }

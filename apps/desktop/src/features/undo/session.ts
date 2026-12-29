@@ -13,6 +13,8 @@ export type UndoDeps = {
   replayed: (executed: Executed_Serialize) => void;
   /** Whether the app is switching to another workspace; nothing is sent until it has settled. */
   switching: () => boolean;
+  /** Called when a run starts; what it gives is called when the run has been answered. */
+  started?: (direction: UndoDirection) => () => void;
 };
 
 /**
@@ -64,6 +66,7 @@ export class UndoSession {
   ): Promise<void> {
     if (!entry) return;
     this.running = true;
+    const answered = this.deps.started?.(direction);
     const generation = this.stack.generation;
     let executed: Executed_Serialize;
     try {
@@ -73,6 +76,7 @@ export class UndoSession {
       return;
     } finally {
       this.running = false;
+      answered?.();
     }
     this.deps.replayed(executed);
     if (!executed.inverse || this.stack.generation !== generation) return;

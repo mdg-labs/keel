@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import {
   BracesIcon,
   EllipsisIcon,
+  ImportIcon,
   KeyRoundIcon,
   PencilIcon,
   SettingsIcon,
@@ -29,6 +30,8 @@ import {
 import { SidebarMenuAction, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
+import { startImport } from "@/features/import/import";
+import { useReadOnlyReason } from "@/features/import/read-only-reason";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { DeleteProjectDialog } from "./delete-project-dialog";
@@ -58,6 +61,7 @@ function ProjectMenuItems({
   onChoose: (dialog: ProjectDialog) => void;
 }) {
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason();
   const client = useQueryClient();
   const isExporting = useIsExporting();
   const exportingCsv = isExporting({ format: "csv", project });
@@ -79,6 +83,22 @@ function ProjectMenuItems({
         Change key prefix…
       </Item>
       <Separator />
+      <Item
+        disabled={readOnlyReason !== null}
+        onClick={() => void startImport(client, project)}
+      >
+        <ImportIcon />
+        {readOnlyReason === null ? (
+          "Import from CSV…"
+        ) : (
+          <span className="flex min-w-0 flex-col">
+            <span>Import from CSV…</span>
+            <span className="max-w-56 whitespace-normal text-muted-foreground text-xs">
+              {readOnlyReason}
+            </span>
+          </span>
+        )}
+      </Item>
       <Item
         disabled={exportingCsv}
         onClick={() => void exportToFile(client, { format: "csv", project })}
@@ -105,9 +125,10 @@ function ProjectMenuItems({
 /**
  * A project's entry in the sidebar (`children` is what the entry shows) with its context menu and
  * a "…" menu that shows on hover and on keyboard focus, both offering "Project settings" (a link
- * to the settings page), "Rename", "Change key prefix" and "Delete" (each opens a dialog) and the
- * exports as CSV and JSON (each opens a save dialog, and works in a read-only workspace);
- * `onDeleted` runs once the project is deleted.
+ * to the settings page), "Rename", "Change key prefix" and "Delete" (each opens a dialog), "Import
+ * from CSV" (an open dialog; disabled with the reason in a read-only workspace) and the exports as
+ * CSV and JSON (each opens a save dialog, and works in a read-only workspace); `onDeleted` runs
+ * once the project is deleted.
  */
 export function ProjectMenu({
   project,

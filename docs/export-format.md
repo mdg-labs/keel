@@ -405,8 +405,10 @@ Apart from that `'`, cells hold text exactly as stored, control characters inclu
 
 ### Reading it back
 
-`keel import csv` creates new items from such a table; [agent access](agent-access.md#import) has
-the command and every rule of the reading. It takes the `'` off by the rule above. From an export it
+`keel import csv` creates new items from such a table, and so does the app ("Import from CSV…" in
+a project's menu, where the columns are chosen in place of `--map` and the delimiter is always
+detected); [agent access](agent-access.md#import) has the command and every rule of the reading. It
+takes the `'` off by the rule above. From an export it
 brings back the titles, the hierarchy, types, statuses, assignees, dates, custom values and
 descriptions, into a project that follows a workflow with those statuses and has those fields
 enabled. It does not bring back:

@@ -40,15 +40,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig, EntityId,
-    Executed, Export, ExportScope, IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId,
-    Person, PersonId, PersonKind, Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON,
-    Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary, list_workspaces,
-    restore,
+    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig,
+    CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export, ExportScope,
+    IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId, PersonKind,
+    Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Subscription, SystemIdSource,
+    Workspace, WorkspaceId, WorkspaceSummary, list_workspaces, restore,
 };
 use uuid::Uuid;
 
 use crate::commands::{CommandError, WorkspaceInfo};
+use crate::import::Previewed;
 
 /// The folder of the data directory that holds one folder per workspace.
 const WORKSPACES_DIR: &str = "workspaces";
@@ -82,6 +83,8 @@ pub struct Session {
     author: AuthorContext,
     dir: PathBuf,
     workspace: WorkspaceId,
+    /// The CSV import that was previewed and not yet applied or discarded (`import.rs`).
+    import: Mutex<Option<Previewed>>,
     /// Declared after the core, so that it goes once the core has let go of the workspace: a
     /// `Weak` of it tells whether a session that was switched away from still holds it.
     alive: Arc<()>,
@@ -118,6 +121,7 @@ impl Session {
             author,
             dir: dir.to_path_buf(),
             workspace,
+            import: Mutex::new(None),
             alive: Arc::new(()),
             #[cfg(test)]
             during_export: Mutex::new(None),
@@ -196,6 +200,26 @@ impl Session {
     /// Answers `query`.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         self.core()?.query(query)
+    }
+
+    /// The place of the previewed CSV import. A plan that runs holds it until it is kept.
+    pub fn previewed_import(&self) -> MutexGuard<'_, Option<Previewed>> {
+        self.import.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What `Core::plan_csv_import` gives. It writes nothing.
+    pub fn plan_csv_import(
+        &self,
+        project: NodeId,
+        source: impl std::io::Read,
+        options: &CsvImportOptions,
+    ) -> Result<CsvImportPlan, KeelError> {
+        self.core()?.plan_csv_import(project, source, options)
+    }
+
+    /// Runs `plan` as the app's author (`Core::apply_csv_import`).
+    pub fn apply_csv_import(&self, plan: &CsvImportPlan) -> Result<CsvImported, KeelError> {
+        self.core()?.apply_csv_import(&self.author, plan)
     }
 
     /// The workspace folder.
