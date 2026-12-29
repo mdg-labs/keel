@@ -2004,20 +2004,26 @@ mod migrate {
     }
 
     #[test]
-    fn a_damaged_newer_snapshot_fails_the_backup_and_migrates_nothing() {
+    fn a_damaged_newer_snapshot_opens_read_only_and_migrates_nothing() {
         let tmp = TempDir::new();
         let (data, dir) = app_folder(&tmp, &fixture(4));
-        fs::write(dir.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+        let damaged = dir.join("doc").join("snapshot-2.bin");
+        fs::write(&damaged, b"damaged").unwrap();
 
-        let refused = Store::open(&dir, &policy(1)).map(drop).unwrap_err();
+        // A second open in the same state is no way to a migration on the older snapshot.
+        for _ in 0..2 {
+            let (store, report) = Store::open(&dir, &policy(1)).unwrap();
 
-        let StoreError::MigrationBackup { from: 4, reason } = &refused else {
-            panic!("{refused:?}");
-        };
-        assert!(reason.contains("newer snapshot is damaged"), "{reason}");
-        let (version, records, _) = seen_at_v4(&dir);
-        assert_eq!((version, records), (4, 0));
-        assert_eq!(backups(&data), Vec::<PathBuf>::new());
+            assert!(report.read_only && store.is_read_only());
+            assert_eq!(report.migrated, []);
+            let notice = store.damaged_snapshot_notice().expect("a notice");
+            assert!(notice.contains("doc/snapshot-2.bin"), "{notice}");
+            drop(store);
+            let (version, records, _) = seen_at_v4(&dir);
+            assert_eq!((version, records), (4, 0));
+            assert!(!data.join("backups").exists(), "no backup was written");
+            assert_eq!(fs::read(&damaged).unwrap(), b"damaged");
+        }
     }
 
     #[test]

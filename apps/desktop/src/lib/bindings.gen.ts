@@ -333,8 +333,9 @@ export type CommandError =
 /**  The command names something that does not exist. */
 { kind: "not_found"; entity: string; id: string; message: string } | 
 /**
- *  The workspace was written by a newer Keel, or an older one has it open while it is still
- *  to be migrated: it can be read and not changed. The message says which.
+ *  The workspace was written by a newer Keel, an older one has it open while it is still to
+ *  be migrated, or its newest snapshot is damaged: it can be read and not changed. The
+ *  message says which.
  */
 { kind: "read_only"; doc_version: number; supported: number; message: string } | 
 /**  The command no longer fits the document. */
@@ -3288,8 +3289,9 @@ export type WorkspaceInfo_Deserialize = {
 	 */
 	person: Person_Deserialize,
 	/**
-	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
-	 *  one has it open (see `older_writer`).
+	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged (see
+	 *  `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3297,6 +3299,12 @@ export type WorkspaceInfo_Deserialize = {
 	 *  read-only; absent for any other workspace.
 	 */
 	older_writer?: Client | null,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged and the workspace was opened
+	 *  from an older one: the files, and that changes may be missing. Absent for any other
+	 *  workspace.
+	 */
+	damaged_snapshot?: string | null,
 };
 
 /**  The open workspace and who the app acts as in it. */
@@ -3311,8 +3319,9 @@ export type WorkspaceInfo_Serialize = {
 	 */
 	person: Person_Serialize,
 	/**
-	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
-	 *  one has it open (see `older_writer`).
+	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged (see
+	 *  `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3320,6 +3329,12 @@ export type WorkspaceInfo_Serialize = {
 	 *  read-only; absent for any other workspace.
 	 */
 	older_writer?: Client,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged and the workspace was opened
+	 *  from an older one: the files, and that changes may be missing. Absent for any other
+	 *  workspace.
+	 */
+	damaged_snapshot?: string,
 };
 
 /**  What `workspace_restore` came to, where it did not fail. */

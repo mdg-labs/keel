@@ -252,8 +252,10 @@ Behaviour of the server worth knowing:
   where `null` clears the field.
 - A line that starts with `note:` after an answer's JSON tells what could make the answer
   incomplete: a repair that normalization made, damage in another process's log, a workspace that a
-  newer Keel made read-only, or that is read-only because an older Keel had it open when it was to
-  be upgraded (either refuses every change).
+  newer Keel made read-only, that is read-only because an older Keel had it open when it was to
+  be upgraded, or whose newest snapshot is damaged, so that it was opened from an older one and
+  changes made after that one may be missing (each of these three refuses every change; restoring a
+  backup is the way back from the last).
 
 Example: a call of `create_task` and the answer's first fields.
 
@@ -510,6 +512,13 @@ it. Keel never deletes it; remove it yourself once you no longer need it. If a p
 workspace open, the restore is refused and nothing is moved. A restore does not merge: what was
 changed after the backup was made is only in the folder that was set aside.
 
+**When the newest snapshot of a workspace is damaged**, `keel` and `keel-mcp` read it from the
+older one, read-only, and say so in a note. The app shows such a workspace read-only too, unless
+the older snapshot holds no person (it is the one the creation of the workspace wrote): then the
+app does not open it, and its start fails with the reason. Restore a backup with
+`--set-aside-existing`, as above, or with "Restore from a backup…" in the app, which its start
+screen offers as well.
+
 **A backup of the document only**, such as the one Keel writes before a migration, restores without
 attachment files, and the command says so. Those of a folder that was set aside stay there, in its
 `attachments/`. To go back to an older version of Keel after a migration, restore that backup with
@@ -595,8 +604,9 @@ core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`, `recovere
 the server's list above describes: `recovered` carries `"changed": true` and the command was
 written, `outcome_unknown` says to read the workspace before running the command again; the text
 of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
-not an error (a workspace of a newer Keel, or one an older Keel had open when it was to be
-upgraded, opened read-only; a repair the open made) comes first, as
+not an error (a workspace of a newer Keel, one an older Keel had open when it was to be
+upgraded, or one whose newest snapshot is damaged, opened read-only; a repair the open made)
+comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.
 

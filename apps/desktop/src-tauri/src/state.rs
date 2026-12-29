@@ -282,6 +282,7 @@ impl Session {
             person,
             read_only: core.is_read_only(),
             older_writer: core.older_writer(),
+            damaged_snapshot: core.damaged_snapshot_notice(),
         })
     }
 
@@ -1101,7 +1102,10 @@ fn unfinished_creation(workspaces: &Path) -> Result<Option<PathBuf>, CommandErro
 /// workspace whose humans are all deleted still opens: the app then acts as the deleted human
 /// [`most_recently_deleted_human`] picks, so that the person can be restored, and the core does
 /// not refuse the commands of a deleted author. A workspace with no human at all, live or
-/// deleted, does not open.
+/// deleted, does not open. That is also the case after an open that fell back past a damaged
+/// snapshot to an older one that holds no person yet (the one a creation writes holds neither a
+/// person nor the workspace row, which one commit adds): the error then has the core's notice of
+/// the damaged file and how to restore a backup.
 fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
     let person = {
         let reader = Core::open(
@@ -1111,8 +1115,12 @@ fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
         let live = list_people(&reader, false)?;
         match first_live_human(&live) {
             Some(person) => person,
-            None => most_recently_deleted_human(&list_people(&reader, true)?)
-                .ok_or_else(|| no_human_error(dir))?,
+            None => most_recently_deleted_human(&list_people(&reader, true)?).ok_or_else(|| {
+                match reader.damaged_snapshot_notice() {
+                    Some(notice) => damaged_snapshot_error(dir, &notice),
+                    None => no_human_error(dir),
+                }
+            })?,
         }
     };
     let author = AuthorContext::new(person, Client::App);
@@ -1159,6 +1167,19 @@ fn no_human_error(dir: &Path) -> CommandError {
     CommandError::Startup {
         message: format!(
             "the workspace {} has no human person the app could act as",
+            dir.display()
+        ),
+    }
+}
+
+/// The error for a workspace that was read from an older snapshot, past a damaged one, whose
+/// state holds no person: the app cannot show it, so `notice` is all the person gets to see.
+fn damaged_snapshot_error(dir: &Path, notice: &str) -> CommandError {
+    CommandError::Startup {
+        message: format!(
+            "the app cannot show the workspace {}, as its older state holds no person to act as: \
+             {notice}. Choose \"Restore from a backup…\", or run \
+             `keel workspace restore <backup file> --set-aside-existing`",
             dir.display()
         ),
     }
@@ -1509,6 +1530,7 @@ mod tests {
             person,
             read_only,
             older_writer,
+            damaged_snapshot,
         } = session.info().unwrap();
         assert_eq!(workspace.name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(person.display_name, DEFAULT_PERSON_NAME);
@@ -1517,6 +1539,7 @@ mod tests {
         assert_eq!(session.author().client, Client::App);
         assert!(!read_only);
         assert_eq!(older_writer, None);
+        assert_eq!(damaged_snapshot, None);
     }
 
     #[test]

@@ -37,8 +37,9 @@ pub enum CommandError {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel, or an older one has it open while it is still
-    /// to be migrated: it can be read and not changed. The message says which.
+    /// The workspace was written by a newer Keel, an older one has it open while it is still to
+    /// be migrated, or its newest snapshot is damaged: it can be read and not changed. The
+    /// message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -78,6 +79,11 @@ impl From<KeelError> for CommandError {
                 doc_version,
                 supported,
                 ..
+            }
+            | KeelError::DamagedSnapshot {
+                doc_version,
+                supported,
+                ..
             } => Self::ReadOnly {
                 doc_version,
                 supported,
@@ -100,13 +106,19 @@ pub struct WorkspaceInfo {
     /// starts again or a retry opens the workspace again (after a failed start, or when the
     /// open workspace was closed by a failure), and restoring the person makes it live again.
     pub person: Person,
-    /// Whether every change is refused: the workspace was written by a newer Keel, or an older
-    /// one has it open (see `older_writer`).
+    /// Whether every change is refused: the workspace was written by a newer Keel, an older one
+    /// has it open (see `older_writer`), or its newest snapshot is damaged (see
+    /// `damaged_snapshot`).
     pub read_only: bool,
     /// The client of the older Keel that had the workspace open when it was opened and keeps it
     /// read-only; absent for any other workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older_writer: Option<Client>,
+    /// What to tell the person when the newest snapshot is damaged and the workspace was opened
+    /// from an older one: the files, and that changes may be missing. Absent for any other
+    /// workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged_snapshot: Option<String>,
 }
 
 /// Tells the UI that the workspace changed: one event for every change event of the core. Its
@@ -230,10 +242,11 @@ mod tests {
     use std::time::Duration;
 
     use keel_core::{
-        AuthorContext, ChangedEntity, Client, Core, CoreConfig, Direction, EntityId, FieldType,
-        Filter, HistoryEntity, IdSource, IdSourceExt, ItemQuery, NewPerson, NewStatus, NodeId,
-        NodeKind, Page, Patch, PersonId, PersonKind, Place, Predicate, Priority, SearchQuery,
-        SeededIdSource, SortKey, SortSpec, StatusCategory, SystemIdSource, ValidationError,
+        AuthorContext, ChangedEntity, Client, CompactionPolicy, Core, CoreConfig, Direction,
+        EntityId, FieldType, Filter, HistoryEntity, IdSource, IdSourceExt, ItemQuery, NewPerson,
+        NewStatus, NodeId, NodeKind, Page, Patch, PersonId, PersonKind, Place, Predicate, Priority,
+        SearchQuery, SeededIdSource, SortKey, SortSpec, StatusCategory, SystemIdSource,
+        ValidationError,
     };
     use tauri::async_runtime::JoinHandle;
     use tauri::test::{MockRuntime, mock_app};
@@ -1077,6 +1090,107 @@ mod tests {
             "{invalid:?}"
         );
         assert_eq!(projects(&fixture)[0].title, "Alpha");
+    }
+
+    #[test]
+    fn a_workspace_with_a_damaged_snapshot_says_so_and_refuses_commands_as_read_only() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        fixture.state().close();
+        let folder = std::fs::read_dir(fixture.data.path().join("workspaces"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        // A newer snapshot that does not load, above the one the workspace was created with.
+        std::fs::write(folder.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+        fixture.state().retry();
+
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+
+        assert!(info.read_only);
+        assert_eq!(info.older_writer, None);
+        let notice = info.damaged_snapshot.expect("a notice");
+        assert!(notice.contains("doc/snapshot-2.bin"), "{notice}");
+        let refused = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Changed".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&refused, CommandError::ReadOnly { message, .. } if *message == notice),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_past_a_damaged_first_compaction_says_so_and_how_to_restore() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let person = session.info().unwrap().person.id;
+        let backup = fixture.data.path().join("before.keelbackup");
+        session.backup(&backup).unwrap();
+        drop(session);
+        fixture.state().close();
+        let created = folder.join("doc").join("snapshot-1.bin");
+        let created_bytes = std::fs::read(&created).unwrap();
+        // The workspace's first compaction, which the core runs after a command once the log is
+        // due: here after the first one.
+        let author = AuthorContext::new(person, Client::App);
+        let mut core = Core::open(
+            &folder,
+            CoreConfig::new(author).with_compaction(CompactionPolicy {
+                max_records: 1,
+                max_bytes: u64::MAX,
+            }),
+        )
+        .unwrap();
+        core.execute(
+            &author,
+            Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            },
+        )
+        .unwrap();
+        drop(core);
+        assert!(!created.exists(), "the compaction removes the older one");
+        // A compaction that dies before it removes the older snapshot leaves it, and then a byte
+        // of the newer one is flipped.
+        std::fs::write(&created, created_bytes).unwrap();
+        let newest = folder.join("doc").join("snapshot-2.bin");
+        let mut damaged = std::fs::read(&newest).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+
+        fixture.state().retry();
+        let failed = block_on(workspace_info(fixture.state(), false)).unwrap_err();
+
+        let CommandError::Startup { message } = &failed else {
+            panic!("not a start error: {failed:?}");
+        };
+        for told in [
+            "the newest snapshot doc/snapshot-2.bin is damaged",
+            "changes made after that older snapshot may be missing",
+            "Restore from a backup…",
+            "keel workspace restore <backup file> --set-aside-existing",
+        ] {
+            assert!(message.contains(told), "{told}: {message}");
+        }
+        assert_eq!(std::fs::read(&newest).unwrap(), damaged);
+        // The way the message names works while the start has failed.
+        fixture.state().restore(&backup, true).unwrap().unwrap();
+        fixture.state().retry();
+        let info = block_on(workspace_info(fixture.state(), false)).unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.person.id, person);
     }
 
     #[test]

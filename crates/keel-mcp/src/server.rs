@@ -86,10 +86,13 @@
 //!   author, or could not make them): the call carries a note once. The answer is read after the
 //!   repair.
 //! * **The workspace is read-only** (a newer Keel migrated it, whether before the server opened
-//!   it or while it ran, or an older Keel had it open for writing when the server opened it with
-//!   migrations pending): the answers of the read tools are those of what this version
-//!   understands, every write tool answers the core's `read_only` error, and every answer
-//!   carries a note that says so while it holds.
+//!   it or while it ran; an older Keel had it open for writing when the server opened it with
+//!   migrations pending; or its newest snapshot is damaged and it was opened from an older one,
+//!   when the server started or when it read the workspace again): the answers of the read tools
+//!   are those of what this version understands and loaded, every write tool answers the core's
+//!   `read_only` error, and every answer carries a note that says so while it holds. For a
+//!   damaged snapshot the note names the file and says that changes made after the older one may
+//!   be missing.
 //!
 //! A note is a text block after the answer's JSON in the `content` of the result
 //! (`note: ...`); the structured content stays the answer of the tool.
@@ -114,8 +117,9 @@
 //!   does none of this;
 //! * a call that takes in other processes' changes repairs, and rewrites the register, the same
 //!   way ([`Core::take_in_local_changes`]);
-//! * a workspace of a newer Keel, or one an older Keel holds back from being migrated, is opened
-//!   read-only, and nothing is written.
+//! * a workspace of a newer Keel, one an older Keel holds back from being migrated, or one
+//!   whose newest snapshot is damaged while an older one loads, is opened read-only, and nothing
+//!   is written.
 //!
 //! Only the repairs are reported (a note on the call, or on standard error at the open); a
 //! migration and a rewrite of the register are not.
@@ -333,7 +337,11 @@ impl Session {
                 damage.peer, damage.segment, damage.offset, damage.detail
             ));
         }
-        if let Some(notice) = self.core.older_writer_notice() {
+        if let Some(notice) = self
+            .core
+            .damaged_snapshot_notice()
+            .or_else(|| self.core.older_writer_notice())
+        {
             notes.push(notice);
         } else if self.core.is_read_only() {
             notes.push(

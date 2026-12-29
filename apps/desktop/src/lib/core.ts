@@ -27,6 +27,11 @@ export function olderWriterMessage(writer: Client): string {
   return `An older version of Keel (${OLDER_WRITERS[writer]}) had it open when Keel opened it. Close that one and restart Keel to make changes here.`;
 }
 
+/** The core's notice of a damaged snapshot, which names the files, as a sentence. */
+export function damagedSnapshotMessage(notice: string): string {
+  return `${notice.charAt(0).toUpperCase()}${notice.slice(1)}.`;
+}
+
 /**
  * Why a request to the core gave no result. Three kinds, told apart by `kind` (ADR-0008):
  *
@@ -60,8 +65,12 @@ export class CoreError extends Error {
   }
 
   /** The refusal of a command that was not sent, because the open workspace is read-only. */
-  static readOnlyWorkspace(olderWriter?: Client): CoreError {
-    const message = olderWriter ? olderWriterMessage(olderWriter) : READ_ONLY_MESSAGE;
+  static readOnlyWorkspace(olderWriter?: Client, damagedSnapshot?: string | null): CoreError {
+    const message = damagedSnapshot
+      ? damagedSnapshotMessage(damagedSnapshot)
+      : olderWriter
+        ? olderWriterMessage(olderWriter)
+        : READ_ONLY_MESSAGE;
     return new CoreError("read_only", message, null);
   }
 
@@ -227,6 +236,8 @@ export function onCommandExecuted(listener: ExecutedListener): () => void {
 let workspaceReadOnly = false;
 /** The older Keel that holds the open workspace, set with `workspaceReadOnly`. */
 let olderWriter: Client | undefined;
+/** The notice of the open workspace's damaged snapshot, set with `workspaceReadOnly`. */
+let damagedSnapshot: string | null | undefined;
 
 /**
  * Forgets what the answers said: the workspace is taken as writable and none is known as open, as
@@ -235,6 +246,7 @@ let olderWriter: Client | undefined;
 export function resetWorkspaceReadOnly(): void {
   workspaceReadOnly = false;
   olderWriter = undefined;
+  damagedSnapshot = undefined;
   openWorkspaceId = null;
 }
 
@@ -260,7 +272,7 @@ function announceReadOnly(refused: CoreError): void {
  */
 export async function execute(command: Command_Deserialize): Promise<Executed_Serialize> {
   if (workspaceReadOnly) {
-    const refused = CoreError.readOnlyWorkspace(olderWriter);
+    const refused = CoreError.readOnlyWorkspace(olderWriter, damagedSnapshot);
     announceReadOnly(refused);
     throw refused;
   }
@@ -283,7 +295,9 @@ export async function execute(command: Command_Deserialize): Promise<Executed_Se
  * and refused without a toast while the workspace is read-only: an undo reports its own failure.
  */
 export function replay(command: Command_Deserialize): Promise<Executed_Serialize> {
-  if (workspaceReadOnly) return Promise.reject(CoreError.readOnlyWorkspace(olderWriter));
+  if (workspaceReadOnly) {
+    return Promise.reject(CoreError.readOnlyWorkspace(olderWriter, damagedSnapshot));
+  }
   return settle(commands.coreExecute(openWorkspaceId, command));
 }
 
@@ -350,6 +364,7 @@ export async function workspaceInfo(retry: boolean): Promise<WorkspaceInfo_Seria
   if (quiet && switchesUnderWay === 0 && asked === switches) {
     workspaceReadOnly = info.read_only === true;
     olderWriter = info.older_writer;
+    damagedSnapshot = info.damaged_snapshot;
     openWorkspaceId = info.workspace.id;
   }
   return info;
@@ -383,6 +398,7 @@ export async function openWorkspace(id: WorkspaceId): Promise<WorkspaceInfo_Seri
     switches += 1;
     workspaceReadOnly = info.read_only === true;
     olderWriter = info.older_writer;
+    damagedSnapshot = info.damaged_snapshot;
     openWorkspaceId = info.workspace.id;
     for (const listener of switchListeners) listener();
     return info;

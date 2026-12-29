@@ -734,6 +734,47 @@ fn a_workspace_a_newer_keel_wrote_is_read_with_a_note_on_every_answer() {
     );
 }
 
+#[test]
+fn a_damaged_newest_snapshot_is_told_at_the_start_and_on_every_answer() {
+    let data = TempDir::new();
+    drop(home(&data));
+    let (damaged, older) = damage_newest_snapshot(&folder(&data, "Home"));
+    let told = |message: &str| {
+        message.contains(&format!("doc/{damaged} is damaged"))
+            && message.contains(&format!("the older doc/{older}"))
+            && message.contains("changes made after that older snapshot may be missing")
+    };
+    let mut mcp = Mcp::start(&data);
+
+    for tool in ["list_projects", "list_tasks", "get_activity"] {
+        let result = mcp.call(tool, &json!({}));
+        assert_eq!(result["isError"], false, "{tool}: {result}");
+        let noted = notes(&result);
+        assert_eq!(noted.len(), 1, "{tool}: {noted:?}");
+        assert!(told(&noted[0]), "{tool}: {noted:?}");
+        let answer = result["structuredContent"].to_string();
+        assert!(!answer.contains("Newer"), "{tool}: {answer}");
+    }
+    let refused = mcp.call(
+        "create_project",
+        &json!({"name": "Orchard", "key_prefix": "ORC"}),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["kind"], "read_only",
+        "{refused}"
+    );
+    assert!(
+        told(refused["structuredContent"]["message"].as_str().unwrap()),
+        "{refused}"
+    );
+    assert_eq!(notes(&refused).len(), 1, "{refused}");
+
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+    let at_start = mcp.stderr();
+    assert!(told(&at_start), "{at_start}");
+}
+
 // ---- reading changes nothing ----------------------------------------------------------------
 
 #[test]

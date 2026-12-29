@@ -4,8 +4,8 @@
   library, Loro, by the CRDT library spike; per-peer logs, locks and record format confirmed by the
   process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
   persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
-  creation and the bounded lock waits implemented and verified against it; dropping history is
-  open for remote peers)
+  creation and the bounded lock waits implemented and verified against it; an open past a damaged
+  snapshot is read-only (#277); dropping history is open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -106,7 +106,9 @@ history grows, and updates remain discrete units that a future relay can carry
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
      ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
      the failed compaction, and one of another workspace survives a successful one
-     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`).
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`). No compaction removes a
+     damaged snapshot, so also not one that was damaged after a store loaded it
+     (`a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards`).
    - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
      anything but a clean end or an interrupted append with no record inside.
    - A crash at any point leaves either the previous snapshot with every segment, or the new
@@ -149,6 +151,41 @@ history grows, and updates remain discrete units that a future relay can carry
      changes (`an_unreadable_newest_snapshot_fails_the_open_and_loses_nothing`). When no snapshot
      loads, the open fails with `StoreError::NoSnapshot` instead of starting from an empty
      document.
+   - **After a damaged snapshot the workspace opens read-only (#277).** The compaction that wrote
+     the damaged file removed the segments it holds, so the older snapshot with the logs can lack
+     acknowledged changes. The open names the damaged file and the one it started from and says
+     that changes made after the older one may be missing: the app shows it as its notice (or as
+     the reason it does not open the workspace, below), `keel` and `keel-mcp` print it as a note,
+     and a command is refused with it
+     (`KeelError::DamagedSnapshot`, kind `read_only`). The open writes nothing, like that of a
+     newer document. The rule holds with a migration pending too: none runs and no backup is
+     written, whether or not an older build has the workspace open
+     (`a_damaged_newer_snapshot_opens_read_only_and_migrates_nothing`,
+     `crates/keel-core/tests/damaged_snapshot.rs`).
+     - **The app does not open such a workspace when the older snapshot holds no person.** The
+       snapshot a creation writes holds neither a person nor the workspace row (one commit adds
+       both), so this is the state after a damaged first compaction whose log segments are gone.
+       The app acts as a person of the workspace and there is none: its start fails with the
+       notice, the folder and how to restore a backup, "Restore from a backup…" or
+       `keel workspace restore <file> --set-aside-existing`
+       (`a_start_past_a_damaged_first_compaction_says_so_and_how_to_restore`,
+       `apps/desktop/src-tauri/src/commands.rs`), and so does a switch to the workspace, which
+       opens it the same way. `keel` and `keel-mcp` act as agents, so they open it read-only as
+       any other and print the note.
+     - **Why not writable.** A write would be made on a state the person does not know to be
+       older. It takes a free peer slot and continues the operation counters from what the
+       document holds, so for a peer whose later operations are only in the damaged file the new
+       changes would get the IDs of lost ones ("A log is never cut", below), and the two could not
+       be brought together again if the file were recovered. Reading and exporting work.
+     - **The damaged file is never deleted or overwritten.** A read-only open writes nothing, a
+       new snapshot takes a number above every file, a compaction fails on a newer snapshot that
+       is damaged, and no compaction removes a damaged one: a store that loaded a snapshot before
+       it was damaged holds its content, writes the next snapshot from it and keeps the file
+       (point 4).
+     - **The way back** is the restore of a backup (point 12), which sets the folder aside with
+       the damaged file in it. A backup of the fallen-back workspace fails (point 10).
+     - A snapshot of another workspace does not make the open read-only: nothing says it held
+       changes of this one.
    - **A newer schema opens read-only and writes nothing.** The schema version in the document
      (the highest of the `meta.schema_version` register and the `meta.schema_versions` set, see
      ADR-0005) decides what the rest of the open does: a document newer than this client understands is
@@ -369,7 +406,8 @@ history grows, and updates remain discrete units that a future relay can carry
     - **Order.** The first step runs only once the file is flushed (point 10, durability; the
       folders made for it are made durable as those of a creation are, point 8).
     - **When it cannot be written** (a full disk, a folder that cannot be made, a damaged newer
-      snapshot), no step runs, the document on disk is as it was and the open fails with
+      snapshot; one the load already passed over makes the open read-only before, point 7), no
+      step runs, the document on disk is as it was and the open fails with
       `StoreError::MigrationBackup` (`KeelError::MigrationBackup`), which names the reason. A
       migration without a way back is what this point exists to prevent.
     - **When none is written.** An open with no pending migration, and a read-only one, the open

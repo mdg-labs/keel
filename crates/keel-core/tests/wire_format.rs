@@ -1100,6 +1100,19 @@ fn a_core_error_serializes_as_its_kind_and_message_with_the_values_a_screen_acts
             }),
         ),
         (
+            KeelError::DamagedSnapshot {
+                message: "the newest snapshot is damaged".to_owned(),
+                doc_version: 2,
+                supported: 2,
+            },
+            json!({
+                "kind": "read_only",
+                "doc_version": 2,
+                "supported": 2,
+                "message": "the newest snapshot is damaged"
+            }),
+        ),
+        (
             KeelError::Conflict("moved".to_owned()),
             json!({ "kind": "conflict", "message": "conflict: moved" }),
         ),

@@ -59,7 +59,10 @@ merge left low and repairs the states a merge left (commits of the system author
 takes in the same repairs after other processes' changes. It keeps the workspace open until its
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
 every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
-version while an older Keel has it open for writing: it is not migrated then.
+version while an older Keel has it open for writing: it is not migrated then. A workspace whose
+newest snapshot is damaged while an older one loads is opened from the older one and can be read
+and not changed; every answer then carries a note that names the damaged file and says that
+changes made after the older snapshot may be missing.
 A workspace that cannot be chosen or opened ends the server with a message on standard error that
 says which workspaces there are.";
 
@@ -199,7 +202,10 @@ fn open(settings: &Settings) -> Result<(Core, String), KeelError> {
 /// What the open of the workspace has to tell.
 fn notes(core: &Core) -> Vec<String> {
     let mut notes = Vec::new();
-    if let Some(notice) = core.older_writer_notice() {
+    if let Some(notice) = core
+        .damaged_snapshot_notice()
+        .or_else(|| core.older_writer_notice())
+    {
         notes.push(notice);
     } else if core.is_read_only() {
         notes.push(

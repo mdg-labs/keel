@@ -428,6 +428,14 @@ read-only, writes nothing, indexes nothing, and refuses every change with a mess
 older process; an open after that process has let go migrates, also while processes that were held
 back are still open. No process is told anything.
 
+An open that passes over a damaged snapshot for an older one is read-only in the same way, whether
+or not a migration is pending: the older snapshot can lack acknowledged changes. It migrates and
+writes nothing, keeps the damaged file, and every client is told which file is damaged and that
+changes made after the older one may be missing. The app does not open such a workspace when the
+older snapshot holds no person it could act as: its start fails with that reason, while `keel` and
+`keel-mcp` still read it. Restoring a backup is the way back to a workspace that can be written
+([ADR-0014](docs/adr/0014-persistence-on-disk.md), point 7).
+
 Nor can an older build start writing while a migration runs. Every build takes `workspace.lock`
 shared before it reads the document, so an open with a migration pending holds it exclusively from
 before it reads the document it migrates until the last step is flushed; `migration.lock` lets one
@@ -631,7 +639,8 @@ How to install the two programs, register the server in Claude Code and use them
   - *Output:* with `--json`, stdout is exactly one JSON value, the core's view types, and a page
     has `total`; an error is one `{"kind", "message"}` object on stderr (the kinds of `KeelError`,
     plus `usage` and `output`). A note that is no error (a workspace is read-only, written by a
-    newer Keel or held back by an older one; a repair made or failed while opening) is told as
+    newer Keel, held back by an older one or opened past a damaged snapshot; a repair made or
+    failed while opening) is told as
     soon as the workspace is open, before the answer and also when the command then fails: one `{"kind": "note", ...}` object per
     line, so standard error holds the notes and, last, the error, whose kind is never `note`.
     Without `--json`
@@ -653,8 +662,8 @@ How to install the two programs, register the server in Claude Code and use them
     document of an older version is backed up and migrated (section 4), the states a merge left
     are repaired by commits of
     the system author (the CLI reports a repair in a note) and a missing index is rebuilt, unless
-    the workspace opens read-only (a newer Keel's, or one an older build holds back from being
-    migrated, section 4), which changes none of this. A
+    the workspace opens read-only (a newer Keel's, one an older build holds back from being
+    migrated, or one whose newest snapshot is damaged, section 4), which changes none of this. A
     workspace another process has open is read; an open waits up to 2 s for a compaction,
     creation or migration in another process and then fails with a storage error. An open that has
     a migration to run fails with one too while another process keeps the workspace open
@@ -689,8 +698,8 @@ How to install the two programs, register the server in Claude Code and use them
     restore <ID>`); a removed dependency names its restore only when the core can add it again.
     A write prints the key and ID of what it changed and, with `--json`, one value that says
     whether anything changed; a command that changed nothing says so and exits with 0. A
-    workspace written by a newer Keel, and one an older build holds back from being migrated,
-    refuses every write with the core's read-only error.
+    workspace written by a newer Keel, one an older build holds back from being migrated, and one
+    whose newest snapshot is damaged, refuses every write with the core's read-only error.
 - **MCP server** `keel-mcp` (stdio, `rmcp` 3.x): the tools are `list_projects`,
   `get_project`, `list_tasks` (filters, sort, page), `get_task` (by key or ID, with its
   description), `list_children`, `search`, `list_workflows`, `list_fields`, `list_people`,
@@ -718,7 +727,8 @@ How to install the two programs, register the server in Claude Code and use them
     left (commits of the system author), takes a peer slot with a log segment of its own and
     builds or catches up the index file; taking in other processes' changes repairs and rewrites
     the version the same way. An open that is read-only, of a newer Keel's workspace or of one an
-    older build holds back from being migrated (section 4), does none of this. Only the repairs are
+    older build holds back from being migrated, or of one whose newest snapshot is damaged
+    (section 4), does none of this. Only the repairs are
     reported. A compaction needs the workspace
     lock exclusively, which fails while another process has the workspace open. Every call can
     make the attempt, a read too: the core checks whether the log is due after every command and

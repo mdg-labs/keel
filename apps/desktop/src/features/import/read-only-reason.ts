@@ -17,7 +17,9 @@ export function useReadOnlyReason(): string | null {
         queryKey: WORKSPACE_INFO_KEY,
         exact: true,
       })?.state.data;
-      return info?.read_only ? CoreError.readOnlyWorkspace(info.older_writer).message : null;
+      return info?.read_only
+        ? CoreError.readOnlyWorkspace(info.older_writer, info.damaged_snapshot).message
+        : null;
     },
   );
 }

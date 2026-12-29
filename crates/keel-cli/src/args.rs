@@ -31,8 +31,8 @@ Output:
   (validation, not_found, read_only, conflict, storage), `usage` for exit code 2 (an unknown
   command or option, a value that is not valid, options that contradict each other, a bad
   environment variable) or `output` when the output cannot be written. A note that is not an
-  error (a workspace written by a newer Keel, opened read-only; a repair the open made or could
-  not make) is told once the workspace is open, before the answer and also when the command then
+  error (a workspace written by a newer Keel, or one whose newest snapshot is damaged, opened
+  read-only; a repair the open made or could not make) is told once the workspace is open, before the answer and also when the command then
   fails: a `keel: note: ...` line, or with --json one {\"kind\": \"note\", \"message\": ...}
   object per line. With --json, standard error is then zero or more note objects and, last, the
   error if there is one; its kind is never `note`. Text output shows a title, name or description
@@ -58,7 +58,9 @@ command that is refused or changes nothing writes no person. Names and keys are 
 core, and what a value may be is the core's rule: a refusal is printed as the core words it, with
 exit code 1. Deletes are soft: `keel project restore` and `keel task restore` bring back what a
 delete took, and `keel task undepend` removes a dependency that `keel task depend` adds again. A
-workspace written by a newer Keel is read-only and refuses every write. With
+workspace written by a newer Keel is read-only and refuses every write. So is one whose newest
+snapshot is damaged while an older one loads: it is opened from the older one, with a note that
+names the damaged file and says that changes made after the older snapshot may be missing. With
 --json a write prints one JSON value that says whether anything changed (`changed`); a command
 that changed nothing says so and exits with 0. `keel task create` with a description is two
 commands of the core (the task, then its description): when the second fails the task exists, the

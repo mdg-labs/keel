@@ -1117,8 +1117,10 @@ const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
  * with the entities it wrote, as the shell does. Install it after `clearMocks()` of the previous
  * test and before rendering. With `readOnly` the workspace is read-only as the shell's is when a
  * newer Keel wrote it: `workspace_info` says so and every `core_execute` is refused as `read_only`.
+ * `damagedSnapshot`, given with `readOnly`, is the notice `workspace_info` carries for a workspace
+ * opened past a damaged snapshot.
  */
-export function installMockCore(options: { readOnly?: boolean } = {}) {
+export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?: string } = {}) {
   resetWorkspaceReadOnly();
   const calls: Call[] = [];
   let version = 0;
@@ -1686,10 +1688,11 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           state.importPlan = null;
         }
         const open = openWorkspace();
-        return workspaceInfo(isReadOnly(open), {
+        const info = workspaceInfo(isReadOnly(open), {
           id: state.openWorkspaceId,
           name: open.name ?? "",
         });
+        return options.damagedSnapshot ? { ...info, damaged_snapshot: options.damagedSnapshot } : info;
       }
       case "workspaces_list":
         return state.workspaces;

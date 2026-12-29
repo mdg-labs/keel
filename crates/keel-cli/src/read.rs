@@ -195,7 +195,10 @@ fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> 
         config.with_compaction(CompactionPolicy::never())
     })?;
     let mut notes = Vec::new();
-    if let Some(notice) = core.older_writer_notice() {
+    if let Some(notice) = core
+        .damaged_snapshot_notice()
+        .or_else(|| core.older_writer_notice())
+    {
         notes.push(notice);
     } else if core.is_read_only() {
         notes.push(

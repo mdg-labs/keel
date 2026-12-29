@@ -310,6 +310,15 @@ pub enum KeelError {
         doc_version: u32,
         supported: u32,
     },
+    /// The newest snapshot is damaged and the workspace was opened from an older one, so changes
+    /// may be missing: it can be read, and nothing is written. The message names the files. A
+    /// client receives it as `read_only`.
+    #[error("{message}")]
+    DamagedSnapshot {
+        message: String,
+        doc_version: u32,
+        supported: u32,
+    },
     /// The workspace was to be migrated and the backup that comes first could not be written:
     /// nothing was migrated, and it was not opened. A client receives it as `storage`.
     #[error("{}", keel_store::migration_backup_message(*.from, .reason))]
@@ -360,6 +369,15 @@ impl From<StoreError> for KeelError {
                 supported,
             } => Self::OlderWriter {
                 writer,
+                doc_version,
+                supported,
+            },
+            StoreError::DamagedSnapshot {
+                message,
+                doc_version,
+                supported,
+            } => Self::DamagedSnapshot {
+                message,
                 doc_version,
                 supported,
             },
@@ -414,8 +432,9 @@ enum KeelErrorWire {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel, or an older one has it open while it is still
-    /// to be migrated: it can be read and not changed. The message says which.
+    /// The workspace was written by a newer Keel, an older one has it open while it is still to
+    /// be migrated, or its newest snapshot is damaged: it can be read and not changed. The
+    /// message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -455,6 +474,11 @@ impl Serialize for KeelError {
                 supported,
             }
             | Self::OlderWriter {
+                doc_version,
+                supported,
+                ..
+            }
+            | Self::DamagedSnapshot {
                 doc_version,
                 supported,
                 ..

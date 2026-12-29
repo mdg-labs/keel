@@ -64,6 +64,13 @@
 //! deleting the records it holds only leaves work for the next compaction. What a load does not
 //! accept is reported in [`OpenReport`] and never stops the open:
 //!
+//! * A newer snapshot that is **damaged** is passed over for an older one, and the store is then
+//!   read-only ([`Store::damaged_snapshot_notice`]): the compaction that wrote the damaged file
+//!   removed the segments it holds, so changes made after the older snapshot may be missing. Such
+//!   an open writes what an open of a newer document writes, which is nothing: no migration
+//!   runs, no peer slot is taken and no file is removed, so the damaged file stays as it is. The
+//!   way back is to restore a backup ([`restore_workspace`]).
+//!
 //! * A log is read up to its first record that does not check out. Nothing after it is read,
 //!   because no trusted length says where the next record starts. If the file merely ends
 //!   inside a record, that is [`SkipKind::IncompleteTail`] (a writer that died or is still
@@ -293,7 +300,10 @@
 //! in. Compaction takes in every valid snapshot of this workspace that another process wrote
 //! since (and removes it after the new snapshot is verified); a newer one that belongs to
 //! another workspace is neither merged nor removed, and one that cannot be read or is damaged
-//! fails the compaction and stays where it is. A segment is kept when it has an orphaned or unimportable record, or
+//! fails the compaction and stays where it is. No compaction removes a damaged snapshot: the one
+//! the store is based on can be damaged after it was loaded, and the compaction then writes the
+//! next one from the document, which holds its content, and leaves the damaged file.
+//! A segment is kept when it has an orphaned or unimportable record, or
 //! when it ends in anything but a clean end or an interrupted append with no record inside. A
 //! crash at any point leaves either the previous snapshot with every segment or the new snapshot with some
 //! segments that the next compaction removes. Dropping history is not done here. If what the
@@ -307,7 +317,8 @@
 //! # Looking at a workspace without opening it
 //!
 //! [`peek_workspace`] tells which workspace a folder holds, what it is called and whether it
-//! would be opened read-only, for a client that lists the workspaces of a data folder. It reads
+//! would be opened read-only for its schema version, for a client that lists the workspaces of a
+//! data folder. It reads
 //! the files [`Store::open`] reads and writes nothing, takes no lock and no peer slot, and
 //! reads a workspace that another process has open or compacts without making that process
 //! wait or fail. The `peek` module docs have what it reads, what it refuses and what it
@@ -495,9 +506,10 @@ pub struct OpenReport {
     /// The peer ID this process writes as. A read-only store writes nothing: the ID is one the
     /// document drew for itself, no log holds it and nothing is ever written under it.
     pub peer: PeerId,
-    /// Whether the store is read-only: the document is newer than this Keel understands, or an
+    /// Whether the store is read-only: the document is newer than this Keel understands, an
     /// older build has the workspace open while migrations are pending (see
-    /// [`Store::older_writer`]).
+    /// [`Store::older_writer`]), or a damaged snapshot was passed over (see
+    /// [`Store::damaged_snapshot_notice`]).
     pub read_only: bool,
     /// The migrations this open ran, in order; empty when the document was current.
     pub migrated: Vec<AppliedMigration>,
@@ -569,6 +581,8 @@ pub struct Store {
     /// What the document held when it was last known to be on disk.
     logged: Version,
     mode: Mode,
+    /// The damaged snapshot the open passed over, which keeps the store read-only.
+    fallback: Option<Fallback>,
     /// The newest schema version this process understands: the registry's current version.
     supported: u32,
     /// Segments of other peers that records were imported from and that this process has not
@@ -610,8 +624,8 @@ pub struct LogStats {
 /// Whether the store may write.
 enum Mode {
     Writing(Writing),
-    /// The document is newer than this client, or `older_writer` keeps it from being migrated;
-    /// nothing is written.
+    /// The document is newer than this client, `older_writer` keeps it from being migrated, or a
+    /// damaged snapshot was passed over; nothing is written.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -625,6 +639,40 @@ struct Writing {
     peer_lock: File,
     /// Held as long as `peer_lock`: shows the schema version this process writes.
     _schema_record: File,
+}
+
+/// A load that passed over a damaged snapshot for an older one.
+#[derive(Debug, Clone, Copy)]
+struct Fallback {
+    /// The number of the newest damaged snapshot.
+    damaged: u64,
+    /// The number of the snapshot the load started from.
+    base: u64,
+}
+
+impl Fallback {
+    /// The fallback `load_newest` made, when it loaded `base` and passed over `skipped`. A
+    /// snapshot of another workspace is not one: nothing says it held changes of this one.
+    fn of(skipped: &[Skipped], base: u64) -> Option<Self> {
+        skipped
+            .iter()
+            .filter_map(|skip| match (skip.source, skip.kind) {
+                (Source::Snapshot { number }, SkipKind::Damaged) => Some(number),
+                _ => None,
+            })
+            .max()
+            .map(|damaged| Self { damaged, base })
+    }
+
+    fn message(self) -> String {
+        let Self { damaged, base } = self;
+        format!(
+            "the newest snapshot doc/snapshot-{damaged}.bin is damaged, so this workspace was \
+             opened from the older doc/snapshot-{base}.bin and is read-only: changes made after \
+             that older snapshot may be missing. The damaged file is kept; restore a backup to \
+             write to the workspace again"
+        )
+    }
 }
 
 /// The hold on `workspace.lock` a load is made under.
@@ -783,7 +831,10 @@ impl Store {
     /// "Migrations and read-only documents" in the module docs). Nothing in the folder is touched
     /// when the format is newer than this Keel reads.
     ///
-    /// The store is read-only (see [`is_read_only`](Self::is_read_only)) when the document's
+    /// The store is read-only (see [`is_read_only`](Self::is_read_only)) when a newer snapshot
+    /// is damaged and the load fell back to an older one (see
+    /// [`damaged_snapshot_notice`](Self::damaged_snapshot_notice)): no migration runs and nothing
+    /// is written. It is also read-only when the document's
     /// schema version is newer, and when it is older and an older build has the workspace open
     /// for writing (see [`older_writer`](Self::older_writer)): no migration runs then, so an
     /// `Ok` does not say that the document is current. Such an open writes nothing, with one
@@ -972,6 +1023,7 @@ impl Store {
         } = held;
         let mut skipped = Vec::new();
         let (snapshot, mut doc) = snapshot::load_newest(&layout, workspace, &mut skipped)?;
+        let fallback = Fallback::of(&skipped, snapshot);
         let snapshots_seen = newest_snapshot(&layout, snapshot)?;
         let baseline = doc.doc.oplog_vv();
         // A first read of the logs, before any peer slot is taken, only to learn the schema
@@ -986,7 +1038,7 @@ impl Store {
             &mut first_skipped,
         )?;
 
-        if let Some(why) = why_read_only(&layout, &doc, registry, None)? {
+        if let Some(why) = why_read_only(&layout, &doc, registry, None, fallback)? {
             skipped.extend(first_skipped);
             let read = (first, skipped, snapshots_seen);
             return Self::read_only(layout, workspace, doc, snapshot, shared, why, read).map(Some);
@@ -1020,7 +1072,7 @@ impl Store {
         // writer while migrations are pending, opens read-only, before a log is written or a
         // migration runs. What the open did before the first verdict was overturned (temporary
         // files removed, a slot taken) stays done.
-        if let Some(why) = why_read_only(&layout, &doc, registry, Some(slot.peer))? {
+        if let Some(why) = why_read_only(&layout, &doc, registry, Some(slot.peer), fallback)? {
             let read = (loaded, skipped, snapshots_seen);
             let (store, mut report) =
                 Self::read_only(layout, workspace, doc, snapshot, shared, why, read)?;
@@ -1049,6 +1101,7 @@ impl Store {
                 peer_lock: slot.lock,
                 _schema_record: slot.writes,
             }),
+            fallback: None,
             supported: registry.current(),
             unflushed_foreign: loaded.foreign_to_flush,
             shared: Some(shared),
@@ -1102,17 +1155,23 @@ impl Store {
         Ok(replacement)
     }
 
-    /// The store of a document this process does not write (a newer one, or one an older writer
-    /// keeps from being migrated): loaded, never written.
+    /// The store of a document this process does not write (a newer one, one an older writer
+    /// keeps from being migrated, or one loaded past a damaged snapshot): loaded, never written.
     fn read_only(
         layout: Layout,
         workspace: WorkspaceId,
         doc: WorkspaceDoc,
         snapshot: u64,
         shared: File,
-        (doc_version, supported, older_writer): ReadOnlyWhy,
+        why: ReadOnlyWhy,
         (loaded, skipped, snapshots_seen): (LoadedLogs, Vec<Skipped>, u64),
     ) -> Result<(Self, OpenReport)> {
+        let ReadOnlyWhy {
+            doc_version,
+            supported,
+            older_writer,
+            fallback,
+        } = why;
         let peer = doc.peer_id();
         let report = OpenReport {
             peer,
@@ -1149,6 +1208,7 @@ impl Store {
                 supported,
                 older_writer,
             },
+            fallback,
             supported,
             unflushed_foreign: Vec::new(),
             shared,
@@ -1198,19 +1258,31 @@ impl Store {
         }
     }
 
-    /// Whether the store is read-only: the document is newer than this client understands, or
-    /// an older build has the workspace open while migrations are pending
-    /// ([`older_writer`](Self::older_writer)). Such a store can be read;
+    /// Whether the store is read-only: the document is newer than this client understands, an
+    /// older build has the workspace open while migrations are pending
+    /// ([`older_writer`](Self::older_writer)), or a damaged snapshot was passed over
+    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice)). Such a store can be read;
     /// [`command`](Self::command) and [`compact`](Self::compact) return
-    /// [`StoreError::ReadOnly`] or [`StoreError::OlderWriter`] and nothing is written.
+    /// [`StoreError::ReadOnly`], [`StoreError::OlderWriter`] or [`StoreError::DamagedSnapshot`]
+    /// and nothing is written.
     #[must_use]
     pub const fn is_read_only(&self) -> bool {
         matches!(self.mode, Mode::ReadOnly { .. })
     }
 
-    /// The writing half of the store, or [`StoreError::ReadOnly`] or
-    /// [`StoreError::OlderWriter`], whichever says why it is read-only. Every path that writes
-    /// goes through it, so a read-only store has no way to reach a log.
+    /// What to tell a user whose store is read-only because its newest snapshot is damaged and
+    /// it was loaded from an older one: the files, and that changes made after the older one may
+    /// be missing. It is also the message of [`StoreError::DamagedSnapshot`]. `None` for any
+    /// other store.
+    #[must_use]
+    pub fn damaged_snapshot_notice(&self) -> Option<String> {
+        self.fallback.map(Fallback::message)
+    }
+
+    /// The writing half of the store, or [`StoreError::ReadOnly`],
+    /// [`StoreError::OlderWriter`] or [`StoreError::DamagedSnapshot`], whichever says why it is
+    /// read-only. Every path that writes goes through it, so a read-only store has no way to
+    /// reach a log.
     fn writing(&mut self) -> Result<&mut Writing> {
         match &mut self.mode {
             Mode::Writing(writing) => Ok(writing),
@@ -1218,13 +1290,18 @@ impl Store {
                 doc_version,
                 supported,
                 older_writer,
-            } => Err(match *older_writer {
-                Some(writer) => StoreError::OlderWriter {
+            } => Err(match (self.fallback, *older_writer) {
+                (Some(fallback), _) => StoreError::DamagedSnapshot {
+                    message: fallback.message(),
+                    doc_version: *doc_version,
+                    supported: *supported,
+                },
+                (None, Some(writer)) => StoreError::OlderWriter {
                     writer,
                     doc_version: *doc_version,
                     supported: *supported,
                 },
-                None => StoreError::ReadOnly {
+                (None, None) => StoreError::ReadOnly {
                     doc_version: *doc_version,
                     supported: *supported,
                 },
@@ -1709,6 +1786,7 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::OlderWriter`] for a store an older build holds back from being migrated,
+    /// [`StoreError::DamagedSnapshot`] for one opened past a damaged snapshot,
     /// [`StoreError::ReadOnly`] for a document newer than this client, also when the compaction
     /// itself finds one: it imports what other processes wrote since this one loaded, and when
     /// that is a newer schema the store becomes read-only and the compaction writes nothing,
@@ -1913,7 +1991,9 @@ impl Store {
         for dir in touched {
             sync_dir(&dir)?;
         }
-        let snapshots_removed = snapshot::remove_older(&self.layout, number, loaded_from, &merged)?;
+        let redundant = self.redundant_snapshots(loaded_from, &merged)?;
+        // Exactly the listed ones: no snapshot is numbered 0 or below.
+        let snapshots_removed = snapshot::remove_older(&self.layout, number, 0, &redundant)?;
         self.unflushed_foreign.clear();
         self.log = LogStats::default();
         Ok(CompactReport {
@@ -1922,6 +2002,26 @@ impl Store {
             segments_kept: kept,
             snapshots_removed,
         })
+    }
+
+    /// The snapshots a verified new one makes redundant: those a compaction merged, and those up
+    /// to `loaded_from`, the one the document was based on, that still load. A damaged one stays:
+    /// it may have been damaged only after a store loaded it, and a damaged file is not deleted.
+    fn redundant_snapshots(&self, loaded_from: u64, merged: &[u64]) -> Result<Vec<u64>> {
+        let damaged = |number| {
+            matches!(
+                snapshot::load(&self.layout, number, self.workspace),
+                Err((SkipKind::Damaged | SkipKind::Unreadable, _))
+            )
+        };
+        Ok(self
+            .layout
+            .snapshots()?
+            .into_iter()
+            .filter(|&number| {
+                merged.contains(&number) || (number <= loaded_from && !damaged(number))
+            })
+            .collect())
     }
 
     fn verify_snapshot(&self, number: u64) -> Result<()> {
@@ -1947,9 +2047,18 @@ fn newest_snapshot(layout: &Layout, loaded: u64) -> Result<u64> {
         .map_or(loaded, |newest| (*newest).max(loaded)))
 }
 
-/// The version of a document that is not written, the version this build writes and, when that
-/// is why, the client of the older build that has the workspace open.
-type ReadOnlyWhy = (u32, u32, Option<Client>);
+/// Why a document is not written.
+#[derive(Clone, Copy)]
+struct ReadOnlyWhy {
+    /// The schema version of the document.
+    doc_version: u32,
+    /// The schema version this build writes.
+    supported: u32,
+    /// The client of the older build that has the workspace open, when that is why.
+    older_writer: Option<Client>,
+    /// The damaged snapshot that was passed over, when that is why.
+    fallback: Option<Fallback>,
+}
 
 /// Whether an open of `doc` with `registry` has migrations to run that other builds have to be
 /// kept from: a registry that migrates under an open process (see [`Registry::new`]) has none.
@@ -1958,22 +2067,31 @@ fn migration_pending(doc: &WorkspaceDoc, registry: &Registry) -> Result<bool> {
 }
 
 /// Why an open of `doc` by a build with the migrations of `registry` has to be read-only, or
-/// `None` when it may write: the document is newer, or it has migrations pending while an older
-/// build, other than the holder of `own`, has the workspace open for writing.
+/// `None` when it may write: the load made the `fallback` past a damaged snapshot, the document
+/// is newer, or it has migrations pending while an older build, other than the holder of `own`,
+/// has the workspace open for writing. After a fallback no migration can follow, whatever is
+/// pending, so no older build is looked for.
 fn why_read_only(
     layout: &Layout,
     doc: &WorkspaceDoc,
     registry: &Registry,
     own: Option<PeerId>,
+    fallback: Option<Fallback>,
 ) -> Result<Option<ReadOnlyWhy>> {
     let doc_version = doc.schema_version()?;
     let supported = registry.current();
-    let older = if migration_pending(doc, registry)? {
+    let older_writer = if fallback.is_none() && migration_pending(doc, registry)? {
         peer_lock::older_writer(layout, supported, own)?
     } else {
         None
     };
-    Ok((doc_version > supported || older.is_some()).then_some((doc_version, supported, older)))
+    let read_only = fallback.is_some() || doc_version > supported || older_writer.is_some();
+    Ok(read_only.then_some(ReadOnlyWhy {
+        doc_version,
+        supported,
+        older_writer,
+        fallback,
+    }))
 }
 
 /// The writer of the own peer's log: its last segment, or its first.

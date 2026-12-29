@@ -9,8 +9,8 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
-    Out, TempDir, config, config_for, copy_dir, create, create_item, dir, finish, folder, human,
-    item, keel, other, person, project, run, run_keel, status,
+    Out, TempDir, config, config_for, copy_dir, create, create_item, damage_newest_snapshot, dir,
+    finish, folder, human, item, keel, other, person, project, run, run_keel, status,
 };
 use keel_core::{
     Command as CoreCommand, Core, FieldType, Filter, ItemQuery, NodeId, NodeKind, PersonId, Place,
@@ -910,6 +910,48 @@ fn a_workspace_written_by_a_newer_keel_is_read_with_a_note() {
 
     let listed = ok(&data, &["--json", "workspace", "list"]).json();
     assert_eq!(listed[0]["read_only"], true);
+}
+
+#[test]
+fn a_damaged_newest_snapshot_is_told_in_a_note_and_nothing_is_written() {
+    let data = TempDir::new();
+    drop(home(&data));
+    let (damaged, older) = damage_newest_snapshot(&folder(&data, "Home"));
+    let told = |message: &str| {
+        message.contains(&format!("doc/{damaged} is damaged"))
+            && message.contains(&format!("the older doc/{older}"))
+            && message.contains("changes made after that older snapshot may be missing")
+    };
+
+    let text = ok(&data, &["project", "list"]);
+    assert!(
+        text.stdout.contains("Older") && !text.stdout.contains("Newer"),
+        "{text:?}"
+    );
+    assert!(
+        text.stderr.starts_with("keel: note: ") && told(&text.stderr),
+        "{text:?}"
+    );
+
+    let json = ok(&data, &["--json", "project", "list"]);
+    let note = json.error();
+    assert_eq!(note["kind"], "note");
+    assert!(told(note["message"].as_str().unwrap()), "{json:?}");
+
+    let write = run_keel(
+        &data,
+        &["--json", "project", "create", "Orchard", "--key", "ORC"],
+    );
+    assert_eq!(write.code, 1, "{write:?}");
+    let lines: Vec<serde_json::Value> = write
+        .stderr
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{write:?}");
+    assert_eq!(lines[0]["kind"], "note", "{write:?}");
+    assert_eq!(lines[1]["kind"], "read_only", "{write:?}");
+    assert!(told(lines[1]["message"].as_str().unwrap()), "{write:?}");
 }
 
 #[test]
