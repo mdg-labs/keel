@@ -39,7 +39,7 @@ use keel_core::{
 use crate::common::{TempDir, author, config_for, copy_dir, person};
 use crate::support::checks;
 use crate::support::collide::{Case, Op, Setup, command_for, inside};
-use crate::support::generator::{FIELD_TYPES, World, command, seed, world};
+use crate::support::generator::{FIELD_TYPES, World, command, pooled, seed, world};
 
 /// The setup's clock starts here (`common::config_for`); a replica's clock starts a million
 /// milliseconds later, past everything the setup wrote.
@@ -140,6 +140,9 @@ pub struct Stats {
     pub cases_with_tolerated: u64,
     /// Cases that ended with a dependency on a cycle (a marker `DependencyCycle`), on replica 0.
     pub cases_with_dependency_cycles: u64,
+    /// Cases that ended with a node that stores one content twice (two replicas attached it
+    /// concurrently), on replica 0.
+    pub cases_with_repeated_attachment: u64,
     /// Cases that ended with a live node whose parent is deleted (a node moved or created below
     /// a node another replica deleted), the state of ARCHITECTURE.md section 4.1 that is shown
     /// under the nearest live ancestor.
@@ -198,6 +201,7 @@ impl Stats {
             cases_with_markers: 0,
             cases_with_tolerated: 0,
             cases_with_dependency_cycles: 0,
+            cases_with_repeated_attachment: 0,
             cases_with_deleted_nodes: 0,
             agent_commands: 0,
             cases_with_agent_commands: 0,
@@ -241,6 +245,7 @@ impl Stats {
         self.cases_with_markers += other.cases_with_markers;
         self.cases_with_tolerated += other.cases_with_tolerated;
         self.cases_with_dependency_cycles += other.cases_with_dependency_cycles;
+        self.cases_with_repeated_attachment += other.cases_with_repeated_attachment;
         self.cases_with_deleted_nodes += other.cases_with_deleted_nodes;
         self.agent_commands += other.agent_commands;
         self.cases_with_agent_commands += other.cases_with_agent_commands;
@@ -438,10 +443,10 @@ pub fn setup_run(core: &mut Core, command: Command) -> Result<bool, String> {
     }
 }
 
-/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for and
-/// two saved views.
+/// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for, two
+/// saved views and two attachments on the seed project.
 fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
-    seed(core);
+    let alpha = seed(core);
     let mut counter = 0;
     let run_op = |core: &mut Core, op: Op, counter: &mut u32| -> Result<(), String> {
         if let Some(next) = command(&world(core), counter, op) {
@@ -472,7 +477,19 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
         group_by: None,
         columns: Vec::new(),
     };
-    let mut base_views = Some(vec![new_view("First view"), new_view("Second view")]);
+    // Two attachments for the removals to aim at, in the same commit as the views.
+    let attached = |content: u8| Command::AddAttachment {
+        node: alpha,
+        sha256: pooled(content),
+        file_name: format!("pool-{content}.txt"),
+        media_type: "text/plain".to_owned(),
+    };
+    let mut base_views = Some(vec![
+        new_view("First view"),
+        new_view("Second view"),
+        attached(0),
+        attached(1),
+    ]);
     for at in 0..setup.fields {
         let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
         run_op(core, [26, (at + 3) % kind, at, at], &mut counter)?;

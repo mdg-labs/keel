@@ -9,13 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use keel_core::{
     ChangedEntity, ColumnKey, Command, Core, DependencyRow, FieldDef, FieldType, Filter, GroupKey,
     LocalDate, Node, NodeId, NodeKind, Patch, Person, PersonKind, Place, Predicate, Priority,
-    Query, QueryResult, SavedView, SortKey, SortSpec, StatusCategory, ViewKind, ViewScope,
-    Workflow,
+    Query, QueryResult, SavedView, Sha256Hex, SortKey, SortSpec, StatusCategory, ViewKind,
+    ViewScope, Workflow,
 };
 use serde_json::{Value, json};
 
 use crate::common::{
-    author, children, create_person, create_project, make, people, project_id, projects,
+    TempDir, author, children, create_person, create_project, make, people, project_id, projects,
 };
 
 fn run(core: &mut Core, command: Command) -> keel_core::Executed {
@@ -312,10 +312,11 @@ pub const CATEGORIES: [StatusCategory; 3] = [
 ];
 
 /// The kind of command a selector byte stands for: the dependency commands have the bytes 48 and
-/// 49, and every other byte stands for what it always has (its remainder of 48), so that the
-/// inputs the tests pin keep building the commands they were found with.
+/// 49, the attachment commands 50 and 51, and every other byte stands for what it always has (its
+/// remainder of 48), so that the inputs the tests pin keep building the commands they were found
+/// with.
 fn kind_of(byte: u8) -> u8 {
-    if matches!(byte, 48 | 49) {
+    if matches!(byte, 48..=51) {
         byte
     } else {
         byte % 48
@@ -873,15 +874,76 @@ pub fn command(world: &World, counter: &mut u32, op: [u8; 4]) -> Option<Command>
                 },
             }
         }
+        50 => {
+            // A shown project or item and a content of the pool, so that replicas that draw the
+            // same selectors attach one content to one node.
+            let shown: Vec<&Node> = everything
+                .iter()
+                .copied()
+                .filter(|node| node.is_live() && !world.hidden(node.id))
+                .collect();
+            Command::AddAttachment {
+                node: pick(&shown, b)?.id,
+                sha256: pooled(c),
+                file_name: format!("file {n}.txt"),
+                media_type: "text/plain".to_owned(),
+            }
+        }
+        51 => {
+            // An attachment a shown node holds, and now and then content some node may not.
+            let holding: Vec<&Node> = everything
+                .iter()
+                .copied()
+                .filter(|node| {
+                    node.is_live() && !world.hidden(node.id) && !node.attachments.is_empty()
+                })
+                .collect();
+            match pick(&holding, b) {
+                Some(node) if d % 4 != 0 => Command::RemoveAttachment {
+                    node: node.id,
+                    sha256: pick(&node.attachments, c)?.sha256.clone(),
+                },
+                _ => Command::RemoveAttachment {
+                    node: pick(&everything, b)?.id,
+                    sha256: pooled(c),
+                },
+            }
+        }
         _ => Command::RenameWorkspace {
             name: format!("Workspace {n}"),
         },
     })
 }
 
+/// The SHA-256 of the contents `seed` puts in the attachment store: `pool 0` to `pool 2`.
+pub const POOL: [&str; 3] = [
+    "dcc81bf5a244afe01a19e7fc63df3dd1d33a6176e7cbc7f224f948ae139f87cb",
+    "9203b76bcab0fb7e2a22111dc1da8a2aab70625b0d29a3b8f088b397c674e252",
+    "ec048f7f7c6946c28d35ac420ddab0993239dbc06df3489c17f790c53881bee0",
+];
+
+/// The content of the pool a selector byte stands for.
+pub fn pooled(selector: u8) -> Sha256Hex {
+    pick(&POOL, selector)
+        .expect("the pool is not empty")
+        .parse()
+        .expect("a digest")
+}
+
+fn store_pool(core: &mut Core) {
+    let files = TempDir::new();
+    for (at, digest) in POOL.iter().enumerate() {
+        let path = files.path(&format!("pool-{at}.txt"));
+        std::fs::write(&path, format!("pool {at}")).unwrap();
+        assert_eq!(core.store_blob(&path).unwrap().sha256.as_str(), *digest);
+    }
+}
+
 /// The setup every sequence starts from: a project with an epic, tasks and a subtask, a
-/// second person, a select field enabled for the project with a value set.
+/// second person, a select field enabled for the project with a value set, and the contents of
+/// [`POOL`] in the attachment store.
 pub fn seed(core: &mut Core) -> NodeId {
+    store_pool(core);
     run(core, create_project("Alpha", "ALPHA"));
     let alpha = project_id(core, "ALPHA");
     run(core, create_person(PersonKind::Human, "Bob"));

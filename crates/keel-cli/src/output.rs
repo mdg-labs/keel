@@ -24,6 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::dependencies::{Related, TaskShown};
+use crate::read::AttachmentShown;
 use crate::when;
 use crate::write::{Imported, Written};
 
@@ -49,6 +50,8 @@ pub enum Answer {
     ImportPlan(Box<CsvImportPlan>),
     /// What `import csv` created.
     Imported(Box<Imported>),
+    /// The attachments of a task.
+    Attachments(Vec<AttachmentShown>),
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
@@ -88,6 +91,7 @@ impl Answer {
             Self::Written(value) => to(value),
             Self::ImportPlan(value) => to(value),
             Self::Imported(value) => to(value),
+            Self::Attachments(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
             Self::InFile => Ok(String::new()),
             Self::Backup(value) => to(value),
@@ -114,6 +118,7 @@ impl Answer {
             Self::Written(written) => written.text(),
             Self::ImportPlan(plan) => import_plan_text(plan),
             Self::Imported(imported) => imported_text(imported),
+            Self::Attachments(attachments) => attachments_text(attachments),
             Self::Json(value) => format!("{value}\n"),
             Self::Csv(value) => value.clone(),
             Self::InFile => String::new(),
@@ -122,6 +127,29 @@ impl Answer {
             Self::Names(names) => names.join("\n") + "\n",
         }
     }
+}
+
+fn attachments_text(attachments: &[AttachmentShown]) -> String {
+    if attachments.is_empty() {
+        return "No attachments.\n".to_owned();
+    }
+    let mut out = String::new();
+    for shown in attachments {
+        let held = &shown.attachment;
+        let _ = write!(
+            out,
+            "{}  {} bytes  {}  sha256 {}",
+            clean(&held.file_name),
+            held.size,
+            clean(&held.media_type),
+            held.sha256
+        );
+        if !shown.stored {
+            out.push_str("  (content missing)");
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// One problem of an import as a line.

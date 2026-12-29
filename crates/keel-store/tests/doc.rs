@@ -561,16 +561,17 @@ mod doc {
         commit(&mut base, 1);
         let mut a = fork(&mut base, 11);
         let mut b = fork(&mut base, 12);
-        for (doc, n, assignee, alias, file) in [
-            (&mut a, 2, 0x10, "KEEL-8", "a.txt"),
-            (&mut b, 3, 0x11, "KEEL-9", "b.txt"),
+        // Two different contents: one content added on both sides reads as one (tree.rs).
+        for (doc, n, assignee, alias, file, digit) in [
+            (&mut a, 2, 0x10, "KEEL-8", "a.txt", "a"),
+            (&mut b, 3, 0x11, "KEEL-9", "b.txt", "b"),
         ] {
             let mut edited = doc.get_node(node_id(3)).unwrap().unwrap();
             edited.assignees.insert(id::<PersonId>(assignee));
             edited.key_aliases.push(alias.parse().unwrap());
             edited.attachments.push(
                 AttachmentRef::new(
-                    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    &digit.repeat(64),
                     file,
                     1,
                     "text/plain",

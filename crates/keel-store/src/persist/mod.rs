@@ -14,7 +14,8 @@
 //!       writes-v<N>.lock      OS lock the same process holds; <N> is the schema its build writes
 //!       owner                 client kind and person the peer belongs to
 //!       <n>.seg               segments of update records (see the `log` module)
-//!   attachments/              empty until the attachment store exists
+//!   attachments/sha256/       the attached files, once each (see the `blobs` module)
+//!   blob-<pid>-<n>.tmp        a file being copied into attachments/; a killed process leaves it
 //! ```
 //!
 //! # Durability
@@ -291,6 +292,7 @@
 //! when. The `peer_lock` module docs have the details.
 
 mod backup;
+mod blobs;
 mod create;
 mod follow;
 mod layout;

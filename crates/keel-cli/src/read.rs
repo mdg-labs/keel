@@ -2,16 +2,18 @@
 //! what it answers. Nothing here changes a workspace.
 
 use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::io;
 use std::path::Path;
 
 use keel_core::{
-    AgentIdentity, BackupOptions, Client, CompactionPolicy, Core, DateFilter, ExportScope, Filter,
-    HistoryEntity, ItemKey, ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query,
-    QueryResult, SearchQuery, ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace,
-    default_data_dir, list_workspaces, resolve_item, resolve_person, resolve_project,
-    resolve_status, view_history, view_item, view_item_page, view_project, view_projects,
+    AgentIdentity, AttachmentContent, AttachmentRef, BackupOptions, Client, CompactionPolicy, Core,
+    DateFilter, ExportScope, Filter, HistoryEntity, ItemKey, ItemQuery, KeelError, NodeId,
+    NodeKind, Page, Predicate, Query, QueryResult, SearchQuery, ValidationError, WorkspaceId,
+    WorkspaceSummary, choose_workspace, default_data_dir, list_workspaces, resolve_attachment,
+    resolve_item, resolve_person, resolve_project, resolve_status, view_history, view_item,
+    view_item_page, view_project, view_projects,
 };
+use serde::Serialize;
 
 use crate::Failure;
 use crate::args::{
@@ -74,6 +76,12 @@ fn answer(
         )?;
         return Ok(Answer::Backup(Box::new(report)));
     }
+    if let Command::Task {
+        command: TaskCommand::Attachment { task, name, output },
+    } = command
+    {
+        return attachment_content(&core, task, name, output);
+    }
     if let Command::Export { command } = command {
         return match command {
             ExportCommand::Json(args) => export_json(&core, args),
@@ -95,7 +103,7 @@ fn export_json(core: &Core, args: &ExportJsonArgs) -> std::result::Result<Answer
     let Some(path) = &args.output else {
         return Ok(Answer::Json(json));
     };
-    into_file(path, &(json + "\n"))
+    into_file(path, (json + "\n").as_bytes())
 }
 
 /// The CSV as the core builds it, without its byte order mark under `--no-bom`, printed or
@@ -109,18 +117,46 @@ fn export_csv(core: &Core, args: &ExportCsvArgs) -> std::result::Result<Answer, 
     let Some(path) = &args.output else {
         return Ok(Answer::Csv(csv));
     };
-    into_file(path, &csv)
+    into_file(path, csv.as_bytes())
 }
 
-fn into_file(path: &Path, text: &str) -> std::result::Result<Answer, Failure> {
-    replace_file(path, text)
+/// One attachment of a task, and whether its content can be read.
+#[derive(Debug, Serialize)]
+pub struct AttachmentShown {
+    #[serde(flatten)]
+    pub attachment: AttachmentRef,
+    /// `false` when the attachment store does not hold the content.
+    pub stored: bool,
+}
+
+/// Writes the content of the attachment `name` of the task `task` to the file `output`.
+fn attachment_content(
+    core: &Core,
+    task: &str,
+    name: &str,
+    output: &Path,
+) -> std::result::Result<Answer, Failure> {
+    let detail = resolve_item(core, task, false)?;
+    let held = resolve_attachment(&detail.node, name)?;
+    match core.open_attachment(&held.sha256)? {
+        AttachmentContent::Present(content) => into_file(output, content),
+        AttachmentContent::Missing => Err(KeelError::NotFound {
+            entity: "attachment content",
+            id: held.sha256.to_string(),
+        }
+        .into()),
+    }
+}
+
+fn into_file(path: &Path, content: impl io::Read) -> std::result::Result<Answer, Failure> {
+    replace_file(path, content)
         .map_err(|error| Failure::Output(format!("cannot write {}: {error}", path.display())))?;
     Ok(Answer::InFile)
 }
 
-/// Puts `text` in the file at `path`, replacing one that is there. It is written to a new file
-/// next to it, which is then moved over it, so a failure leaves what was there as it was.
-fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+/// Puts `content` in the file at `path`, replacing one that is there. It is written to a new
+/// file next to it, which is then moved over it, so a failure leaves what was there as it was.
+fn replace_file(path: &Path, mut content: impl io::Read) -> io::Result<()> {
     let mut name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "it names no file"))?
@@ -128,9 +164,7 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     name.push(format!(".{}.tmp", std::process::id()));
     let temporary = path.with_file_name(name);
     let mut file = File::create_new(&temporary)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = io::copy(&mut content, &mut file).and_then(|_| file.sync_all());
     drop(file);
     let moved = written.and_then(|()| fs::rename(&temporary, path));
     if moved.is_err() {
@@ -320,6 +354,24 @@ fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
             };
             Ok(Answer::Items(view_item_page(core, &page)?, 0))
         }
+        TaskCommand::Attachments { task } => {
+            let detail = resolve_item(core, task, false)?;
+            let shown = detail
+                .node
+                .attachments
+                .into_iter()
+                .map(|attachment| {
+                    let stored = matches!(
+                        core.open_attachment(&attachment.sha256)?,
+                        AttachmentContent::Present(_)
+                    );
+                    Ok(AttachmentShown { attachment, stored })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Answer::Attachments(shown))
+        }
+        // Written to a file by `attachment_content`, before this.
+        TaskCommand::Attachment { .. } => Err(unexpected()),
         TaskCommand::Create(_)
         | TaskCommand::Edit(_)
         | TaskCommand::Describe(_)
@@ -329,6 +381,8 @@ fn task(core: &Core, command: &TaskCommand) -> Result<Answer> {
         | TaskCommand::Move(_)
         | TaskCommand::Depend(_)
         | TaskCommand::Undepend(_)
+        | TaskCommand::Attach { .. }
+        | TaskCommand::Detach { .. }
         | TaskCommand::Delete { .. }
         | TaskCommand::Restore { .. } => Err(not_a_read()),
     }

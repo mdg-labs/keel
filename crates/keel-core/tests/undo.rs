@@ -62,7 +62,7 @@ mod undo {
     /// A workspace with the project `ALPHA`, an epic with three tasks, a subtask below the second
     /// task, a loose task, a person, and two custom fields enabled for the project.
     struct Fixture {
-        _tmp: TempDir,
+        tmp: TempDir,
         dir: PathBuf,
         core: Core,
         alpha: NodeId,
@@ -126,7 +126,7 @@ mod undo {
             );
         }
         Fixture {
-            _tmp: tmp,
+            tmp,
             dir,
             core,
             alpha,
@@ -231,6 +231,10 @@ mod undo {
         /// `updated_by`, so for these entities those two are left out. (Those of every node are
         /// left out.)
         touched: BTreeSet<String>,
+        /// The digests of the attachments the command added or removed: putting one back writes a
+        /// new reference, after the node's others, so who added it, when, and where it stands in
+        /// the list are left out for these.
+        reattached: BTreeSet<String>,
     }
 
     /// The ID of the entity a change event names, as text. A value a type change cleared is not an
@@ -293,6 +297,10 @@ mod undo {
                 }
                 Command::DeleteView { id } | Command::RestoreView { id } => {
                     self.retombed.insert(id.to_string());
+                }
+                Command::AddAttachment { sha256, .. }
+                | Command::RemoveAttachment { sha256, .. } => {
+                    self.reattached.insert(sha256.to_string());
                 }
                 Command::Batch { commands } => {
                     for inner in commands {
@@ -553,6 +561,20 @@ mod undo {
             }
             if meta.get("description").and_then(Value::as_str) == Some("") {
                 meta.remove("description");
+            }
+            if let Some(list) = meta.get_mut("attachments").and_then(Value::as_array_mut) {
+                let mut reattached = false;
+                for entry in list.iter_mut().filter_map(Value::as_object_mut) {
+                    let digest = entry["sha256"].as_str().expect("a digest");
+                    if tolerated.reattached.contains(digest) {
+                        reattached = true;
+                        entry.remove("added_at");
+                        entry.remove("added_by");
+                    }
+                }
+                if reattached {
+                    list.sort_by_key(|entry| entry["sha256"].to_string());
+                }
             }
         }
         for child in node["children"].as_array_mut().expect("children") {
@@ -3997,6 +4019,19 @@ mod undo {
 
     // ---- every command declares its inverse -----------------------------------------------------
 
+    /// Stores a file and returns the command that attaches it to `node`.
+    fn attachment(f: &mut Fixture, node: NodeId) -> Command {
+        let path = f.tmp.path("spec.txt");
+        std::fs::write(&path, b"spec").unwrap();
+        let blob = f.core.store_blob(&path).unwrap();
+        Command::AddAttachment {
+            node,
+            sha256: blob.sha256,
+            file_name: blob.file_name,
+            media_type: blob.media_type,
+        }
+    }
+
     /// A command of the kind `name` that changes something on a fresh fixture, after the
     /// commands it needs have run on it.
     fn representative(f: &mut Fixture, name: &str) -> Command {
@@ -4206,6 +4241,16 @@ mod undo {
                 run(&mut f.core, Command::DeleteView { id: view });
                 Command::RestoreView { id: view }
             }
+            "add_attachment" => attachment(f, t1),
+            "remove_attachment" => {
+                let add = attachment(f, t1);
+                let Command::AddAttachment { sha256, .. } = &add else {
+                    panic!("not an addition: {add:?}");
+                };
+                let sha256 = sha256.clone();
+                run(&mut f.core, add);
+                Command::RemoveAttachment { node: t1, sha256 }
+            }
             "add_dependency" => Command::AddDependency { from: t1, to: t2 },
             "remove_dependency" => {
                 run(&mut f.core, Command::AddDependency { from: t1, to: t2 });
@@ -4290,15 +4335,24 @@ mod undo {
     /// generator makes of them change nothing or are refused: the selector of each, once for every
     /// extra pick. The last is `set_project_key_prefix`, which has one pick of its own: it
     /// returns no inverse, so the property only has to reach it.
-    const OFTEN: [u8; 25] = [
-        31, 31, 31, 44, 44, 38, 38, 38, 13, 14, 14, 16, 16, 11, 37, 41, 41, 48, 49, 46, 46, 45, 12,
-        29, 47,
+    const OFTEN: [u8; 24] = [
+        31, 31, 31, 44, 44, 38, 38, 38, 13, 14, 14, 16, 16, 11, 37, 41, 48, 49, 46, 46, 45, 12, 29,
+        47,
     ];
 
+    /// The attachment commands, which the trials reach with half the picks of the other kinds:
+    /// their inverses depend on little of the workspace.
+    const ATTACHMENTS: [u8; 2] = [50, 51];
+
     /// How many picks a trial's first byte is spread over: a divisor of 256, so that every pick
-    /// is as likely as the others. Every kind of `SELECTORS` has two, the kinds of `OFTEN` more, and
-    /// the rest are the shapes of batch.
-    const PICKS: usize = 128;
+    /// is as likely as the others. Every kind of `SELECTORS` has four, each entry of `OFTEN` two
+    /// more, each of `ATTACHMENTS` one, and the rest are the shapes of batch.
+    const PICKS: usize = 256;
+
+    /// The first pick after those of `SELECTORS`, and after those of `OFTEN`.
+    const OFTEN_AT: usize = 4 * SELECTORS;
+    const ATTACHMENTS_AT: usize = OFTEN_AT + 2 * OFTEN.len();
+    const SHAPES_AT: usize = ATTACHMENTS_AT + ATTACHMENTS.len();
 
     /// The shapes of batch the picks left after the kinds' are spread over (see `trial_command`):
     /// `batch_creating` is refused most often, so it has the most.
@@ -4306,10 +4360,12 @@ mod undo {
 
     /// The selector of the command the byte `at` picks among the kinds and the extra picks.
     fn picked(at: usize) -> u8 {
-        if at < 2 * SELECTORS {
+        if at < OFTEN_AT {
             selector(at % SELECTORS)
+        } else if at < ATTACHMENTS_AT {
+            OFTEN[(at - OFTEN_AT) % OFTEN.len()]
         } else {
-            OFTEN[at - 2 * SELECTORS]
+            ATTACHMENTS[at - ATTACHMENTS_AT]
         }
     }
 
@@ -4470,7 +4526,7 @@ mod undo {
         // than the commands they are made of.
         let at = usize::from(kind) % PICKS;
         let shape = at
-            .checked_sub(2 * SELECTORS + OFTEN.len())
+            .checked_sub(SHAPES_AT)
             .map(|slot| SHAPES[slot % SHAPES.len()]);
         if shape == Some(0) {
             // Two or three item commands, aimed at the same document: they often name the same
@@ -4688,6 +4744,18 @@ mod undo {
                     },
                 );
             }
+            // For the same reason, the content a removal names is attached first.
+            if let Command::RemoveAttachment { node, sha256 } = &next {
+                let _ = core.execute(
+                    &author(1),
+                    Command::AddAttachment {
+                        node: *node,
+                        sha256: sha256.clone(),
+                        file_name: "trial.txt".to_owned(),
+                        media_type: "text/plain".to_owned(),
+                    },
+                );
+            }
             let before = export(&core);
             let Ok(done) = core.execute(&author(1), next.clone()) else {
                 if export(&core) != before {
@@ -4837,7 +4905,7 @@ mod undo {
     /// executed, undone and compared in a run of 40 cases; the bound scales with the case count.
     /// Every kind that has an inverse is here on its own; a batch has three labels. Each bound is
     /// a third of the lowest count of three runs of the default 40 cases.
-    const KINDS: [(&str, u64); 47] = [
+    const KINDS: [(&str, u64); 49] = [
         ("rename_workspace", 15),
         ("create_person", 20),
         ("update_person", 19),
@@ -4881,6 +4949,8 @@ mod undo {
         ("restore_view", 12),
         ("add_dependency", 5),
         ("remove_dependency", 2),
+        ("add_attachment", 4),
+        ("remove_attachment", 2),
         ("batch", 5),
         ("batch_creating", 12),
         ("batch_mixed", 13),

@@ -3,7 +3,7 @@
 use keel_domain::{
     AuthorContext, Client, CommandId, DependencyError, FieldError, FieldId, FieldType, FilterError,
     KeyError, NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError,
-    ReadError, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
+    ReadError, Sha256Hex, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
@@ -190,6 +190,15 @@ pub enum ValidationError {
     /// cannot tell of whether one has.
     #[error("{folder} is not set aside: {reason}")]
     WorkspaceInUse { folder: String, reason: String },
+    /// The name of an attachment is a file name: it is shown to people and offered when the
+    /// content is saved.
+    #[error("{0:?} is not an attachment's file name: it is empty or holds a path separator")]
+    AttachmentName(String),
+    /// A reference is only written to content the attachment store holds.
+    #[error("the attachment store holds no content {0}")]
+    BlobNotStored(Sha256Hex),
+    #[error("the file is larger than the {limit} bytes an attachment can have")]
+    AttachmentTooLarge { limit: u64 },
     /// A file to import cannot be read as a table at all: it is too large, has too many rows or
     /// columns, its header is not UTF-8, its quotes do not balance.
     #[error("the file cannot be imported: {0}")]
@@ -216,6 +225,7 @@ pub enum ResolveKind {
     Option,
     View,
     Workspace,
+    Attachment,
 }
 
 impl fmt::Display for ResolveKind {
@@ -230,6 +240,7 @@ impl fmt::Display for ResolveKind {
             Self::Option => "option",
             Self::View => "view",
             Self::Workspace => "workspace",
+            Self::Attachment => "attachment",
         })
     }
 }

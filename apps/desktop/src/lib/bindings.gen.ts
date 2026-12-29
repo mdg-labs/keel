@@ -676,6 +676,23 @@ export type Command_Deserialize =
  */
 { type: "remove_dependency"; from: NodeId; to: NodeId } | 
 /**
+ *  Attaches the content `sha256` names, which the attachment store holds (see
+ *  [`Core::store_blob`](crate::Core::store_blob)), to a live project or item, under
+ *  `file_name`, which must not be empty or hold a path separator. The reference records the
+ *  size of the stored content, at most
+ *  [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES), and the author and time of the
+ *  command. Content the node has already changes nothing, whatever the name. The inverse is
+ *  `RemoveAttachment` of the content.
+ */
+{ type: "add_attachment"; node: NodeId; sha256: Sha256Hex; file_name: string; media_type: string } | 
+/**
+ *  Takes the reference to `sha256` off a live project or item; the content stays in the
+ *  store. Content the node does not have changes nothing. The inverse is `AddAttachment`
+ *  with the name and media type the node read; there is none when the store does not hold
+ *  the content or the name is not one that command accepts.
+ */
+{ type: "remove_attachment"; node: NodeId; sha256: Sha256Hex } | 
+/**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.
  */
@@ -997,6 +1014,23 @@ export type Command_Serialize =
  *  leaves (an end deleted since, or a cycle that the removal was the way out of).
  */
 { type: "remove_dependency"; from: NodeId; to: NodeId } | 
+/**
+ *  Attaches the content `sha256` names, which the attachment store holds (see
+ *  [`Core::store_blob`](crate::Core::store_blob)), to a live project or item, under
+ *  `file_name`, which must not be empty or hold a path separator. The reference records the
+ *  size of the stored content, at most
+ *  [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES), and the author and time of the
+ *  command. Content the node has already changes nothing, whatever the name. The inverse is
+ *  `RemoveAttachment` of the content.
+ */
+{ type: "add_attachment"; node: NodeId; sha256: Sha256Hex; file_name: string; media_type: string } | 
+/**
+ *  Takes the reference to `sha256` off a live project or item; the content stays in the
+ *  store. Content the node does not have changes nothing. The inverse is `AddAttachment`
+ *  with the name and media type the node read; there is none when the store does not hold
+ *  the content or the name is not one that command accepts.
+ */
+{ type: "remove_attachment"; node: NodeId; sha256: Sha256Hex } | 
 /**
  *  Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
  *  at least one command and no other batch.

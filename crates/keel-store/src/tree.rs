@@ -25,15 +25,16 @@
 //! | `field_ids` | list of field IDs, the project's enabled fields in display order |
 //! | `assignee_ids`, `key_aliases` | map from member to `true`, merged as sets |
 //! | `fields` | map from field ID to the stored value `{"type", "value"}`, one entry per field |
-//! | `attachments` | list of `{sha256, file_name, size, media_type, added_by, added_at}` |
+//! | `attachments` | list of `{sha256, file_name, size, media_type, added_by, added_at}`, read as one entry per `sha256` |
 //! | `created_at/by`, `updated_at/by`, `deleted_at/by` | audit and tombstone |
 //! | `deleted_with` | node ID of the ancestor whose deletion marked this node, absent when none |
 //! | `description` | a text container holding Markdown (see [`text`](crate::text)) |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use keel_domain::{
-    AttachmentRef, Node, NodeId, NodeKey, Priority, Rank, Tombstone, TreeView, would_create_cycle,
+    AttachmentRef, Node, NodeId, NodeKey, Priority, Rank, Sha256Hex, Tombstone, TreeView,
+    would_create_cycle,
 };
 use loro::{LoroValue, TreeID};
 
@@ -396,19 +397,13 @@ impl WorkspaceDoc {
         };
         let attachments = match row.child_list("attachments")? {
             Some(list) => {
-                let mut found = Vec::with_capacity(list.len());
-                for index in 0..list.len() {
-                    match list.get(index) {
-                        Some(loro::ValueOrContainer::Value(value)) => {
-                            found.push(read_attachment(&row, index, &value)?);
-                        }
-                        _ => {
-                            return Err(
-                                row.bad("attachments", format!("entry {index} is not a value"))
-                            );
-                        }
-                    }
-                }
+                let mut found = read_attachments(&row, &list)?;
+                let stands: HashSet<usize> = standing(&found).into_values().collect();
+                let mut index = 0;
+                found.retain(|_| {
+                    index += 1;
+                    stands.contains(&(index - 1))
+                });
                 found
             }
             None => Vec::new(),
@@ -606,29 +601,69 @@ fn write_row(meta: &loro::LoroMap, node: &Node, row: &NodeRow) -> Result<()> {
     for (field, value) in &row.custom {
         custom_writer.set(field, value.clone())?;
     }
-    write_attachments(meta, &row.attachments)
+    write_attachments(meta, node.id, &node.attachments, &row.attachments)
 }
 
-/// Makes the attachment list hold `wanted`, changing only the entries after the longest prefix
-/// the two share.
-fn write_attachments(meta: &loro::LoroMap, wanted: &[LoroValue]) -> Result<()> {
+/// Every entry of an attachment list, in list order.
+fn read_attachments(reader: &Reader, list: &loro::LoroList) -> Result<Vec<AttachmentRef>> {
+    (0..list.len())
+        .map(|index| match list.get(index) {
+            Some(loro::ValueOrContainer::Value(value)) => read_attachment(reader, index, &value),
+            _ => Err(reader.bad("attachments", format!("entry {index} is not a value"))),
+        })
+        .collect()
+}
+
+/// Where in `entries` the entry that stands for each content is. Two replicas that attach one
+/// content concurrently each add an entry; the one with the earliest `(added_at, added_by)`
+/// stands for both, the first in list order among equals.
+fn standing(entries: &[AttachmentRef]) -> HashMap<&Sha256Hex, usize> {
+    let mut chosen = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let held = chosen.entry(&entry.sha256).or_insert(index);
+        let other: &AttachmentRef = &entries[*held];
+        if (entry.added_at, entry.added_by) < (other.added_at, other.added_by) {
+            *held = index;
+        }
+    }
+    chosen
+}
+
+/// Makes the attachment list read as `wanted`, whose stored forms are `values`. Only the
+/// entries of a content that is no longer wanted, or wanted with other values, are deleted,
+/// and what is missing is appended. An entry that stays is never written again: a list element
+/// pushed anew would bring back what another replica removed concurrently.
+fn write_attachments(
+    meta: &loro::LoroMap,
+    node: NodeId,
+    wanted: &[AttachmentRef],
+    values: &[LoroValue],
+) -> Result<()> {
     let list = meta
         .ensure_mergeable_list("attachments")
         .map_err(StoreError::crdt)?;
-    let current = list.len();
-    let mut shared = 0;
-    while shared < current.min(wanted.len()) {
-        match list.get(shared) {
-            Some(loro::ValueOrContainer::Value(value)) if value == wanted[shared] => shared += 1,
-            _ => break,
+    let current = read_attachments(&Reader::new(meta.clone(), "node", node), &list)?;
+    let stands = standing(&current);
+    let by_content: HashMap<&Sha256Hex, &AttachmentRef> =
+        wanted.iter().map(|entry| (&entry.sha256, entry)).collect();
+    let kept: Vec<bool> = current
+        .iter()
+        .map(|entry| by_content.get(&entry.sha256) == Some(&&current[stands[&entry.sha256]]))
+        .collect();
+    for index in (0..current.len()).rev() {
+        if !kept[index] {
+            list.delete(index, 1).map_err(StoreError::crdt)?;
         }
     }
-    if current > shared {
-        list.delete(shared, current - shared)
-            .map_err(StoreError::crdt)?;
-    }
-    for value in &wanted[shared..] {
-        list.push(value.clone()).map_err(StoreError::crdt)?;
+    let held: HashSet<&Sha256Hex> = current
+        .iter()
+        .zip(&kept)
+        .filter_map(|(entry, kept)| kept.then_some(&entry.sha256))
+        .collect();
+    for (entry, value) in wanted.iter().zip(values) {
+        if !held.contains(&entry.sha256) {
+            list.push(value.clone()).map_err(StoreError::crdt)?;
+        }
     }
     Ok(())
 }

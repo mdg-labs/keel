@@ -242,12 +242,13 @@
 //! normalization, as an import is, before the index is brought current (one catch-up for both),
 //! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
     AuthorContext, Client, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
-    Timestamp, WorkspaceId,
+    Sha256Hex, Timestamp, WorkspaceId,
 };
 use keel_store::{
     CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
@@ -256,13 +257,25 @@ use keel_store::{
 use serde::Serialize;
 
 use crate::agent::AgentIdentity;
-use crate::commands::{self, Command, Env, LastRanks, NewPerson, Plan, WorkspaceSummary};
+use crate::commands::{
+    self, Command, Env, LastRanks, MAX_ATTACHMENT_BYTES, NewPerson, Plan, StoredBlob,
+    WorkspaceSummary, check_file_name, media_type,
+};
 use crate::config::{CoreConfig, PeerPolicy, SharedClock, SharedIds};
 use crate::error::{Candidates, KeelError, ValidationError};
 use crate::event::{ChangeEvent, ChangeRef, ChangedEntity, Subscription, Version};
 use crate::normalize::{self, Normalized};
 use crate::pipeline::IndexPipeline;
 use crate::query::{self, Query, QueryResult};
+
+/// What [`Core::open_attachment`] found.
+#[derive(Debug)]
+pub enum AttachmentContent {
+    /// The content, open at its start.
+    Present(File),
+    /// The attachment store does not hold it.
+    Missing,
+}
 
 /// What [`Core::execute`] did.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -550,6 +563,7 @@ impl Core {
             at,
             by: author.person,
             ids: &ids,
+            blobs: &|_| Ok(None),
         };
         let plan = commands::plan_create(&env, workspace_id, name, first_person)?;
         let store = Store::begin_create_hooked(
@@ -905,6 +919,54 @@ impl Core {
         query::run(self.store()?.doc(), reader, query)
     }
 
+    /// Puts the content of the file at `path` in the workspace's attachment store, the first
+    /// half of attaching it: [`Command::AddAttachment`] then writes the reference. It writes
+    /// nothing to the document and is not undone; content the store holds is not written again.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] when the file's name is not one an attachment can have or the
+    /// file is over [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES),
+    /// [`KeelError::ReadOnly`] or [`KeelError::OlderWriter`] for a read-only workspace, and
+    /// [`KeelError::Storage`] when the core is closed, `path` is not a file or cannot be read, or
+    /// the content cannot be written.
+    pub fn store_blob(&mut self, path: &Path) -> Result<StoredBlob, KeelError> {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| ValidationError::AttachmentName(path.display().to_string()))?;
+        check_file_name(file_name)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        let (sha256, size) = store.store_blob(path, MAX_ATTACHMENT_BYTES)?.ok_or(
+            ValidationError::AttachmentTooLarge {
+                limit: MAX_ATTACHMENT_BYTES,
+            },
+        )?;
+        Ok(StoredBlob {
+            sha256,
+            file_name: file_name.to_owned(),
+            size,
+            media_type: media_type(file_name).to_owned(),
+        })
+    }
+
+    /// The content an attachment's `sha256` names. Content the store does not hold is an answer
+    /// of its own, not an error: the node and its reference read as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed or the content is there and cannot be
+    /// read.
+    pub fn open_attachment(&self, sha256: &Sha256Hex) -> Result<AttachmentContent, KeelError> {
+        Ok(match self.store()?.open_blob(sha256)? {
+            Some(file) => AttachmentContent::Present(file),
+            None => AttachmentContent::Missing,
+        })
+    }
+
     /// Subscribes to the changes of the document: one event per command that changed it, and one
     /// per import that did. Events sent before the call are not replayed.
     pub fn subscribe(&mut self) -> Subscription {
@@ -994,6 +1056,7 @@ impl Core {
             at,
             by: author.person,
             ids: &ids,
+            blobs: &|sha256| store.blob_size(sha256),
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         let (plan, ranks_after) = plan(store.doc(), &env, known)?;
@@ -1046,6 +1109,7 @@ impl Core {
             at: self.config.clock.now(),
             by: self.config.peer_policy.author.person,
             ids: &ids,
+            blobs: &|sha256| store.blob_size(sha256),
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
         Ok(plan(store.doc(), &env, known))

@@ -20,7 +20,7 @@ use crate::support::generator::{World, command, key};
 /// How often each generator kind (the first selector byte, as `generator::command` reads it)
 /// is drawn, with the command it makes. Every kind has a weight above 0, so every command
 /// variant is reachable; items, moves and the schema edits that conflict with them weigh most.
-pub const KINDS: [(&str, u32); 50] = [
+pub const KINDS: [(&str, u32); 52] = [
     ("create_person", 2),
     ("update_person", 2),
     ("delete_person", 2),
@@ -71,6 +71,8 @@ pub const KINDS: [(&str, u32); 50] = [
     ("set_project_key_prefix", 3),
     ("add_dependency", 5),
     ("remove_dependency", 2),
+    ("add_attachment", 4),
+    ("remove_attachment", 3),
 ];
 
 /// One command's selectors: `[kind, b, c, d]`.
@@ -278,6 +280,21 @@ fn dependency_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
     })
 }
 
+/// What the replicas run in a round besides their own commands: either every replica attaches one
+/// content to one node (two entries of one content once they meet), or the first two replicas each
+/// take a different content off the first node that holds any (both removals must stay).
+fn attachment_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..3, 0u8..3, 1u8..4, proptest::bool::ANY).prop_map(|(b, c, d, removing)| {
+        if removing {
+            let take = |content| vec![[51, 0, content, d]];
+            [take(0), take(1), take(0), take(1)]
+        } else {
+            let attach = vec![[50, b, c, d]];
+            [attach.clone(), attach.clone(), attach.clone(), attach]
+        }
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -308,6 +325,7 @@ pub fn case() -> impl Strategy<Value = Case> {
         1 => view_restore_race(),
         2 => prefix_race(),
         2 => dependency_race(),
+        2 => attachment_race(),
     ];
     let round = (round, extra).prop_map(
         |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
@@ -337,7 +355,7 @@ pub fn case() -> impl Strategy<Value = Case> {
 /// 48) picks its first end among all the shown items and its second among those of the first's
 /// project, so exchanging two selectors does not give the opposite pair; this kind picks both
 /// ends from one list, the shown items of one project, and does.
-pub const RACING_DEPENDENCY: u8 = 50;
+pub const RACING_DEPENDENCY: u8 = 52;
 
 /// The command `op` selects in `world`: the generator's, with the names that must collide made
 /// to (the key prefix of a new project, the name of a new field and of a new status come from a

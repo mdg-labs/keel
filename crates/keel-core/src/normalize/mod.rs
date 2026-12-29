@@ -40,7 +40,10 @@
 //!   `Query::ListDependencies` lists counts (live, with ends that are live items shown
 //!   somewhere, one per pair), so a dependency hidden by a deleted end closes no cycle until
 //!   the end is restored. Two live rows of one pair are read as one, and a dependency whose end
-//!   is deleted is hidden while it is; neither is a violation and neither is written away.
+//!   is deleted is hidden while it is; neither is a violation and neither is written away. Two
+//!   entries of one content in a node's attachment list (two replicas attached it concurrently)
+//!   are read by `keel-store` as the one with the earliest `(added_at, added_by)`; that is no
+//!   violation either, and `RemoveAttachment` deletes both.
 //! * **Unhandled**: a state no sequence of Keel commands on any number of replicas produces. It
 //!   is reported by [`check_invariants`] and [`Normalized::unhandled`] and left alone.
 //!

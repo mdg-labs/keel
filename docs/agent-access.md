@@ -196,6 +196,7 @@ key (`GRD-7`) or ID.
 | `move_task` | `task move <task> --parent <p>` (`--first`, `--after <sibling>`) |
 | `add_dependency`, `remove_dependency` (`task`, `depends_on`) | `task depend <task> --on <task>`, `task undepend <task> --on <task>` |
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
+| none | `task attach <task> <file>`, `task attachments <task>`, `task attachment <task> <name> -o <file>`, `task detach <task> <name>` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
 value on standard output. The [exports](#export) print their own format either way: `export json`
@@ -206,6 +207,8 @@ Creating, changing, moving, deleting and restoring workflows, custom field defin
 saved views, and batches of commands, have no tool and no subcommand of their own. They are
 reachable through `keel query` and `keel exec` (below). The server offers no tool that takes a raw
 command, raw document data or SQL.
+
+[Attachments](#attachments) have subcommands of `keel` and no tool.
 
 Behaviour of the server worth knowing:
 
@@ -412,6 +415,30 @@ import prints `changed`, `project`, `items` (each with its `row`, `id` and
 `key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`
 that also holds `problems` and `ignored_columns`.
 
+## Attachments
+
+```bash
+keel task attach GRD-1 ./plan.pdf                  # at most 100 MiB
+keel task attachments GRD-1
+keel task attachment GRD-1 plan.pdf -o ./copy.pdf
+keel task detach GRD-1 plan.pdf
+```
+
+`attach` copies the file into the workspace folder and attaches the copy under the file's name, so
+the original can be moved or deleted afterwards. A task holds one content once: attaching the same
+bytes again, under any name, changes nothing. `attachments` lists name, size, media type (read from
+the extension) and SHA-256; `attachment` and `detach` take the name, ignoring case, or the SHA-256,
+which is needed when two attachments of a task have one name. `attachment` replaces a file that is
+at `-o`. An attachment whose content the workspace does not hold (a workspace restored from a
+backup of the document only) is listed as `(content missing)` (`"stored": false` with `--json`),
+and writing it out fails with `not_found`; attaching the original file again puts the content back.
+
+`detach` takes the reference off the task. The content stays in the workspace and nothing removes
+it, so it is in every backup; history shows both changes. A deleted task takes no attachment.
+
+`keel exec` runs `add_attachment` and `remove_attachment` too, but only for content the workspace
+already holds, and it does not put a file there.
+
 ## Backup
 
 `keel workspace backup <file>` writes the whole workspace, with its history and its attachments,
@@ -616,6 +643,7 @@ lists and from names, and stay in the document and in history.
   keel --workspace <workspace ID> task depend <task ID> --on <predecessor ID>`. While one of the
   two tasks is deleted the core would refuse to add the dependency again, and the answer names no
   restore. A dependency is hidden, not removed, while one of its tasks is deleted.
+- `keel task detach` takes an [attachment](#attachments) off a task and keeps its content.
 - Deleted projects and tasks are listed with `--deleted` (`include_deleted` in the tools) and are
   marked as deleted. The app shows them in its trash.
 - A restore brings back what the delete took, as it was, including what was below it. Deleting an

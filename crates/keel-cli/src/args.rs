@@ -178,7 +178,11 @@ impl Command {
             ),
             Self::Task { command } => !matches!(
                 command,
-                TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
+                TaskCommand::List(_)
+                    | TaskCommand::Show { .. }
+                    | TaskCommand::Children { .. }
+                    | TaskCommand::Attachments { .. }
+                    | TaskCommand::Attachment { .. }
             ),
             Self::Exec(args) => !args.list,
             Self::Import { .. } => true,
@@ -300,6 +304,35 @@ pub enum TaskCommand {
     Depend(TaskDependArgs),
     /// Take away a dependency (add it again with `keel task depend`)
     Undepend(TaskDependArgs),
+    /// Attach a file to a task (at most 100 MiB); the workspace keeps a copy
+    Attach {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The file to attach, under its own name
+        file: PathBuf,
+    },
+    /// List the attachments of a task
+    Attachments {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+    },
+    /// Write the content of one attachment of a task to a file
+    Attachment {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The attachment, by its file name or SHA-256
+        name: String,
+        /// The file to write; one that is there is replaced
+        #[arg(short, long, value_name = "FILE")]
+        output: PathBuf,
+    },
+    /// Take an attachment off a task (the workspace keeps its content)
+    Detach {
+        /// The task's key (KEEL-7) or ID
+        task: String,
+        /// The attachment, by its file name or SHA-256
+        name: String,
+    },
     /// Delete a task and what is below it (it can be restored with `keel task restore`)
     Delete {
         /// The task's key (KEEL-7) or ID

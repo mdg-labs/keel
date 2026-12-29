@@ -601,7 +601,7 @@ impl Archive<'_> {
     }
 }
 
-fn hex(digest: &[u8], path: &Path) -> Result<Sha256Hex> {
+pub(super) fn hex(digest: &[u8], path: &Path) -> Result<Sha256Hex> {
     let mut text = String::with_capacity(64);
     for byte in digest {
         let _ = write!(text, "{byte:02x}");

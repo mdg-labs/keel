@@ -150,6 +150,8 @@ mod convergence {
         checks::queries(&cluster.cores())?;
         checks::invariants(&cluster.cores())?;
         checks::index(&cluster.cores(), "after the final exchange")?;
+        cluster.stats.cases_with_repeated_attachment +=
+            u64::from(checks::attachments(&cluster.replicas[0].core)?);
         let (markers, tolerated, deleted_below) = checks::merge_states(&cluster.replicas[0].core);
         cluster.stats.cases_with_markers += u64::from(markers);
         cluster.stats.cases_with_tolerated += u64::from(tolerated);
@@ -214,6 +216,8 @@ mod convergence {
         let mut everyone = cluster.cores();
         everyone.push(&observer);
         checks::documents(&everyone)?;
+        cluster.stats.cases_with_repeated_attachment +=
+            u64::from(checks::attachments(&cluster.replicas[0].core)?);
         cluster.stats.cases = 1;
         Ok(cluster.stats)
     }
@@ -289,6 +293,27 @@ mod convergence {
         need(
             "cases ended with a dependency on a cycle",
             stats.cases_with_dependency_cycles,
+            cases / 128,
+        );
+        need(
+            "add_attachment commands were accepted",
+            stats.accepted.get("add_attachment").copied().unwrap_or(0),
+            cases / 8,
+        );
+        need(
+            "remove_attachment commands were accepted",
+            stats
+                .accepted
+                .get("remove_attachment")
+                .copied()
+                .unwrap_or(0),
+            cases / 32,
+        );
+        // The fixed case (`attachment_case`) always ends with one, so the bound holds whatever
+        // the random cases drew.
+        need(
+            "cases ended with a content one node stores twice",
+            stats.cases_with_repeated_attachment,
             cases / 128,
         );
         need(
@@ -418,6 +443,21 @@ mod convergence {
         }
     }
 
+    /// A case that always ends with one content stored twice on a node, after two removals on two
+    /// replicas: both attach the third content of the pool to the seed project, which holds the
+    /// other two, then each takes a different one of those two off.
+    fn attachment_case() -> Case {
+        let attach = vec![[50, 0, 2, 1]];
+        let take = |content| vec![[51, 0, content, 1]];
+        Case {
+            rounds: vec![
+                [attach.clone(), attach, Vec::new(), Vec::new()],
+                [take(0), take(1), Vec::new(), Vec::new()],
+            ],
+            ..cycle_case()
+        }
+    }
+
     #[test]
     fn replicas_converge() {
         let cases = cases();
@@ -429,6 +469,18 @@ mod convergence {
             "the cycle case did not end with a dependency on a cycle"
         );
         TOTAL.lock().unwrap().add(&fixed);
+        let attached = property(&attachment_case())
+            .unwrap_or_else(|error| panic!("the attachment case: {error}"));
+        assert_eq!(
+            (
+                attached.accepted.get("add_attachment").copied(),
+                attached.accepted.get("remove_attachment").copied(),
+                attached.cases_with_repeated_attachment,
+            ),
+            (Some(2), Some(2), 1),
+            "the attachment case did not reach what it is for"
+        );
+        TOTAL.lock().unwrap().add(&attached);
         let mut runner = TestRunner::new(config(cases));
         let result = runner.run(&collide::case(), |case| {
             let stats = property(&case).map_err(TestCaseError::fail)?;
@@ -626,10 +678,10 @@ mod convergence {
     /// generated and accepted; this test is what guarantees that each can be.
     #[test]
     fn every_command_variant_is_accepted_by_the_core() {
-        let order: [u8; 50] = [
+        let order: [u8; 52] = [
             0, 26, 17, 4, 8, 8, 8, 36, 38, 9, 10, 12, 19, 20, 21, 22, 23, 11, 13, 14, 29, 30, 31,
             32, 33, 27, 28, 18, 25, 24, 15, 16, 6, 7, 5, 1, 2, 3, 37, 34, 35, 41, 42, 43, 44, 45,
-            46, 47, 48, 49,
+            46, 47, 48, 49, 50, 51,
         ];
         let tmp = TempDir::new();
         let mut core = rich_core(&tmp.path("rich"));

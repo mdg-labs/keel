@@ -444,6 +444,7 @@ mod tests {
             at: Timestamp::from_millis(2_000),
             by,
             ids: &shared,
+            blobs: &|_| Ok(None),
         };
         update(&mut draft, &env, view.id, edit, &mut Vec::new())
     }

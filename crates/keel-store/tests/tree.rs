@@ -4,7 +4,8 @@ mod common;
 
 mod tree {
     use keel_domain::{
-        Node, NodeId, NodeKind, Priority, Timestamp, Tombstone, TreeView, WorkspaceRead,
+        AttachmentRef, Node, NodeId, NodeKind, PersonId, Priority, Timestamp, Tombstone, TreeView,
+        WorkspaceRead,
     };
     use keel_store::{Position, StoreError, WorkspaceDoc};
 
@@ -478,5 +479,121 @@ mod tree {
                 .unwrap_err(),
             StoreError::BadAnchor { anchor: node_id(2) }
         );
+    }
+
+    /// A reference to the content whose digest is the hex digit `digit`, repeated.
+    fn attachment(digit: char, name: &str, added_at: i64) -> AttachmentRef {
+        AttachmentRef::new(
+            &digit.to_string().repeat(64),
+            name,
+            3,
+            "text/plain",
+            id::<PersonId>(0x10),
+            Timestamp::from_millis(added_at),
+        )
+        .unwrap()
+    }
+
+    /// Makes node 5 hold `attachments`, as command `n`.
+    fn attach(doc: &mut WorkspaceDoc, attachments: &[AttachmentRef], n: u32) {
+        let mut node = doc.get_node(node_id(5)).unwrap().unwrap();
+        node.attachments = attachments.to_vec();
+        doc.put_node_fields(&node).unwrap();
+        commit(doc, n);
+    }
+
+    fn attachments(doc: &WorkspaceDoc) -> Vec<AttachmentRef> {
+        doc.get_node(node_id(5)).unwrap().unwrap().attachments
+    }
+
+    /// How many entries the list of node 5 stores, a repeated content counted each time.
+    fn stored_entries(doc: &WorkspaceDoc) -> usize {
+        fn find(value: &serde_json::Value) -> Option<usize> {
+            match value {
+                serde_json::Value::Object(map) => match map.get("attachments") {
+                    Some(serde_json::Value::Array(list))
+                        if map.get("title").is_some_and(|title| title == "A task") =>
+                    {
+                        Some(list.len())
+                    }
+                    _ => map.values().find_map(find),
+                },
+                serde_json::Value::Array(list) => list.iter().find_map(find),
+                _ => None,
+            }
+        }
+        find(&doc.canonical_export()).expect("the task is in the export")
+    }
+
+    #[test]
+    fn concurrently_removed_attachments_stay_removed() {
+        let mut base = seeded();
+        let (first, second, third) = (
+            attachment('a', "a.txt", 10),
+            attachment('b', "b.txt", 20),
+            attachment('c', "c.txt", 30),
+        );
+        attach(
+            &mut base,
+            &[first.clone(), second.clone(), third.clone()],
+            2,
+        );
+        let mut a = fork(&mut base, 11);
+        let mut b = fork(&mut base, 12);
+
+        attach(&mut a, &[second.clone(), third.clone()], 3);
+        attach(&mut b, &[first, third.clone()], 4);
+        sync(&mut a, &mut b);
+
+        for doc in [&a, &b] {
+            assert_eq!(attachments(doc), std::slice::from_ref(&third));
+            assert_eq!(stored_entries(doc), 1);
+        }
+    }
+
+    #[test]
+    fn a_content_added_concurrently_reads_as_the_earlier_entry() {
+        let mut base = seeded();
+        let later = attachment('a', "later.txt", 20);
+        let earlier = attachment('a', "earlier.txt", 10);
+        let mut a = fork(&mut base, 11);
+        let mut b = fork(&mut base, 12);
+        attach(&mut a, std::slice::from_ref(&later), 2);
+        attach(&mut b, std::slice::from_ref(&earlier), 3);
+        sync(&mut a, &mut b);
+
+        assert_eq!(a.canonical_export(), b.canonical_export());
+        for doc in [&a, &b] {
+            assert_eq!(attachments(doc), std::slice::from_ref(&earlier));
+            assert_eq!(stored_entries(doc), 2, "reading writes nothing");
+        }
+
+        // An edit of something else leaves the two entries alone.
+        let mut renamed = a.get_node(node_id(5)).unwrap().unwrap();
+        renamed.title = "A task".to_owned();
+        renamed.priority = Some(Priority::Urgent);
+        a.put_node_fields(&renamed).unwrap();
+        commit(&mut a, 4);
+        assert_eq!(stored_entries(&a), 2);
+
+        // Another content is added after them, and removing this one removes both entries.
+        let other = attachment('b', "other.txt", 30);
+        attach(&mut a, &[earlier.clone(), other.clone()], 5);
+        assert_eq!(stored_entries(&a), 3);
+        attach(&mut a, std::slice::from_ref(&other), 6);
+        assert_eq!(attachments(&a), std::slice::from_ref(&other));
+        assert_eq!(stored_entries(&a), 1);
+    }
+
+    #[test]
+    fn a_removed_content_can_be_put_back_with_another_name() {
+        let mut doc = seeded();
+        let old = attachment('a', "old.txt", 10);
+        let kept = attachment('b', "kept.txt", 20);
+        attach(&mut doc, &[old, kept.clone()], 2);
+        let new = attachment('a', "new.txt", 30);
+        attach(&mut doc, &[kept.clone(), new.clone()], 3);
+        assert_eq!(attachments(&doc), [kept, new]);
+        assert_eq!(stored_entries(&doc), 2);
     }
 }

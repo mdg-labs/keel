@@ -23,6 +23,9 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
+//! [`Core::store_blob`] puts a file's content in the workspace's attachment store, which
+//! [`Command::AddAttachment`] then refers to, and [`Core::open_attachment`] reads it back.
+//!
 //! [`Core::backup`] writes a whole workspace, history and attachments included, to one file, and
 //! [`restore`] makes a workspace of a data folder from such a file. A restore writes the data
 //! folder, not a document: it is no [`Command`], makes no commit and records no author.
@@ -160,13 +163,14 @@ pub mod test_support;
 
 pub use agent::AgentIdentity;
 pub use commands::{
-    Command, NewPerson, NewStatus, Patch, Place, RestoreOptions, RestoreReport, WorkspaceSummary,
-    choose_workspace, default_data_dir, default_data_dir_with, list_workspaces, restore,
-    restore_hooked,
+    Command, MAX_ATTACHMENT_BYTES, NewPerson, NewStatus, Patch, Place, RestoreOptions,
+    RestoreReport, StoredBlob, WorkspaceSummary, choose_workspace, default_data_dir,
+    default_data_dir_with, list_workspaces, resolve_attachment, restore, restore_hooked,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{
-    BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported, LocalChanges, LogDamage,
+    AttachmentContent, BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported,
+    LocalChanges, LogDamage,
 };
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
@@ -195,6 +199,7 @@ pub use resolve::{
     resolve_project, resolve_status, resolve_view, resolve_workflow,
 };
 
+pub use keel_domain::{AttachmentRef, Sha256Error, Sha256Hex};
 pub use keel_domain::{
     Attribution, Audit, AuthorContext, AuthorKind, Client, Clock, CommandId, Compare, Completeness,
     Conversion, CustomOp, DEFAULT_PAGE_LIMIT, DateError, DateFilter, Direction, DropReason,

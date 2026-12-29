@@ -37,7 +37,8 @@ renames, reorders, deletes and restores them (`features/views/`); a saved view o
 kinds opens its page. It also holds dependencies between items, written by the commands
 `AddDependency` and `RemoveDependency` and read through `ListDependencies`; the detail panel of an
 item lists and edits its dependencies (`features/item-detail/dependencies/`) and the Gantt chart
-draws them as links. The `keel` CLI
+draws them as links. Files can be attached to projects and items (commands `AddAttachment` and
+`RemoveAttachment`, section 4); the app does not show them yet. The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
 and history, creates and changes projects and tasks, and runs any other query or command of the
 core given as JSON (`keel query`, `keel exec`), as text or as JSON (section 6). The `keel-mcp`
@@ -388,7 +389,7 @@ erDiagram
 | `priority` | small enum |
 | `rank` | fractional index string for manual order in lists and boards, independent of tree sibling order |
 | `fields` | map `FieldId → { "type": <field type>, "value": <payload> }`, the type-tagged form `keel_domain::FieldValue::to_json` produces. One map entry per field, so concurrent edits to different fields both survive; a value written as another type than the field's current one is ignored when read (see 4.1) |
-| `attachments` | list of `{ sha256, file_name, size, media_type, added_by, added_at }` |
+| `attachments` | list of `{ sha256, file_name, size, media_type, added_by, added_at }`; the bytes are in the attachment store (section 8), and a node names one content once, whatever the file name. `AddAttachment { node, sha256, file_name, media_type }` appends a reference to a live project or item, with the size of the stored content and the command's author and time; it is refused for a node that is missing, deleted or shown nowhere, a file name that is empty or holds a path separator, content the store does not hold, and content over 100 MiB (`MAX_ATTACHMENT_BYTES`), and it changes nothing for content the node has. `RemoveAttachment { node, sha256 }` deletes that content's entries and no other (an entry that is written again would bring back what another replica removed). Each is the other's inverse; a removal has none when the store does not hold the content. A reference whose content is missing reads like any other, and `Core::open_attachment` answers `Missing` for it |
 | `created_at/by`, `updated_at/by`, `deleted_at/by` | authorship and tombstone |
 | `deleted_with` | node ID of the ancestor whose deletion marked this node; absent when none |
 
@@ -556,6 +557,7 @@ idempotent when two replicas both apply them).
 | Two live dependencies for one pair of items (two replicas added the same pair) | Read as one: `ListDependencies` lists the earlier row by `(created_at, id)`, no marker, no violation; `AddDependency` of the pair is refused and `RemoveDependency` writes the tombstone of both rows; no write |
 | A dependency whose end was deleted concurrently (or whose end sits below a deleted project) | Hidden while the end is deleted, not removed: the row stays live, `ListDependencies` leaves it out unless `include_deleted`, and restoring the end brings it back; `RemoveDependency` of the pair still removes it; no write |
 | Item without a value for a required field | Shown as incomplete; no write |
+| One content attached to one node on two replicas (two entries of one `sha256` in the node's list) | Read as one attachment: every reader of the node gets the entry with the earliest `(added_at, added_by)`, the first in list order among equals; no marker, no violation; `RemoveAttachment` deletes every entry of the content; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
 | Node whose `deleted_with` names a node that is no longer above it (it was moved out of the subtree concurrently with the deletion) or that is not deleted now (it was restored concurrently) | The node is deleted, as its mark says, wherever it is; reported as a stale deletion mark; restoring the marking node, if it is deleted, or the node itself clears the mark; no write |
 
@@ -596,13 +598,13 @@ How to install the two programs, register the server in Claude Code and use them
 - **CLI** `keel`: subcommands mirror core queries and commands (`keel task list --project KEEL
   --status "In progress" --json`, `keel task create …`, `keel task move …`). Human output by
   default, `--json` for machines. The read commands exist (`workspace list`, `project list|show`,
-  `task list|show|children`, `search`, `workflow list`, `field list`, `person list`,
+  `task list|show|children|attachments|attachment`, `search`, `workflow list`, `field list`, `person list`,
   `view list`, `history [<task or project>] [--since]`, `export json` and `export csv`, the
   documented formats of [docs/export-format.md](docs/export-format.md), and
   `workspace backup <file>`, section 8), `workspace restore <file>` (section 8) exists and
   so do the write commands for projects
   and tasks (`project create|rename|delete|restore`, `task create|edit|describe|status|assign|
-  field|move|depend|undepend|delete|restore`), as does `import csv`, which creates the tasks of a
+  field|move|depend|undepend|attach|detach|delete|restore`), as does `import csv`, which creates the tasks of a
   CSV file as one batch after checking all of it
   ([docs/agent-access.md](docs/agent-access.md#import)); every other query and command of the core,
   workflows, fields, people, views and batches included, is reachable through `keel query` and
@@ -809,6 +811,13 @@ attachment store and the rebuildable `index-v<N>.sqlite`. The folder is named by
 it is created, except that a creation resumed in a folder an interrupted one left keeps that
 folder's name, and a restored one is named `<id>-restored` (ADR-0014, point 12): a workspace is
 identified by the ID in its `workspace.json`, never by its folder's name.
+
+The attachment store keeps each attached file once, as `attachments/sha256/<first two hex>/<the
+rest>`. `Core::store_blob` copies a file into a temporary file in the workspace folder while it
+hashes it, flushes it and renames it to that name, so a file under a hash name is a whole blob; a
+blob that is there is not written again, and nothing deletes one. The blob is stored before the
+command writes the reference, so a crash between the two leaves a blob nothing refers to and no
+reference without its blob. Blobs are not part of the document, the logs or the index.
 
 A backup is one zip file (`*.keelbackup`) written by `Core::backup` (`keel workspace backup`): a
 manifest with the SHA-256 and size of every other entry, `workspace.json`, one snapshot of the

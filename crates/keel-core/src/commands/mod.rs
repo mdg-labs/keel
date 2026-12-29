@@ -67,10 +67,15 @@
 //! A view is one row, so each command plans one write of it; a view a batch has planned is read
 //! from the batch's draft, not the document.
 //!
+//! The attachment commands (`attachment`) write and take away the reference a project or item
+//! keeps to a file in the attachment store; the content itself is stored before the command,
+//! outside the document.
+//!
 //! The dependency commands (`dependency`) add a finish-to-start dependency between two items of
 //! a project and remove it again. Each is the other's inverse, so undoing needs no restore
 //! command; a removed row stays in the document as a tombstone.
 
+mod attachment;
 mod dependency;
 mod field;
 mod item;
@@ -85,9 +90,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use keel_domain::{
     Audit, ColumnKey, Dependency, DependencyId, FieldDef, FieldId, FieldLookup, FieldType, Filter,
     GroupKey, LocalDate, Node, NodeId, NodeKey, NodeKind, NodeLookup, OptionId, Person, PersonId,
-    PersonKind, PlaceView, Priority, Rank, SavedView, SortSpec, Status, StatusCategory, StatusId,
-    Timestamp, TreeView, ViewId, ViewKind, ViewScope, Workflow, WorkflowId, Workspace, WorkspaceId,
-    WorkspaceRead,
+    PersonKind, PlaceView, Priority, Rank, SavedView, Sha256Hex, SortSpec, Status, StatusCategory,
+    StatusId, Timestamp, TreeView, ViewId, ViewKind, ViewScope, Workflow, WorkflowId, Workspace,
+    WorkspaceId, WorkspaceRead,
 };
 use keel_store::{CURRENT_SCHEMA_VERSION, Position, StoreError, WorkspaceDoc};
 use serde::{Deserialize, Serialize};
@@ -96,6 +101,8 @@ use crate::config::SharedIds;
 use crate::error::{KeelError, ValidationError};
 use crate::event::{ChangedEntity, DroppedValue};
 
+pub use attachment::{MAX_ATTACHMENT_BYTES, StoredBlob, resolve_attachment};
+pub(crate) use attachment::{check_file_name, media_type};
 pub(crate) use item::{child_page, get_item, list_children};
 pub(crate) use project::{project_nodes, rekeyed};
 pub use workflow::NewStatus;
@@ -552,6 +559,24 @@ pub enum Command {
     /// writes a new row; there is none when that would be refused in the state the removal
     /// leaves (an end deleted since, or a cycle that the removal was the way out of).
     RemoveDependency { from: NodeId, to: NodeId },
+    /// Attaches the content `sha256` names, which the attachment store holds (see
+    /// [`Core::store_blob`](crate::Core::store_blob)), to a live project or item, under
+    /// `file_name`, which must not be empty or hold a path separator. The reference records the
+    /// size of the stored content, at most
+    /// [`MAX_ATTACHMENT_BYTES`](crate::MAX_ATTACHMENT_BYTES), and the author and time of the
+    /// command. Content the node has already changes nothing, whatever the name. The inverse is
+    /// `RemoveAttachment` of the content.
+    AddAttachment {
+        node: NodeId,
+        sha256: Sha256Hex,
+        file_name: String,
+        media_type: String,
+    },
+    /// Takes the reference to `sha256` off a live project or item; the content stays in the
+    /// store. Content the node does not have changes nothing. The inverse is `AddAttachment`
+    /// with the name and media type the node read; there is none when the store does not hold
+    /// the content or the name is not one that command accepts.
+    RemoveAttachment { node: NodeId, sha256: Sha256Hex },
     /// Several commands as one: validated as a whole, one commit, all or nothing. A batch holds
     /// at least one command and no other batch.
     Batch { commands: Vec<Command> },
@@ -860,6 +885,8 @@ command_table! {
     RestoreView => "restore_view", None;
     AddDependency => "add_dependency", None;
     RemoveDependency => "remove_dependency", None;
+    AddAttachment => "add_attachment", None;
+    RemoveAttachment => "remove_attachment", None;
     Batch => "batch", None;
 }
 
@@ -869,6 +896,9 @@ pub(crate) struct Env<'a> {
     pub at: Timestamp,
     pub by: PersonId,
     pub ids: &'a SharedIds,
+    /// The size of the content of this SHA-256 in the attachment store, `None` when the store
+    /// does not hold it.
+    pub blobs: &'a dyn Fn(&Sha256Hex) -> Result<Option<u64>, StoreError>,
 }
 
 /// A checked command: the commit's command name and the writes, in order, and the command that
@@ -1859,6 +1889,15 @@ fn plan_command(
         Command::RestoreView { id } => view::restore(draft, id, steps),
         Command::AddDependency { from, to } => dependency::add(draft, env, from, to, steps),
         Command::RemoveDependency { from, to } => dependency::remove(draft, env, from, to, steps),
+        Command::AddAttachment {
+            node,
+            sha256,
+            file_name,
+            media_type,
+        } => attachment::add(draft, env, node, sha256, file_name, media_type, steps),
+        Command::RemoveAttachment { node, sha256 } => {
+            attachment::remove(draft, env, node, sha256, steps)
+        }
         Command::Batch { .. } => Err(ValidationError::NestedBatch.into()),
     }
 }

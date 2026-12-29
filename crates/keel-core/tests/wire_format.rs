@@ -235,6 +235,22 @@ fn commands() -> Vec<(&'static str, Command)> {
             },
         ),
         (
+            "attachment_add",
+            Command::AddAttachment {
+                node: id(6),
+                sha256: "ab".repeat(32).parse().unwrap(),
+                file_name: "spec.pdf".to_owned(),
+                media_type: "application/pdf".to_owned(),
+            },
+        ),
+        (
+            "attachment_remove",
+            Command::RemoveAttachment {
+                node: id(6),
+                sha256: "ab".repeat(32).parse().unwrap(),
+            },
+        ),
+        (
             "batch",
             Command::Batch {
                 commands: vec![
@@ -602,6 +618,14 @@ const COMMAND_FIXTURES: &[(&str, &str)] = &[
     (
         "dependency_remove",
         r#"{"type":"remove_dependency","from":"018f0000-0000-7000-8000-000000000006","to":"018f0000-0000-7000-8000-00000000000a"}"#,
+    ),
+    (
+        "attachment_add",
+        r#"{"type":"add_attachment","node":"018f0000-0000-7000-8000-000000000006","sha256":"abababababababababababababababababababababababababababababababab","file_name":"spec.pdf","media_type":"application/pdf"}"#,
+    ),
+    (
+        "attachment_remove",
+        r#"{"type":"remove_attachment","node":"018f0000-0000-7000-8000-000000000006","sha256":"abababababababababababababababababababababababababababababababab"}"#,
     ),
     (
         "batch",
@@ -1385,6 +1409,16 @@ fn every_command() -> Vec<Command> {
         Command::RemoveDependency {
             from: id(6),
             to: id(10),
+        },
+        Command::AddAttachment {
+            node: id(6),
+            sha256: "ab".repeat(32).parse().unwrap(),
+            file_name: "spec.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+        },
+        Command::RemoveAttachment {
+            node: id(6),
+            sha256: "ab".repeat(32).parse().unwrap(),
         },
         Command::Batch {
             commands: vec![
