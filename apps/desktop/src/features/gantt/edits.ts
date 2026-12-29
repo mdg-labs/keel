@@ -232,7 +232,10 @@ export function withMove(items: readonly GanttItem[], move: RowMove, parent: str
  * wait for the turn of the edit that is on its way, and the view says what came of them.
  */
 export type GanttEdits = {
-  /** Whether an edit may start now: the workspace can be written to and no other edit is on its way. */
+  /**
+   * Whether an edit may start now: the workspace can be written to, no other edit is on its way and
+   * the chart's reads are not unconfirmed after an edit.
+   */
   allowed: () => boolean;
   dates: (id: string, drag: DateDrag) => readonly GanttItem[] | null;
   move: (id: string, drop: RowDrop) => readonly GanttItem[] | null;
