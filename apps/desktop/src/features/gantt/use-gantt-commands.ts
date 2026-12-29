@@ -135,10 +135,10 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null, today: 
  * off (the chart cannot ask), so its dependency is sent when the edit before it has been drawn,
  * and is drawn once the dependencies have been read again.
  *
- * When the reads cannot be repeated after the core made an edit, the edit stays drawn, keeps its
- * Undo and is never sent again; an error toast offers a retry. Until the reads have been repeated,
- * a key is not planned from the items drawn: it repeats them first, and is announced and not sent,
- * with the keys behind it, when that fails as well.
+ * When the reads cannot be repeated after the core made an edit, the edit stays drawn until a read
+ * of the items replaces it, keeps its Undo and is never sent again; an error toast offers a retry.
+ * Until the reads have been repeated, a key is not planned from the items drawn: it repeats them
+ * first, and is announced and not sent, with the keys behind it, when that fails as well.
  */
 export function useGanttCommands({
   projectId,
@@ -165,12 +165,16 @@ export function useGanttCommands({
   // Set when the chart's reads could not be repeated after an edit the core made: the items drawn
   // may be older than the core's answer, until a repeat succeeds.
   const unconfirmed = useRef(false);
-  // Set while `pending` is kept over reads that could not be repeated: any later read of them replaces it.
+  // Set while `pending` is kept over reads that failed: the next read of the items replaces it.
   const kept = useRef(false);
-  useConfirmedByRead(readsOf("dates"), kept, () => {
-    kept.current = false;
-    unconfirmed.current = false;
-    setPending(null);
+  useConfirmedByRead(readsOf("dates"), kept, unconfirmed, {
+    replaced: () => {
+      kept.current = false;
+      setPending(null);
+    },
+    confirmed: () => {
+      unconfirmed.current = false;
+    },
   });
 
   /** Repeats the chart's reads under the turn; why that failed, or `null`. */

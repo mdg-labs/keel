@@ -967,8 +967,8 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     expect(updates(shell).map((command) => (command as { id: string }).id)).toEqual(["t1", "t1"]);
   });
 
-  /** Makes every read of the items fail, as the core's own answer, while it is on. */
-  function failItemReads() {
+  /** Makes every read of the items, or of what `type` names, fail, as the core's own answer, while it is on. */
+  function failReads(type = "items") {
     const internals = (
       window as unknown as {
         __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
@@ -978,7 +978,7 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     let failing = false;
     internals.invoke = async (command, args, options) => {
       const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
-      if (failing && query?.type === "items") throw { kind: "storage", message: "storage: the index is busy" };
+      if (failing && query?.type === type) throw { kind: "storage", message: "storage: the index is busy" };
       return invoke(command, args, options);
     };
     return {
@@ -995,7 +995,7 @@ describe("keys pressed without waiting for the answer to the one before", () => 
 
   it("stops the keys behind an edit whose items could not be read, keeps it drawn and undoable, and plans the next key from the items a retry reads", async () => {
     const { shell } = await outline();
-    const reads = failItemReads();
+    const reads = failReads();
     const release = hold(shell, "core_execute:update_item");
     rowOf("t1")?.focus();
     await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
@@ -1026,7 +1026,7 @@ describe("keys pressed without waiting for the answer to the one before", () => 
 
   it("draws what the core holds after an Undo of an edit whose items could not be read", async () => {
     const { shell } = await outline();
-    const reads = failItemReads();
+    const reads = failReads();
     const release = hold(shell, "core_execute:update_item");
     rowOf("t1")?.focus();
     await userEvent.keyboard(alt("ArrowRight"));
@@ -1042,9 +1042,22 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-03..2026-12-10"));
   });
 
+  it("draws what the core holds after an Undo of an edit after which only the dependencies could not be read", async () => {
+    await outline();
+    const reads = failReads("list_dependencies");
+    reads.on();
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(retry()).toBeInTheDocument();
+    expect(daysOf("t1")).toBe("2026-12-04..2026-12-11");
+
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-03..2026-12-10"));
+  });
+
   it("reads the items before it plans a key pressed after an edit whose items could not be read, and says why when it cannot", async () => {
     const { shell } = await outline();
-    const reads = failItemReads();
+    const reads = failReads();
     const release = hold(shell, "core_execute:update_item");
     rowOf("t1")?.focus();
     await userEvent.keyboard(alt("ArrowRight"));

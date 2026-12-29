@@ -1061,6 +1061,22 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-12")}.`));
   });
 
+  it("sends nothing for a chip that was picked up before a key's change could not be read back", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failItemReads();
+    const from = chip("Span");
+    await drag(from, centre(from), [inDay("2026-12-15")], false);
+    reads.on();
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=calendar-lifted-chip]")).not.toBeNull();
+    fire(document, "pointerup", inDay("2026-12-15"));
+    await quiet();
+    expect(updates(shell)).toEqual([update("i1", keep, set("2026-12-11"))]);
+  });
+
   const WEEK = "/projects/p1/calendar?layout=week&date=2026-12-09";
 
   /**
@@ -1257,5 +1273,36 @@ describe("the mark of a violated dependency", () => {
     reads.off();
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await vi.waitFor(() => expect(markOf("Later")).not.toBeNull());
+  });
+
+  it("draws the days an Undo put back once the items are read, and holds pointer drops off until the dependencies are read too", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failDependencyReads();
+    reads.on();
+    await moveChip("Due only", "2026-12-09");
+    await expect
+      .element(page.getByText("Rescheduled KEEL-1, but the calendar could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    expect(chipDay("Due only")).toBe("2026-12-09");
+
+    // The error toast covers the toast's Undo button, so the shortcut takes the change back.
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-10"));
+    const sent = updates(shell).length;
+    await moveChip("Due only", "2026-12-15", false);
+    expect(document.querySelector("[data-slot=calendar-lifted-chip]")).toBeNull();
+    fire(document, "pointerup", inDay("2026-12-15"));
+    await quiet();
+    expect(updates(shell)).toHaveLength(sent);
+    expect(chipDay("Due only")).toBe("2026-12-10");
+
+    // The calendar's own retry reads the dependencies, with no change kept drawn any more.
+    reads.off();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await vi.waitFor(() => expect(page.getByRole("button", { name: "Try again" }).elements()).toHaveLength(0));
+    await moveChip("Due only", "2026-12-15");
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-15"));
+    expect(updates(shell)).toHaveLength(sent + 1);
   });
 });

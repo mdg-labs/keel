@@ -20,7 +20,8 @@ import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "./send-turn";
 /**
  * How a send ended: the core made the change, the core made it but the items could not be read
  * afterwards (`unconfirmed`, with why), the core refused it with `message` (none for a read-only
- * refusal, which has its toast), or another change was still on its way and nothing was sent.
+ * refusal, which has its toast), or nothing was sent (`busy`): another change was still on its way,
+ * or the reads that failed after an earlier one had not been answered since.
  */
 export type Outcome = Sent | { type: "busy" };
 
@@ -82,10 +83,11 @@ async function readItem(id: string): Promise<Read> {
  * is then read by its ID). A key whose item is gone, or cannot be read, is announced and not sent,
  * and so are the keys behind it for the same item.
  *
- * When the items cannot be read after the core made a change, the change stays drawn on its new
- * days, keeps its Undo, and is never sent again; an error toast offers a retry that reads the items.
- * Until they have been read, a key is not planned from the days drawn: it reads them first, and is
- * announced and not sent, with the keys behind it, when that fails as well.
+ * When the items or the dependencies cannot be read after the core made a change, the change stays
+ * drawn on its new days until a read of the items replaces it, keeps its Undo, and is never sent
+ * again; an error toast offers a retry that reads both. Until both have been read (`unconfirmed`), a
+ * pointer drop is not picked up, and a key is not planned from the days drawn: it reads them first,
+ * and is announced and not sent, with the keys behind it, when that fails as well.
  */
 export function useReschedule({
   rowOf,
@@ -101,15 +103,23 @@ export function useReschedule({
   const turn = useSendTurn();
   // The commit that gives the turn back, when reading the items again changes nothing drawn.
   const [, drawn] = useReducer((count: number) => count + 1, 0);
-  // Set when the items could not be read after a change the core made: what is drawn may be older
-  // than the core's answer, until a read of the items succeeds.
+  // Set when the items or the dependencies could not be read after a change the core made: what is
+  // drawn may be older than the core's answer, until a read of both succeeds. The ref is what a key
+  // reads when its turn comes, the state what locks the pointer in a render.
   const unconfirmed = useRef(false);
-  // Set while `pending` is kept over items that could not be read: any later read of them replaces it.
+  const [locked, setLocked] = useState(false);
+  function setUnconfirmed(value: boolean) {
+    unconfirmed.current = value;
+    setLocked(value);
+  }
+  // Set while `pending` is kept over reads that failed: the next read of the items replaces it.
   const kept = useRef(false);
-  useConfirmedByRead(readsItems, kept, () => {
-    kept.current = false;
-    unconfirmed.current = false;
-    setPending(null);
+  useConfirmedByRead(readsItems, kept, unconfirmed, {
+    replaced: () => {
+      kept.current = false;
+      setPending(null);
+    },
+    confirmed: () => setUnconfirmed(false),
   });
   // The chip of the key that is being sent: drawn again on its new days, it gets the focus back
   // before the next key can be pressed.
@@ -123,7 +133,7 @@ export function useReschedule({
     while (!turn.take()) await turn.idle();
     try {
       const failure = await refetchConfirmed(client, readsItems);
-      unconfirmed.current = failure !== null;
+      setUnconfirmed(failure !== null);
       if (failure === null) {
         kept.current = false;
         setPending(null);
@@ -135,9 +145,12 @@ export function useReschedule({
     }
   }
 
-  /** Sends `change` for a pointer drop, which is not picked up while another change is on its way. */
+  /**
+   * Sends `change` for a pointer drop. Nothing is sent while another change is on its way, or while
+   * the items drawn are unconfirmed, also for a chip that was picked up before they were.
+   */
   async function send(change: Change): Promise<Outcome> {
-    if (!turn.take()) return { type: "busy" };
+    if (unconfirmed.current || !turn.take()) return { type: "busy" };
     return perform(change);
   }
 
@@ -176,11 +189,11 @@ export function useReschedule({
       // days are drawn until then, so the item does not jump back for a moment.
       const failure = await refetchConfirmed(client, readsItems);
       if (failure === null) {
-        unconfirmed.current = false;
+        setUnconfirmed(false);
         return { type: "done" };
       }
       if (switches !== workspaceSwitches()) return { type: "done" };
-      unconfirmed.current = true;
+      setUnconfirmed(true);
       keep = true;
       kept.current = true;
       offerRetry({
@@ -286,7 +299,7 @@ export function useReschedule({
     if (row) press({ command, id, name: row.node.title });
   }
 
-  return { pending, send, byKey };
+  return { pending, unconfirmed: locked, send, byKey };
 }
 
 /** How many frames the focus is waited for after a change: a second or so. */

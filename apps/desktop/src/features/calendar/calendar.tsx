@@ -249,7 +249,13 @@ export function Calendar({
       {nav}
       {refreshFailed}
       {dependenciesFailed}
-      <CalendarDnd pending={reschedule.pending} rowOf={rowOf} send={reschedule.send} today={todayDay}>
+      <CalendarDnd
+        pending={reschedule.pending}
+        rowOf={rowOf}
+        send={reschedule.send}
+        today={todayDay}
+        unconfirmed={reschedule.unconfirmed}
+      >
         <div
           aria-busy={pending || undefined}
           aria-label="Calendar"
