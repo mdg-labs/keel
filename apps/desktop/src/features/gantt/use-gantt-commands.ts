@@ -137,8 +137,9 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null, today: 
  *
  * When the reads cannot be repeated after the core made an edit, the edit stays drawn until a read
  * of the items replaces it, keeps its Undo and is never sent again; an error toast offers a retry.
- * Until the reads have been repeated, a key is not planned from the items drawn: it repeats them
- * first, and is announced and not sent, with the keys behind it, when that fails as well.
+ * Until the reads have been repeated, nothing is planned from the items or links drawn: a key, and
+ * a link that was dragged or asked to go, repeats them first, and is announced and not sent, with
+ * the presses behind it for the same row or link, when that fails as well.
  */
 export function useGanttCommands({
   projectId,
@@ -163,7 +164,7 @@ export function useGanttCommands({
   const [, drawn] = useReducer((count: number) => count + 1, 0);
   const turn = useSendTurn();
   // Set when the chart's reads could not be repeated after an edit the core made: the items drawn
-  // may be older than the core's answer, until a repeat succeeds.
+  // may be older than the core's answer, until a read of all of them succeeds.
   const unconfirmed = useRef(false);
   // Set while `pending` is kept over reads that failed: the next read of the items replaces it.
   const kept = useRef(false);
@@ -253,15 +254,6 @@ export function useGanttCommands({
 
   /** One key of a row, when its turn has come: planned from the item as the core last answered it. */
   async function moveByKey({ key, id, name }: RowPress & { type: "key" }): Promise<KeyEnd> {
-    if (unconfirmed.current && !latest.current.readOnly) {
-      const failure = await confirm();
-      if (failure !== null) {
-        const said = `${name} was not moved: the chart could not be refreshed after the edit before. ${failure}`;
-        latest.current.announce(said);
-        return { type: "unconfirmed", said };
-      }
-    }
-    // After the items are repeated: the latest render has them.
     const { items: current, readOnly: locked, announce: say } = latest.current;
     const item = current.find((candidate) => candidate.id === id);
     if (!item) {
@@ -346,8 +338,24 @@ export function useGanttCommands({
     return end;
   }
 
-  /** What a press asks, when its turn has come. */
-  function runPress(next: RowPress): Promise<KeyEnd> {
+  /**
+   * What a press asks, when its turn has come. While the items drawn are unconfirmed it repeats the
+   * chart's reads first, so that it is planned from the render that has them, and it is announced
+   * and not sent when that fails. A read-only workspace sends nothing, so nothing is repeated there.
+   */
+  async function runPress(next: RowPress): Promise<KeyEnd> {
+    if (unconfirmed.current && !latest.current.readOnly) {
+      const failure = await confirm();
+      if (failure !== null) {
+        const refused =
+          next.type === "key"
+            ? `${next.name} was not moved`
+            : `The dependency was not ${next.type === "add-link" ? "added" : "removed"}`;
+        const said = `${refused}: the chart could not be refreshed after the edit before. ${failure}`;
+        latest.current.announce(said);
+        return { type: "unconfirmed", said };
+      }
+    }
     if (next.type === "key") return moveByKey(next);
     return next.type === "add-link" ? addLinkOf(next) : removeLinkOf(next);
   }

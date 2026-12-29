@@ -11,7 +11,18 @@ import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { execute } from "@/lib/core";
 import { refuse } from "@/test/mock-core";
-import { addItem, barOf, NOW, resetKeys, rowIds, rowOf, seed, seedOutline, type Shell } from "./test-support";
+import {
+  addItem,
+  barOf,
+  failReads,
+  NOW,
+  resetKeys,
+  rowIds,
+  rowOf,
+  seed,
+  seedOutline,
+  type Shell,
+} from "./test-support";
 
 const DAY_PX = 72 / 7;
 
@@ -966,30 +977,6 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
     expect(updates(shell).map((command) => (command as { id: string }).id)).toEqual(["t1", "t1"]);
   });
-
-  /** Makes every read of the items, or of what `type` names, fail, as the core's own answer, while it is on. */
-  function failReads(type = "items") {
-    const internals = (
-      window as unknown as {
-        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
-      }
-    ).__TAURI_INTERNALS__;
-    const invoke = internals.invoke;
-    let failing = false;
-    internals.invoke = async (command, args, options) => {
-      const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
-      if (failing && query?.type === type) throw { kind: "storage", message: "storage: the index is busy" };
-      return invoke(command, args, options);
-    };
-    return {
-      on: () => {
-        failing = true;
-      },
-      off: () => {
-        failing = false;
-      },
-    };
-  }
 
   const retry = () => page.getByRole("button", { name: "Retry", exact: true });
 

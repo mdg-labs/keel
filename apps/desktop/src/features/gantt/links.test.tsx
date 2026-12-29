@@ -17,6 +17,7 @@ import {
   barOf,
   DHTMLX_DIALOGS,
   DOING,
+  failReads,
   linkIds,
   linkOf,
   NOW,
@@ -728,6 +729,48 @@ describe("removing a link", () => {
     await vi.waitFor(() => expect(linkIds()).toEqual(["dep2"]));
     // The core found no live dependency to remove, and the chart shows what it answered.
     expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();
+  });
+});
+
+describe("a dependency asked for after an edit whose items could not be read", () => {
+  it.each([
+    {
+      verb: "added",
+      press: () => dropLink("b", "d"),
+      sent: { type: "add_dependency", from: "b", to: "d" },
+    },
+    {
+      verb: "removed",
+      press: () => library.instance?.deleteLink("dep1"),
+      sent: { type: "remove_dependency", from: "a", to: "b" },
+    },
+  ])("is $verb only once the chart is read again, and nothing is planned from the old days meanwhile", async ({ verb, press, sent }) => {
+    const { shell } = await chart();
+    const reads = failReads();
+    reads.on();
+    const before = barOf("d")?.style.left;
+    rowOf("d")?.focus();
+    await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    const moved = barOf("d")?.style.left;
+    expect(moved).not.toBe(before);
+
+    const why = "the chart could not be refreshed after the edit before. storage: the index is busy";
+    press();
+    await vi.waitFor(() => expect(announcer()).toBe(`The dependency was not ${verb}: ${why}`));
+    await quiet();
+    expect(commands(shell, sent.type)).toEqual([]);
+    expect(barOf("d")?.style.left).toBe(moved);
+    rowOf("d")?.focus();
+    await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    await vi.waitFor(() => expect(announcer()).toBe(`Docs was not moved: ${why}`));
+    expect(commands(shell, "update_item")).toHaveLength(1);
+
+    reads.off();
+    press();
+    await vi.waitFor(() => expect(commands(shell, sent.type)).toEqual([sent]));
+    await quiet();
+    expect(barOf("d")?.style.left).toBe(moved);
   });
 });
 
