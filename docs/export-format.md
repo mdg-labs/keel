@@ -415,6 +415,9 @@ enabled. It does not bring back:
 
 - the keys: Keel assigns new ones, and `parent` is followed to the row whose `key` it names;
 - `created_at` and `updated_at`, which it ignores;
+- a `text` value stored as an empty string: the export writes it as an empty cell, like no value, so
+  the new item has no value, and a saved filter on "is empty" for the field, which leaves the old
+  item out, includes the new one;
 - what a CSV export does not hold, such as priorities, dependencies and attachments.
 
 A cell that names a deleted person or option, which the export still writes by name, is a problem
