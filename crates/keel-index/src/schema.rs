@@ -4,8 +4,8 @@
 //! mirrors the document as it is, and a merged document can hold states a command would refuse
 //! (a duplicate display key, an assignee that is not a person, ...).
 
-/// The version of the schema below. Changing any table, column or index here bumps it; an index
-/// written with another version is discarded and rebuilt, never migrated.
+/// The version of the schema below. Changing any table, column or index here bumps it; each
+/// version has an index file of its own, built from the document, never migrated.
 pub const INDEX_SCHEMA_VERSION: u32 = 6;
 
 /// Every table the index owns, in the order a rebuild empties them.

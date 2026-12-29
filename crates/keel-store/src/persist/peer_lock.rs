@@ -18,6 +18,19 @@
 //! usable the call fails. A lock that cannot be taken, or an error taking it, means "do not write as this
 //! peer"; nothing falls back to writing.
 //!
+//! # What a holder writes
+//!
+//! Builds of different schema versions can have one workspace open, and a build must not migrate
+//! the document under an older one that is writing it. So the holder of a slot also holds
+//! `writes-v<N>.lock` in the slot, `<N>` being the newest document schema version its build
+//! writes, taken right after `peer.lock` and kept as long. The number is in the file's name and
+//! the file is empty, because Windows lets no other process read a locked file. A file that
+//! nobody holds says nothing: an earlier holder left it. `older_writer` finds a held slot whose
+//! holder holds no such file for the version asked about, which every build that records nothing
+//! is, after waiting [`RECORD_WAIT`] for one that has taken `peer.lock` and not yet the other. It
+//! takes the locks shared and lets them go at once, so two processes that look do not see each
+//! other as holders, and it creates no file.
+//!
 //! # Waiting for a lock
 //!
 //! A lock that is released a moment late is waited for. On Unix a child process that is forked
@@ -82,6 +95,8 @@ pub(crate) const RETAKE_WAIT: Duration = Duration::from_secs(5);
 /// command, import, compaction or repair commit, the last also at the first open of a workspace)
 /// waits for the lock of the slot the core held until it dropped its store.
 pub(crate) const RELEASED_WAIT: Duration = Duration::from_millis(250);
+/// How long a held slot is given to show which schema version its holder writes.
+pub(crate) const RECORD_WAIT: Duration = Duration::from_millis(250);
 /// The pause between two attempts to take a lock that is held.
 const POLL: Duration = Duration::from_millis(5);
 
@@ -121,7 +136,8 @@ impl Drop for BusyHook {
     }
 }
 
-/// Installs `callback` for the lock waits of the calling thread: it runs once, after the first
+/// Installs `callback` for the lock waits of the calling thread, the wait for a held slot to
+/// show its holder's schema version among them: it runs once, after the first
 /// attempt that finds a lock held while the wait still has budget and before the wait sleeps,
 /// and the wait tries again afterwards however long the callback took. A test uses it to let go of the
 /// conflicting lock from inside the call that waits for it, so that the release does not
@@ -179,6 +195,7 @@ pub(crate) fn lock_exclusive(path: &Path, wait: Duration) -> Result<Option<File>
 }
 
 /// Takes `path` exclusively without waiting; `None` when another handle holds it.
+#[cfg(test)]
 pub(crate) fn try_lock_exclusive(path: &Path) -> Result<Option<File>> {
     lock_exclusive(path, Duration::ZERO)
 }
@@ -189,6 +206,97 @@ pub(crate) struct Slot {
     pub peer: PeerId,
     /// Held for as long as the process writes as `peer`.
     pub lock: File,
+    /// Held as long as `lock`: shows the schema version this process writes.
+    pub writes: File,
+}
+
+/// Takes the lock that shows the holder of the slot of `peer` writes schema `version`. Only the
+/// holder takes it exclusively, so what can be in the way is another process looking at it.
+fn record_version(layout: &Layout, peer: PeerId, version: u32) -> Result<File> {
+    let path = layout.peer_writes(peer, version);
+    lock_exclusive(&path, EXCLUSIVE_WAIT)?.ok_or_else(|| StoreError::Io {
+        path: path.display().to_string(),
+        message: "the schema version record of a held peer slot is locked".to_owned(),
+    })
+}
+
+/// Whether a process holds `path` exclusively; a file that is not there is held by nobody.
+fn is_held(path: &Path) -> Result<bool> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(io_err(path, &err)),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(err)) => Err(io_err(path, &err)),
+    }
+}
+
+/// Whether the holder of the slot of `peer` shows that it writes schema `version` or newer.
+fn records_at_least(layout: &Layout, peer: PeerId, version: u32) -> Result<bool> {
+    for recorded in layout.peer_written_versions(peer)? {
+        let Ok(recorded) = u32::try_from(recorded) else {
+            continue;
+        };
+        if recorded >= version && is_held(&layout.peer_writes(peer, recorded))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The client of a process, other than the holder of `own`, that holds a peer slot and does not
+/// show that it writes schema `version` or newer: an older build that has the workspace open for
+/// writing. `None` when there is none.
+pub(crate) fn older_writer(
+    layout: &Layout,
+    version: u32,
+    own: Option<PeerId>,
+) -> Result<Option<Client>> {
+    for peer in layout.peers()? {
+        if own == Some(peer) {
+            continue;
+        }
+        let deadline = Instant::now() + RECORD_WAIT;
+        while is_held(&layout.peer_lock(peer))? && !records_at_least(layout, peer, version)? {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return owner_client(layout, peer).map(Some);
+            }
+            run_busy_hook();
+            std::thread::sleep(left.min(POLL));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a process other than the holder of `own` holds a peer slot.
+pub(crate) fn another_holds_a_slot(layout: &Layout, own: Option<PeerId>) -> Result<bool> {
+    for peer in layout.peers()? {
+        if own != Some(peer) && is_held(&layout.peer_lock(peer))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The client the slot of `peer` belongs to, by its `owner` file.
+fn owner_client(layout: &Layout, peer: PeerId) -> Result<Client> {
+    let path = layout.peer_owner(peer);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(io_err(&path, &err)),
+    };
+    Ok(match text.lines().next() {
+        Some("app") => Client::App,
+        Some("cli") => Client::Cli,
+        Some("mcp") => Client::Mcp,
+        // No owner yet, or one this build does not know.
+        _ => Client::System,
+    })
 }
 
 fn owner_text(author: AuthorContext) -> String {
@@ -214,6 +322,8 @@ pub(crate) struct NewPeers<'a> {
     /// `keel-core` makes again after a failed command, import, compaction or repair commit (the
     /// last also at the first open of a workspace); `None` for every open that names none.
     pub released: Option<PeerId>,
+    /// The newest document schema version this build writes, which the slot's holder records.
+    pub writes: u32,
 }
 
 /// Takes the first free slot of the person and client whose log is clean, or makes a new one.
@@ -226,7 +336,7 @@ pub(crate) fn allocate(
 ) -> Result<Slot> {
     let wanted = owner_text(new.author);
     if let Some(peer) = new.released
-        && let Some(slot) = take_slot(layout, workspace, peer, &wanted, RELEASED_WAIT)?
+        && let Some(slot) = take_slot(layout, workspace, peer, &wanted, new.writes, RELEASED_WAIT)?
     {
         return Ok(slot);
     }
@@ -234,7 +344,8 @@ pub(crate) fn allocate(
         if new.released == Some(peer) {
             continue;
         }
-        if let Some(slot) = take_slot(layout, workspace, peer, &wanted, Duration::ZERO)? {
+        if let Some(slot) = take_slot(layout, workspace, peer, &wanted, new.writes, Duration::ZERO)?
+        {
             return Ok(slot);
         }
     }
@@ -250,6 +361,7 @@ fn take_slot(
     workspace: WorkspaceId,
     peer: PeerId,
     wanted: &str,
+    writes: u32,
     wait: Duration,
 ) -> Result<Option<Slot>> {
     if layout.peer_retired(peer).exists() {
@@ -266,6 +378,9 @@ fn take_slot(
     let Some(lock) = lock_exclusive(&layout.peer_lock(peer), wait)? else {
         return Ok(None);
     };
+    // Before anything that takes time, so that a process looking for older writers is not kept
+    // waiting for it.
+    let record = record_version(layout, peer, writes)?;
     // The mark is looked at again: a process that replaces a slot writes it while it still
     // holds the lock, so a mark written during the wait, or between the first look and the
     // attempt, is there by the time the lock is ours. The first look stays, so that a retired
@@ -278,7 +393,11 @@ fn take_slot(
     // record may be an append that never finished, or damage to records another process
     // already imported, and cutting them could hand out operation IDs that process holds.
     if log_is_clean(layout, workspace, peer)? {
-        Ok(Some(Slot { peer, lock }))
+        Ok(Some(Slot {
+            peer,
+            lock,
+            writes: record,
+        }))
     } else {
         Ok(None)
     }
@@ -329,15 +448,17 @@ fn new_slot(layout: &Layout, owner: &[u8], new: &NewPeers<'_>) -> Result<Slot> {
         // directory stays as it is when this fails; with no `owner` file nobody takes the slot.
         sync_dir(&updates)?;
         let lock_path = layout.peer_lock(peer);
-        let Some(lock) = try_lock_exclusive(&lock_path)? else {
+        // A process looking for writers may have the new file locked for a moment.
+        let Some(lock) = lock_exclusive(&lock_path, EXCLUSIVE_WAIT)? else {
             return Err(StoreError::Io {
                 path: lock_path.display().to_string(),
                 message: "a new peer directory is already locked".to_owned(),
             });
         };
+        let writes = record_version(layout, peer, new.writes)?;
         // The owner file marks the slot as usable, so it is written last and whole.
         write_atomic(&layout.peer_owner(peer), owner)?;
-        return Ok(Slot { peer, lock });
+        return Ok(Slot { peer, lock, writes });
     }
     Err(StoreError::Io {
         path: updates.display().to_string(),
@@ -367,6 +488,37 @@ mod tests {
         ));
         drop(first);
         assert!(try_lock_exclusive(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_holder_that_takes_its_schema_record_late_is_waited_for() {
+        let dir = ScratchDir::new("late-record");
+        let layout = Layout::new(dir.path());
+        let peer = PeerId::new(7);
+        std::fs::create_dir_all(layout.peer_dir(peer)).unwrap();
+        std::fs::write(layout.peer_owner(peer), b"mcp\nsomeone\n").unwrap();
+        let _held = try_lock_exclusive(&layout.peer_lock(peer))
+            .unwrap()
+            .expect("free");
+        assert_eq!(
+            older_writer(&layout, 5, None).unwrap(),
+            Some(Client::Mcp),
+            "a held slot without a record is an older writer"
+        );
+
+        let record = layout.peer_writes(peer, 5);
+        let taken = std::rc::Rc::new(RefCell::new(None));
+        let holder = std::rc::Rc::clone(&taken);
+        let _hook = on_lock_busy(move || {
+            *holder.borrow_mut() = try_lock_exclusive(&record).unwrap();
+        });
+        assert_eq!(older_writer(&layout, 5, None).unwrap(), None);
+        assert!(taken.borrow().is_some(), "the record was taken in the wait");
+        assert_eq!(
+            older_writer(&layout, 6, None).unwrap(),
+            Some(Client::Mcp),
+            "a record of an earlier version does not count"
+        );
     }
 
     #[test]

@@ -146,7 +146,7 @@ describe("the workspaces the menu lists", () => {
       .toBeInTheDocument();
   });
 
-  it("offers only New workspace and Rename workspace when the data folder holds just the open one", async () => {
+  it("offers only its own actions when the data folder holds just the open workspace", async () => {
     seed();
     await renderApp();
     await openMenu();
@@ -155,7 +155,7 @@ describe("the workspaces the menu lists", () => {
       .getByRole("menuitem")
       .elements()
       .map((item) => item.textContent);
-    expect(names).toEqual(["New workspace…", "Rename workspace…"]);
+    expect(names).toEqual(["New workspace…", "Rename workspace…", "Restore from a backup…"]);
   });
 
   it("shows a failed list as an error with a retry, and the open workspace is still shown", async () => {

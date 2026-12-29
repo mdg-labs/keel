@@ -2,11 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { datesText } from "@/features/calendar/dnd/drop";
+import { offerRetry, refetchConfirmed, useConfirmedByRead } from "@/features/calendar/dnd/refresh";
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "@/features/calendar/dnd/send-turn";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Command_Deserialize, LocalDate, NodeId, Query_Deserialize } from "@/lib/bindings.gen";
 import { ask, CoreError, workspaceSwitches } from "@/lib/core";
-import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import type { GanttItem } from "./data";
@@ -26,7 +26,6 @@ import {
   withMove,
 } from "./edits";
 import { type GanttLink, pairText } from "./links";
-import { childrenRead } from "./use-gantt-items";
 
 /** The edit that is on its way: what the chart shows of it until the items have been read again. */
 type Pending =
@@ -36,8 +35,15 @@ type Pending =
 /** What an edit sends: a command, or a read that gives it, which fails the edit when it fails. */
 type Run = Command_Deserialize | (() => Promise<Command_Deserialize>);
 
-/** How a send ended: the core made the change, or refused it (`message` is `null` for a read-only refusal, which has its toast). */
-type Sent = { type: "done" } | { type: "refused"; message: string | null };
+/**
+ * How a send ended: the core made the change, the core made it but the chart's reads could not be
+ * repeated afterwards (`unconfirmed`, with why), or the core refused it (`message` is `null` for a
+ * read-only refusal, which has its toast).
+ */
+type Sent =
+  | { type: "done" }
+  | { type: "unconfirmed"; message: string }
+  | { type: "refused"; message: string | null };
 
 /** How the send of a pointer edit ended: it was sent, or another edit was on its way. */
 type Outcome = Sent | { type: "busy" };
@@ -54,13 +60,13 @@ type RowPress = Press &
 type Refresh = "dates" | "move" | "link";
 
 /**
- * The reads the chart is drawn from: the items, the children of each parent, which give their
- * order, and the dependencies, which give the links and whether each is violated. A change of
- * dates changes all three, a move the first two, and a link the last.
+ * The reads the chart is drawn from: the items, in the order of the tree, and the dependencies,
+ * which give the links and whether each is violated. A change of dates changes both, a move the
+ * first and a link the last.
  */
 const READS: Record<Refresh, readonly string[]> = {
-  dates: ["items", "list_children", "list_dependencies"],
-  move: ["items", "list_children"],
+  dates: ["items", "list_dependencies"],
+  move: ["items"],
   link: ["list_dependencies"],
 };
 
@@ -79,6 +85,17 @@ async function storedMoveOf(move: RowMove): Promise<Command_Deserialize> {
     move,
     children.rows.map((row) => row.node.id),
   );
+}
+
+/** What a press says and how it ends, from how its send ended: `text` is what it says when it was made and when the core refused it. */
+function endedBy(outcome: Sent, text: { done: string; refused: string }): { said: string; end: KeyEnd } {
+  if (outcome.type === "unconfirmed") {
+    const said = `${text.done.replace(/\.$/, "")}, but the chart could not be refreshed. ${outcome.message}`;
+    return { said, end: { type: "unconfirmed", said } };
+  }
+  if (outcome.type === "done") return { said: text.done, end: { type: "sent" } };
+  const said = `${text.refused} ${outcome.message ?? "The workspace is read-only."}`;
+  return { said, end: { type: "refused", said } };
 }
 
 const SWITCHED = "The workspace was switched before the change was sent.";
@@ -112,11 +129,17 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null, today: 
  * the workspace that was left, so it says nothing over the one that is open now. `announce` tells
  * assistive technology what a key did.
  *
- * A pointer edit of a bar or a row is not picked up while another edit is on its way. A key is: it
- * waits, and is planned from the item as the core answered the edit before it, so that two keys
- * pressed one after the other move the bar twice. A link is: it has no drag of the chart to hold
- * off (the chart cannot ask), so its dependency is sent when the edit before it has been drawn,
- * and is drawn once the dependencies have been read again.
+ * A pointer edit of a bar or a row is not picked up while another edit is on its way, or while the
+ * items drawn are unconfirmed (below). A key is: it waits, and is planned from the item as the core
+ * answered the edit before it, so that two keys pressed one after the other move the bar twice. A
+ * link is: it has no drag of the chart to hold off (the chart cannot ask), so its dependency is sent
+ * when the edit before it has been drawn, and is drawn once the dependencies have been read again.
+ *
+ * When the reads cannot be repeated after the core made an edit, the edit stays drawn until a read
+ * of the items replaces it, keeps its Undo and is never sent again; an error toast offers a retry.
+ * Until the reads have been repeated, nothing is planned from the items or links drawn: a key, and
+ * a link that was dragged or asked to go, repeats them first, and is announced and not sent, with
+ * the presses behind it for the same row or link, when that fails as well.
  */
 export function useGanttCommands({
   projectId,
@@ -140,6 +163,37 @@ export function useGanttCommands({
   // they held: `drawn` makes the commit that the turn is given back after.
   const [, drawn] = useReducer((count: number) => count + 1, 0);
   const turn = useSendTurn();
+  // Set when the chart's reads could not be repeated after an edit the core made: the items drawn
+  // may be older than the core's answer, until a read of all of them succeeds.
+  const unconfirmed = useRef(false);
+  // Set while `pending` is kept over reads that failed: the next read of the items replaces it.
+  const kept = useRef(false);
+  useConfirmedByRead(readsOf("dates"), kept, unconfirmed, {
+    replaced: () => {
+      kept.current = false;
+      setPending(null);
+    },
+    confirmed: () => {
+      unconfirmed.current = false;
+    },
+  });
+
+  /** Repeats the chart's reads under the turn; why that failed, or `null`. */
+  async function confirm(): Promise<string | null> {
+    while (!turn.take()) await turn.idle();
+    try {
+      const failure = await refetchConfirmed(client, readsOf("dates"));
+      unconfirmed.current = failure !== null;
+      if (failure === null) {
+        kept.current = false;
+        setPending(null);
+      }
+      return failure;
+    } finally {
+      drawn();
+      await turn.release();
+    }
+  }
 
   /** Sends the edit of a pointer, which is not picked up while another edit is on its way. */
   async function send(
@@ -159,9 +213,12 @@ export function useGanttCommands({
     done: { title: string; description: string },
     failed: string,
   ): Promise<Sent> {
+    kept.current = false;
     if (next !== null) setPending(next);
     const refresh: Refresh = next === null ? "link" : next.type === "dates" ? "dates" : "move";
     const switches = workspaceSwitches();
+    // The edit stays drawn when its answer could not be read.
+    let keep = false;
     try {
       let executed: Awaited<ReturnType<typeof command.mutateAsync>>;
       try {
@@ -176,23 +233,20 @@ export function useGanttCommands({
       }
       if (switches === workspaceSwitches()) announceDestructive(executed, done);
       // The core reports the change through `core-changed`, which reads the items again; the new
-      // place is drawn until then, so the item does not jump back for a moment. The order of the
-      // children of the parent a row went under is read with them: the chart reads it only once
-      // that parent has more than one child, which this move may be what makes it, and rows with no
-      // order read yet stand in the order of their ranks.
-      await Promise.all([
-        client.refetchQueries({
-          queryKey: [CORE_QUERY_KEY],
-          type: "active",
-          predicate: (query) => readsOf(refresh)(query.queryKey),
-        }),
-        next?.type === "move"
-          ? client.fetchQuery({ ...childrenRead(next.move.home), staleTime: 0 }).catch(() => undefined)
-          : undefined,
-      ]);
-      return { type: "done" };
+      // place is drawn until then, so the item does not jump back for a moment.
+      const failure = await refetchConfirmed(client, readsOf(refresh));
+      if (failure === null) {
+        unconfirmed.current = false;
+        return { type: "done" };
+      }
+      if (switches !== workspaceSwitches()) return { type: "done" };
+      unconfirmed.current = true;
+      keep = next !== null;
+      kept.current = keep;
+      offerRetry({ title: `${done.title}, but the chart could not be refreshed`, message: failure, retry: confirm });
+      return { type: "unconfirmed", message: failure };
     } finally {
-      setPending(null);
+      if (!keep) setPending(null);
       if (next === null) drawn();
       await turn.release();
     }
@@ -224,12 +278,12 @@ export function useGanttCommands({
     turn.take();
     const { pending: next, command: run, done, failed } = reschedulingOf(change);
     const outcome = await perform(next, run, done, failed);
-    const said =
-      outcome.type === "done"
-        ? `${name} moved to ${datesText(change.after)}.`
-        : `${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`;
+    const { said, end } = endedBy(outcome, {
+      done: `${name} moved to ${datesText(change.after)}.`,
+      refused: `${name} was not moved.`,
+    });
     say(said);
-    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+    return end;
   }
 
   /** A dependency that was dragged between two bars, when its turn has come. */
@@ -254,9 +308,9 @@ export function useGanttCommands({
       { title: "Dependency added", description: text },
       "Could not add the dependency",
     );
-    const said = outcome.type === "done" ? `${text}.` : `The dependency was not added. ${outcome.message ?? "The workspace is read-only."}`;
+    const { said, end } = endedBy(outcome, { done: `${text}.`, refused: "The dependency was not added." });
     say(said);
-    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+    return end;
   }
 
   /** A dependency that was asked to go, when its turn has come. */
@@ -279,13 +333,29 @@ export function useGanttCommands({
       { title: "Dependency removed", description: text },
       "Could not remove the dependency",
     );
-    const said = outcome.type === "done" ? `${text}.` : `The dependency was not removed. ${outcome.message ?? "The workspace is read-only."}`;
+    const { said, end } = endedBy(outcome, { done: `${text}.`, refused: "The dependency was not removed." });
     say(said);
-    return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
+    return end;
   }
 
-  /** What a press asks, when its turn has come. */
-  function runPress(next: RowPress): Promise<KeyEnd> {
+  /**
+   * What a press asks, when its turn has come. While the items drawn are unconfirmed it repeats the
+   * chart's reads first, so that it is planned from the render that has them, and it is announced
+   * and not sent when that fails. A read-only workspace sends nothing, so nothing is repeated there.
+   */
+  async function runPress(next: RowPress): Promise<KeyEnd> {
+    if (unconfirmed.current && !latest.current.readOnly) {
+      const failure = await confirm();
+      if (failure !== null) {
+        const refused =
+          next.type === "key"
+            ? `${next.name} was not moved`
+            : `The dependency was not ${next.type === "add-link" ? "added" : "removed"}`;
+        const said = `${refused}: the chart could not be refreshed after the edit before. ${failure}`;
+        latest.current.announce(said);
+        return { type: "unconfirmed", said };
+      }
+    }
     if (next.type === "key") return moveByKey(next);
     return next.type === "add-link" ? addLinkOf(next) : removeLinkOf(next);
   }
@@ -301,7 +371,8 @@ export function useGanttCommands({
     const now = () => latest.current;
     // A key that waits for its turn holds the chart's pointer edits off as well: its edit is sent as
     // soon as the edit before it is answered, with no moment in between that a pointer could use.
-    const allowed = () => !now().readOnly && !turn.busy();
+    // While the items drawn are unconfirmed, a drag would be planned from them, so none is either.
+    const allowed = () => !now().readOnly && !turn.busy() && !unconfirmed.current;
 
     /** Sends a change of dates; the pending edit that shows it meanwhile is returned with it. */
     function reschedule(change: DateChange): Pending {

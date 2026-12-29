@@ -19,10 +19,11 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keel_core::{
-    ChangedEntity, Command, CustomOp, DateFilter, Direction, FieldType, Filter, HistoryEntity,
-    HistoryPage, ItemDetail, ItemPage, ItemQuery, ItemRow, NewStatus, NodeId, NodeKind, Page,
-    Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult, SearchExcerpt, SearchMatch,
-    SearchQuery, SortKey, SortSpec, StatusCategory, TextRange, Timestamp,
+    ChangedEntity, Command, CsvImportOptions, CustomOp, DateFilter, Direction, FieldType, Filter,
+    HistoryEntity, HistoryPage, ItemDetail, ItemPage, ItemQuery, ItemRow, NewStatus, NodeId,
+    NodeKind, Page, Patch, PersonKind, Place, Predicate, Priority, Query, QueryResult,
+    SearchExcerpt, SearchMatch, SearchQuery, SortKey, SortSpec, StatusCategory, TextRange,
+    Timestamp,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -406,6 +407,7 @@ fn results() -> Vec<(&'static str, QueryResult)> {
                 project: id(1),
                 description: "Text".to_owned(),
                 unreadable_fields: vec![id(5)],
+                version: "0a0b".to_owned(),
             }))),
         ),
         (
@@ -683,7 +685,7 @@ const RESULT_FIXTURES: &[(&str, &str)] = &[
     ("item", r#"{"type":"item","value":null}"#),
     (
         "item_detail",
-        r#"{"type":"item","value":{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"parent":"018f0000-0000-7000-8000-000000000001","shown_status":"018f0000-0000-7000-8000-000000000003","project":"018f0000-0000-7000-8000-000000000001","description":"Text","unreadable_fields":["018f0000-0000-7000-8000-000000000005"]}}"#,
+        r#"{"type":"item","value":{"node":{"id":"018f0000-0000-7000-8000-000000000006","kind":"task","title":"First","key":"ALPHA-1","key_aliases":["ALPHA-9"],"status":"018f0000-0000-7000-8000-000000000003","workflow":null,"enabled_fields":[],"next_item_number":null,"assignees":["018f0000-0000-7000-8000-000000000004"],"start_date":"2026-12-01","due_date":null,"priority":"low","rank":"80","field_values":{"018f0000-0000-7000-8000-000000000005":[1,"a",{"b":null}]},"attachments":[{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","file_name":"a.txt","size":12,"media_type":"text/plain","added_by":"018f0000-0000-7000-8000-000000000004","added_at":1700000000000}],"audit":{"created_at":1700000000000,"created_by":"018f0000-0000-7000-8000-000000000004","updated_at":1700000000001,"updated_by":"018f0000-0000-7000-8000-000000000004"},"tombstone":{"deleted_at":1700000000002,"deleted_by":"018f0000-0000-7000-8000-000000000004","cascaded_from":"018f0000-0000-7000-8000-000000000001"}},"parent":"018f0000-0000-7000-8000-000000000001","shown_status":"018f0000-0000-7000-8000-000000000003","project":"018f0000-0000-7000-8000-000000000001","description":"Text","unreadable_fields":["018f0000-0000-7000-8000-000000000005"],"version":"0a0b"}}"#,
     ),
     (
         "history",
@@ -1766,6 +1768,7 @@ fn sort_keys() -> Vec<SortKey> {
         SortKey::UpdatedAt,
         SortKey::DeletedAt,
         SortKey::Rank,
+        SortKey::Tree,
         SortKey::Custom { field: id(5) },
     ];
     for key in &all {
@@ -1779,6 +1782,7 @@ fn sort_keys() -> Vec<SortKey> {
             | SortKey::UpdatedAt
             | SortKey::DeletedAt
             | SortKey::Rank
+            | SortKey::Tree
             | SortKey::Custom { .. } => {}
         }
     }
@@ -2279,4 +2283,109 @@ fn what_a_client_may_leave_out_or_send_as_null_is_still_accepted() {
     ] {
         serde_json::from_value::<Query>(query).unwrap();
     }
+}
+
+#[test]
+fn the_types_of_the_csv_import_keep_their_json_form() {
+    let tmp = TempDir::new();
+    let mut core = create(&tmp.path("ws"));
+    core.execute(&author(1), create_project("Alpha", "ALPHA"))
+        .unwrap();
+    let project = common::project_id(&core, "ALPHA");
+
+    let sent = json!({
+        "map": [{"column": "status", "target": ""}],
+        "map_at": [{"position": 2, "column": "x", "target": ""}],
+        "delimiter": ";",
+    });
+    let options: CsvImportOptions = serde_json::from_value(sent.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&options).unwrap(), sent);
+    for refused in [
+        json!({"map": [], "map_at": [], "delimiter": null, "ignore": []}),
+        json!({"map": [{"column": "a", "target": "", "field": null}]}),
+        json!({"map_at": [{"position": 0, "column": "a", "target": "", "at": 0}]}),
+    ] {
+        let error = serde_json::from_value::<CsvImportOptions>(refused.clone()).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field"),
+            "{refused}: {error}"
+        );
+    }
+
+    let csv = "title;status;x\nA;Nowhere;1\nB;;2\n";
+    let planned = core
+        .plan_csv_import(project, csv.as_bytes(), &CsvImportOptions::default())
+        .unwrap();
+    let mut value = serde_json::to_value(&planned).unwrap();
+    assert_eq!(value["project"].take(), json!(project.to_string()));
+    let row = |number: u64, title: &str| {
+        json!({
+            "row": number, "type": "task", "title": title, "parent": null, "status": null,
+            "assignees": [], "start_date": null, "due_date": null, "fields": [],
+            "description": "",
+        })
+    };
+    assert_eq!(
+        value,
+        json!({
+            "project": null,
+            "delimiter": ";",
+            "columns": [
+                {"column": "title", "kind": "fixed", "target": "title", "field": null},
+                {"column": "status", "kind": "fixed", "target": "status", "field": null},
+                {"column": "x", "kind": "unmapped", "target": null, "field": null},
+            ],
+            "ignored_columns": ["x"],
+            "rows": [row(2, "A"), row(3, "B")],
+            "problems": [{
+                "row": 2,
+                "column": "status",
+                "reason": "no status of the project's workflow is named \"Nowhere\"",
+            }],
+        })
+    );
+    let ignored = core
+        .plan_csv_import(project, csv.as_bytes(), &options)
+        .unwrap();
+    let shown = serde_json::to_value(&ignored).unwrap();
+    assert_eq!(
+        shown["columns"][1],
+        json!({"column": "status", "kind": "ignored", "target": null, "field": null})
+    );
+    assert_eq!(
+        shown["columns"][2],
+        json!({"column": "x", "kind": "ignored", "target": null, "field": null})
+    );
+
+    let done = core.apply_csv_import(&author(1), &ignored).unwrap();
+    let value = serde_json::to_value(&done).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(
+        value["items"][0],
+        json!({"row": 2, "id": done.items[0].id.to_string(), "key": "ALPHA-1"})
+    );
+    assert_eq!(
+        value["executed"],
+        serde_json::to_value(&done.executed).unwrap()
+    );
+}
+
+/// The desktop shell takes and returns these, so each has a TypeScript type (ADR-0008).
+#[cfg(feature = "specta")]
+#[test]
+fn the_types_of_the_csv_import_are_bound() {
+    fn bound<T: specta::Type>() {}
+    bound::<CsvImportOptions>();
+    bound::<keel_core::CsvColumnMapping>();
+    bound::<keel_core::CsvPositionMapping>();
+    bound::<keel_core::CsvDelimiter>();
+    bound::<keel_core::CsvImportPlan>();
+    bound::<keel_core::CsvImportRow>();
+    bound::<keel_core::CsvImportField>();
+    bound::<keel_core::CsvImportColumn>();
+    bound::<keel_core::CsvColumnKind>();
+    bound::<keel_core::CsvImportParent>();
+    bound::<keel_core::CsvProblem>();
+    bound::<keel_core::CsvImported>();
+    bound::<keel_core::CsvImportedItem>();
 }

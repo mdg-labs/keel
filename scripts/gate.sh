@@ -36,6 +36,8 @@ fi
 
 run_step "bootstrap ($bootstrap)" bash -c "$bootstrap"
 run_step "adapter dependency rule" bash scripts/check-deps.sh
+# Before the Cargo steps, which would rewrite a Cargo.lock left behind by a version set by hand.
+run_step "versions agree" bash scripts/check-versions.sh
 run_step "cargo fmt" cargo fmt --all --check
 run_step "cargo clippy" cargo clippy --workspace --all-targets -- -D warnings
 run_step "cargo test" cargo test --workspace
@@ -43,5 +45,6 @@ run_step "bindings are current" bash scripts/check-bindings.sh
 run_step "frontend check" pnpm --dir apps/desktop run check
 run_step "cargo license check" cargo deny check licenses
 run_step "npm license check" bash scripts/check-npm-licenses.sh
+run_step "license notices are current" bash scripts/check-notices.sh
 
 echo "gate: all steps passed"

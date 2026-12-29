@@ -349,6 +349,17 @@ fn search_for_record(rest: &[u8], mut budget: usize) -> Search {
 pub(crate) struct LogWriter {
     file: File,
     path: PathBuf,
+    /// A test hook: how the next append fails.
+    fault: Option<AppendFault>,
+}
+
+/// Where a test makes the next append fail.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum AppendFault {
+    /// Before the record is written: the log is as it was.
+    BeforeWrite,
+    /// After the record is written and before it is flushed: the record is in the file.
+    AfterWrite,
 }
 
 impl LogWriter {
@@ -384,7 +395,12 @@ impl LogWriter {
         Self {
             file,
             path: path.to_path_buf(),
+            fault: None,
         }
+    }
+
+    pub(crate) const fn fail_next_append(&mut self, fault: AppendFault) {
+        self.fault = Some(fault);
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -395,8 +411,17 @@ impl LogWriter {
     /// command that produced `blob` be acknowledged.
     pub(crate) fn append(&mut self, blob: &[u8]) -> Result<(), StoreError> {
         let record = encode_record(blob)?;
-        self.file
-            .write_all(&record)
+        let fault = self.fault.take();
+        let injected = |at: AppendFault| match (fault, at) {
+            (Some(AppendFault::BeforeWrite), AppendFault::BeforeWrite)
+            | (Some(AppendFault::AfterWrite), AppendFault::AfterWrite) => {
+                Err(io::Error::other("an injected failure"))
+            }
+            _ => Ok(()),
+        };
+        injected(AppendFault::BeforeWrite)
+            .and_then(|()| self.file.write_all(&record))
+            .and_then(|()| injected(AppendFault::AfterWrite))
             .and_then(|()| self.file.sync_all())
             .map_err(|err| io_err(&self.path, &err))
     }

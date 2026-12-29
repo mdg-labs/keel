@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use keel_core::{
-    DEFAULT_PAGE_LIMIT, Direction, LocalDate, MAX_PAGE_LIMIT, NodeKind, Priority, SortKey,
-    SortSpec, StatusCategory, Timestamp,
+    CsvColumnMapping, CsvDelimiter, DEFAULT_PAGE_LIMIT, Direction, LocalDate, MAX_PAGE_LIMIT,
+    NodeKind, Priority, SortKey, SortSpec, StatusCategory, Timestamp,
 };
 
 use crate::when;
@@ -46,8 +46,10 @@ Environment:
   KEEL_AGENT      --agent; an empty value counts as not set
 
 Reading changes no task and writes no person. Like the app, opening a workspace migrates a
-document of an older version, repairs the states a merge left (a commit of the system author,
-reported in a note) and rebuilds an index that is missing.
+document of an older version (after writing a backup of it to `backups` in the data folder; if
+that cannot be written, nothing is migrated and the command fails), repairs the states a merge
+left (a commit of the system author, reported in a note) and rebuilds an index that is missing. While an older Keel has that workspace
+open for writing, it is not migrated: it opens read-only, with a note that names that process.
 
 Writing: every project and task command that changes something runs as the agent (--agent) and
 the client `cli`, and is one commit of the core, so it happens as a whole or not at all. The
@@ -61,6 +63,19 @@ workspace written by a newer Keel is read-only and refuses every write. With
 that changed nothing says so and exits with 0. `keel task create` with a description is two
 commands of the core (the task, then its description): when the second fails the task exists, the
 error names its key and says the description is missing, and the exit code is 1.
+
+`keel workspace restore` is not a change inside a workspace: it makes a workspace folder from
+a backup, and no history entry records it. A folder it replaces is moved to `replaced` in the
+data folder and never removed.
+
+`keel import csv` creates the tasks of a CSV file in a project, in one commit, or nothing: a file
+with any problem is refused with every problem, and no person, status, field or option is
+created. With --dry-run it prints the plan with its problems, writes nothing and exits with 0.
+
+`keel export json` prints a workspace or one project as the documented export format
+(docs/export-format.md), and `keel export csv` one project's tasks as a CSV table, each with or
+without --json; with -o they write the file and print nothing. CSV holds titles, names and
+descriptions exactly, but for the ' before a cell a spreadsheet would run as a formula.
 
 `keel query` and `keel exec` run any query or command of the core given as JSON, so that workflows,
 fields, people, views and batches are reachable too; see `keel exec --help`. Their answer is
@@ -81,7 +96,8 @@ pub struct Cli {
     /// Claude]
     #[arg(long, global = true, value_name = "NAME")]
     pub agent: Option<String>,
-    /// Print one JSON value on standard output instead of text
+    /// Print one JSON value on standard output instead of text (`export csv` prints CSV either
+    /// way)
     #[arg(long, global = true)]
     pub json: bool,
     #[command(subcommand)]
@@ -129,6 +145,16 @@ pub enum Command {
     },
     /// What changed, newest first: one task or project, or the whole workspace
     History(HistoryArgs),
+    /// Hand the data of a workspace to other tools
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
+    /// Create tasks from the data of other tools
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// Run one core query given as JSON and print its result as JSON
     #[command(after_help = QUERY_HELP)]
     Query(QueryArgs),
@@ -138,7 +164,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// Whether the command changes the workspace.
+    /// Whether `write` runs the command: one that changes a workspace or makes one, and `import`,
+    /// which with --dry-run only says what it would change.
     #[must_use]
     pub const fn writes(&self) -> bool {
         match self {
@@ -154,14 +181,16 @@ impl Command {
                 TaskCommand::List(_) | TaskCommand::Show { .. } | TaskCommand::Children { .. }
             ),
             Self::Exec(args) => !args.list,
-            Self::Workspace { .. }
-            | Self::Query(_)
+            Self::Import { .. } => true,
+            Self::Workspace { command } => matches!(command, WorkspaceCommand::Restore { .. }),
+            Self::Query(_)
             | Self::Search(_)
             | Self::Workflow { .. }
             | Self::Field { .. }
             | Self::Person { .. }
             | Self::View { .. }
-            | Self::History(_) => false,
+            | Self::History(_)
+            | Self::Export { .. } => false,
         }
     }
 }
@@ -170,6 +199,31 @@ impl Command {
 pub enum WorkspaceCommand {
     /// List the workspaces of the data folder
     List,
+    /// Write the workspace, its history and its attachments to one backup file
+    ///
+    /// Opening the workspace for it is the same open as for any read: it can first back up and
+    /// migrate a document of an older version and repair what a merge left.
+    Backup {
+        /// The file to write, by convention named *.keelbackup
+        file: PathBuf,
+        /// Replace the file if it exists
+        #[arg(long)]
+        force: bool,
+    },
+    /// Create a workspace in the data folder from a backup file
+    ///
+    /// The workspace keeps its ID: it is the same workspace, not a copy. The whole backup is
+    /// checked before anything is written. When the workspace is in the data folder already the
+    /// restore is refused. No workspace folder is ever deleted. It takes no --workspace and no
+    /// --agent, and it records no author.
+    Restore {
+        /// The backup file, as `workspace backup` or Keel before a migration wrote it
+        file: PathBuf,
+        /// When the workspace is there already, move its folder to `replaced` in the data
+        /// folder and restore; only while no process has that workspace open
+        #[arg(long)]
+        set_aside_existing: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -295,6 +349,68 @@ pub enum ViewCommand {
         #[command(flatten)]
         deleted: DeletedArgs,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExportCommand {
+    /// The whole workspace, or one project, as JSON in the format of docs/export-format.md
+    Json(ExportJsonArgs),
+    /// The tasks of one project as a CSV table, with the columns of docs/export-format.md
+    Csv(ExportCsvArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Create the tasks of a CSV file in a project, checked in full before anything is written
+    Csv(ImportCsvArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ImportCsvArgs {
+    /// The file: UTF-8, with a header row, separated by , or ; (docs/agent-access.md has the
+    /// columns)
+    pub file: PathBuf,
+    /// The project the tasks are created in (key prefix, name or ID)
+    #[arg(long, value_name = "KEY")]
+    pub project: String,
+    /// Read a column as this target: key, title, type, parent, status, assignees, start, due,
+    /// description or a field of the project (field:NAME for a field named like one of those).
+    /// With no target (COLUMN=) the column is not read. Repeat for several columns
+    #[arg(long, value_name = "COLUMN=TARGET", value_parser = parse_mapping)]
+    pub map: Vec<CsvColumnMapping>,
+    /// What separates the cells, , or ; [default: read from the header line]
+    #[arg(long, value_name = "DELIMITER", value_parser = parse_delimiter)]
+    pub delimiter: Option<CsvDelimiter>,
+    /// Print what would be created and every problem, and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportCsvArgs {
+    /// The project (key prefix, name or ID)
+    #[arg(long, value_name = "KEY")]
+    pub project: String,
+    /// Leave out the byte order mark, without which Excel on Windows misreads non-ASCII text
+    #[arg(long)]
+    pub no_bom: bool,
+    /// Write to this file instead of standard output; a file that is there is replaced
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct ExportJsonArgs {
+    /// Only this project (key prefix, name or ID), with the people, the workflow and the fields it
+    /// uses
+    #[arg(long, value_name = "KEY")]
+    pub project: Option<String>,
+    /// Include what is deleted, each entity saying who deleted it and when
+    #[arg(long)]
+    pub include_deleted: bool,
+    /// Write to this file instead of standard output; a file that is there is replaced
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Args)]
@@ -774,6 +890,26 @@ fn parse_field(text: &str) -> Result<FieldValue, String> {
         field: field.to_owned(),
         text: value.to_owned(),
     })
+}
+
+/// A column and its target, split at the last `=`, so that a column whose name holds one can be
+/// mapped. An empty target leaves the column out.
+fn parse_mapping(text: &str) -> Result<CsvColumnMapping, String> {
+    match text.rsplit_once('=') {
+        Some((column, target)) if !column.trim().is_empty() => Ok(CsvColumnMapping {
+            column: column.to_owned(),
+            target: target.to_owned(),
+        }),
+        _ => Err(format!("{text:?} is not COLUMN=TARGET")),
+    }
+}
+
+fn parse_delimiter(text: &str) -> Result<CsvDelimiter, String> {
+    match text {
+        "," => Ok(CsvDelimiter::Comma),
+        ";" => Ok(CsvDelimiter::Semicolon),
+        _ => Err(format!("{text:?} is not a delimiter: use , or ;")),
+    }
 }
 
 fn parse_since(text: &str) -> Result<Timestamp, String> {

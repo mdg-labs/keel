@@ -11,7 +11,18 @@ import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { execute } from "@/lib/core";
 import { refuse } from "@/test/mock-core";
-import { addItem, barOf, NOW, resetKeys, rowIds, rowOf, seed, seedOutline, type Shell } from "./test-support";
+import {
+  addItem,
+  barOf,
+  failReads,
+  NOW,
+  resetKeys,
+  rowIds,
+  rowOf,
+  seed,
+  seedOutline,
+  type Shell,
+} from "./test-support";
 
 const DAY_PX = 72 / 7;
 
@@ -482,20 +493,9 @@ async function orphaned(ids: readonly string[]) {
   const invoke = internals.invoke;
   internals.invoke = async (command, args, options) => {
     const answer = (await invoke(command, args, options)) as { type?: string; value?: { rows: { node: { id: string }; shown_parent?: string }[] } };
-    const query = command === "core_query" ? (args as { query: { type: string; parent?: string; include_deleted?: boolean } }).query : null;
+    const query = command === "core_query" ? (args as { query: { include_deleted?: boolean } }).query : null;
     if (!query || query.include_deleted || answer.type !== "items" || !answer.value) return answer;
     for (const row of answer.value.rows) if (row.shown_parent === "x") row.shown_parent = "p1";
-    if (query.type === "list_children" && query.parent === "p1") {
-      // The live children of the project: its own, then `o`, which is shown under it, in the order of the fixtures.
-      const own = answer.value.rows.filter((row) => row.node.id !== "o");
-      const orphan = shell.state.items.find((item) => item.id === "o");
-      const rows = ids.flatMap((id) =>
-        id === "o" && orphan
-          ? [{ node: orphan, shown_status: orphan.status, shown_parent: "p1", project: "p1" }]
-          : own.filter((row) => row.node.id === id),
-      );
-      answer.value = { rows, total: rows.length } as never;
-    }
     return answer;
   };
   await renderApp("/projects/p1/gantt");
@@ -976,6 +976,126 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     release();
     await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
     expect(updates(shell).map((command) => (command as { id: string }).id)).toEqual(["t1", "t1"]);
+  });
+
+  const retry = () => page.getByRole("button", { name: "Retry", exact: true });
+
+  it("stops the keys behind an edit whose items could not be read, keeps it drawn and undoable, and plans the next key from the items a retry reads", async () => {
+    const { shell } = await outline();
+    const reads = failReads();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toContain(
+        ", but the chart could not be refreshed. storage: the index is busy. The key pressed after it was not sent.",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // The edit is made once and still drawn; the key behind it was not planned from the old days.
+    expect(updates(shell)).toEqual([update("t1", set("2026-12-04"), set("2026-12-11"))]);
+    expect(daysOf("t1")).toBe("2026-12-04..2026-12-11");
+    await expect.element(page.getByRole("button", { name: "Undo", exact: true })).toBeInTheDocument();
+    await expect.element(retry()).toBeInTheDocument();
+
+    reads.off();
+    await retry().click();
+    await vi.waitFor(() => expect(retry().elements()).toHaveLength(0));
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-04..2026-12-11"));
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("t1", set("2026-12-05"), set("2026-12-12")));
+  });
+
+  it.each([
+    ["a bar", () => dragBar("t2", 2), updates],
+    ["a row", () => dragRow("t3", "e1", 0.1), moves],
+  ] as const)("picks up no drag of %s until the items of an edit that could not be read have been", async (_what, drag, sent) => {
+    const { shell } = await outline();
+    const reads = failReads();
+    reads.on();
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(retry()).toBeInTheDocument();
+    const before = sent(shell).length;
+    const rows = rowIds();
+    await drag();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(sent(shell)).toHaveLength(before);
+    expect(rowIds()).toEqual(rows);
+    expect(daysOf("t1")).toBe("2026-12-04..2026-12-11");
+    expect(daysOf("t2")).toBe("2026-12-12..2026-12-12");
+
+    reads.off();
+    await retry().click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await drag();
+    await vi.waitFor(() => expect(sent(shell)).toHaveLength(before + 1));
+  });
+
+  it("draws what the core holds after an Undo of an edit whose items could not be read", async () => {
+    const { shell } = await outline();
+    const reads = failReads();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await expect.element(retry()).toBeInTheDocument();
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-04..2026-12-11"));
+
+    // The error toast covers the toast's Undo button, so the shortcut takes the edit back.
+    reads.off();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-03..2026-12-10"));
+  });
+
+  it("draws what the core holds after an Undo of an edit after which only the dependencies could not be read", async () => {
+    await outline();
+    const reads = failReads("list_dependencies");
+    reads.on();
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(retry()).toBeInTheDocument();
+    expect(daysOf("t1")).toBe("2026-12-04..2026-12-11");
+
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-03..2026-12-10"));
+  });
+
+  it("reads the items before it plans a key pressed after an edit whose items could not be read, and says why when it cannot", async () => {
+    const { shell } = await outline();
+    const reads = failReads();
+    const release = hold(shell, "core_execute:update_item");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await expect.element(retry()).toBeInTheDocument();
+
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() =>
+      expect(announcer()).toBe(
+        "Design was not moved: the chart could not be refreshed after the edit before. storage: the index is busy",
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(updates(shell)).toHaveLength(1);
+
+    // With the items readable again the same key reads them first and moves the bar once more.
+    reads.off();
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("t1", set("2026-12-05"), set("2026-12-12")));
+    await vi.waitFor(() => expect(daysOf("t1")).toBe("2026-12-05..2026-12-12"));
   });
 
   it("does not send the keys that wait when the chart goes away", async () => {

@@ -1,13 +1,17 @@
-//! The Tauri commands that list, create and switch workspaces. Like the commands of
+//! The Tauri commands that list, create, switch, back up and restore workspaces. Like the commands of
 //! `commands.rs` they are thin adapters: what counts as a workspace, what a name may be and how a
 //! workspace opens are decisions of `keel-core`, and the shell only decides which one is open.
 //! The commands are `async` and run their work on the blocking pool, since listing reads every
 //! workspace's document and opening can take seconds.
 
-use keel_core::{WorkspaceId, WorkspaceSummary};
+use std::path::PathBuf;
+
+use keel_core::{KeelError, ValidationError, WorkspaceId, WorkspaceSummary};
+use serde::Serialize;
+use specta::Type;
 use tauri::State;
 
-use crate::commands::{CommandError, WorkspaceInfo, blocking};
+use crate::commands::{CommandError, WorkspaceInfo, blocking, require_workspace};
 use crate::state::AppState;
 
 /// Runs `work` with the state on the blocking pool.
@@ -68,13 +72,145 @@ pub async fn workspace_current(
     run(state, |state| state.session()?.summary()).await
 }
 
+/// Closes the open workspace before an update replaces the app, once the calls running on it
+/// have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
+/// same workspace again when the update was not installed.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn update_prepare(state: State<'_, AppState>) -> Result<(), CommandError> {
+    run(state, AppState::close_for_update).await
+}
+
+/// What `workspace_backup` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct WorkspaceBackup {
+    pub path: String,
+    /// The size of the file in bytes, in decimal digits: it can pass what a number holds exactly.
+    pub size: String,
+    /// A newer Keel wrote the workspace, so a restore of this file opens read-only.
+    pub restores_read_only: bool,
+    /// How many places of other processes' logs could not be read; what only they hold from there
+    /// on is not in the backup.
+    pub unread_changes: u32,
+    /// How many attachment files do not have the content their name says; they are in the backup
+    /// as they are.
+    pub mismatched_attachments: u32,
+}
+
+/// What `workspace_restore` came to, where it did not fail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum WorkspaceRestore {
+    Restored {
+        workspace: WorkspaceId,
+        name: Option<String>,
+        /// A newer Keel wrote the workspace, so it opens read-only.
+        read_only: bool,
+        /// `false` for a backup of the document only: the restored workspace has no attachments.
+        attachments_in_backup: bool,
+        /// The folders that held the workspace are here now.
+        set_aside: Vec<String>,
+    },
+    /// The workspace is there and was not to be set aside; nothing was written.
+    Exists {
+        name: Option<String>,
+        folders: Vec<String>,
+    },
+    /// A process has the folder to set aside open; nothing of the backup was written.
+    InUse { message: String },
+}
+
+fn count(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+/// Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
+/// replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
+/// reads `workspace` before the save dialog; when it is no longer the open one, the call is
+/// refused (`workspace_changed`) and nothing is written.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn workspace_backup(
+    state: State<'_, AppState>,
+    workspace: WorkspaceId,
+    path: PathBuf,
+) -> Result<WorkspaceBackup, CommandError> {
+    run(state, move |state| {
+        let session = state.session()?;
+        require_workspace(&session, workspace)?;
+        let (report, restores_read_only) = session
+            .backup(&path)
+            .map_err(|error| session.classify(error))?;
+        Ok(WorkspaceBackup {
+            path: report.path.display().to_string(),
+            size: report.size.to_string(),
+            restores_read_only,
+            unread_changes: count(report.left_out.len()),
+            mismatched_attachments: count(report.mismatched_attachments.len()),
+        })
+    })
+    .await
+}
+
+/// Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
+/// without opening it. A workspace that is there already is answered as `exists`, unless
+/// `set_aside_existing` is set: its folder is then moved to `replaced/`, for which the app closes
+/// its open workspace and opens it again, the restored one when that is the one it was.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn workspace_restore(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    set_aside_existing: bool,
+) -> Result<WorkspaceRestore, CommandError> {
+    run(state, move |state| {
+        match state.restore(&path, set_aside_existing)? {
+            Ok(report) => Ok(WorkspaceRestore::Restored {
+                workspace: report.workspace_id,
+                name: report.name,
+                read_only: report.read_only,
+                attachments_in_backup: report.attachments_in_backup,
+                set_aside: report
+                    .set_aside
+                    .iter()
+                    .map(|folder| folder.display().to_string())
+                    .collect(),
+            }),
+            Err(KeelError::Validation(ValidationError::WorkspaceExists {
+                name, folders, ..
+            })) => Ok(WorkspaceRestore::Exists { name, folders }),
+            Err(error @ KeelError::Validation(ValidationError::WorkspaceInUse { .. })) => {
+                Ok(WorkspaceRestore::InUse {
+                    message: error.to_string(),
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
+    })
+    .await
+}
+
+/// The folder of the backups Keel writes on its own before a migration (ADR-0014, point 11), when
+/// there is one: where the dialog that picks a backup to restore starts, since the data directory
+/// is in a hidden folder.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
+pub async fn backups_folder(state: State<'_, AppState>) -> Result<Option<String>, CommandError> {
+    run(state, |state| {
+        let folder = state.data_dir()?.join("backups");
+        Ok(folder.is_dir().then(|| folder.display().to_string()))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
     use keel_core::{
-        AuthorContext, Client, Command, Core, CoreConfig, PersonKind, Query, QueryResult,
+        AuthorContext, BackupOptions, Client, Command, Core, CoreConfig, PersonKind, Query,
+        QueryResult,
     };
     use tauri::test::{MockRuntime, mock_app};
     use tauri::{Manager, State};
@@ -403,6 +539,27 @@ mod tests {
     }
 
     #[test]
+    fn preparing_an_update_closes_the_workspace_and_a_retry_opens_the_same_one_again() {
+        let data = Dir::new();
+        let app = App::on(data.path());
+        let second = create(&app, "Second").unwrap();
+        open(&app, id_of(&second)).unwrap();
+        create_project(&app, "Alpha", "ALPHA");
+        let session = Arc::downgrade(&app.state().session().unwrap());
+
+        block_on(update_prepare(app.state())).unwrap();
+        assert!(session.upgrade().is_none(), "the workspace was let go of");
+        let Err(error) = block_on(workspace_current(app.state())) else {
+            panic!("no workspace is open");
+        };
+        assert!(matches!(error, CommandError::Startup { .. }), "{error:?}");
+
+        let info = block_on(crate::commands::workspace_info(app.state(), true)).unwrap();
+        assert_eq!(info.workspace.id, id_of(&second));
+        assert_eq!(project_names(&app), ["Alpha"]);
+    }
+
+    #[test]
     fn the_shell_commands_answer_with_the_error_of_a_start_that_failed() {
         let data = Dir::new();
         fs::write(data.path().join("workspaces"), b"x").unwrap();
@@ -464,5 +621,339 @@ mod tests {
         assert_eq!(info.person.kind, PersonKind::Human);
         assert_eq!(info.person.display_name, "Me");
         assert_eq!(info.person.email, None);
+    }
+
+    fn back_up(app: &App, file: &Path) -> Result<WorkspaceBackup, CommandError> {
+        let workspace = app.state().session().unwrap().workspace_id();
+        block_on(workspace_backup(app.state(), workspace, file.to_path_buf()))
+    }
+
+    fn restore(app: &App, file: &Path, set_aside: bool) -> Result<WorkspaceRestore, CommandError> {
+        block_on(workspace_restore(
+            app.state(),
+            file.to_path_buf(),
+            set_aside,
+        ))
+    }
+
+    /// An app on `data` whose workspace has the project Alpha, backed up to a file of `files`,
+    /// with the project Beta created after the backup.
+    fn backed_up(data: &Path, files: &Path) -> (App, WorkspaceSummary, PathBuf) {
+        let app = App::on(data);
+        create_project(&app, "Alpha", "ALPHA");
+        let file = files.join("home.keelbackup");
+        back_up(&app, &file).unwrap();
+        create_project(&app, "Beta", "BETA");
+        let open = current(&app);
+        (app, open, file)
+    }
+
+    #[test]
+    fn a_backup_is_the_open_workspace_and_replaces_the_file_that_is_there() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        let file = files.path().join("home.keelbackup");
+        fs::write(&file, b"the file the save dialog asked about").unwrap();
+
+        let report = back_up(&app, &file).unwrap();
+
+        assert_eq!(report.path, file.display().to_string());
+        assert_eq!(report.size, fs::metadata(&file).unwrap().len().to_string());
+        assert!(fs::read(&file).unwrap().starts_with(b"PK"));
+        assert!(!report.restores_read_only);
+        assert_eq!(report.unread_changes, 0);
+        assert_eq!(report.mismatched_attachments, 0);
+    }
+
+    #[test]
+    fn a_backup_for_a_workspace_that_was_left_is_refused_and_writes_no_file() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        let left = id_of(&current(&app));
+        let second = create(&app, "Second").unwrap();
+        open(&app, id_of(&second)).unwrap();
+
+        let refused = block_on(workspace_backup(
+            app.state(),
+            left,
+            files.path().join("home.keelbackup"),
+        ));
+
+        assert_eq!(
+            refused,
+            Err(CommandError::WorkspaceChanged {
+                message: format!("the workspace {left} is no longer the open one"),
+            })
+        );
+        assert_eq!(fs::read_dir(files.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_backup_counts_the_attachments_whose_content_does_not_match_their_name() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        let folder = current(&app)
+            .dir
+            .join("attachments")
+            .join("sha256")
+            .join("ab");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("c".repeat(62)), b"not what the name says").unwrap();
+
+        let report = back_up(&app, &files.path().join("home.keelbackup")).unwrap();
+
+        assert_eq!(report.mismatched_attachments, 1);
+    }
+
+    #[test]
+    fn a_backup_into_the_workspace_folder_is_refused_with_the_reason() {
+        let data = Dir::new();
+        let app = App::on(data.path());
+        let file = current(&app).dir.join("home.keelbackup");
+
+        let Err(error) = back_up(&app, &file) else {
+            panic!("a backup inside the workspace must be refused");
+        };
+
+        assert!(
+            matches!(error, CommandError::Validation { .. }),
+            "{error:?}"
+        );
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_workspace_a_newer_keel_wrote_backs_up_and_restores_read_only() {
+        let data = Dir::new();
+        let other = Dir::new();
+        let files = Dir::new();
+        let (dir, person) = {
+            let app = App::on(data.path());
+            let dir = current(&app).dir;
+            let person = first_person(&dir);
+            (dir, person)
+        };
+        keel_core::test_support::make_newer_than_this_build(
+            &dir,
+            AuthorContext::new(person, Client::App),
+        )
+        .unwrap();
+        let file = files.path().join("newer.keelbackup");
+        {
+            let app = App::on(data.path());
+            assert!(current(&app).read_only);
+            assert!(back_up(&app, &file).unwrap().restores_read_only);
+        }
+
+        let app = App::on(other.path());
+        let WorkspaceRestore::Restored {
+            workspace,
+            read_only,
+            ..
+        } = restore(&app, &file, false).unwrap()
+        else {
+            panic!("restored");
+        };
+        assert!(read_only);
+        assert!(open(&app, workspace).unwrap().read_only);
+    }
+
+    #[test]
+    fn a_backup_restores_into_another_data_folder_without_being_opened() {
+        let data = Dir::new();
+        let other = Dir::new();
+        let files = Dir::new();
+        let (source, original, file) = backed_up(data.path(), files.path());
+        drop(source);
+        let app = App::on(other.path());
+        let own = current(&app);
+
+        let restored = restore(&app, &file, false).unwrap();
+
+        assert_eq!(
+            restored,
+            WorkspaceRestore::Restored {
+                workspace: id_of(&original),
+                name: original.name.clone(),
+                read_only: false,
+                attachments_in_backup: true,
+                set_aside: Vec::new(),
+            }
+        );
+        assert_eq!(current(&app), own);
+        open(&app, id_of(&original)).unwrap();
+        assert_eq!(project_names(&app), ["Alpha"]);
+    }
+
+    #[test]
+    fn a_workspace_that_is_there_is_answered_as_that_and_nothing_is_touched() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let (app, original, file) = backed_up(data.path(), files.path());
+        let session = app.state().session().unwrap();
+
+        let answer = restore(&app, &file, false).unwrap();
+
+        assert_eq!(
+            answer,
+            WorkspaceRestore::Exists {
+                name: original.name.clone(),
+                folders: vec![original.dir.display().to_string()],
+            }
+        );
+        assert!(Arc::ptr_eq(&session, &app.state().session().unwrap()));
+        assert_eq!(project_names(&app), ["Alpha", "Beta"]);
+        assert!(!data.path().join("replaced").exists());
+    }
+
+    #[test]
+    fn setting_the_open_workspace_aside_opens_the_restored_one_in_its_place() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let (app, original, file) = backed_up(data.path(), files.path());
+
+        let WorkspaceRestore::Restored {
+            workspace,
+            set_aside,
+            ..
+        } = restore(&app, &file, true).unwrap()
+        else {
+            panic!("restored");
+        };
+
+        assert_eq!(workspace, id_of(&original));
+        let [folder] = &set_aside[..] else {
+            panic!("one folder was set aside: {set_aside:?}");
+        };
+        let folder = Path::new(folder);
+        assert!(folder.starts_with(data.path().join("replaced")));
+        assert!(folder.join("workspace.json").is_file());
+        let now = current(&app);
+        assert_eq!(now.id, original.id);
+        assert_ne!(now.dir, original.dir);
+        assert_eq!(project_names(&app), ["Alpha"]);
+        create_project(&app, "Gamma", "GAMMA");
+        assert_eq!(project_names(&app), ["Alpha", "Gamma"]);
+    }
+
+    #[test]
+    fn a_workspace_another_program_holds_is_in_use_and_the_app_opens_it_again() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let (app, original, file) = backed_up(data.path(), files.path());
+        let person = first_person(&original.dir);
+        let other = Core::open(
+            &original.dir,
+            CoreConfig::new(AuthorContext::new(person, Client::Mcp)),
+        )
+        .unwrap();
+
+        let answer = restore(&app, &file, true).unwrap();
+
+        let WorkspaceRestore::InUse { message } = answer else {
+            panic!("in use: {answer:?}");
+        };
+        assert!(
+            message.contains(&original.dir.display().to_string()),
+            "{message}"
+        );
+        assert_eq!(current(&app), original);
+        assert_eq!(project_names(&app), ["Alpha", "Beta"]);
+        assert!(!data.path().join("replaced").exists());
+        drop(other);
+    }
+
+    #[test]
+    fn a_file_that_is_no_backup_is_refused_and_the_open_workspace_is_there_after() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        create_project(&app, "Alpha", "ALPHA");
+        let open_before = current(&app);
+        let file = files.path().join("note.keelbackup");
+        fs::write(&file, b"not a zip archive").unwrap();
+
+        for set_aside in [false, true] {
+            let Err(error) = restore(&app, &file, set_aside) else {
+                panic!("a file that is no backup must be refused");
+            };
+            assert!(
+                matches!(&error, CommandError::Validation { message } if message.contains("not a backup")),
+                "{error:?}"
+            );
+            assert_eq!(current(&app), open_before);
+            assert_eq!(project_names(&app), ["Alpha"]);
+        }
+    }
+
+    #[test]
+    fn a_backup_of_the_document_only_says_that_it_held_no_attachments() {
+        let data = Dir::new();
+        let other = Dir::new();
+        let files = Dir::new();
+        let file = files.path().join("document.keelbackup");
+        {
+            let app = App::on(data.path());
+            app.state().session().unwrap().with_core(|core| {
+                core.backup(
+                    &file,
+                    BackupOptions {
+                        replace: false,
+                        document_only: true,
+                    },
+                )
+                .unwrap();
+            });
+        }
+        let app = App::on(other.path());
+
+        let answer = restore(&app, &file, false).unwrap();
+
+        assert!(
+            matches!(
+                answer,
+                WorkspaceRestore::Restored {
+                    attachments_in_backup: false,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+    }
+
+    #[test]
+    fn a_damaged_workspace_that_kept_the_app_from_starting_is_restored_over() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let (app, original, file) = backed_up(data.path(), files.path());
+        drop(app);
+        fs::remove_dir_all(original.dir.join("doc")).unwrap();
+        let app = App::on(data.path());
+        assert!(block_on(workspace_current(app.state())).is_err());
+
+        let WorkspaceRestore::Restored { workspace, .. } = restore(&app, &file, true).unwrap()
+        else {
+            panic!("restored");
+        };
+
+        open(&app, workspace).unwrap();
+        assert_eq!(project_names(&app), ["Alpha"]);
+    }
+
+    #[test]
+    fn the_backups_folder_is_given_once_keel_has_written_one() {
+        let data = Dir::new();
+        let app = App::on(data.path());
+        assert_eq!(block_on(backups_folder(app.state())).unwrap(), None);
+
+        fs::create_dir(data.path().join("backups")).unwrap();
+
+        assert_eq!(
+            block_on(backups_folder(app.state())).unwrap(),
+            Some(data.path().join("backups").display().to_string())
+        );
     }
 }

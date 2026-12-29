@@ -110,9 +110,9 @@ for "app not running"; both A and B are far inside the targets.
 ## Note (2026-12-16): the local processes share one index file
 
 The context left open whether each process keeps its own index or they share one. They share one:
-every process of a workspace uses `index.sqlite`, and the document version the file records, written
-in the same SQLite transaction as the rows it describes, decides who may use or write it. A process
-uses the file only when it records the version of its own document; it brings the file forward from
+every process of a workspace that has the same index schema uses one file, `index-v<N>.sqlite`
+(ADR-0014), and the document version the file records, written in the same SQLite transaction as
+the rows it describes, decides who may use or write it. A process uses the file only when it records the version of its own document; it brings the file forward from
 the version it records when that is an earlier version of its document (the history records of the
 commits since name the entities to write again); a file another process already brought to its
 version is used as it is, also when it holds a handle on the file from before; and it does not

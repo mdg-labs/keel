@@ -1,4 +1,10 @@
-import { BriefcaseIcon, ChevronsUpDownIcon, PencilIcon, PlusIcon } from "lucide-react";
+import {
+  ArchiveRestoreIcon,
+  BriefcaseIcon,
+  ChevronsUpDownIcon,
+  PencilIcon,
+  PlusIcon,
+} from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -18,6 +24,7 @@ import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
 import { RenameWorkspaceDialog } from "./rename-workspace-dialog";
+import { useRestoreBackup } from "./restore";
 import { folderName, useOpenWorkspace, useWorkspaces } from "./use-workspaces";
 
 /** The shape of the workspace rows that are coming: the briefcase icon and a name. */
@@ -71,16 +78,18 @@ function WorkspaceRow({
 
 /**
  * The header of the sidebar: the name of the open workspace, which opens a menu with the other
- * workspaces of the data folder, "New workspace…" and "Rename workspace…". The list is read when
- * the menu opens. A workspace that cannot be read is listed and cannot be chosen; one that is
- * read-only is badged. Choosing one opens it and shows it from the start page; when that fails
- * the menu stays open with the error, and the workspace that was open is still the one shown.
+ * workspaces of the data folder, "New workspace…", "Rename workspace…" and "Restore from a
+ * backup…". The list is read when the menu opens. A workspace that cannot be read is listed and
+ * cannot be chosen; one that is read-only is badged. Choosing one opens it and shows it from the
+ * start page; when that fails the menu stays open with the error, and the workspace that was open
+ * is still the one shown.
  */
 export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) {
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<"new" | "rename" | null>(null);
   const workspaces = useWorkspaces(open);
   const switching = useOpenWorkspace();
+  const restoreBackup = useRestoreBackup();
   const readOnly = useReadOnly();
 
   function onOpenChange(next: boolean) {
@@ -157,6 +166,16 @@ export function WorkspaceSwitcher({ workspaceName }: { workspaceName: string }) 
               <MenuItem disabled={switching.isPending || readOnly} onClick={() => pick("rename")}>
                 <PencilIcon />
                 Rename workspace…
+              </MenuItem>
+              <MenuItem
+                disabled={switching.isPending}
+                onClick={() => {
+                  setOpen(false);
+                  restoreBackup();
+                }}
+              >
+                <ArchiveRestoreIcon />
+                Restore from a backup…
               </MenuItem>
             </MenuPopup>
           </Menu>

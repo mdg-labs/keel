@@ -4,9 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import type { LocalDate } from "@/lib/bindings.gen";
+import { formatAbsoluteDate } from "@/lib/relative-date";
 import { useReadOnly } from "@/lib/read-only";
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
 const LOCAL_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -29,8 +28,7 @@ export function toLocalDate(date: Date): LocalDate {
 
 /** A date-only value as the calendar day it names in any time zone. */
 export function formatLocalDate(value: LocalDate): string {
-  const parsed = new Date(`${value}T00:00:00Z`);
-  return Number.isNaN(parsed.getTime()) ? value : dateFormat.format(parsed);
+  return formatAbsoluteDate(value);
 }
 
 /**

@@ -8,14 +8,15 @@ under yours. The design is in [ARCHITECTURE.md](../ARCHITECTURE.md) section 6 an
 [ADR-0012](adr/0012-agent-access-process-model.md).
 
 This guide is for Windows 11. The commands run in Git Bash and in PowerShell unless it says
-otherwise. The installer of M5 will ship both programs; until then you build them from the
+otherwise. The Keel installer puts both programs next to the app; you can also build them from the
 repository.
 
 ## Before you start: a workspace
 
-Neither program creates a workspace. The app creates one called "My workspace" the first time it
-starts, so start the app once (see [Development setup](development.md)) before you use `keel` or
-`keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
+Neither program creates a new workspace (`keel` can bring one back from a
+[backup](#restore)). The app creates one called "My workspace" the first time it
+starts, so start the app once (the installed one, or from the repository as
+[Development setup](development.md) describes) before you use `keel` or `keel-mcp`. Without a workspace, `keel-mcp` ends with `there is no workspace in <folder>` and
 `keel workspace list` prints `No workspaces.`.
 
 All three programs find the workspaces in the data folder: `%APPDATA%\Keel`, or the folder in the
@@ -33,6 +34,44 @@ the folder that holds your real projects, and keep the data folder out of OneDri
 ([development setup](development.md#where-the-repository-lives)).
 
 ## Install `keel` and `keel-mcp`
+
+### With the installer
+
+The installer installs `keel.exe` and `keel-mcp.exe` in the app's install folder, next to
+`keel-desktop.exe`, built from the same commit as the app. They need no Rust toolchain. It installs
+for the current user, into `%LOCALAPPDATA%\Keel` unless you choose another folder. It does not add
+that folder to `PATH`, so run the programs by their full path. In PowerShell:
+
+```powershell
+& "$env:LOCALAPPDATA\Keel\keel.exe" --version
+& "$env:LOCALAPPDATA\Keel\keel-mcp.exe" --version
+```
+
+In Git Bash:
+
+```bash
+"$LOCALAPPDATA/Keel/keel.exe" --version
+"$LOCALAPPDATA/Keel/keel-mcp.exe" --version
+```
+
+Where this guide writes `keel` or `keel-mcp`, use that path.
+
+An update is a new run of the installer, which replaces both programs. Close the Claude Code
+sessions that use `keel-mcp` first: Windows does not let a running program's file be replaced, and
+the installer looks only for a running app.
+
+To build the installer yourself, you need the whole
+[development setup](development.md#prerequisites). From the repository root, in Git Bash:
+
+```bash
+pnpm --dir apps/desktop install --frozen-lockfile
+bash scripts/build-installer.sh
+```
+
+The installer is `target/release/bundle/nsis/Keel_<version>_x64-setup.exe`.
+`pnpm --dir apps/desktop tauri build` on its own builds one without the two programs.
+
+### From the repository
 
 You need the Rust toolchain of the [development setup](development.md#prerequisites); the two
 programs need no Node. From the repository root:
@@ -77,8 +116,22 @@ This changes your Claude Code settings, so run it yourself. The syntax is from t
 documentation, [Connect Claude Code to tools via MCP](https://code.claude.com/docs/en/mcp)
 ("Adding a local stdio server", "Scopes").
 
+For the programs built from the repository:
+
 ```bash
 claude mcp add --transport stdio --scope user keel -- keel-mcp
+```
+
+For the installed server, give its full path. In PowerShell:
+
+```powershell
+claude mcp add --transport stdio --scope user keel -- "$env:LOCALAPPDATA\Keel\keel-mcp.exe"
+```
+
+In Git Bash:
+
+```bash
+claude mcp add --transport stdio --scope user keel -- "$LOCALAPPDATA/Keel/keel-mcp.exe"
 ```
 
 Everything before `--` is for `claude`; everything after it is the server's command line, passed
@@ -96,7 +149,8 @@ claude mcp add --transport stdio --scope user keel -- keel-mcp --agent "Claude C
   between it and the server name (`--env KEEL_AGENT="Claude Code" --transport stdio keel -- keel-mcp`),
   because a name that follows `--env` directly is read as another `KEY=value`.
 - The documentation page names no Windows-specific step for a stdio server. `keel-mcp.exe` is a
-  native program that is on `PATH` after the install, so its bare name is the command.
+  native program: its full path is the command for the installed one, and its bare name is enough
+  for the one built from the repository, which is on `PATH`.
 - `claude mcp list` shows whether the server connects, `claude mcp get keel` shows its entry,
   `claude mcp remove keel` removes it, and `/mcp` in a session shows its status.
 
@@ -144,8 +198,9 @@ key (`GRD-7`) or ID.
 | `delete_task`, `restore_task` | `task delete`, `task restore` |
 
 `keel <command> --help` has every option. Reads print text for people; add `--json` for one JSON
-value on standard output. A list is one page: `--limit` (1 to 1000, default 100) and `--offset`, and
-the answer says how many there are.
+value on standard output. The [exports](#export) print their own format either way: `export json`
+JSON and `export csv` CSV. A list is one page: `--limit` (1 to 1000, default 100) and `--offset`,
+and the answer says how many there are.
 
 Creating, changing, moving, deleting and restoring workflows, custom field definitions, people and
 saved views, and batches of commands, have no tool and no subcommand of their own. They are
@@ -159,6 +214,22 @@ Behaviour of the server worth knowing:
 - An answer to a change says `changed`. `changed: false` means it was already so, and nothing was
   written. A tool error that carries `"changed": true` means the change was made and the answer
   could not be completed: do not repeat the call.
+- A write that fails is one of three errors, and only the first says that nothing was written. Its
+  `kind` tells which. `storage` (without `changed`): the core read the workspace again and it holds
+  nothing of the command, so the call may be repeated. `recovered`: the command's commit reached
+  the log and the write failed after that (its flush may not have completed), and the workspace
+  read again holds the commit, which the core finds by the command's ID. It carries `"changed":
+  true`, and `command_id`, `version` (the document version after the command) and `created` (the
+  entities the command created, each as `{"type": …, "id": …}`: `project` for `create_project`,
+  `item` for `create_task` and `dependency` for `add_dependency`; empty for a call that creates
+  nothing, such as `update_task`). It has none of a successful answer's `key`, `id` or view: do not
+  repeat the call, and read the task or project to see the result (a created project or task by
+  the `project` or `item` ID in `created`; a `dependency` entry has no read of its own, and
+  `get_task` lists the dependency). `outcome_unknown` (without `changed`): the commit was made and
+  the core cannot say whether the log holds it, because the workspace could not be read again or it
+  changed in other ways too: read the workspace before repeating the call, and open it again first
+  when it is closed. `changed: true` is told only when the core found the commit, never from a version
+  alone.
 - A dependency makes `task` wait for `depends_on` (`keel task depend KEEL-3 --on KEEL-2`: KEEL-3
   starts after KEEL-2 is due); both are keys or IDs of tasks of one project. `get_task` and `keel
   task show` list the dependencies of a task in both directions: `depends_on` (`Depends on` in the
@@ -178,7 +249,8 @@ Behaviour of the server worth knowing:
   where `null` clears the field.
 - A line that starts with `note:` after an answer's JSON tells what could make the answer
   incomplete: a repair that normalization made, damage in another process's log, a workspace that a
-  newer Keel made read-only (which refuses every change).
+  newer Keel made read-only, or that is read-only because an older Keel had it open when it was to
+  be upgraded (either refuses every change).
 
 Example: a call of `create_task` and the answer's first fields.
 
@@ -189,6 +261,228 @@ Example: a call of `create_task` and the answer's first fields.
 ```text
 {"action":"created","changed":true,"id":"01a2843e-c056-7342-9fa9-9ce88bda0d2a","key":"GRD-7","kind":"task", ...}
 ```
+
+## Export
+
+`keel export json` writes the workspace, or one project with `--project <key>`, as documented,
+versioned JSON for other tools: [the export format](export-format.md). It prints the JSON, with or
+without `--json`; with `-o <file>` it writes the file, replacing one that is there, and prints
+nothing. `--include-deleted` adds what is deleted. The server has no tool for it.
+
+`keel export csv --project <key>` writes the items of one project as a CSV table for
+spreadsheets, with [these columns](export-format.md#csv). It prints CSV with or without `--json`,
+and takes `-o <file>` in the same way; `--no-bom` leaves out the byte order mark. The server has
+no tool for it either.
+
+```bash
+keel export json --project GRD -o garden.json
+keel export csv --project GRD -o garden.csv
+```
+
+In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
+
+## Import
+
+`keel import csv <file> --project <key>` creates the tasks of a CSV file in a project. The whole
+file is checked before anything is written: when any row has a problem, **nothing is written**, the
+exit code is 1 and every problem is listed with its row, its column and the reason. A file without
+problems is written as one commit of the agent (the agent's first write also writes its person, as
+for every command). Import only creates: it changes no existing task, and it creates no person,
+status, field or option. The server has no tool for it.
+
+```bash
+keel import csv garden.csv --project GRD --dry-run    # what would be created, and every problem
+keel import csv garden.csv --project GRD
+keel import csv jira.csv --project GRD --map "Summary=title" --map "Issue key=key"
+keel import csv garden.csv --project GRD --map "status="    # the status column is not read
+```
+
+`--dry-run` prints the plan, writes nothing and exits with 0, also when the plan has problems; it
+works on a read-only workspace, which refuses the import itself.
+
+### Columns
+
+The first row is the header. These names, which are the ones
+[`keel export csv`](export-format.md#csv) writes, are recognised ignoring case and surrounding
+spaces. A column of any other name is ignored and listed. Only `title` is required, and a row needs
+no value in any other column (except a required custom field).
+
+| Column | What the import does with it |
+|--------|------------------------------|
+| `key` | Only names the row for the `parent` cells of the file. Keel gives each task a new key. |
+| `title` | The title. |
+| `type` | `epic`, `task` or `subtask`; `task` when the cell is empty or there is no column. |
+| `parent` | The `key` cell of another row of the file, else the key of an existing task of the project. Empty: directly under the project. |
+| `status` | The name of a status of the project's workflow. Empty: the workflow's initial status. |
+| `assignees` | Names of people, separated by `;`. An email or ID works too. |
+| `start`, `due` | A date `YYYY-MM-DD`. No other format is read. |
+| a custom field enabled for the project, by its name | See below. |
+| `description` | Markdown, as it is. |
+| `created_at`, `updated_at` | Ignored: the import does not set them. |
+
+A custom value is read by the field's type: `text` and `url` as they are; `number` with a decimal
+point (`2.5`, not `2,5`); `date` as `YYYY-MM-DD`; `single_select` as the name of an option;
+`multi_select` as names of options separated by `;`; `person` as the name of a person;
+`checkbox` as `true` or `false`, in any case. An empty cell is no value.
+
+There is no column for the priority, and the export writes none: priorities, dependencies and
+attachments do not come over.
+
+A file of another tool is read with `--map "<column>=<target>"`, repeated for several columns. A
+target is one of the names above (but not `created_at` or `updated_at`) or a field of the project
+by name or ID; `field:<name>` means the field when it is named like one of those columns. The text
+is split at its last `=`. A column that `--map` reads takes its target from a column that is named
+so.
+
+### Leaving a column out
+
+`--map "<column>="`, with no target, leaves a column out: none of its values is read, so none is a
+problem, and the plan lists the column as `ignored`. It is for a column whose name the import knows
+and whose values should not come over, such as a `status` the project's workflow does not have; the
+tasks then get what they get without the column. A column the import does not know needs no
+mapping.
+
+- An ignored column claims no target: another column that is named so, or that `--map` names, is
+  still read as it.
+- Ignoring the title column without reading another as `title` is a problem: every task needs a
+  title. So is leaving out a column that holds a required custom field.
+- Without the `key` column no row is named, so a `parent` cell can only name a task of the project.
+- The rules of `--map` hold: a column the file does not have, a name two columns share and a column
+  mapped twice are problems.
+- `--map` names a column by its name only. An export of a project with a field named like a fixed
+  column has two columns of one name, and `--map` reaches neither: remove one from the file, or
+  rename the field. The core also takes a column by its place in the header (`map_at`, with places
+  counted from 0 as in `columns`); the CLI has no spelling for that.
+- The limits of [the file](#the-file) count an ignored column like any other.
+- A header laid out like the export is still read by position, whichever of its columns are left
+  out.
+
+### What is a problem
+
+- A value that does not resolve: a status, person or option that the project does not have, that is
+  deleted, or whose name two of them bear. When a live and a deleted one share a name, the live one
+  is taken.
+- A name that holds a `;`, also a deleted one's, in `assignees` or a `multi_select` cell: it
+  cannot be told apart from two names. A cell with several values reports its first problem.
+- A parent that is neither a key of the file nor of a task of the project, a key two rows have and
+  a third one names, a cycle, and a place the hierarchy does not allow (a subtask goes under a
+  task).
+- What any new task is refused for: an empty title or one over 500 characters, a due date before
+  the start date, a required field without a value, a text over 10,000 characters, a URL that is not
+  `http` or `https`.
+- Two columns that are read as the same thing, and no column for the title.
+- A row with another number of cells than the header.
+
+A field can have the name of another column. A header that begins with the export's first eight
+columns and ends with its last three is read by position, as the export writes it, so the columns
+between are fields. In any other file such a name means the fixed column; use `field:` in `--map`
+for the field.
+
+### The file
+
+- UTF-8, with or without a byte order mark. In Excel, save as "CSV UTF-8".
+- Cells separated by `,` or `;`: `;` when the header line has more of them than of `,` outside
+  quotes, else `,`. `--delimiter ","` or `--delimiter ";"` says which.
+- Quoted as RFC 4180 has it, with LF or CRLF line ends. A quoted cell that is not closed, or that
+  has text after its closing quote, refuses the file.
+- The `'` that the export writes before a cell a spreadsheet would run as a formula is taken off
+  again ([the rule](export-format.md#cells-that-would-run-as-formulas)). Another apostrophe stays.
+- Rows without any text are skipped. Row numbers count the header as row 1 and a row with line
+  breaks inside quotes as one row; empty lines are not counted.
+- At most 5,000 rows, 200 columns and 32 MiB; split a larger file. The header line is at most
+  64 KiB and a column name at most 200 characters.
+
+Parents are created before the tasks under them, and tasks under one parent keep the order of their
+rows. If the workspace changes between the check and the write (the app or another agent wrote
+meanwhile), nothing is imported and the error has the kind `conflict`: run the command again.
+
+With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
+`rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
+`value`). `columns` lists every column of the file in the order of the header, each with:
+
+| Key | Value |
+|-----|-------|
+| `column` | The name in the header. |
+| `kind` | `fixed` (read as a column of the table above), `field` (read as a custom field), `ignored` (left out by `--map`) or `unmapped` (not read: a name the import does not read, a target another column has, or a problem of the column). |
+| `target` | The column of the table above, or the name of the field; `null` when the column is not read. |
+| `field` | The ID of the field for `field`, which tells it from a column of the same name; else `null`. |
+
+`ignored_columns` names the `unmapped` columns; those left out by `--map` are not among them. An
+import prints `changed`, `project`, `items` (each with its `row`, `id` and
+`key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`
+that also holds `problems` and `ignored_columns`.
+
+## Backup
+
+`keel workspace backup <file>` writes the whole workspace, with its history and its attachments,
+to one file, by convention named `*.keelbackup`. It is a zip archive (rename a copy to `.zip` to
+look inside it); [ADR-0014](adr/0014-persistence-on-disk.md) describes what it holds. The server
+has no tool for it.
+
+```bash
+keel workspace backup garden.keelbackup
+```
+
+A file that exists is not replaced without `--force`, and a destination inside the workspace folder
+is refused. The command prints where the backup is, how many files it holds and its size; with
+`--json` it prints the report, which lists every file with its size and SHA-256. It warns about an
+attachment whose content does not match its name, and about a log it could not read in full, whose
+unread changes the backup therefore may lack (`mismatched_attachments` and `left_out` in the
+report); the exit code is 0 then, because the backup was written.
+
+The backup itself changes nothing in the workspace, and it works on a read-only one. Opening the
+workspace for it is the same open as for any read: it migrates a document of an older version and
+repairs what a merge left.
+
+Keel also writes a backup on its own. Before an open (by the app, `keel` or `keel-mcp`) migrates a
+workspace to a newer version, it saves the document as it was, without attachments, to
+`backups/<workspace id>/pre-schema-v<version>-<time>.keelbackup` in the data folder, and Keel
+never removes it. If that file cannot be written, nothing is migrated and the open fails with the
+reason.
+
+## Restore
+
+`keel workspace restore <file>` makes a workspace in the data folder from a backup file, on this
+machine or another one. It is the same workspace: it keeps its ID, its history and the attachments
+the backup holds. The server has no tool for it, and it takes no `--workspace` and no identity: it
+is not a change inside a workspace, so the history does not record it.
+
+```bash
+keel workspace restore garden.keelbackup
+```
+
+The whole file is checked before anything is written. A file that is cut off, has a checksum that
+does not match, or has a newer backup format than this `keel` reads is refused. A backup of a
+workspace that a newer Keel wrote restores and opens read-only. The command prints where the
+workspace is; with `--json` it prints the report.
+
+**When the workspace is there already**, the restore is refused and names it. To replace it, close
+the app and every other program that has it open, and run:
+
+```bash
+keel workspace restore garden.keelbackup --set-aside-existing
+```
+
+The old folder is moved to `replaced/<workspace id>-<time>/` in the data folder, with everything in
+it. Keel never deletes it; remove it yourself once you no longer need it. If a program still has the
+workspace open, the restore is refused and nothing is moved. A restore does not merge: what was
+changed after the backup was made is only in the folder that was set aside.
+
+**A backup of the document only**, such as the one Keel writes before a migration, restores without
+attachment files, and the command says so. Those of a folder that was set aside stay there, in its
+`attachments/`. To go back to an older version of Keel after a migration, restore that backup with
+`--set-aside-existing` using the newer `keel`, and then open the workspace only with the older
+Keel: a newer one migrates it again.
+
+**If a restore fails**, it removes what it wrote and moves back what it had set aside. A folder
+named `<workspace id>-restored` with only `workspace.lock` in it may stay in `workspaces/`: it is
+not a workspace, and the next restore uses it. When the message says the workspace is restored but
+not flushed, it is in place. **If it is stopped halfway** (the machine was switched off), run it
+again: what it left is not a workspace, and the next restore clears it. If you start the app first
+and there is no other workspace, it creates "My workspace" in that place, with an ID of its own,
+and the restore still works next to it. If `keel workspace list` does not show your workspace and a
+folder for it is in `replaced/`, you can instead close Keel and move that folder back into
+`workspaces/`.
 
 ## `keel query` and `keel exec`
 
@@ -254,9 +548,13 @@ refused with exit code 2, so that a missing value is not taken for the text. A M
 
 Without `--json` an error is one `keel: <message>` line (or several) on standard error. With
 `--json`, standard error holds one object, `{"kind": "...", "message": "..."}`. The kinds are the
-core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`), `usage` for exit code 2 and
-`output`. An unknown or ambiguous name lists the candidates, with their IDs. A note that is not an
-error (a workspace of a newer Keel opened read-only, a repair the open made) comes first, as
+core's (`validation`, `not_found`, `read_only`, `conflict`, `storage`, `recovered`,
+`outcome_unknown`), `usage` for exit code 2 and `output`. The last two kinds are the write failures
+the server's list above describes: `recovered` carries `"changed": true` and the command was
+written, `outcome_unknown` says to read the workspace before running the command again; the text
+of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
+not an error (a workspace of a newer Keel, or one an older Keel had open when it was to be
+upgraded, opened read-only; a repair the open made) comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.
 
@@ -266,8 +564,13 @@ delete` and `project restore` (and their tools) act on, the people of `task assi
 `set_assignees`, and every read with `--deleted` or `include_deleted`. Give the ID there. Elsewhere
 the live one is taken: `project show Dup` and `task list --project Dup` answer for the live project
 `Dup`. `keel task create` with a description is two commits, the task and then its
-description. When the second fails, the task exists: the error names its key and says the
-description is missing, with exit code 1 (and `created` and `missing` in the JSON error).
+description. When the second fails, the task exists, and the error names its key, with exit code 1
+and, in the JSON error, `created` (its `key` and `id`) next to the core's `kind`. What it says of
+the description follows the failure: it is missing (any kind but the next two, such as `storage`,
+with `"missing": "description"`: set it with `keel task describe`); it was written all the same
+(kind `recovered`, with `"changed": true` and no `missing`: do not set it again); or it is not
+known whether it was written (kind `outcome_unknown`, no `missing`: read the task, and set the
+description only if it has none).
 
 The MCP server reports the same way: a refusal of the core is a tool error whose structured
 content holds `kind` and `message`, a call whose arguments cannot be read is a tool error of kind

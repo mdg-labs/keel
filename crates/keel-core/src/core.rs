@@ -27,7 +27,7 @@
 //!
 //! [`Core::open_as_agent`] opens a workspace as an [`AgentIdentity`](crate::AgentIdentity), whose
 //! person has an ID computed from the workspace, the client and the name, so the process knows its
-//! author before it opens anything. Opening writes nothing. [`Core::execute`] looks up that person
+//! author before it opens anything. Opening writes no person. [`Core::execute`] looks up that person
 //! in the document before every command:
 //!
 //! * **Live** (renamed or not): the command runs as one commit, as for any core.
@@ -117,8 +117,9 @@
 //! that command's writes pending in the document, and the next commit would include them. After
 //! any failure inside the store the core therefore drops the store and opens the workspace again,
 //! so the document in memory is what is on disk, and the command left nothing behind. If opening
-//! again fails too, the core is closed: every call returns [`KeelError::Storage`] until the
-//! workspace is opened anew. When the document read again holds a version the subscribers were
+//! again fails too, or the folder now holds another workspace than the one the core was opened
+//! with, the core is closed: every call returns [`KeelError::Storage`], naming the reason, until
+//! the workspace is opened anew. When the document read again holds a version the subscribers were
 //! not told of (a record the failed write did append, or one another process wrote), one change
 //! event without a command ID is sent; when it is the version they know, none is.
 //!
@@ -131,7 +132,8 @@
 //! [`normalize`](crate::normalize) module): it repairs the states a merge can leave behind that
 //! no command writes, with commits of the system author (`SYSTEM_PERSON`, client `system`),
 //! and sends one more event for each repair commit. A repair that fails never fails the import;
-//! see [`Imported::normalized`]. [`Core::open`] normalizes the same way.
+//! see [`Imported::normalized`]. [`Core::open`] normalizes the same way, unless the workspace
+//! opens read-only.
 //!
 //! # Other processes' changes
 //!
@@ -162,9 +164,12 @@
 //! other logs are taken in all the same. A call reports what its own scan found; the damage an
 //! open found (the store stops reading such a log, so no scan meets it again) is reported once,
 //! by the next call that succeeds, and so is the damage a reopen after a failure found (the
-//! call after it reports it, even if the same damage was reported before). A log that could not
-//! be read (an I/O error) is reported with `retryable` set, by every call that meets the error,
-//! since the next call reads it again. An append another process has not finished is not
+//! call after it reports it, even if the same damage was reported before). The damage the reload
+//! of a compaction is the first to meet in a log another process wrote (also when the compaction
+//! then fails) is reported the same way, once; a compaction does not report again what an open,
+//! a scan or an earlier compaction did. A log that could not be read (an I/O error) is reported
+//! with `retryable` set, by every call that meets the error, since the next call reads it again.
+//! An append another process has not finished is not
 //! damage, at an open or a call; it is read again by the next call. Changes that raise the
 //! schema version above what this build understands make the workspace read-only (queries answer, [`Core::execute`]
 //! returns [`KeelError::ReadOnly`], and the event is sent); a read-only workspace takes in
@@ -173,13 +178,17 @@
 //!
 //! # The index
 //!
-//! The workspace folder holds a SQLite index of the document (`index.sqlite`, derived data). A
+//! The workspace folder holds a SQLite index of the document (derived data), in a file of its own
+//! for each index schema version ([`index_file_name`](crate::index_file_name)), so that builds of
+//! different versions never replace each other's. An open that may write removes the files of
+//! earlier versions once no other process has the workspace open for writing. A
 //! command that made a commit updates the index with the entities it changed before the
 //! subscribers are told, so a query issued on an event sees the change; an import and a
 //! compaction that took in changes, and a call of `take_in_local_changes` that did, catch it up
 //! once, after their repairs, from the history records of the commits the file does not hold yet,
 //! which is as much work as those commits and not as much as the workspace.
-//! [`Core::open`] brings the index current before it returns the same way: a file that is
+//! [`Core::open`] of a writable workspace brings the index current before it returns the same
+//! way: a file that is
 //! missing, damaged, of another schema, or recorded at a version the document does not hold and
 //! is not behind is rebuilt in full, one recorded at the document's own version is used as it is,
 //! one recorded at an earlier version of the document is caught up, and one recorded at a version
@@ -212,6 +221,17 @@
 //! history of the document, built in memory, which walks the whole change log. A page beyond the
 //! limits is refused with [`ValidationError::Filter`] before either is read.
 //!
+//! # An older build that has the workspace open
+//!
+//! A document of an older schema version is not migrated while a build that does not write this
+//! version has the workspace open for writing: it would go on acknowledging edits it checked
+//! against a schema the document has left. The workspace then opens read-only, neither migrated
+//! nor indexed, queries answer from the document, and [`Core::execute`] returns
+//! [`KeelError::OlderWriter`], whose message names the older process
+//! ([`Core::older_writer_notice`]). It stays read-only until it is opened again; an open after the
+//! older process has let go migrates. The `keel-store` persistence docs say how such a process is
+//! told and which one is not seen.
+//!
 //! # Compaction
 //!
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
@@ -226,11 +246,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use keel_domain::{
-    AuthorContext, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
+    AuthorContext, Client, CommandId, CommitMeta, IdSourceExt, PeerId, PeerInfo, Person, PersonId,
     Timestamp, WorkspaceId,
 };
 use keel_store::{
     CURRENT_SCHEMA_VERSION, CreateStage, OpenReport, SkipKind, Skipped, Source, Store, StoreError,
+    WorkspaceDoc,
 };
 use serde::Serialize;
 
@@ -304,8 +325,47 @@ pub struct LocalChanges {
     pub damage: Vec<LogDamage>,
 }
 
+/// What [`Core::backup`] is asked for besides the destination. The default is a backup of
+/// everything that replaces no file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BackupOptions {
+    /// Replace a file that is at the destination already.
+    pub replace: bool,
+    /// Leave the attachments out.
+    pub document_only: bool,
+}
+
+/// One file a backup holds besides its manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupEntry {
+    /// The name in the archive, with `/` between folders.
+    pub path: String,
+    pub size: u64,
+    /// Lowercase hexadecimal.
+    pub sha256: String,
+}
+
+/// What [`Core::backup`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupReport {
+    pub path: PathBuf,
+    /// The size of the backup file in bytes.
+    pub size: u64,
+    pub entries: Vec<BackupEntry>,
+    /// The version of the document in the backup.
+    pub version: Version,
+    pub schema_version: u32,
+    /// Attachment files whose content does not have the SHA-256 their path says. They are in
+    /// the backup as they are.
+    pub mismatched_attachments: Vec<String>,
+    /// Where the logs on disk could not be read, and records that wait for predecessors that
+    /// are in no log. What only they hold is not in the backup. A snapshot is never listed: a
+    /// damaged one that may hold changes fails the backup.
+    pub left_out: Vec<LogDamage>,
+}
+
 /// A log of another process the call could not take in, and where it stopped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogDamage {
     /// The peer whose log it is.
     pub peer: PeerId,
@@ -353,6 +413,8 @@ pub struct Core {
     subscribers: Vec<mpsc::Sender<ChangeEvent>>,
     /// A test hook: the next command fails after this many of its steps were written.
     fail_after: Option<usize>,
+    /// A test hook: how the next append of a command's record to the log fails.
+    fail_append: Option<AppendFailure>,
     /// The log size (in records) before which a failed compaction is not tried again.
     retry_compaction_at: usize,
     index: IndexPipeline,
@@ -378,12 +440,17 @@ pub struct Core {
     /// The agent identity this core was opened as, which `execute` writes the person of before
     /// the first command that changes the document; `None` for any other core.
     agent: Option<AgentSeat>,
+    /// The workspace this core was opened or created on, which every reopen of the folder has to
+    /// find again.
+    workspace: WorkspaceId,
+    /// Why the workspace could not be opened again after a failure, while the core is closed.
+    closed_by: Option<String>,
     /// How many times a compaction was started since this core was opened or created.
     compaction_attempts: u64,
-    /// The final damage the opens of this core found in the logs (the open, and the reopens
-    /// after a failure), which the store reports once and no scan reports again; the next
-    /// `take_in_local_changes` that succeeds delivers it.
-    open_damage: Vec<LogDamage>,
+    /// The final damage this core found in the logs by reading all of them (the open, the
+    /// reopens after a failure, and the reload of a compaction), which the store reports once
+    /// and no scan reports again; the next `take_in_local_changes` that succeeds delivers it.
+    pending_damage: Vec<LogDamage>,
 }
 
 /// An agent identity and the workspace its person is derived in.
@@ -393,6 +460,15 @@ struct AgentSeat {
     person: PersonId,
 }
 
+/// A test hook: where the append of a command's record fails.
+#[derive(Debug, Clone, Copy)]
+enum AppendFailure {
+    /// Before the record is written.
+    BeforeWrite,
+    /// After the record is written, before it is flushed.
+    AfterWrite,
+}
+
 type EventProbe = Box<dyn FnMut(&Core, &ChangeEvent) + Send>;
 
 struct RankCache {
@@ -400,11 +476,14 @@ struct RankCache {
     ranks: LastRanks,
 }
 
-fn closed() -> KeelError {
-    KeelError::Storage(
-        "the workspace was closed after a failed write and could not be opened again; open it anew"
+fn closed(reason: Option<&str>) -> KeelError {
+    KeelError::Storage(match reason {
+        Some(reason) => format!(
+            "the workspace was closed after a failed write and could not be opened again ({reason}); open it anew"
+        ),
+        None => "the workspace was closed after a failed write and could not be opened again; open it anew"
             .to_owned(),
-    )
+    })
 }
 
 impl Core {
@@ -487,6 +566,7 @@ impl Core {
             config,
             subscribers: Vec::new(),
             fail_after,
+            fail_append: None,
             retry_compaction_at: 0,
             index: IndexPipeline::off(),
             rank_cache: None,
@@ -497,12 +577,17 @@ impl Core {
             fail_repair: None,
             max_passes: normalize::MAX_PASSES,
             agent: None,
+            workspace: workspace_id,
+            closed_by: None,
             compaction_attempts: 0,
-            open_damage: Vec::new(),
+            pending_damage: Vec::new(),
         };
         core.commit_plan(&author, &plan, at)?;
         hook(CreateStage::CommandDurable);
-        core.store.as_mut().ok_or_else(closed)?.finish_create()?;
+        core.store
+            .as_mut()
+            .ok_or_else(|| closed(core.closed_by.as_deref()))?
+            .finish_create()?;
         // The folder is a workspace now, and only now gets an index file.
         core.start_index();
         core.compact_if_due();
@@ -510,15 +595,23 @@ impl Core {
     }
 
     /// Opens the workspace folder `dir`. A workspace written by a newer Keel opens read-only:
-    /// queries work, and every command returns [`KeelError::ReadOnly`]. Any other workspace is
-    /// normalized first (see the [`normalize`](crate::normalize) module docs): the states a
-    /// merge left in it are repaired by commits of the system author before the index is
-    /// brought current, and a repair that cannot be made does not stop the workspace from
-    /// opening ([`normalization`](Self::normalization) says what happened).
+    /// queries work, and every command returns [`KeelError::ReadOnly`]. A workspace whose
+    /// document is of an older schema version than this build's, while an older build has it open
+    /// for writing, opens read-only too: it is not migrated, and every command returns
+    /// [`KeelError::OlderWriter`], whose message names that process
+    /// ([`older_writer_notice`](Self::older_writer_notice)). Neither is normalized or indexed.
+    /// Any other workspace is migrated when it is older, after a backup of the document as it
+    /// was is written to the data folder's `backups/`, and then normalized (see the
+    /// [`normalize`](crate::normalize) module docs): the states a merge left in it are repaired
+    /// by commits of the system author before the index is brought current, and a repair that
+    /// cannot be made does not stop the workspace from opening
+    /// ([`normalization`](Self::normalization) says what happened).
     ///
     /// # Errors
     ///
-    /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open.
+    /// [`KeelError::Storage`] when the folder is not a workspace this Keel can open, and
+    /// [`KeelError::MigrationBackup`] when the workspace is to be migrated and that backup
+    /// cannot be written: nothing is migrated then.
     pub fn open(dir: &Path, config: CoreConfig) -> Result<Self, KeelError> {
         Self::open_hooked(dir, config, normalize::MAX_PASSES, None)
     }
@@ -538,7 +631,7 @@ impl Core {
         max_passes: u32,
         fail_at: Option<(usize, usize)>,
     ) -> Result<Self, KeelError> {
-        Self::open_inner(dir, config, max_passes, fail_at, None)
+        Self::open_inner(dir, config, max_passes, fail_at, None, None)
     }
 
     /// [`open_hooked`](Self::open_hooked) that also hands `hold` a second handle on the lock of
@@ -558,7 +651,7 @@ impl Core {
         fail_at: Option<(usize, usize)>,
         hold: &mut dyn FnMut(Option<std::fs::File>),
     ) -> Result<Self, KeelError> {
-        Self::open_inner(dir, config, max_passes, fail_at, Some(hold))
+        Self::open_inner(dir, config, max_passes, fail_at, Some(hold), None)
     }
 
     fn open_inner(
@@ -567,9 +660,14 @@ impl Core {
         max_passes: u32,
         fail_at: Option<(usize, usize)>,
         hold: Option<&mut dyn FnMut(Option<std::fs::File>)>,
+        expected: Option<WorkspaceId>,
     ) -> Result<Self, KeelError> {
-        let (mut store, report) = Store::open(dir, &config.store_policy())?;
-        let mut open_damage = LogDamage::found_by_open(report);
+        let (mut store, report) = match expected {
+            Some(workspace) => Store::open_expecting(dir, &config.store_policy(), workspace)?,
+            None => Store::open(dir, &config.store_policy())?,
+        };
+        let workspace = store.workspace_id();
+        let mut pending_damage = LogDamage::found_by_open(report);
         if let Some(hold) = hold {
             hold(store.duplicate_peer_lock()?);
         }
@@ -582,14 +680,13 @@ impl Core {
             // for its lock if its release is late, instead of writing as a new peer.
             let peer = store.peer_id();
             drop(store);
-            let (reopened, report) =
-                Store::open(dir, &config.store_policy().after_release_of(peer))?;
+            let (reopened, report) = Store::open_expecting(
+                dir,
+                &config.store_policy().after_release_of(peer),
+                workspace,
+            )?;
             store = reopened;
-            for damage in LogDamage::found_by_open(report) {
-                if !open_damage.contains(&damage) {
-                    open_damage.push(damage);
-                }
-            }
+            Self::add_pending_damage(&mut pending_damage, LogDamage::found_by_open(report));
         }
         let published = store.doc().version().ok().map(Version);
         let mut core = Self {
@@ -598,6 +695,7 @@ impl Core {
             config,
             subscribers: Vec::new(),
             fail_after: None,
+            fail_append: None,
             retry_compaction_at: 0,
             index: IndexPipeline::off(),
             rank_cache: None,
@@ -608,11 +706,32 @@ impl Core {
             fail_repair: None,
             max_passes,
             agent: None,
+            workspace,
+            closed_by: None,
             compaction_attempts: 0,
-            open_damage,
+            pending_damage,
         };
         core.start_index();
+        core.remove_superseded_indexes();
         Ok(core)
+    }
+
+    /// Removes the index files of earlier schema versions, unless the workspace is read-only or
+    /// another process, which may hold one of them, has it open for writing.
+    fn remove_superseded_indexes(&self) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        // The slots are looked at only when there is something to remove, since looking at one
+        // locks it for a moment.
+        if store.is_read_only()
+            || !keel_index::has_superseded_indexes(&self.dir)
+            || !matches!(store.another_writer_is_open(), Ok(false))
+        {
+            return;
+        }
+        // Nothing reads these files; one that cannot be removed is tried again at the next open.
+        let _ = keel_index::remove_superseded_indexes(&self.dir);
     }
 
     /// Opens `workspace`, as [`choose_workspace`](crate::choose_workspace) or
@@ -627,7 +746,8 @@ impl Core {
     /// # Errors
     ///
     /// [`ValidationError::WorkspaceUnreadable`] for a workspace that has a `problem` or no ID,
-    /// and [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened.
+    /// [`KeelError::Storage`] for a folder that is not that workspace or cannot be opened, and
+    /// [`KeelError::MigrationBackup`] as [`open`](Self::open) returns it.
     pub fn open_as_agent(
         workspace: &WorkspaceSummary,
         identity: &AgentIdentity,
@@ -670,16 +790,16 @@ impl Core {
         let author = identity.author(id);
         let mut config = tune(CoreConfig::new(author));
         config.peer_policy = PeerPolicy::new(author);
-        let mut core = Self::open_inner(&workspace.dir, config, normalize::MAX_PASSES, None, None)?;
         // The person is derived from the ID the caller was told; the folder has to hold that
-        // workspace.
-        let held = core.store()?.doc().workspace_id()?;
-        if held != id {
-            return Err(KeelError::Storage(format!(
-                "the folder {} holds workspace {held}, not {id}",
-                workspace.dir.display()
-            )));
-        }
+        // workspace, which the open checks before it writes anything.
+        let mut core = Self::open_inner(
+            &workspace.dir,
+            config,
+            normalize::MAX_PASSES,
+            None,
+            None,
+            Some(id),
+        )?;
         core.agent = Some(AgentSeat {
             identity: identity.clone(),
             workspace: id,
@@ -696,13 +816,33 @@ impl Core {
     }
 
     fn store(&self) -> Result<&Store, KeelError> {
-        self.store.as_ref().ok_or_else(closed)
+        self.store
+            .as_ref()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))
     }
 
-    /// Whether the workspace was written by a newer Keel, so nothing can be written to it.
+    /// Whether nothing can be written to the workspace: it was written by a newer Keel, or an
+    /// older build had it open for writing when it was opened with migrations pending
+    /// ([`older_writer_notice`](Self::older_writer_notice)).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.store.as_ref().is_some_and(Store::is_read_only)
+    }
+
+    /// The client of the older build that keeps the workspace read-only; `None` for a core
+    /// that is read-only for another reason or not at all. [`Client::System`](crate::Client)
+    /// when the client could not be told.
+    #[must_use]
+    pub fn older_writer(&self) -> Option<Client> {
+        self.store.as_ref().and_then(Store::older_writer)
+    }
+
+    /// What to tell a user whose workspace is read-only because an older build has it open: the
+    /// message of [`KeelError::OlderWriter`]. `None` for any other core.
+    #[must_use]
+    pub fn older_writer_notice(&self) -> Option<String> {
+        self.older_writer()
+            .map(|writer| keel_store::older_writer_message(writer, CURRENT_SCHEMA_VERSION))
     }
 
     /// The peer ID this process writes as.
@@ -724,7 +864,9 @@ impl Core {
     }
 
     /// The whole document as sorted-key JSON, equal for equal documents. For tests and
-    /// diagnostics.
+    /// diagnostics: its shape follows the storage layout and can change with it. A client that
+    /// hands data to another tool uses [`export_json`](Self::export_json), whose format is
+    /// documented and versioned.
     ///
     /// # Errors
     ///
@@ -782,18 +924,55 @@ impl Core {
     /// [`ValidationError::AgentPersonDeleted`] for every command of an agent identity whose
     /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
-    /// [`KeelError::Storage`] when writing fails; the workspace is then opened again, so the
-    /// failed command left nothing behind.
+    /// [`KeelError::OlderWriter`] for one an older build holds back from being migrated,
+    /// [`KeelError::Storage`] when writing fails and the workspace, opened again from what is
+    /// on disk, holds nothing of the command (it failed before its commit, or the reopened
+    /// document shows that the commit did not reach the log),
+    /// [`KeelError::Recovered`] when the write failed after the commit was made and the
+    /// reopened document holds the commit, found by the command's ID in its message, and
+    /// [`KeelError::OutcomeUnknown`] when it failed after the commit was made and the core
+    /// cannot tell (the workspace could not be opened again, or its document changed in other
+    /// ways too). Only a [`KeelError::Storage`] says that nothing was written; a failure of the
+    /// commit that writes an agent's person is one, since the command did not run.
     pub fn execute(
         &mut self,
         author: &AuthorContext,
         command: Command,
     ) -> Result<Executed, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        self.execute_planned(author, |doc, env, ranks| {
+            commands::plan(command, doc, env, ranks)
+        })
+    }
+
+    /// [`execute`](Self::execute) for a plan `plan` makes: the one way a command reaches the
+    /// document, with its checks of the workspace and the author. `plan` runs only when those
+    /// pass, and writes nothing.
+    pub(crate) fn execute_planned(
+        &mut self,
+        author: &AuthorContext,
+        plan: impl FnOnce(
+            &WorkspaceDoc,
+            &Env,
+            Option<LastRanks>,
+        ) -> Result<(Plan, Option<LastRanks>), KeelError>,
+    ) -> Result<Executed, KeelError> {
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         if store.is_read_only() {
-            return Err(KeelError::ReadOnly {
-                doc_version: store.doc().schema_version()?,
-                supported: CURRENT_SCHEMA_VERSION,
+            let doc_version = store.doc().schema_version()?;
+            let supported = CURRENT_SCHEMA_VERSION;
+            return Err(match store.older_writer() {
+                Some(writer) => KeelError::OlderWriter {
+                    writer,
+                    doc_version,
+                    supported,
+                },
+                None => KeelError::ReadOnly {
+                    doc_version,
+                    supported,
+                },
             });
         }
         let expected = self.config.peer_policy.author;
@@ -806,7 +985,10 @@ impl Core {
         }
         let at = self.config.clock.now();
         let missing = self.agent_person_to_create(at)?;
-        let store = self.store.as_ref().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let ids = SharedIds(self.config.ids.clone());
         let env = Env {
             at,
@@ -814,7 +996,7 @@ impl Core {
             ids: &ids,
         };
         let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
-        let (plan, ranks_after) = commands::plan(command, store.doc(), &env, known)?;
+        let (plan, ranks_after) = plan(store.doc(), &env, known)?;
         // The command is judged before the person is written: one that is refused (above) or
         // changes nothing leaves the document as it is.
         let person_missing = missing.is_some();
@@ -825,10 +1007,17 @@ impl Core {
         let creates_person = creating.is_some();
         if let Some(person) = creating {
             // The hook that fails the next command's writes is for the command, not the person.
-            let hook = self.fail_after.take();
+            let hooks = (self.fail_after.take(), self.fail_append.take());
             let created = self.commit_plan(author, &Plan::create_person(person), at);
-            self.fail_after = hook;
-            created?;
+            (self.fail_after, self.fail_append) = hooks;
+            // The command itself did not run, so whatever became of the person's commit, nothing
+            // of the command was written.
+            created.map_err(|error| match error {
+                KeelError::Recovered { message, .. } | KeelError::OutcomeUnknown(message) => {
+                    KeelError::Storage(message)
+                }
+                other => other,
+            })?;
         }
         let executed = self.commit_plan(author, &plan, at)?;
         debug_assert!(
@@ -843,6 +1032,32 @@ impl Core {
         }
         self.compact_if_due();
         Ok(executed)
+    }
+
+    /// Runs `plan` against the document as a command would be planned now, and writes nothing:
+    /// for the check of what a later command would be refused for, on a read-only workspace too.
+    pub(crate) fn plan_without_writing<T>(
+        &self,
+        plan: impl FnOnce(&WorkspaceDoc, &Env, Option<LastRanks>) -> T,
+    ) -> Result<T, KeelError> {
+        let store = self.store()?;
+        let ids = SharedIds(self.config.ids.clone());
+        let env = Env {
+            at: self.config.clock.now(),
+            by: self.config.peer_policy.author.person,
+            ids: &ids,
+        };
+        let known = Self::rank_cache_for(self.rank_cache.as_ref(), store.doc());
+        Ok(plan(store.doc(), &env, known))
+    }
+
+    /// [`take_in_local_changes`](Self::take_in_local_changes) for a caller inside the core that
+    /// does not report the damage it finds: the damage stays pending, and the next call of
+    /// `take_in_local_changes` delivers it.
+    pub(crate) fn take_in_keeping_damage(&mut self) -> Result<(), KeelError> {
+        let taken = self.take_in_local_changes()?;
+        Self::add_pending_damage(&mut self.pending_damage, taken.damage);
+        Ok(())
     }
 
     /// The row the core writes before its next command that changes the document: the person of
@@ -870,10 +1085,7 @@ impl Core {
     }
 
     /// The cached item ranks when they were computed for exactly the version `doc` is at.
-    fn rank_cache_for(
-        cache: Option<&RankCache>,
-        doc: &keel_store::WorkspaceDoc,
-    ) -> Option<LastRanks> {
+    fn rank_cache_for(cache: Option<&RankCache>, doc: &WorkspaceDoc) -> Option<LastRanks> {
         let cache = cache?;
         let now = doc.version().ok()?;
         (now == cache.version).then(|| cache.ranks.clone())
@@ -887,7 +1099,10 @@ impl Core {
         plan: &Plan,
         at: Timestamp,
     ) -> Result<Executed, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let command_id: CommandId = self.config.ids.next_id();
         let meta = CommitMeta::new(command_id, *author, plan.name, at);
         let peer = PeerInfo {
@@ -898,6 +1113,12 @@ impl Core {
             first_seen: at,
         };
         let fail_after = self.fail_after.take();
+        match self.fail_append.take() {
+            Some(AppendFailure::BeforeWrite) => store.fail_next_append(false),
+            Some(AppendFailure::AfterWrite) => store.fail_next_append(true),
+            None => {}
+        }
+        let before = store.doc().version().ok();
         let mut applied = None;
         let committed = store.command(&meta, |doc| {
             let done = commands::apply(doc, plan, at, author.person, fail_after)?;
@@ -912,6 +1133,13 @@ impl Core {
             Ok(change) => change,
             Err(err) => {
                 let error = self.failed(err);
+                // A command that did not finish writing its steps never reached its commit.
+                let error = match &applied {
+                    Some(done) => {
+                        self.after_failed_commit(error, command_id, before.as_ref(), done, plan)
+                    }
+                    None => error,
+                };
                 self.announce_recovered();
                 return Err(error);
             }
@@ -950,6 +1178,58 @@ impl Core {
         })
     }
 
+    /// What a command whose write failed after its commit was made left in the workspace, which
+    /// `failed` has opened again from disk: the error as it was when `before`, the version the
+    /// command started at, is still the version (nothing of the command is in the log and
+    /// nothing else was either), [`KeelError::Recovered`] when a record of the reopened
+    /// document carries the command's ID, and [`KeelError::OutcomeUnknown`] otherwise: the
+    /// workspace could not be opened again, or it holds changes none of which is the command's.
+    fn after_failed_commit(
+        &self,
+        error: KeelError,
+        command_id: CommandId,
+        before: Option<&keel_store::Version>,
+        done: &commands::Applied,
+        plan: &Plan,
+    ) -> KeelError {
+        let KeelError::Storage(message) = error else {
+            return error;
+        };
+        let (Some(store), Some(before)) = (self.store.as_ref(), before) else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        let Ok(now) = store.doc().version() else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        if now == *before {
+            return KeelError::Storage(message);
+        }
+        let Ok(Some(since)) = store.doc().history_since(before) else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        let Some(record) = since
+            .records
+            .iter()
+            .find(|record| record.command_id == command_id)
+        else {
+            return KeelError::OutcomeUnknown(message);
+        };
+        KeelError::Recovered {
+            message,
+            executed: Box::new(Executed {
+                command_id,
+                change: Some(ChangeRef {
+                    peer: record.change.peer,
+                    counter: record.change.counter,
+                }),
+                version: Version(now),
+                created: done.created.clone(),
+                changed: done.entities.clone(),
+                inverse: plan.inverse.clone(),
+            }),
+        }
+    }
+
     /// The changes made since `since`, as one blob another replica can
     /// [`import_updates`](Self::import_updates). Reads only.
     ///
@@ -957,8 +1237,77 @@ impl Core {
     ///
     /// [`KeelError::Storage`] when the core is closed or the changes cannot be encoded.
     pub fn export_updates_since(&mut self, since: &Version) -> Result<Vec<u8>, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         Ok(store.export_updates_since(&since.0)?)
+    }
+
+    /// Writes the whole workspace to the backup file `dest`: the document with its history,
+    /// taken with every record the logs on disk hold, and the attachments. The format is
+    /// ADR-0014's. It writes nothing to the document, the logs or the index, sends no event and
+    /// does not compact, and it works on a read-only workspace.
+    ///
+    /// The file is written under a temporary name next to `dest` and moved there once it is
+    /// whole and flushed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Validation`] when something is at `dest` and `options` does not replace it,
+    /// or `dest` is inside the workspace folder. [`KeelError::Storage`] when the core is
+    /// closed, a file of the workspace cannot be read or is not a plain file, a snapshot newer
+    /// than the one the workspace was loaded from is damaged, or the backup cannot be written.
+    /// Nothing is at `dest` then that was not there before, except when the flush after the move
+    /// fails: the whole backup is at `dest` and the error is returned.
+    pub fn backup(
+        &mut self,
+        dest: &Path,
+        options: BackupOptions,
+    ) -> Result<BackupReport, KeelError> {
+        let at = self.config.clock.now();
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        let written = store.write_backup(
+            dest,
+            at,
+            keel_store::BackupOptions {
+                replace: options.replace,
+                document_only: options.document_only,
+            },
+        )?;
+        let orphaned = written.orphaned.into_iter().map(|at| LogDamage {
+            peer: at.peer,
+            segment: at.segment,
+            offset: at.offset,
+            detail: "a record whose predecessors are in no log".to_owned(),
+            retryable: false,
+        });
+        Ok(BackupReport {
+            path: dest.to_path_buf(),
+            size: written.size,
+            entries: written
+                .manifest
+                .entries
+                .into_iter()
+                .map(|entry| BackupEntry {
+                    path: entry.path,
+                    size: entry.size,
+                    sha256: entry.sha256.to_string(),
+                })
+                .collect(),
+            version: Version(written.version),
+            schema_version: written.manifest.schema_version,
+            mismatched_attachments: written.mismatched_attachments,
+            left_out: written
+                .skipped
+                .into_iter()
+                .filter_map(LogDamage::of)
+                .chain(orphaned)
+                .collect(),
+        })
     }
 
     /// Takes in changes another replica exported, and makes them durable before returning.
@@ -977,11 +1326,15 @@ impl Core {
     ///
     /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
     /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
-    /// workspace and for a blob that would raise the schema version past what this Keel
+    /// workspace ([`KeelError::OlderWriter`] when an older build holds it back from being
+    /// migrated) and for a blob that would raise the schema version past what this Keel
     /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
     /// again.
     pub fn import_updates(&mut self, bytes: &[u8]) -> Result<Imported, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let report = match store.import_updates(bytes) {
             Ok(report) => report,
             Err(err) => {
@@ -1087,7 +1440,10 @@ impl Core {
     /// listed (nothing was taken in), or a write after the changes fails; the workspace is then
     /// opened again, and what was taken in is read again with it.
     pub fn take_in_local_changes(&mut self) -> Result<LocalChanges, KeelError> {
-        let store = self.store.as_mut().ok_or_else(closed)?;
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| closed(self.closed_by.as_deref()))?;
         let taken = match store.take_in_local_changes() {
             Ok(taken) => taken,
             Err(err) => {
@@ -1121,17 +1477,26 @@ impl Core {
         })
     }
 
-    /// The damage a call reports: what the opens found and no call has delivered yet, then what
-    /// the call's own scan found and the opens did not. It is taken from `open_damage` only
-    /// here, after the call's fallible steps, so a call that fails leaves it for the next one.
+    /// The damage a call reports: what the opens and the compactions found and no call has
+    /// delivered yet, then what the call's own scan found and they did not. It is taken from
+    /// `pending_damage` only here, after the call's fallible steps, so a call that fails leaves
+    /// it for the next one.
     fn deliver_damage(&mut self, found: Vec<LogDamage>) -> Vec<LogDamage> {
-        let mut damage = std::mem::take(&mut self.open_damage);
-        for entry in found {
-            if !damage.contains(&entry) {
-                damage.push(entry);
+        let mut damage = std::mem::take(&mut self.pending_damage);
+        Self::add_pending_damage(&mut damage, found);
+        damage
+    }
+
+    /// Adds `found` to the damage waiting to be delivered, leaving out what is there already.
+    fn add_pending_damage(
+        pending: &mut Vec<LogDamage>,
+        found: impl IntoIterator<Item = LogDamage>,
+    ) {
+        for damage in found {
+            if !pending.contains(&damage) {
+                pending.push(damage);
             }
         }
-        damage
     }
 
     /// Maps a store failure to the caller's error. A refusal that happened before anything was
@@ -1141,7 +1506,9 @@ impl Core {
         self.rank_cache = None;
         if !matches!(
             err,
-            StoreError::ReadOnly { .. } | StoreError::InvalidBlob(_)
+            StoreError::ReadOnly { .. }
+                | StoreError::OlderWriter { .. }
+                | StoreError::InvalidBlob(_)
         ) {
             self.reopen();
         }
@@ -1168,20 +1535,25 @@ impl Core {
         // open that follows names the slot, so that it waits a short, bounded time for the
         // lock if its release is late, instead of writing as a new peer.
         let released = self.store.take().map(|store| store.peer_id());
+        // A folder that was replaced by another workspace's is refused, as any other folder that
+        // cannot be opened again closes the core.
         let policy = match released {
             Some(peer) => self.config.store_policy().after_release_of(peer),
             None => self.config.store_policy(),
         };
-        self.store = match Store::open(&self.dir, &policy) {
+        self.store = match Store::open_expecting(&self.dir, &policy, self.workspace) {
             Ok((store, report)) => {
-                for damage in LogDamage::found_by_open(report) {
-                    if !self.open_damage.contains(&damage) {
-                        self.open_damage.push(damage);
-                    }
-                }
+                Self::add_pending_damage(
+                    &mut self.pending_damage,
+                    LogDamage::found_by_open(report),
+                );
+                self.closed_by = None;
                 Some(store)
             }
-            Err(_) => None,
+            Err(err) => {
+                self.closed_by = Some(err.to_string());
+                None
+            }
         };
         // What is on disk may hold a record the failed command did append: the index is
         // checked against it.
@@ -1234,7 +1606,8 @@ impl Core {
             return None;
         }
         let store = self.store.as_ref()?;
-        Some(step(&mut self.index, &store.index_path(), store.doc()))
+        let path = self.dir.join(keel_index::index_file_name());
+        Some(step(&mut self.index, &path, store.doc()))
     }
 
     /// When the workspace is read-only, lets go of the index and its file (a handle kept open
@@ -1274,6 +1647,15 @@ impl Core {
         let before = store.doc().version().ok();
         self.compaction_attempts += 1;
         let outcome = store.compact();
+        // Damage the reload of the logs met, taken whatever the outcome and before a reopen
+        // drops the store.
+        Self::add_pending_damage(
+            &mut self.pending_damage,
+            store
+                .take_compaction_damage()
+                .into_iter()
+                .filter_map(LogDamage::of),
+        );
         let reopen = match outcome {
             Ok(_) => {
                 self.retry_compaction_at = 0;
@@ -1369,6 +1751,28 @@ impl Core {
     #[doc(hidden)]
     pub fn fail_next_command_after(&mut self, steps: usize) {
         self.fail_after = Some(steps);
+    }
+
+    /// A test hook: the next command's record fails to be appended to the log, before it is
+    /// written (`after_write` false) or after it is written and before it is flushed
+    /// (`after_write` true), so that the record is in the log while the command fails. Not part
+    /// of the API.
+    #[doc(hidden)]
+    pub fn fail_next_command_append(&mut self, after_write: bool) {
+        self.fail_append = Some(if after_write {
+            AppendFailure::AfterWrite
+        } else {
+            AppendFailure::BeforeWrite
+        });
+    }
+
+    /// A test hook: the next backup fails to write once its file holds `after_bytes` bytes.
+    /// Not part of the API.
+    #[doc(hidden)]
+    pub fn fail_next_backup_write(&mut self, after_bytes: u64) {
+        if let Some(store) = self.store.as_mut() {
+            store.fail_next_backup_write(after_bytes);
+        }
     }
 
     /// A test hook: a second handle on the lock of the peer slot this core writes as, which

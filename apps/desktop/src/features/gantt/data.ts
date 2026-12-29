@@ -27,6 +27,8 @@ export type GanttItem = {
   category: StatusCategory | null;
   /** Past its due day and not done. */
   overdue: boolean;
+  /** What the row's warning mark says: a text for each predecessor the item starts before the due day of; none when no dependency is violated. */
+  violations: readonly string[];
 };
 
 const DAY_MS = 86_400_000;
@@ -91,47 +93,20 @@ export function lengthOf(span: { first: LocalDate; last: LocalDate }): number {
   return Math.round((utcOf(span.last) - utcOf(span.first)) / DAY_MS) + 1;
 }
 
-/** The place of each child under each parent in the tree's sibling order: parent ID to child ID to place. */
-export type SiblingOrder = ReadonlyMap<string, ReadonlyMap<string, number>>;
-
-/**
- * `rows` with the children of each parent in the tree's sibling order, which is what `order`
- * says (the rows of `list_children`): the order that the create and move commands make, and that
- * the rank, which only the flat views follow, does not. A row that `order` does not know keeps the
- * place its rank gave it, after the ones it knows; rows of different parents keep the order of
- * their first rows.
- */
-function inTreeOrder(rows: readonly ItemRow_Serialize[], order: SiblingOrder): readonly ItemRow_Serialize[] {
-  if (order.size === 0) return rows;
-  const first = new Map<string | null, number>();
-  rows.forEach((row, at) => {
-    const parent = row.shown_parent ?? null;
-    if (!first.has(parent)) first.set(parent, at);
-  });
-  const parentOf = (row: ItemRow_Serialize) => row.shown_parent ?? null;
-  const placeOf = (row: ItemRow_Serialize) =>
-    order.get(parentOf(row) ?? "")?.get(row.node.id) ?? Number.MAX_SAFE_INTEGER;
-  return [...rows].sort(
-    (a, b) =>
-      (first.get(parentOf(a)) as number) - (first.get(parentOf(b)) as number) || placeOf(a) - placeOf(b),
-  );
-}
-
 /**
  * The items of a project as the outline the chart shows: every parent before its children, the
- * children of each in the order of the tree (`order`, and where it has none, the order of
- * `rows`, which is the order of their ranks). An item whose parent is not in `rows` (a filter
- * that hides the parent) stands at the top, where the core's own listing puts it too.
+ * children of each in the order of `rows`, which the core gives in the order of the tree. An item
+ * whose parent is not in `rows` (a filter that hides the parent) stands at the top, where the
+ * core's own listing puts it too.
  */
 export function buildItems(
   rows: readonly ItemRow_Serialize[],
   statuses: ReadonlyMap<string, Status_Serialize>,
   today: LocalDate,
-  order: SiblingOrder = new Map(),
 ): GanttItem[] {
   const present = new Set(rows.map((row) => row.node.id));
   const children = new Map<string | null, ItemRow_Serialize[]>();
-  for (const row of inTreeOrder(rows, order)) {
+  for (const row of rows) {
     const shown = row.shown_parent ?? null;
     const parent = shown !== null && shown !== row.node.id && present.has(shown) ? shown : null;
     const siblings = children.get(parent);
@@ -157,6 +132,7 @@ export function buildItems(
       due: node.due_date,
       category: status?.category ?? null,
       overdue: isOverdue(node.due_date, status?.category ?? null, today),
+      violations: [],
     });
     for (const child of children.get(node.id) ?? []) visit(child, node.id);
   };
@@ -177,7 +153,9 @@ export function sameItem(a: GanttItem, b: GanttItem): boolean {
     a.start === b.start &&
     a.due === b.due &&
     a.category === b.category &&
-    a.overdue === b.overdue
+    a.overdue === b.overdue &&
+    a.violations.length === b.violations.length &&
+    a.violations.every((text, at) => text === b.violations[at])
   );
 }
 

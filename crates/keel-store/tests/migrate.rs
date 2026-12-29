@@ -16,13 +16,14 @@ mod migrate {
     use std::path::{Path, PathBuf};
 
     use keel_domain::{
-        Audit, AuthorContext, Client, CommandId, FixedClock, PeerId, Person, PersonId, PersonKind,
-        SYSTEM_PERSON, SeededIdSource, Timestamp, Workspace, WorkspaceRead, derived_id,
+        Audit, AuthorContext, Client, Clock, CommandId, FixedClock, PeerId, Person, PersonId,
+        PersonKind, SYSTEM_PERSON, SeededIdSource, Timestamp, Workspace, WorkspaceId,
+        WorkspaceRead, derived_id,
     };
     use keel_store::test_support::{Migration, MigrationContext, Registry};
     use keel_store::{
-        AppliedMigration, CURRENT_SCHEMA_VERSION, OpenReport, PeerPolicy, Position, Store,
-        StoreError, Version, WorkspaceDoc,
+        AppliedMigration, BackupArchive, CURRENT_SCHEMA_VERSION, OpenReport, PeerPolicy, Position,
+        Store, StoreError, Version, WorkspaceDoc,
     };
 
     use crate::common::{TempDir, audit, commit, id, meta, new_doc, node_id, project, task};
@@ -1267,6 +1268,51 @@ mod migrate {
     }
 
     #[test]
+    fn a_store_of_an_older_build_holds_the_migration_back_until_it_is_dropped() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        folder_from(&dir, &fixture(4));
+        let (older, report) = open_with(&dir, &shipped_until(4), 1);
+        assert!(!report.read_only, "{report:?}");
+        let record = peer_dir(&dir, older.peer_id()).join("writes-v4.lock");
+        let record = fs::File::open(record).unwrap();
+        assert!(
+            record.try_lock_shared().is_err(),
+            "the open store holds the record of the version it writes"
+        );
+        let before = folder_state(&dir);
+
+        let (mut newer, report) = Store::open(&dir, &policy(1)).unwrap();
+
+        assert!(report.read_only && report.migrated.is_empty(), "{report:?}");
+        assert_eq!(newer.older_writer(), Some(Client::Cli));
+        assert_eq!(newer.doc().schema_version().unwrap(), 4);
+        let refused = newer.command(&meta(1), |_| Ok(()));
+        assert_eq!(
+            refused.unwrap_err(),
+            StoreError::OlderWriter {
+                writer: Client::Cli,
+                doc_version: 4,
+                supported: CURRENT_SCHEMA_VERSION,
+            }
+        );
+        assert_eq!(folder_state(&dir), before, "nothing was written");
+        drop(newer);
+        drop(older);
+        record.try_lock_shared().unwrap();
+        record.unlock().unwrap();
+
+        let (migrated, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert!(!report.read_only, "{report:?}");
+        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(migrated.older_writer(), None);
+        // The same slot is taken again, and shows the version of the build that holds it now.
+        let record = peer_dir(&dir, migrated.peer_id())
+            .join(format!("writes-v{CURRENT_SCHEMA_VERSION}.lock"));
+        assert!(fs::File::open(record).unwrap().try_lock_shared().is_err());
+    }
+
+    #[test]
     fn a_current_document_opens_through_store_open_without_a_migration() {
         let tmp = TempDir::new();
         let dir = v1_folder(&tmp, "ws");
@@ -1794,5 +1840,240 @@ mod migrate {
         assert_eq!(reopened.migrated.len(), 0);
         assert_eq!(store_a.doc().schema_register().unwrap(), 3);
         assert_eq!(repairs(&store_a), 1);
+    }
+
+    // The backup before a migration.
+
+    /// A workspace folder where the app keeps one, `<data>/workspaces/<folder>`, holding the
+    /// document `bytes`. Returns the data folder and the workspace folder.
+    fn app_folder(tmp: &TempDir, bytes: &[u8]) -> (PathBuf, PathBuf) {
+        let data = tmp.path("data");
+        let dir = data.join("workspaces").join("Home");
+        folder_from(&dir, bytes);
+        (data, dir)
+    }
+
+    /// The backups of workspace 1 in the data folder, by name.
+    fn backups(data: &Path) -> Vec<PathBuf> {
+        let folder = data.join("backups").join(id::<WorkspaceId>(1).to_string());
+        let mut found: Vec<PathBuf> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn names(paths: &[PathBuf]) -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn entry(archive: &mut BackupArchive, name: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        archive.read_entry(name, &mut bytes).unwrap();
+        bytes
+    }
+
+    /// The document an older build finds in the folder: its version and what it holds. The
+    /// open runs no step of this build.
+    fn seen_at_v4(dir: &Path) -> (u32, usize, serde_json::Value) {
+        let (store, report) = open_with(dir, &shipped_until(4), 3);
+        (
+            store.doc().schema_version().unwrap(),
+            report.records_loaded,
+            store.doc().canonical_export(),
+        )
+    }
+
+    #[test]
+    fn the_backup_before_a_migration_brings_an_older_build_back_to_a_writable_workspace() {
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(4));
+        fs::write(dir.join("attachments").join("loose.txt"), b"loose").unwrap();
+        // A version 4 build writes to its own log, so the backup has to hold more than the
+        // snapshot on disk.
+        let (mut old, _) = open_with(&dir, &shipped_until(4), 2);
+        old.command(&meta(1), |doc| {
+            doc.put_person(&person_for(id(0x900), "Grace"))
+        })
+        .unwrap()
+        .unwrap();
+        let before = old.doc().canonical_export();
+        drop(old);
+
+        let (store, report) = open_with(&dir, &Registry::shipped(), 1);
+        assert_eq!(report.migrated.len(), 1);
+        drop(store);
+
+        let written = backups(&data);
+        assert_eq!(names(&written), ["pre-schema-v4-1770000000000.keelbackup"]);
+        let mut archive = BackupArchive::open(&written[0]).unwrap();
+        let manifest = archive.manifest().clone();
+        assert_eq!(manifest.schema_version, 4);
+        assert_eq!(manifest.workspace_id, id::<WorkspaceId>(1));
+        assert_eq!(manifest.created_at, clock().now());
+        assert!(!manifest.attachments, "migrations never touch attachments");
+        let entries: Vec<&str> = manifest.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(entries, ["workspace.json", "doc/snapshot.bin"]);
+
+        // Put back where a workspace lives, it is the document the older build left, and that
+        // build can write it again; the migrated folder it can only read.
+        let (_, read_only) = open_with(&dir, &shipped_until(4), 2);
+        assert!(read_only.read_only);
+        let restored = tmp.path("restored").join("workspaces").join("Home");
+        fs::create_dir_all(restored.join("doc")).unwrap();
+        fs::write(
+            restored.join("workspace.json"),
+            entry(&mut archive, "workspace.json"),
+        )
+        .unwrap();
+        fs::write(
+            restored.join("doc").join("snapshot-1.bin"),
+            entry(&mut archive, "doc/snapshot.bin"),
+        )
+        .unwrap();
+        let (mut store, report) = open_with(&restored, &shipped_until(4), 2);
+        assert!(!report.read_only);
+        assert_eq!(store.doc().schema_version().unwrap(), 4);
+        assert_eq!(store.doc().canonical_export(), before);
+        store
+            .command(&meta(2), |doc| {
+                doc.put_person(&person_for(id(0x901), "Alan"))
+            })
+            .unwrap()
+            .unwrap();
+    }
+
+    std::thread_local! {
+        static EXPECTED_BACKUP: std::cell::RefCell<PathBuf> = std::cell::RefCell::default();
+    }
+
+    /// Fails unless the whole backup is there when the step runs.
+    fn find_the_backup(doc: &mut WorkspaceDoc, ctx: &MigrationContext) -> Result<(), StoreError> {
+        EXPECTED_BACKUP.with_borrow(|path| BackupArchive::open(path).map(drop))?;
+        doc.put_person(&migrated_person(ctx, STEP_A))
+    }
+
+    #[test]
+    fn the_backup_is_whole_before_the_first_step_runs() {
+        const CHECKING: &[Migration] = &[step(1, STEP_A, find_the_backup)];
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(1));
+        EXPECTED_BACKUP.set(
+            data.join("backups")
+                .join(id::<WorkspaceId>(1).to_string())
+                .join("pre-schema-v1-1770000000000.keelbackup"),
+        );
+
+        let (_, report) = open_with(&dir, &Registry::new(CHECKING, 2), 1);
+
+        assert_eq!(report.migrated.len(), 1);
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_written_migrates_nothing() {
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(4));
+        let unmigrated = seen_at_v4(&dir);
+        // A file where the backups folder has to be.
+        fs::write(data.join("backups"), b"in the way").unwrap();
+
+        let refused = Store::open(&dir, &policy(1)).map(drop).unwrap_err();
+
+        let StoreError::MigrationBackup { from: 4, reason } = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("backups"), "{reason}");
+        assert!(refused.to_string().contains(reason), "{refused}");
+        assert_eq!(seen_at_v4(&dir), unmigrated);
+        assert_eq!(unmigrated.0, 4);
+        assert_eq!(unmigrated.1, 0, "no record was logged");
+        assert_eq!(
+            fs::read(dir.join("doc").join("snapshot-1.bin")).unwrap(),
+            fixture(4)
+        );
+
+        // Once it can be written, the next open migrates.
+        fs::remove_file(data.join("backups")).unwrap();
+        let (_, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(backups(&data).len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_newer_snapshot_fails_the_backup_and_migrates_nothing() {
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(4));
+        fs::write(dir.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+
+        let refused = Store::open(&dir, &policy(1)).map(drop).unwrap_err();
+
+        let StoreError::MigrationBackup { from: 4, reason } = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.contains("newer snapshot is damaged"), "{reason}");
+        let (version, records, _) = seen_at_v4(&dir);
+        assert_eq!((version, records), (4, 0));
+        assert_eq!(backups(&data), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_migration_that_is_tried_again_keeps_the_earlier_backups() {
+        let mut steps = shipped_until(4).migrations().to_vec();
+        steps.push(step(4, STEP_B, write_then_fail));
+        let failing = Registry::new(Box::leak(steps.into_boxed_slice()), 5);
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(4));
+        let refused = || {
+            Store::open_with_registry(&dir, &policy(1), &failing, &clock())
+                .map(drop)
+                .unwrap_err()
+        };
+
+        assert!(matches!(refused(), StoreError::Migration { .. }));
+        let first = fs::read(&backups(&data)[0]).unwrap();
+        // The clock has not moved, so the name the first backup has is the one that is tried.
+        assert!(matches!(refused(), StoreError::Migration { .. }));
+        let (_, report) = open_with(&dir, &Registry::shipped(), 1);
+        assert_eq!(report.migrated.len(), 1);
+
+        let written = backups(&data);
+        assert_eq!(
+            names(&written),
+            [
+                "pre-schema-v4-1770000000000-2.keelbackup",
+                "pre-schema-v4-1770000000000-3.keelbackup",
+                "pre-schema-v4-1770000000000.keelbackup",
+            ]
+        );
+        assert_eq!(fs::read(&written[2]).unwrap(), first);
+        for path in &written {
+            assert_eq!(
+                BackupArchive::open(path).unwrap().manifest().schema_version,
+                4
+            );
+        }
+    }
+
+    #[test]
+    fn an_open_with_no_pending_migration_writes_no_backup() {
+        // A document that is current for the build that opens it, one that is newer than that
+        // build, which opens read-only, and a workspace this build created.
+        let tmp = TempDir::new();
+        let (data, dir) = app_folder(&tmp, &fixture(4));
+        let (_, at_v4) = open_with(&dir, &shipped_until(4), 1);
+        assert!(!at_v4.read_only && at_v4.migrated.is_empty());
+        let (_, newer) = open_with(&dir, &shipped_until(3), 2);
+        assert!(newer.read_only);
+        assert!(!data.join("backups").exists());
+
+        let fresh = data.join("workspaces").join("Fresh");
+        Store::create(&fresh, id(2), &SeededIdSource::new(8), &clock()).unwrap();
+        let (_, current) = Store::open(&fresh, &policy(1)).unwrap();
+        assert!(!current.read_only && current.migrated.is_empty());
+        assert!(!data.join("backups").exists());
     }
 }

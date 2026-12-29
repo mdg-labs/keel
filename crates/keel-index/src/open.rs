@@ -23,6 +23,51 @@ pub enum RebuildReason {
     Incomplete,
 }
 
+/// The name of this build's index file in a workspace folder. Every [`INDEX_SCHEMA_VERSION`]
+/// has a file of its own, so that builds of different versions that have one workspace open
+/// never replace each other's.
+#[must_use]
+pub fn index_file_name() -> String {
+    file_name_of(INDEX_SCHEMA_VERSION)
+}
+
+fn file_name_of(version: u32) -> String {
+    format!("index-v{version}.sqlite")
+}
+
+/// The name of the index file of the builds that did not name it by its schema version.
+const UNVERSIONED_FILE_NAME: &str = "index.sqlite";
+
+fn superseded_file_names() -> impl Iterator<Item = String> {
+    std::iter::once(UNVERSIONED_FILE_NAME.to_owned())
+        .chain((1..INDEX_SCHEMA_VERSION).map(file_name_of))
+}
+
+/// Whether the workspace folder `dir` holds an index file of an earlier schema version. A file
+/// that cannot be looked for counts as not there.
+#[must_use]
+pub fn has_superseded_indexes(dir: &Path) -> bool {
+    superseded_file_names().any(|name| dir.join(name).exists())
+}
+
+/// Removes the index files of earlier schema versions from the workspace folder `dir`, with
+/// their `-wal` and `-shm` sidecars. The file of this version and of later ones, and damaged
+/// files that were moved aside, stay. The caller makes sure that no other process has the
+/// workspace open for writing: such a process may hold one of these files.
+///
+/// # Errors
+///
+/// [`IndexError::Io`] when a file cannot be removed; on Windows that includes one a process
+/// holds open. The files after it are left for a later call.
+pub fn remove_superseded_indexes(dir: &Path) -> Result<(), IndexError> {
+    for name in superseded_file_names() {
+        let path = dir.join(name);
+        remove_sidecars(&path)?;
+        remove_if_present(&path)?;
+    }
+    Ok(())
+}
+
 /// What [`Index::open`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexState {

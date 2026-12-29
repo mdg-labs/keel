@@ -54,6 +54,32 @@ const HIDDEN: &str = "WITH RECURSIVE cut(id, anchor) AS (
     SELECT c.id FROM nodes c JOIN hidden h ON c.parent_id = h.id
 ) ";
 
+/// `tree(id, path)`: every node a default listing shows, with a path that sorts in the order of
+/// `SortKey::Tree`. A path is its parent's path followed by one segment for the node: a project
+/// by `rank` and ID; a child of a live node by `0` and its sibling position; a node shown under
+/// an ancestor of its deleted parent (`cut`) by `1`, `rank` and ID, so after that ancestor's
+/// own children. `char(1)` sorts below every character of a segment and ends it, so a shorter
+/// `rank` sorts before the longer ones it begins. Follows [`HIDDEN`], whose `cut` it reads.
+const SHOWN_TREE: &str = "tree(id, path) AS MATERIALIZED (
+    SELECT id, rank || char(1) || id || char(1) FROM nodes
+        WHERE parent_id IS NULL AND deleted = 0
+    UNION ALL
+    SELECT c.id, t.path || '0' || printf('%010d', c.position) || char(1)
+        FROM tree t CROSS JOIN nodes c ON c.parent_id = t.id WHERE c.deleted = 0
+    UNION ALL
+    SELECT c.id, t.path || '1' || c.rank || char(1) || c.id || char(1)
+        FROM tree t CROSS JOIN cut u ON u.anchor = t.id CROSS JOIN nodes c ON c.parent_id = u.id
+        WHERE c.deleted = 0
+) ";
+
+/// [`SHOWN_TREE`] for a query that includes deleted nodes: every node where the tree keeps it.
+const WHOLE_TREE: &str = "tree(id, path) AS MATERIALIZED (
+    SELECT id, rank || char(1) || id || char(1) FROM nodes WHERE parent_id IS NULL
+    UNION ALL
+    SELECT c.id, t.path || printf('%010d', c.position) || char(1)
+        FROM tree t CROSS JOIN nodes c ON c.parent_id = t.id
+) ";
+
 /// `nodes` with the status each item is shown with (`eff_status`) and the workflow of its
 /// project (`eff_workflow`), as `keel_domain::fallback_status_among` resolves them:
 ///
@@ -113,6 +139,7 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         params: Vec::new(),
         fields: HashMap::new(),
         uses_shown_status: false,
+        uses_tree: false,
         adopting: !query.include_deleted,
     };
     let condition = compiler.filter(&query.filter)?;
@@ -148,11 +175,21 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
         wanted.push("n.deleted = 0".to_owned());
         wanted.push("n.id NOT IN (SELECT id FROM hidden)".to_owned());
     }
-    let from = if compiler.uses_shown_status {
+    let mut from = if compiler.uses_shown_status {
         SHOWN_STATUS
     } else {
         "nodes n"
-    };
+    }
+    .to_owned();
+    let mut page_with = with.to_owned();
+    if compiler.uses_tree {
+        from.push_str(" LEFT JOIN tree t ON t.id = n.id");
+        page_with = if query.include_deleted {
+            format!("WITH RECURSIVE {WHOLE_TREE}")
+        } else {
+            format!("{}, {SHOWN_TREE}", HIDDEN.trim_end())
+        };
+    }
     let count_from = if filter_uses_shown_status {
         SHOWN_STATUS
     } else {
@@ -165,7 +202,7 @@ pub(crate) fn compile(conn: &Connection, query: &ItemQuery) -> Result<Compiled, 
     let limit = compiler.bind(Value::Integer(i64::from(query.page.limit)));
     let offset = compiler.bind(Value::Integer(i64::from(query.page.offset)));
     let sql = format!(
-        "{with}SELECT {} FROM {from} WHERE {} ORDER BY {} LIMIT {limit} OFFSET {offset}",
+        "{page_with}SELECT {} FROM {from} WHERE {} ORDER BY {} LIMIT {limit} OFFSET {offset}",
         selected.join(", "),
         wanted.join(" AND "),
         order.join(", "),
@@ -218,6 +255,7 @@ pub(crate) fn compile_search(
         params: Vec::new(),
         fields: HashMap::new(),
         uses_shown_status: false,
+        uses_tree: false,
         adopting: !query.include_deleted,
     };
     let condition = compiler.filter(&query.filter)?;
@@ -275,6 +313,8 @@ struct Compiler<'a> {
     /// exist or is deleted, whose values are hidden.
     fields: HashMap<FieldId, Option<FieldType>>,
     uses_shown_status: bool,
+    /// Whether the page statement needs the `tree` table of [`SHOWN_TREE`] joined as `t`.
+    uses_tree: bool,
     /// Whether the statement has the `cut` table of [`HIDDEN`]: a default listing, in which a
     /// node under a deleted parent is placed under the nearest live ancestor.
     adopting: bool,
@@ -527,6 +567,10 @@ impl Compiler<'_> {
             SortKey::UpdatedAt => plain("n.updated_at"),
             SortKey::DeletedAt => plain("n.deleted_at"),
             SortKey::Rank => plain("n.rank"),
+            SortKey::Tree => {
+                self.uses_tree = true;
+                plain("t.path")
+            }
             SortKey::Custom { field } => {
                 let field_type = match self.field_type(field)? {
                     None | Some(FieldType::MultiSelect | FieldType::Person) => return Ok(None),

@@ -1,10 +1,12 @@
-import { ClockIcon } from "lucide-react";
+import { ClockIcon, TriangleAlertIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { ItemKey, StatusMark } from "@/components/marks";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ItemRow_Serialize, LocalDate, Status_Serialize } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
 import { isOverdue } from "./calendar-days";
+
+const NO_VIOLATIONS: readonly string[] = [];
 
 /**
  * An item on the calendar (docs/design.md section 6.11): the card of 6.4 as a 22 px chip with its
@@ -18,7 +20,9 @@ import { isOverdue } from "./calendar-days";
  * `ref` go to that button, so that a wrapper can make it draggable. `dragging` is the chip that
  * is being dragged, which leaves a dashed outline of its place; `lifted` is the one in the hand
  * of a drag (6.4); neither shows the tooltip. `handles` are the drag handles at the ends of a
- * span, drawn over the chip and shown on hover and on keyboard focus.
+ * span, drawn over the chip and shown on hover and on keyboard focus. `violations` are the texts
+ * of the dependencies the item starts before the due day of (6.11): a warning icon in
+ * `--destructive` before the key, a line each in the tooltip, and part of the button's name.
  */
 export function ItemChip({
   row,
@@ -30,6 +34,7 @@ export function ItemChip({
   dragging = false,
   lifted = false,
   handles,
+  violations = NO_VIOLATIONS,
   className,
   ...props
 }: ComponentProps<"button"> & {
@@ -42,12 +47,13 @@ export function ItemChip({
   dragging?: boolean;
   lifted?: boolean;
   handles?: ReactNode;
+  violations?: readonly string[];
 }) {
   const { node } = row;
   const done = status?.category === "done";
   const overdue = isOverdue(node, status?.category, today);
   // The button is named for what its marks say too, since they are not read as its content.
-  const label = [node.title, status?.name, overdue ? "overdue" : undefined].filter(Boolean).join(", ");
+  const label = [node.title, status?.name, overdue ? "overdue" : undefined, ...violations].filter(Boolean).join(", ");
   return (
     <Tooltip disabled={dragging || lifted}>
       <TooltipTrigger
@@ -83,12 +89,25 @@ export function ItemChip({
           {overdue ? (
             <ClockIcon aria-label="Overdue" className="size-3 text-overdue" role="img" />
           ) : null}
+          {violations.length > 0 ? (
+            <TriangleAlertIcon
+              aria-label={violations.join(", ")}
+              className="size-3 text-destructive"
+              data-slot="calendar-chip-violation"
+              role="img"
+            />
+          ) : null}
           <ItemKey>{node.key}</ItemKey>
         </span>
         {handles}
       </TooltipTrigger>
       <TooltipPopup>
         <span className="font-mono text-muted-foreground">{node.key}</span> {node.title}
+        {violations.map((text) => (
+          <span className="block" key={text}>
+            {text}
+          </span>
+        ))}
       </TooltipPopup>
     </Tooltip>
   );

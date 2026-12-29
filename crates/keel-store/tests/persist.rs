@@ -731,6 +731,34 @@ mod persist {
     }
 
     #[test]
+    fn a_folder_that_holds_another_workspace_is_refused_before_anything_is_written() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let before = folder_state(&dir);
+        // A refusal creates no lock file, takes no peer slot and writes nothing.
+        fs::remove_file(dir.join("workspace.lock")).unwrap();
+        let before_without_lock: Vec<_> = before
+            .iter()
+            .filter(|(path, ..)| path != &dir.join("workspace.lock"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            Store::open_expecting(&dir, &policy(1), id(2)).err(),
+            Some(StoreError::OtherWorkspace {
+                dir: dir.display().to_string(),
+                expected: id::<keel_domain::WorkspaceId>(2).to_string(),
+                found: id::<keel_domain::WorkspaceId>(1).to_string(),
+            })
+        );
+        assert_eq!(folder_state(&dir), before_without_lock);
+        assert!(!dir.join("workspace.lock").exists());
+
+        // The workspace it holds opens as `open` opens it.
+        let (store, _) = Store::open_expecting(&dir, &policy(1), id(1)).unwrap();
+        assert_eq!(store.workspace_id(), id(1));
+    }
+
+    #[test]
     fn newer_format_refused() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
@@ -885,23 +913,27 @@ mod persist {
     }
 
     #[test]
-    fn the_index_path_is_in_the_workspace_folder_and_the_store_never_creates_the_file() {
+    fn the_store_never_creates_or_touches_an_index_file() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
+        let names = ["index.sqlite", "index-v6.sqlite"];
         let (mut store, _) = open(&dir, 1);
-        assert_eq!(store.index_path(), dir.join("index.sqlite"));
         add(&mut store, 1);
         store.compact().unwrap();
-        assert!(!store.index_path().exists());
+        assert!(names.iter().all(|name| !dir.join(name).exists()));
         drop(store);
 
-        // A file at that place is not the store's business: opening, writing and compacting
-        // leave it as it is.
-        fs::write(dir.join("index.sqlite"), b"derived data").unwrap();
+        // Files of those names are not the store's business: opening, writing and compacting
+        // leave them as they are.
+        for name in names {
+            fs::write(dir.join(name), b"derived data").unwrap();
+        }
         let (mut store, _) = open(&dir, 1);
         add(&mut store, 2);
         store.compact().unwrap();
-        assert_eq!(fs::read(store.index_path()).unwrap(), b"derived data");
+        for name in names {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"derived data", "{name}");
+        }
     }
 
     #[test]

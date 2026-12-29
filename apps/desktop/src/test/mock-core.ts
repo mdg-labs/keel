@@ -5,6 +5,12 @@ import type {
   ColumnKey,
   CommandError,
   Command_Serialize,
+  CsvImportColumn_Serialize,
+  CsvImportOutcome_Serialize,
+  CsvImportPreview_Serialize,
+  CsvImportRow_Serialize,
+  CsvPositionMapping,
+  CsvProblem_Serialize,
   CustomOp,
   DateFilter,
   DependencyRow_Serialize,
@@ -32,7 +38,9 @@ import type {
   Status_Serialize,
   SyncedFolder,
   ViewScope,
+  WorkspaceBackup,
   WorkspaceInfo_Serialize,
+  WorkspaceRestore_Serialize,
   WorkspaceSummary_Serialize,
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
@@ -138,6 +146,188 @@ export function field(
   };
 }
 
+/** What the mock knows of a backup file: the workspace it holds. */
+export type MockBackup = {
+  id: string;
+  name: string;
+  attachmentsInBackup?: boolean;
+  /** A newer Keel wrote the workspace. */
+  readOnly?: boolean;
+};
+
+/** A CSV file the mock can plan an import of: its header and the cells of its rows. */
+export type MockCsv = { header: string[]; rows: string[][] };
+
+/** The targets a column can be read as by its name, beside the fields of the project. */
+const CSV_TARGETS = [
+  "key",
+  "title",
+  "type",
+  "parent",
+  "status",
+  "assignees",
+  "start",
+  "due",
+  "description",
+];
+
+/** What the mock keeps of a plan, as the shell does: what it was asked for and what it planned. */
+type MockPlan = {
+  workspace: string;
+  path: string;
+  project: string;
+  mapping: string;
+  version: number;
+  rows: CsvImportRow_Serialize[];
+  problems: CsvProblem_Serialize[];
+};
+
+/** Refuses a mapping the shell could not read, as Tauri does. */
+function csvMapping(command: string, mapping: unknown): CsvPositionMapping[] {
+  const readable =
+    Array.isArray(mapping) &&
+    mapping.every(
+      (one: Record<string, unknown>) =>
+        Object.keys(one).sort().join() === "column,position,target" &&
+        Number.isInteger(one.position) &&
+        (one.position as number) >= 0 &&
+        typeof one.column === "string" &&
+        typeof one.target === "string",
+    );
+  if (!readable) throw `invalid args \`mapping\` for command \`${command}\``;
+  return mapping as CsvPositionMapping[];
+}
+
+/**
+ * A much reduced `Core::plan_csv_import`: the columns by their names or as `mapping` says by
+ * their place, with its problems of the header, of titles, types, statuses and dates.
+ */
+function planCsv(
+  file: MockCsv,
+  mapping: CsvPositionMapping[],
+  fields: readonly FieldDef_Serialize[],
+  statuses: readonly Status_Serialize[],
+) {
+  const fold = (text: string) => text.trim().toLowerCase();
+  const problems: CsvProblem_Serialize[] = [];
+  const headerProblem = (column: string | null, reason: string) =>
+    problems.push({ row: 1, column, reason });
+  const targetOf = (text: string) => {
+    if (CSV_TARGETS.includes(fold(text))) return fold(text);
+    const wanted = fold(text.replace(/^field:/i, ""));
+    const found = fields.find((def) => def.id === wanted || fold(def.name) === wanted);
+    return found ? `field:${found.id}` : null;
+  };
+  const nameOf = (target: string) =>
+    fields.find((def) => `field:${def.id}` === target)?.name ?? target;
+
+  const targets: (string | null)[] = file.header.map(() => null);
+  const mapped = new Set<number>();
+  const ignored = new Set<number>();
+  for (const { position, column, target } of mapping) {
+    if (position >= file.header.length) {
+      headerProblem(column, `the file has no column at position ${position}`);
+    } else if (fold(file.header[position]) !== fold(column)) {
+      headerProblem(column, `the column at position ${position} is "${file.header[position]}", not "${column}"`);
+    } else {
+      mapped.add(position);
+      const read = targetOf(target);
+      if (target.trim() === "") ignored.add(position);
+      else if (read === null) headerProblem(column, `"${target}" is no column the import sets`);
+      else if (targets.includes(read)) headerProblem(column, `two columns are mapped to ${nameOf(read)}`);
+      else targets[position] = read;
+    }
+  }
+  const asked = new Set(targets);
+  const named = new Set<string>();
+  file.header.forEach((name, position) => {
+    const read = mapped.has(position) ? null : targetOf(name);
+    if (read === null || asked.has(read)) return;
+    if (named.has(read)) headerProblem(name, `more than one column is ${nameOf(read)}; rename or remove one`);
+    else targets[position] = read;
+    named.add(read);
+  });
+  if (!targets.includes("title")) {
+    headerProblem(null, 'no column is the title; name one with --map "<column>=title"');
+  }
+
+  const rows = file.rows.map((cells, index) => {
+    const row: CsvImportRow_Serialize = {
+      row: index + 2,
+      type: "task",
+      title: "",
+      parent: null,
+      status: null,
+      assignees: [],
+      start_date: null,
+      due_date: null,
+      fields: [],
+      description: "",
+    };
+    targets.forEach((target, position) => {
+      if (target === null) return;
+      const cell = cells[position] ?? "";
+      const problem = (reason: string) =>
+        problems.push({ row: row.row, column: file.header[position], reason });
+      if (target === "title") {
+        row.title = cell;
+        if (cell.trim() === "") problem("invalid: the title is empty");
+      } else if (target === "type") {
+        const kind = fold(cell) || "task";
+        if (kind === "epic" || kind === "task" || kind === "subtask") row.type = kind;
+        else problem(`"${cell}" is not epic, task or subtask`);
+      } else if (target === "status" && cell.trim() !== "") {
+        const status = statuses.find((one) => fold(one.name) === fold(cell));
+        if (status) row.status = status.name;
+        else problem(`no status of the project's workflow is named "${cell}"`);
+      } else if ((target === "start" || target === "due") && cell.trim() !== "") {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(cell)) problem(`"${cell}" is not a date YYYY-MM-DD`);
+        else if (target === "start") row.start_date = cell;
+        else row.due_date = cell;
+      } else if (target === "description") {
+        row.description = cell;
+      } else if (target.startsWith("field:") && cell !== "") {
+        const id = target.slice("field:".length);
+        row.fields.push({ field: id, name: nameOf(target), value: cell });
+      }
+    });
+    return row;
+  });
+  problems.sort((a, b) => a.row - b.row);
+
+  const columns: CsvImportColumn_Serialize[] = file.header.map((column, position) => {
+    const target = targets[position];
+    if (target?.startsWith("field:")) {
+      return { column, kind: "field", target: nameOf(target), field: target.slice("field:".length) };
+    }
+    if (target !== null) return { column, kind: "fixed", target, field: null };
+    return { column, kind: ignored.has(position) ? "ignored" : "unmapped", target: null, field: null };
+  });
+  return { columns, rows, problems };
+}
+
+/** The first rows and problems of a plan, with the totals, as the shell answers them. */
+function csvPreview({
+  columns,
+  rows,
+  problems,
+}: ReturnType<typeof planCsv>): CsvImportPreview_Serialize {
+  return {
+    columns,
+    rows: rows.slice(0, 10).map((values) => {
+      const own = problems.filter((problem) => problem.row === values.row);
+      return {
+        values,
+        problem_columns: [...new Set(own.flatMap((problem) => problem.column ?? []))],
+        has_row_problem: own.some((problem) => problem.column === null),
+      };
+    }),
+    row_total: rows.length,
+    problems: problems.slice(0, 200),
+    problem_total: problems.length,
+  };
+}
+
 /** The answer of `workspace_info`. */
 export function workspaceInfo(
   readOnly = false,
@@ -204,6 +394,7 @@ const SORT_KEY: Shape<SortKey> = {
     updated_at: { type: true },
     deleted_at: { type: true },
     rank: { type: true },
+    tree: { type: true },
     custom: { type: true, field: true },
   },
 };
@@ -835,6 +1026,14 @@ const SORT_BY_DELETION =
 const sortsByDeletion = (sort: SavedView_Serialize["sort"] | undefined) =>
   (sort ?? []).some((spec) => spec.key.type === "deleted_at");
 
+/** What `SavedView::validate` says of a sort by `tree`: the list offers no such order. */
+const SORT_BY_TREE =
+  "invalid: a saved view cannot sort by the place in the tree, because the list offers no such order";
+
+/** Whether a view's sort names the place in the tree, which a saved view cannot sort by. */
+const sortsByTree = (sort: SavedView_Serialize["sort"] | undefined) =>
+  (sort ?? []).some((spec) => spec.key.type === "tree");
+
 const MAX_EMAIL_CHARS = 254;
 
 /** The core's light email rule (`Person::validate_email`): one `@` with text on both sides, no whitespace. */
@@ -897,6 +1096,9 @@ function executed(
     inverse,
   };
 }
+
+/** The commands that write a file of the workspace the call names. */
+const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
 
 /**
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
@@ -994,6 +1196,27 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     openWorkspaceId: "w1",
     /** The synced folder `data_dir_hazard` reports, or `null` for none. */
     dataDirHazard: null as SyncedFolder | null,
+    /** The file the save dialog answers with, or `null` for a dialog that is closed without one. */
+    savePath: "D:\\Backups\\home.keelbackup" as string | null,
+    /** The file the open dialog answers with, or `null` for a dialog that is closed without one. */
+    openPath: "D:\\Backups\\home.keelbackup" as string | null,
+    /** The folder `backups_folder` answers with, or `null` while Keel has written no backup. */
+    backupsFolder: null as string | null,
+    /** What `workspace_backup` reports beside the path, where it is not a plain backup. */
+    backupReport: {} as Partial<WorkspaceBackup>,
+    /** The files `workspace_restore` takes as backups, by path; any other is refused. */
+    backupFiles: new Map<string, MockBackup>(),
+    /** The IDs of the workspaces another program has open, whose folder cannot be set aside. */
+    heldElsewhere: new Set<string>(),
+    /** The files `import_csv_plan` can read, by path; any other cannot be read. */
+    csvFiles: new Map<string, MockCsv>(),
+    /** The plan the shell keeps for `import_csv_apply`. */
+    importPlan: null as MockPlan | null,
+    /**
+     * The next `import_csv_apply` writes the tasks and its write fails: `recovered` is the answer
+     * when the workspace read again holds them, `unknown` when that cannot be told.
+     */
+    importWriteFails: null as "recovered" | "unknown" | null,
   };
 
   /**
@@ -1054,6 +1277,35 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     state.projects.some((project) => project.id === id) ? id : projectOf(id);
   /** The node an item is under: the one set in `parents`, else its project. */
   const parentOf = (id: string) => state.parents.get(id) ?? projectOf(id);
+  /**
+   * The IDs of the items as the core walks the tree for the `tree` sort key: depth-first from each
+   * project, siblings in the order of the fixtures. Without deleted items, a live item under a
+   * deleted one comes after the own children of its nearest live ancestor, by rank and then ID;
+   * with them, every item is walked under its parent.
+   */
+  const treeOrder = (includeDeleted: boolean): string[] => {
+    const deleted = (id: string) => state.items.some((item) => item.id === id && item.tombstone);
+    const byRank = (a: Node_Serialize, b: Node_Serialize) =>
+      Number(a.rank) - Number(b.rank) || a.id.localeCompare(b.id);
+    const shownUnder = (item: Node_Serialize) => {
+      let above = parentOf(item.id);
+      while (!includeDeleted && deleted(above)) above = parentOf(above);
+      return above;
+    };
+    const listed = state.items.filter((item) => includeDeleted || !item.tombstone);
+    const found: string[] = [];
+    const walk = (parent: string) => {
+      const below = listed.filter((item) => shownUnder(item) === parent);
+      const own = below.filter((item) => parentOf(item.id) === parent);
+      const adopted = below.filter((item) => parentOf(item.id) !== parent).sort(byRank);
+      for (const item of [...own, ...adopted]) {
+        found.push(item.id);
+        walk(item.id);
+      }
+    };
+    for (const project of state.projects) walk(project.id);
+    return found;
+  };
   /**
    * Stamps an edit of an item: the core raises `audit.updated_at` of an item whose stored value a
    * command changes. Moves, reorders, deletions and restores are changes of position or lifetime,
@@ -1183,6 +1435,164 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     return rows;
   }
 
+  /** `workspace_restore`: it writes nothing unless the whole restore goes through. */
+  function restoreBackup({
+    path,
+    setAsideExisting,
+  }: {
+    path: string;
+    setAsideExisting: boolean;
+  }): WorkspaceRestore_Serialize {
+    const backup = state.backupFiles.get(path);
+    if (!backup) {
+      throw {
+        kind: "validation",
+        message: `invalid: ${path} is not a backup Keel can use: it is not a zip archive`,
+      } satisfies CommandError;
+    }
+    const existing = state.workspaces.filter((workspace) => workspace.id === backup.id);
+    const folders = existing.map((workspace) => workspace.dir);
+    if (existing.length > 0) {
+      if (!setAsideExisting) return { outcome: "exists", name: backup.name, folders };
+      if (state.heldElsewhere.has(backup.id)) {
+        return {
+          outcome: "in_use",
+          message: `invalid: a process has ${folders[0]} open; close it and restore again`,
+        };
+      }
+    }
+    for (const workspace of existing) state.workspaces.splice(state.workspaces.indexOf(workspace), 1);
+    state.workspaces.push({
+      id: backup.id,
+      dir: `C:\\data\\workspaces\\${backup.id}-restored`,
+      name: backup.name,
+      read_only: backup.readOnly === true,
+      problem: null,
+    });
+    return {
+      outcome: "restored",
+      workspace: backup.id,
+      name: backup.name,
+      read_only: backup.readOnly === true,
+      attachments_in_backup: backup.attachmentsInBackup !== false,
+      set_aside: existing.map((_, index) => `C:\\data\\replaced\\${backup.id}-${index + 1}`),
+    };
+  }
+
+  /** Refuses a CSV command as the shell does when it has no workspace to run it on. */
+  function csvSession(): void {
+    if (state.startupError) throw state.startupError;
+    if (state.closed) {
+      throw {
+        kind: "workspace_closed",
+        message: "the workspace was closed after a failed write and could not be opened again",
+      } satisfies CommandError;
+    }
+  }
+
+  /** `import_csv_plan`: the plan before is dropped, also when this one fails. */
+  function importPlan(payload: unknown): CsvImportPreview_Serialize {
+    const { path, project, mapping } = payload as { path: string; project: string; mapping: unknown };
+    const read = csvMapping("import_csv_plan", mapping);
+    csvSession();
+    state.importPlan = null;
+    const file = state.csvFiles.get(path);
+    if (!file) {
+      throw {
+        kind: "storage",
+        message: `cannot read ${path}: The system cannot find the file specified. (os error 2)`,
+      } satisfies CommandError;
+    }
+    const found = state.projects.find((candidate) => candidate.id === project);
+    if (!found) throw notFound("project", project);
+    if (found.tombstone) throw refusal(`invalid: project ${project} is deleted`);
+    const statuses =
+      state.workflows.find((candidate) => candidate.id === found.workflow)?.statuses ?? [];
+    const plan = planCsv(file, read, state.fields, statuses);
+    state.importPlan = {
+      workspace: state.openWorkspaceId,
+      path,
+      project,
+      mapping: JSON.stringify(read),
+      version,
+      rows: plan.rows,
+      problems: plan.problems,
+    };
+    return csvPreview(plan);
+  }
+
+  /** `import_csv_apply`: it runs the kept plan only, once, and only on the state it was made on. */
+  async function importApply(
+    payload: unknown,
+    readOnly: boolean,
+  ): Promise<CsvImportOutcome_Serialize> {
+    const { path, project, mapping } = payload as { path: string; project: string; mapping: unknown };
+    const read = JSON.stringify(csvMapping("import_csv_apply", mapping));
+    csvSession();
+    const kept = state.importPlan;
+    if (
+      !kept ||
+      kept.workspace !== state.openWorkspaceId ||
+      kept.path !== path ||
+      kept.project !== project ||
+      kept.mapping !== read
+    ) {
+      throw {
+        kind: "conflict",
+        message:
+          "conflict: there is no preview of this file with these columns any more, so nothing is imported; check the file again",
+      } satisfies CommandError;
+    }
+    state.importPlan = null;
+    if (kept.problems.length > 0) {
+      throw refusal(`invalid: the import has ${kept.problems.length} problem(s), so nothing is imported`);
+    }
+    if (readOnly) {
+      throw {
+        kind: "read_only",
+        doc_version: 9,
+        supported: 2,
+        message: "the document has schema version 9; this Keel supports up to 2 and opens it read-only",
+      } satisfies CommandError;
+    }
+    if (kept.version !== version) {
+      throw {
+        kind: "conflict",
+        message:
+          "conflict: the workspace changed since the import was planned, so nothing is imported; plan it again",
+      } satisfies CommandError;
+    }
+    const created = kept.rows.map((row, index) => {
+      const id = `imported-${version}-${index}`;
+      state.items.push({
+        ...node(id, row.type, `IMP-${state.items.length + 1}`, row.title),
+        start_date: row.start_date,
+        due_date: row.due_date,
+      });
+      state.itemProjects.set(id, project);
+      return id;
+    });
+    const answer = await sendChange(
+      created.map((id) => ({ type: "item", id })),
+      { type: "batch", commands: [...created].reverse().map((id) => ({ type: "delete_item", id })) },
+    );
+    const fails = state.importWriteFails;
+    state.importWriteFails = null;
+    if (fails === "unknown") {
+      return {
+        outcome: "unknown",
+        message:
+          "storage: an injected failure; it is not known whether the command was written: read the workspace before repeating it (open it again first when it is closed)",
+      };
+    }
+    return {
+      outcome: "imported",
+      tasks: created.length,
+      executed: answer,
+      failure: fails === "recovered" ? "0.seg: an injected failure" : null,
+    };
+  }
+
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
@@ -1208,10 +1618,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     await state.queued.get(key);
     // As in the shell, the workspace a call names is judged when the shell runs the call, against
     // the workspace that is open then: a call for one that is no longer open is refused and runs
-    // nothing. A call that names none (the app has not been told which one is open) runs on the
-    // open one.
-    if (tagged) {
+    // nothing. A core call that names none (the app has not been told which one is open) runs on
+    // the open one; an export or a backup has to name one.
+    const writesFile = WRITES_FILE.has(command);
+    if (tagged || writesFile) {
       const { workspace } = payload as { workspace?: string | null };
+      if (writesFile && typeof workspace !== "string") {
+        throw `invalid args \`workspace\` for command \`${command}\`: missing`;
+      }
       if (workspace != null && workspace !== state.openWorkspaceId) {
         throw {
           kind: "workspace_changed",
@@ -1257,6 +1671,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           if (!retry) throw { kind: "storage", message: "the workspace is closed" } satisfies CommandError;
           if (state.reopenError) throw state.reopenError;
           state.closed = false;
+          state.importPlan = null;
         }
         const open = openWorkspace();
         return workspaceInfo(isReadOnly(open), {
@@ -1272,6 +1687,57 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         return openWorkspace();
       case "data_dir_hazard":
         return state.dataDirHazard;
+      case "plugin:dialog|save":
+        return state.savePath;
+      case "plugin:dialog|open":
+        return state.openPath;
+      case "backups_folder":
+        return state.backupsFolder;
+      case "workspace_backup": {
+        const { path } = payload as { path: string };
+        if (state.startupError) throw state.startupError;
+        return {
+          path,
+          size: "1234567",
+          restores_read_only: false,
+          unread_changes: 0,
+          mismatched_attachments: 0,
+          ...state.backupReport,
+        } satisfies WorkspaceBackup;
+      }
+      case "export_json":
+      case "export_csv": {
+        const { path, project } = payload as { path: string; project: string | null };
+        // As the shell, whose CSV command takes no export without a project.
+        if (command === "export_csv" && project === null) {
+          throw "invalid args `project` for command `export_csv`: invalid type: null";
+        }
+        if (state.startupError) throw state.startupError;
+        // As the shell, which compares canonical paths: case and the separator do not tell two apart.
+        const spelled = (file: string) => file.toLowerCase().replaceAll("/", "\\");
+        if (spelled(path).startsWith(`${spelled(judged.dir)}\\`)) {
+          throw refusal(`invalid: an export cannot be written into the workspace folder: ${path}`);
+        }
+        // As the core, which refuses a project the workspace does not have or has deleted.
+        if (project !== null) {
+          const found = state.projects.find((candidate) => candidate.id === project);
+          if (!found) throw notFound("project", project);
+          if (found.tombstone) throw refusal(`invalid: project ${project} is deleted`);
+        }
+        return null;
+      }
+      case "plugin:opener|reveal_item_in_dir":
+        return null;
+      case "workspace_restore":
+        return restoreBackup(payload as { path: string; setAsideExisting: boolean });
+      case "import_csv_plan":
+        return importPlan(payload);
+      case "import_csv_apply":
+        return importApply(payload, isReadOnly(judged));
+      case "import_csv_discard":
+        csvSession();
+        state.importPlan = null;
+        return null;
       case "workspace_create": {
         const { name } = payload as { name: string };
         const id = `w${state.workspaces.length + 1}`;
@@ -1283,6 +1749,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         const { id } = payload as { id: string };
         const target = state.workspaces.find((workspace) => workspace.id === id);
         if (!target) throw { kind: "not_found", entity: "workspace", id, message: `workspace ${id} not found` } satisfies CommandError;
+        // As in the shell, a plan goes with the session it was made in.
+        if (id !== state.openWorkspaceId) state.importPlan = null;
         state.openWorkspaceId = id;
         // As in the shell, opening a workspace after a failed start makes it the open one.
         state.startupError = null;
@@ -1332,6 +1800,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
                   project,
                   description: "",
                   unreadable_fields: unreadableFields(found, state.fields),
+                  version: version.toString(16).padStart(2, "0"),
                 }
               : null,
         } satisfies QueryResult_Serialize;
@@ -1415,8 +1884,8 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
             (statuses === null || statuses.includes(shownStatus(item))) &&
             !excluded.includes(shownStatus(item)),
         );
-        // Only an order by the last change, the time of deletion or rank is read; any other keeps the
-        // order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
+        // Only an order by the last change, the time of deletion, rank or the tree is read; any other
+        // keeps the order of the fixtures. Ranks are numbers here, and items of one rank stay in the order of
         // the fixtures (the core orders them by ID).
         const sign = sort?.[0]?.direction === "descending" ? -1 : 1;
         if (sort?.[0]?.key.type === "updated_at") {
@@ -1431,6 +1900,9 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           });
         } else if (sort?.[0]?.key.type === "rank") {
           matching.sort((a, b) => sign * (Number(a.rank) - Number(b.rank)));
+        } else if (sort?.[0]?.key.type === "tree") {
+          const place = new Map(treeOrder(include_deleted === true).map((id, at) => [id, at]));
+          matching.sort((a, b) => sign * ((place.get(a.id) ?? 0) - (place.get(b.id) ?? 0)));
         }
         const limit = page?.limit ?? matching.length;
         return {
@@ -1631,6 +2103,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         >;
         if (created.name.trim() === "") throw refusal("invalid: the name is empty");
         if (sortsByDeletion(created.sort)) throw refusal(SORT_BY_DELETION);
+        if (sortsByTree(created.sort)) throw refusal(SORT_BY_TREE);
         if (created.scope.type === "project") {
           const { project } = created.scope;
           const owner = state.projects.find((candidate) => candidate.id === project);
@@ -1693,6 +2166,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
         if (changes.length === 0) return executed(version, []);
         // The core checks the view the update leaves, whichever part it changes.
         if (sortsByDeletion(next.sort)) throw refusal(SORT_BY_DELETION);
+        if (sortsByTree(next.sort)) throw refusal(SORT_BY_TREE);
         // The inverse sets each part that changed back, and leaves the others alone.
         const inverse: Command_Serialize = {
           type: "update_view",

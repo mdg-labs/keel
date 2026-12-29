@@ -152,6 +152,29 @@ afterEach(async () => {
   root.className = "";
 });
 
+describe("the due date of a card", () => {
+  it("is relative within a week of today, with the exact date on hover", async () => {
+    const element = await card("todo", { due_date: "2026-12-17" });
+    const time = one(element, "time");
+    expect(time.textContent).toBe("Tomorrow");
+    expect(time.getAttribute("datetime")).toBe("2026-12-17");
+    expect(time.getAttribute("title")).toBe(new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(Date.UTC(2026, 11, 17)));
+  });
+
+  it("is the absolute date beyond a week, and a past day stays overdue whatever the label says", async () => {
+    const far = await card("todo", { due_date: "2026-03-14" });
+    expect(one(far, "time").textContent).toBe(one(far, "time").getAttribute("title"));
+    await cleanup();
+    const late = await card("todo", { due_date: "2026-12-13" });
+    expect(one(late, "time").textContent).toBe("3 days ago");
+    const probe = document.body.appendChild(document.createElement("span"));
+    probe.className = "text-overdue";
+    const overdue = getComputedStyle(probe).color;
+    probe.remove();
+    expect(getComputedStyle(one(late, '[data-slot="chip"]')).color).toBe(overdue);
+  });
+});
+
 describe.each(THEMES)("the card of an item in %s", (theme) => {
   beforeEach(() => {
     root.className = theme === "dark" ? "dark" : "";

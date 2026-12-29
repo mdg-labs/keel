@@ -39,7 +39,7 @@ type Drag = DragData & { origin: LocalDate | null; over: LocalDate | null };
 type CalendarDndValue = {
   /** Whether the workspace is read-only: chips have no handles and cannot be dragged. */
   readOnly: boolean;
-  /** Whether nothing can be dragged: the workspace is read-only or a change is being sent. */
+  /** Whether nothing can be dragged: the workspace is read-only, or a change is being sent or has not been read back. */
   locked: boolean;
   /** The day under the pointer during a drag, which is outlined. */
   over: LocalDate | null;
@@ -81,11 +81,13 @@ function pointerDownAt(activator: Event | null): Point {
  * put down on. The day under the pointer is outlined while it is dragged (`useCalendarDnd`), and a
  * drop on nothing, on the day it was picked up on, or after Esc sends nothing. A drop is one
  * `UpdateItem` (`send`), whose item is read again as the core last answered it, in case it
- * changed during the drag. Nothing can be dragged in a read-only workspace or while a change is
- * being sent.
+ * changed during the drag. Nothing can be dragged in a read-only workspace, while a change is being
+ * sent, or while the items drawn are unconfirmed: the reads that failed after a change have not been
+ * answered since.
  */
 export function CalendarDnd({
   pending,
+  unconfirmed,
   rowOf,
   send,
   today,
@@ -93,6 +95,8 @@ export function CalendarDnd({
 }: {
   /** The change that is on its way, if any. */
   pending: Pending | null;
+  /** Whether what is drawn may be older than the core's answer to the last change. */
+  unconfirmed: boolean;
   /** The item as the core last answered it. */
   rowOf: (id: string) => ItemRow_Serialize | undefined;
   send: (change: Change) => Promise<Outcome>;
@@ -183,8 +187,8 @@ export function CalendarDnd({
 
   const lifted = drag?.type === "move" ? drag : null;
   const value = useMemo<CalendarDndValue>(
-    () => ({ readOnly, locked: readOnly || pending !== null, over: drag?.over ?? null }),
-    [readOnly, pending, drag?.over],
+    () => ({ readOnly, locked: readOnly || pending !== null || unconfirmed, over: drag?.over ?? null }),
+    [readOnly, pending, unconfirmed, drag?.over],
   );
 
   const named = (data: DragData | undefined) => data?.row.node.title ?? "the item";

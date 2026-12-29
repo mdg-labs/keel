@@ -120,7 +120,7 @@ export const COLUMNS: Column[] = [
     header: "Start",
     sort: "start_date",
     zone: ZONE_START,
-    cell: ({ node }) => <StartDateCell date={node.start_date} />,
+    cell: ({ node }, context) => <StartDateCell date={node.start_date} today={context.today} />,
   },
   {
     id: "due",
@@ -128,7 +128,12 @@ export const COLUMNS: Column[] = [
     sort: "due_date",
     zone: ZONE,
     cell: (row, context, edit) => (
-      <DueDateCell edit={edit("due")} overdue={isOverdue(row, context)} row={row} />
+      <DueDateCell
+        edit={edit("due")}
+        overdue={isOverdue(row, context)}
+        row={row}
+        today={context.today}
+      />
     ),
   },
 ];

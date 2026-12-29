@@ -1,5 +1,5 @@
-//! Creating a workspace, where workspaces live on this machine, and which ones a data folder
-//! holds.
+//! Creating a workspace, where workspaces live on this machine, which ones a data folder
+//! holds, and making one from a backup.
 
 use std::ffi::OsString;
 use std::fs;
@@ -7,8 +7,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use keel_domain::{
-    Audit, IdSourceExt, Person, PersonKind, SYSTEM_PERSON, WorkspaceId, default_workflow_template,
+    Audit, Clock, IdSourceExt, Person, PersonKind, SYSTEM_PERSON, SystemClock, WorkspaceId,
+    default_workflow_template,
 };
+use keel_store::{CURRENT_SCHEMA_VERSION, RestoreStage, restore_workspace};
 use serde::{Deserialize, Serialize};
 
 use super::{Env, Plan, Step, check_name};
@@ -142,7 +144,9 @@ pub struct WorkspaceSummary {
 ///
 /// - A folder that holds a `workspace.json` is a workspace. Its name comes from its document,
 ///   `read_only` is set when the document is newer than this Keel understands (the rule
-///   [`Core::open`](crate::Core::open) opens read-only by), and `problem` is set when the folder
+///   [`Core::open`](crate::Core::open) opens a newer document read-only by; the listing does not
+///   tell whether an older build would hold an older one back from being migrated, which opens
+///   read-only too), and `problem` is set when the folder
 ///   cannot be read: a `workspace.json` that is malformed, larger than 64 KiB or of a newer
 ///   format, a document that does not load, a file that cannot be read, or a link inside the
 ///   workspace. One workspace with a problem never hides the others.
@@ -331,6 +335,103 @@ pub fn choose_workspace(
         .into());
     }
     Ok(summary.clone())
+}
+
+/// What [`restore`] is asked for besides the backup and the data folder. The default refuses a
+/// workspace that is there already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RestoreOptions {
+    /// Move the folder that holds the backup's workspace already to the data folder's
+    /// `replaced/`, instead of refusing. Nothing is deleted.
+    pub set_aside_existing: bool,
+}
+
+/// What [`restore`] made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RestoreReport {
+    /// The workspace, which keeps the ID it was backed up with.
+    pub workspace_id: WorkspaceId,
+    pub name: Option<String>,
+    /// The new workspace folder.
+    pub dir: PathBuf,
+    pub schema_version: u32,
+    /// Whether the document is newer than this build understands, so that it opens read-only.
+    pub read_only: bool,
+    /// Whether the backup holds attachments. `false` for a backup of the document only, such
+    /// as the one written before a migration: the restored workspace has no attachment files.
+    pub attachments_in_backup: bool,
+    /// How many attachment files were written.
+    pub attachments: usize,
+    /// Where the folders that held the workspace were moved to, with everything they held.
+    pub set_aside: Vec<PathBuf>,
+}
+
+/// Makes a workspace in the data folder `data_dir` from the backup file `file`: the same
+/// workspace, with its ID, its document and history, and the attachments the backup holds. The
+/// first open builds the index.
+///
+/// The backup is checked whole before anything is written: its manifest, the size and checksum
+/// of every entry, and that the document loads and is that workspace's. The folder comes into
+/// being as a creation's does, so a restore that fails or is killed leaves no workspace: a
+/// failed one clears what it wrote and leaves its folder with only `workspace.lock`, which is
+/// never removed because a waiting process has it open already, and the next restore or
+/// creation at that place clears what a killed one left. The folder is named `<id>-restored`,
+/// never by the bare ID, so that a workspace created in what a stopped restore left has an ID
+/// of its own. A workspace that is there already is refused, or, when `options` says so, moved
+/// to `replaced/` first, which only happens while no process has it open. No workspace folder
+/// is deleted. The `restore` module of `keel-store` has the sequence.
+///
+/// This is a write to the data folder and not a [`Command`](crate::Command): it makes no commit
+/// and records no author.
+///
+/// # Errors
+///
+/// [`ValidationError::BadBackup`] for a file that is not a whole backup,
+/// [`ValidationError::NewerBackup`] for a newer backup format,
+/// [`ValidationError::WorkspaceExists`] when the workspace is there and is not to be set aside,
+/// and [`ValidationError::WorkspaceInUse`] when it is to be and a process has it open: nothing
+/// of the backup is written by any of them. [`KeelError::Storage`] when a file operation fails
+/// or another process is restoring the same workspace.
+pub fn restore(
+    data_dir: &Path,
+    file: &Path,
+    options: RestoreOptions,
+) -> Result<RestoreReport, KeelError> {
+    restore_hooked(data_dir, file, options, &|_| {})
+}
+
+/// [`restore`] that calls `hook` at each stage, so that a test can stop it, for instance by
+/// aborting the process, at a point it chooses. Not part of the API.
+///
+/// # Errors
+///
+/// Those of [`restore`].
+#[doc(hidden)]
+pub fn restore_hooked(
+    data_dir: &Path,
+    file: &Path,
+    options: RestoreOptions,
+    hook: &dyn Fn(RestoreStage),
+) -> Result<RestoreReport, KeelError> {
+    let outcome = restore_workspace(
+        data_dir,
+        file,
+        keel_store::RestoreOptions {
+            set_aside_existing: options.set_aside_existing,
+        },
+        SystemClock.now(),
+        hook,
+    )?;
+    Ok(RestoreReport {
+        workspace_id: outcome.workspace,
+        name: outcome.name,
+        dir: outcome.dir,
+        schema_version: outcome.schema_version,
+        read_only: outcome.schema_version > CURRENT_SCHEMA_VERSION,
+        attachments_in_backup: outcome.attachments_in_backup,
+        attachments: outcome.attachments,
+        set_aside: outcome.set_aside,
+    })
 }
 
 /// The error for the first of the workspaces `among` (indexes into `found`) whose ID more than

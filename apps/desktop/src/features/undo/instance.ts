@@ -31,6 +31,25 @@ function showFailure(direction: UndoDirection, error: unknown) {
   });
 }
 
+/** How long a run goes on before it is said to be under way; most are done at once. */
+const SLOW_AFTER = 500;
+
+/** Says that an undo or redo of many changes, such as of an import, is still running. */
+function showWait(direction: UndoDirection): () => void {
+  let toast: string | undefined;
+  const timer = setTimeout(() => {
+    toast = toastManager.add({
+      type: "loading",
+      title: direction === "undo" ? "Undoing…" : "Redoing…",
+      timeout: 0,
+    });
+  }, SLOW_AFTER);
+  return () => {
+    clearTimeout(timer);
+    if (toast !== undefined) toastManager.close(toast);
+  };
+}
+
 /** The undo and redo stacks of the app session, and what runs them. */
 export const undoStack = new UndoStack();
 export const undoSession = new UndoSession(undoStack, {
@@ -38,4 +57,5 @@ export const undoSession = new UndoSession(undoStack, {
   failed: showFailure,
   replayed: (executed) => replayedListener?.(executed),
   switching: workspaceSwitchUnderWay,
+  started: showWait,
 });

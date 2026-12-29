@@ -1,10 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { announceDestructive } from "@/features/undo/announce";
 import type { ItemRow_Serialize, Query_Deserialize } from "@/lib/bindings.gen";
 import { ask, CoreError, workspaceSwitches } from "@/lib/core";
-import { CORE_QUERY_KEY } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import {
@@ -15,16 +14,21 @@ import {
   datesText,
   keyGesture,
 } from "./drop";
+import { offerRetry, refetchConfirmed, useConfirmedByRead } from "./refresh";
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "./send-turn";
 
 /**
- * How a send ended: the core made the change, the core refused it with `message` (none for a
- * read-only refusal, which has its toast), or another change was still on its way and nothing was
- * sent.
+ * How a send ended: the core made the change, the core made it but the items could not be read
+ * afterwards (`unconfirmed`, with why), the core refused it with `message` (none for a read-only
+ * refusal, which has its toast), or nothing was sent (`busy`): another change was still on its way,
+ * or the reads that failed after an earlier one had not been answered since.
  */
 export type Outcome = Sent | { type: "busy" };
 
-type Sent = { type: "done" } | { type: "refused"; message: string | null };
+type Sent =
+  | { type: "done" }
+  | { type: "unconfirmed"; message: string }
+  | { type: "refused"; message: string | null };
 
 /** A key of a chip, waiting for its turn. */
 type ChipPress = Press & { command: ChipCommand };
@@ -32,8 +36,10 @@ type ChipPress = Press & { command: ChipCommand };
 /** The change that is on its way: the item and the dates the calendar shows it on until the answer is read. */
 export type Pending = { id: string; dates: Dates };
 
+/** The reads the calendar is drawn from: the items, and the dependencies that give the marks of the violated ones. */
 function readsItems(key: readonly unknown[]): boolean {
-  return (key[1] as Query_Deserialize | undefined)?.type === "items";
+  const type = (key[1] as Query_Deserialize | undefined)?.type;
+  return type === "items" || type === "list_dependencies";
 }
 
 const SWITCHED = "The workspace was switched before the change was sent.";
@@ -76,6 +82,12 @@ async function readItem(id: string): Promise<Read> {
  * other move the item twice, also when the first took the item out of the displayed range (the item
  * is then read by its ID). A key whose item is gone, or cannot be read, is announced and not sent,
  * and so are the keys behind it for the same item.
+ *
+ * When the items or the dependencies cannot be read after the core made a change, the change stays
+ * drawn on its new days until a read of the items replaces it, keeps its Undo, and is never sent
+ * again; an error toast offers a retry that reads both. Until both have been read (`unconfirmed`), a
+ * pointer drop is not picked up, and a key is not planned from the days drawn: it reads them first,
+ * and is announced and not sent, with the keys behind it, when that fails as well.
  */
 export function useReschedule({
   rowOf,
@@ -89,6 +101,26 @@ export function useReschedule({
   const readOnly = useReadOnly();
   const [pending, setPending] = useState<Pending | null>(null);
   const turn = useSendTurn();
+  // The commit that gives the turn back, when reading the items again changes nothing drawn.
+  const [, drawn] = useReducer((count: number) => count + 1, 0);
+  // Set when the items or the dependencies could not be read after a change the core made: what is
+  // drawn may be older than the core's answer, until a read of both succeeds. The ref is what a key
+  // reads when its turn comes, the state what locks the pointer in a render.
+  const unconfirmed = useRef(false);
+  const [locked, setLocked] = useState(false);
+  function setUnconfirmed(value: boolean) {
+    unconfirmed.current = value;
+    setLocked(value);
+  }
+  // Set while `pending` is kept over reads that failed: the next read of the items replaces it.
+  const kept = useRef(false);
+  useConfirmedByRead(readsItems, kept, unconfirmed, {
+    replaced: () => {
+      kept.current = false;
+      setPending(null);
+    },
+    confirmed: () => setUnconfirmed(false),
+  });
   // The chip of the key that is being sent: drawn again on its new days, it gets the focus back
   // before the next key can be pressed.
   const keyed = useRef<string | null>(null);
@@ -96,16 +128,39 @@ export function useReschedule({
     if (keyed.current !== null) focusChip(keyed.current);
   });
 
-  /** Sends `change` for a pointer drop, which is not picked up while another change is on its way. */
+  /** Reads the items again under the turn; why that failed, or `null`. */
+  async function confirm(): Promise<string | null> {
+    while (!turn.take()) await turn.idle();
+    try {
+      const failure = await refetchConfirmed(client, readsItems);
+      setUnconfirmed(failure !== null);
+      if (failure === null) {
+        kept.current = false;
+        setPending(null);
+      }
+      return failure;
+    } finally {
+      drawn();
+      await turn.release();
+    }
+  }
+
+  /**
+   * Sends `change` for a pointer drop. Nothing is sent while another change is on its way, or while
+   * the items drawn are unconfirmed, also for a chip that was picked up before they were.
+   */
   async function send(change: Change): Promise<Outcome> {
-    if (!turn.take()) return { type: "busy" };
+    if (unconfirmed.current || !turn.take()) return { type: "busy" };
     return perform(change);
   }
 
   /** Sends `change`, which holds the turn, and gives the turn back once the answer is drawn. */
   async function perform(change: Change): Promise<Sent> {
+    kept.current = false;
     setPending({ id: change.id, dates: change.after });
     const switches = workspaceSwitches();
+    // The change stays drawn when its answer could not be read.
+    let keep = false;
     try {
       let executed: Awaited<ReturnType<typeof command.mutateAsync>>;
       try {
@@ -132,14 +187,23 @@ export function useReschedule({
       }
       // The core reports the change through `core-changed`, which reads the items again; the new
       // days are drawn until then, so the item does not jump back for a moment.
-      await client.refetchQueries({
-        queryKey: [CORE_QUERY_KEY],
-        type: "active",
-        predicate: (query) => readsItems(query.queryKey),
+      const failure = await refetchConfirmed(client, readsItems);
+      if (failure === null) {
+        setUnconfirmed(false);
+        return { type: "done" };
+      }
+      if (switches !== workspaceSwitches()) return { type: "done" };
+      setUnconfirmed(true);
+      keep = true;
+      kept.current = true;
+      offerRetry({
+        title: `Rescheduled ${change.key}, but the calendar could not be refreshed`,
+        message: failure,
+        retry: confirm,
       });
-      return { type: "done" };
+      return { type: "unconfirmed", message: failure };
     } finally {
-      setPending(null);
+      if (!keep) setPending(null);
       await turn.release();
     }
   }
@@ -160,10 +224,21 @@ export function useReschedule({
   }
 
   /** One key of a focused chip, when its turn has come: the same command as a drop, announced in the live region. */
-  async function moveByKey({ command, id, name }: ChipPress): Promise<KeyEnd> {
+  async function moveByKey(press: ChipPress): Promise<KeyEnd> {
+    const { command, id, name } = press;
     if (readOnly) {
       announce(`${name} stays where it is: the workspace is read-only.`);
       return { type: "stays" };
+    }
+    if (unconfirmed.current) {
+      const failure = await confirm();
+      if (failure !== null) {
+        const said = `${name} was not moved: the calendar could not be refreshed after the change before. ${failure}`;
+        announce(said);
+        return { type: "unconfirmed", said };
+      }
+      // The items are drawn again: plan from what this render has.
+      return latest.current(press);
     }
     const current = await currentRow(id);
     if (current.type !== "found") {
@@ -195,6 +270,12 @@ export function useReschedule({
     } finally {
       keyed.current = null;
     }
+    if (outcome.type === "unconfirmed") {
+      const said = `${name} moved to ${datesText(change.after)}, but the calendar could not be refreshed. ${outcome.message}`;
+      announce(said);
+      restoreChipFocus(id);
+      return { type: "unconfirmed", said };
+    }
     const said =
       outcome.type === "done"
         ? `${name} moved to ${datesText(change.after)}.`
@@ -204,6 +285,12 @@ export function useReschedule({
     return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };
   }
 
+  // The key that plans again from the latest render, once the items it waited for are drawn.
+  const latest = useRef(moveByKey);
+  useEffect(() => {
+    latest.current = moveByKey;
+  });
+
   const press = useKeyQueue<ChipPress>({ turn, announce, run: moveByKey });
 
   /** The keys of a focused chip: taken in the order they are pressed, each planned from the core's answer to the one before. */
@@ -212,7 +299,7 @@ export function useReschedule({
     if (row) press({ command, id, name: row.node.title });
   }
 
-  return { pending, send, byKey };
+  return { pending, unconfirmed: locked, send, byKey };
 }
 
 /** How many frames the focus is waited for after a change: a second or so. */

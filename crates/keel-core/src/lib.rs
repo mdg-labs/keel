@@ -23,6 +23,19 @@
 //! second lookup: items, projects and history entries with the names of their status, people,
 //! fields and parents next to the IDs; see the `readable` module's rules and the reads it makes.
 //!
+//! [`Core::backup`] writes a whole workspace, history and attachments included, to one file, and
+//! [`restore`] makes a workspace of a data folder from such a file. A restore writes the data
+//! folder, not a document: it is no [`Command`], makes no commit and records no author.
+//!
+//! [`Core::export_json`] reads a workspace, or one project, as the documented, versioned JSON
+//! other tools read (`docs/export-format.md`), and [`Core::export_csv`] a project's items as a
+//! CSV table for spreadsheets.
+//!
+//! [`Core::plan_csv_import`] reads such a table, or another one with the columns mapped, into a
+//! plan of the items it would create in a project, with every problem of the file, and
+//! [`Core::apply_csv_import`] runs a plan without problems as one batch. It adds no command:
+//! what it writes are `CreateItem` and `SetDescription`.
+//!
 //! ```compile_fail,E0432
 //! use keel_core::Store;
 //! ```
@@ -130,9 +143,12 @@ mod agent;
 mod commands;
 mod config;
 mod core;
+mod csv;
 mod error;
 mod event;
+mod export;
 mod hazard;
+mod import;
 pub mod normalize;
 mod pipeline;
 mod query;
@@ -144,16 +160,25 @@ pub mod test_support;
 
 pub use agent::AgentIdentity;
 pub use commands::{
-    Command, NewPerson, NewStatus, Patch, Place, WorkspaceSummary, choose_workspace,
-    default_data_dir, default_data_dir_with, list_workspaces,
+    Command, NewPerson, NewStatus, Patch, Place, RestoreOptions, RestoreReport, WorkspaceSummary,
+    choose_workspace, default_data_dir, default_data_dir_with, list_workspaces, restore,
+    restore_hooked,
 };
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
-pub use core::{Core, Executed, Imported, LocalChanges, LogDamage};
+pub use core::{
+    BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported, LocalChanges, LogDamage,
+};
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{
     ChangeEvent, ChangeRef, ChangedEntity, DroppedValue, Subscription, ValueDropReason, Version,
 };
+pub use export::{Export, ExportScope};
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
+pub use import::{
+    CsvColumnKind, CsvColumnMapping, CsvDelimiter, CsvImportColumn, CsvImportField,
+    CsvImportOptions, CsvImportParent, CsvImportPlan, CsvImportRow, CsvImported, CsvImportedItem,
+    CsvPositionMapping, CsvProblem, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS,
+};
 pub use normalize::Normalized;
 pub use query::{
     DependencyList, DependencyRow, ItemDetail, ItemPage, ItemRow, Query, QueryResult,
@@ -196,6 +221,12 @@ pub use keel_domain::{
     UnreadableDependency, check_ends,
 };
 pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_among};
+
+/// The name of this build's index file in a workspace folder.
+#[must_use]
+pub fn index_file_name() -> String {
+    keel_index::index_file_name()
+}
 
 #[cfg(test)]
 mod tests {

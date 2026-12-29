@@ -55,6 +55,61 @@ export const commands = {
 	 */
 	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
 	/**
+	 * Closes the open workspace before an update replaces the app, once the calls running on it
+	 * have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
+	 * same workspace again when the update was not installed.
+	 */
+	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
+	/**
+	 * Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
+	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
+	 * reads `workspace` before the save dialog; when it is no longer the open one, the call is
+	 * refused (`workspace_changed`) and nothing is written.
+	 */
+	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
+	/**
+	 * Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
+	 * without opening it. A workspace that is there already is answered as `exists`, unless
+	 * `set_aside_existing` is set: its folder is then moved to `replaced/`, for which the app closes
+	 * its open workspace and opens it again, the restored one when that is the one it was.
+	 */
+	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
+	/**
+	 * The folder of the backups Keel writes on its own before a migration (ADR-0014, point 11), when
+	 * there is one: where the dialog that picks a backup to restore starts, since the data directory
+	 * is in a hidden folder.
+	 */
+	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
+	/**
+	 * Writes the workspace `workspace`, or its project `project`, as JSON to `path`, replacing a
+	 * file that is there: the save dialog that names `path` asks about that before it answers. A
+	 * `path` in the workspace folder is refused, and so is a `workspace` that is no longer the open
+	 * one (`workspace_changed`). It works on a read-only workspace.
+	 */
+	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
+	/**
+	 * Writes the items of the project `project` as CSV to `path`, as `export_json` writes its
+	 * file.
+	 */
+	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
+	/**
+	 * Reads the file at `path` into a plan of the items it would create in `project`, keeps it for
+	 * `import_csv_apply` and answers what is shown of it. `mapping` names the columns that are not
+	 * to be read by their names; the delimiter is told from the header line. Nothing is written, so
+	 * it works on a read-only workspace.
+	 */
+	importCsvPlan: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportPreview_Serialize, CommandError>(__TAURI_INVOKE("import_csv_plan", { path, project, mapping }, options)),
+	/**
+	 * Creates the items of the plan `import_csv_plan` kept for the same `path`, `project` and
+	 * `mapping`, as one command of the app's author. With no such plan it is a `conflict` and nothing
+	 * is written; the plan is used once, however the apply ends. A write that fails after its commit
+	 * was made is answered as `CsvImportOutcome` says while the workspace stays open, and as
+	 * `workspace_closed`, with the core's message, when it does not.
+	 */
+	importCsvApply: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportOutcome_Serialize, CommandError>(__TAURI_INVOKE("import_csv_apply", { path, project, mapping }, options)),
+	/** Drops the plan that was kept, for a dialog that is closed without an import. */
+	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
+	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */
@@ -103,10 +158,12 @@ export const tauriEvents = {
 };
 
 /* Types */
-/**  The app's name and version. */
+/**  The app's name and version, and whether this build looks for newer ones. */
 export type AppInfo = {
 	name: string,
 	version: string,
+	/**  Set in a release build only; a development or CI build never asks for updates. */
+	checks_for_updates: boolean,
 };
 
 /**
@@ -275,7 +332,10 @@ export type CommandError =
 { kind: "validation"; message: string } | 
 /**  The command names something that does not exist. */
 { kind: "not_found"; entity: string; id: string; message: string } | 
-/**  The workspace was written by a newer Keel: it can be read and not changed. */
+/**
+ *  The workspace was written by a newer Keel, or an older one has it open while it is still
+ *  to be migrated: it can be read and not changed. The message says which.
+ */
 { kind: "read_only"; doc_version: number; supported: number; message: string } | 
 /**  The command no longer fits the document. */
 { kind: "conflict"; message: string } | 
@@ -288,7 +348,7 @@ export type CommandError =
 { kind: "workspace_closed"; message: string } | 
 /**
  *  The call was meant for a workspace that is no longer the open one, because the app
- *  switched workspaces after it sent the call. Nothing ran.
+ *  switched workspaces before the shell ran the call. Nothing ran.
  */
 { kind: "workspace_changed"; message: string } | 
 /**  The app could not open a workspace at start. */
@@ -967,6 +1027,243 @@ export type CoreChanged_Deserialize = ChangeEvent_Deserialize;
  */
 export type CoreChanged_Serialize = ChangeEvent_Serialize;
 
+/**  How a column of a file is read. */
+export type CsvColumnKind = 
+/**  As a column of the export. */
+"fixed" | 
+/**  As a custom field. */
+"field" | 
+/**  Not at all, as a mapping says. */
+"ignored" | 
+/**
+ *  Not at all, though no mapping leaves it out: its name is none the import reads, another
+ *  column has its target, or a problem of the plan keeps it from one.
+ */
+"unmapped";
+
+/**  One column of the file and how it is read. */
+export type CsvImportColumn = CsvImportColumn_Serialize | CsvImportColumn_Deserialize;
+
+/**  One column of the file and how it is read. */
+export type CsvImportColumn_Deserialize = {
+	/**  The name of the column in the header row. */
+	column: string,
+	kind: CsvColumnKind,
+	/**
+	 *  The column name of the export, or the name of the field; `None` for a column that is not
+	 *  read.
+	 */
+	target?: string | null,
+	/**  The ID of the field, for a column of [`CsvColumnKind::Field`]. */
+	field?: FieldId | null,
+};
+
+/**  One column of the file and how it is read. */
+export type CsvImportColumn_Serialize = {
+	/**  The name of the column in the header row. */
+	column: string,
+	kind: CsvColumnKind,
+	/**
+	 *  The column name of the export, or the name of the field; `None` for a column that is not
+	 *  read.
+	 */
+	target: string | null,
+	/**  The ID of the field, for a column of [`CsvColumnKind::Field`]. */
+	field: FieldId | null,
+};
+
+/**  One custom value of a row. */
+export type CsvImportField = {
+	field: FieldId,
+	/**  The name of the field, which another field can have too. */
+	name: string,
+	/**  The value as the file has it. */
+	value: string,
+};
+
+/**  What became of an import that did not fail with nothing written. */
+export type CsvImportOutcome = CsvImportOutcome_Serialize | CsvImportOutcome_Deserialize;
+
+/**  What became of an import that did not fail with nothing written. */
+export type CsvImportOutcome_Deserialize = 
+/**  The items are written. */
+{ outcome: "imported"; 
+/**  How many items were created. */
+tasks: number; 
+/**  The batch as the core reports it, with the command that undoes it. */
+executed: Executed_Deserialize; 
+/**  What failed, when the items are written although writing them did not report success. */
+failure?: string | null } | 
+/**  Writing failed and it cannot be told whether the items were written. */
+{ outcome: "unknown"; message: string };
+
+/**  What became of an import that did not fail with nothing written. */
+export type CsvImportOutcome_Serialize = 
+/**  The items are written. */
+{ outcome: "imported"; 
+/**  How many items were created. */
+tasks: number; 
+/**  The batch as the core reports it, with the command that undoes it. */
+executed: Executed_Serialize; 
+/**  What failed, when the items are written although writing them did not report success. */
+failure: string | null } | 
+/**  Writing failed and it cannot be told whether the items were written. */
+{ outcome: "unknown"; message: string };
+
+/**  What an item of the file goes under, when that is not the project. */
+export type CsvImportParent = 
+/**  The item another row creates. */
+{ type: "row"; row: number } | 
+/**  An item the project has. */
+{ type: "item"; key: string; id: NodeId };
+
+/**  What an import of a file would do, as far as the webview shows it. */
+export type CsvImportPreview = CsvImportPreview_Serialize | CsvImportPreview_Deserialize;
+
+/**  What an import of a file would do, as far as the webview shows it. */
+export type CsvImportPreview_Deserialize = {
+	/**  Every column of the file, in the order of the header. */
+	columns: CsvImportColumn_Deserialize[],
+	/**  The first rows, in the order of the file. */
+	rows: CsvPreviewRow_Deserialize[],
+	/**  How many rows the file would create. */
+	row_total: number,
+	/**  The first problems, by row. A file with a problem is not imported. */
+	problems: CsvProblem_Deserialize[],
+	/**  How many problems there are. */
+	problem_total: number,
+};
+
+/**  What an import of a file would do, as far as the webview shows it. */
+export type CsvImportPreview_Serialize = {
+	/**  Every column of the file, in the order of the header. */
+	columns: CsvImportColumn_Serialize[],
+	/**  The first rows, in the order of the file. */
+	rows: CsvPreviewRow_Serialize[],
+	/**  How many rows the file would create. */
+	row_total: number,
+	/**  The first problems, by row. A file with a problem is not imported. */
+	problems: CsvProblem_Serialize[],
+	/**  How many problems there are. */
+	problem_total: number,
+};
+
+/**  What one row would create. */
+export type CsvImportRow = CsvImportRow_Serialize | CsvImportRow_Deserialize;
+
+/**  What one row would create. */
+export type CsvImportRow_Deserialize = {
+	row: number,
+	type: NodeKind,
+	title: string,
+	/**  `None` for an item directly under the project. */
+	parent?: CsvImportParent | null,
+	/**  The name of the status, or `None` for the workflow's initial one. */
+	status?: string | null,
+	assignees: string[],
+	start_date?: LocalDate | null,
+	due_date?: LocalDate | null,
+	/**  Every custom value the row writes, in the order of the project's fields. */
+	fields: CsvImportField[],
+	description: string,
+};
+
+/**  What one row would create. */
+export type CsvImportRow_Serialize = {
+	row: number,
+	type: NodeKind,
+	title: string,
+	/**  `None` for an item directly under the project. */
+	parent: CsvImportParent | null,
+	/**  The name of the status, or `None` for the workflow's initial one. */
+	status: string | null,
+	assignees: string[],
+	start_date: LocalDate | null,
+	due_date: LocalDate | null,
+	/**  Every custom value the row writes, in the order of the project's fields. */
+	fields: CsvImportField[],
+	description: string,
+};
+
+/**
+ *  Which column of a file is read as what, the column given by its place in the header, which
+ *  tells apart two columns of one name.
+ */
+export type CsvPositionMapping = {
+	/**
+	 *  The place of the column in the header row, counted from 0: its index in
+	 *  [`CsvImportPlan::columns`].
+	 */
+	position: number,
+	/**
+	 *  The name of the column at that place, compared as [`CsvColumnMapping::column`] is. A
+	 *  mapping made for another header is a problem instead of reading another column.
+	 */
+	column: string,
+	/**  As [`CsvColumnMapping::target`]. */
+	target: string,
+};
+
+/**  One row of the preview. */
+export type CsvPreviewRow = CsvPreviewRow_Serialize | CsvPreviewRow_Deserialize;
+
+/**  One row of the preview. */
+export type CsvPreviewRow_Deserialize = {
+	/**
+	 *  What the row would create, long texts cut. It is not filtered by the problems: the value
+	 *  of a column in `problem_columns` may be missing, a default or one the import refuses, and
+	 *  with `has_row_problem` any value may be from the wrong cell.
+	 */
+	values: CsvImportRow_Deserialize,
+	/**  The columns of the row that have a problem, also one past the problems that are listed. */
+	problem_columns: string[],
+	/**  Whether the row has a problem that is about no column. */
+	has_row_problem: boolean,
+};
+
+/**  One row of the preview. */
+export type CsvPreviewRow_Serialize = {
+	/**
+	 *  What the row would create, long texts cut. It is not filtered by the problems: the value
+	 *  of a column in `problem_columns` may be missing, a default or one the import refuses, and
+	 *  with `has_row_problem` any value may be from the wrong cell.
+	 */
+	values: CsvImportRow_Serialize,
+	/**  The columns of the row that have a problem, also one past the problems that are listed. */
+	problem_columns: string[],
+	/**  Whether the row has a problem that is about no column. */
+	has_row_problem: boolean,
+};
+
+/**  One thing that keeps a file from being imported. */
+export type CsvProblem = CsvProblem_Serialize | CsvProblem_Deserialize;
+
+/**  One thing that keeps a file from being imported. */
+export type CsvProblem_Deserialize = {
+	/**
+	 *  The row, the header being row 1. A row with line breaks inside quotes is one row, and an
+	 *  empty line is none. It crosses to TypeScript as a `number`, exact because a file of
+	 *  [`MAX_IMPORT_BYTES`] has fewer rows than 2^53.
+	 */
+	row: number,
+	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
+	column?: string | null,
+	reason: string,
+};
+
+/**  One thing that keeps a file from being imported. */
+export type CsvProblem_Serialize = {
+	/**
+	 *  The row, the header being row 1. A row with line breaks inside quotes is one row, and an
+	 *  empty line is none. It crosses to TypeScript as a `number`, exact because a file of
+	 *  [`MAX_IMPORT_BYTES`] has fewer rows than 2^53.
+	 */
+	row: number,
+	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
+	column: string | null,
+	reason: string,
+};
+
 /**  A condition on the value of one custom field, by the field's type. */
 export type CustomOp = 
 /**
@@ -1409,10 +1706,16 @@ export type HistoryPage_Serialize = {
 	total: number,
 };
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail = ItemDetail_Serialize | ItemDetail_Deserialize;
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail_Deserialize = {
 	/**
 	 *  The node as stored: `node.status` is the status the document holds, which may be one that
@@ -1440,9 +1743,19 @@ export type ItemDetail_Deserialize = {
 	 *  definition for.
 	 */
 	unreadable_fields: FieldId[],
+	/**
+	 *  The document version this answer was read at, in the form `Executed::version` and the
+	 *  version of a change event are sent in. A client compares it for equality with those to
+	 *  tell whether the answer is the state a change left behind; it does not read it. It names
+	 *  the whole document, so another item's change moves it too.
+	 */
+	version: string,
 };
 
-/**  An item with the parts that are not on its node row. */
+/**
+ *  An item with the parts that are not on its node row. Two details are equal when they show the
+ *  same item: `version` names the state a read was made at, not the item, and is left out.
+ */
 export type ItemDetail_Serialize = {
 	/**
 	 *  The node as stored: `node.status` is the status the document holds, which may be one that
@@ -1470,6 +1783,13 @@ export type ItemDetail_Serialize = {
 	 *  definition for.
 	 */
 	unreadable_fields: FieldId[],
+	/**
+	 *  The document version this answer was read at, in the form `Executed::version` and the
+	 *  version of a change event are sent in. A client compares it for equality with those to
+	 *  tell whether the answer is the state a change left behind; it does not read it. It names
+	 *  the whole document, so another item's change moves it too.
+	 */
+	version: string,
 };
 
 /**  The key of an item: its project's prefix and a number from 1, written `KEEL-42`. */
@@ -2607,6 +2927,18 @@ export type SortKey = { type: "title" } |
  */
 { type: "deleted_at" } | { type: "rank" } | 
 /**
+ *  The node's place in a depth-first walk of the tree: a node comes before what is shown
+ *  under it, and the nodes shown under one node keep their sibling order, which a move
+ *  changes and `rank` does not. The projects come in list order (`rank`, then ID). A query
+ *  without `include_deleted` shows the live nodes below a deleted node under their nearest
+ *  live ancestor, after its own children, by `rank` and then ID; with it, every node is
+ *  walked where the tree keeps it. The walk is of the whole tree, so the nodes a filter
+ *  leaves keep their order. No two nodes share a place, so keys after this one change
+ *  nothing. A saved view whose sort names this key is refused: the list, the one view that
+ *  applies a sort, offers no such order.
+ */
+{ type: "tree" } | 
+/**
  *  A custom field's value by the field's current type: text and URL as text, numbers,
  *  dates, a checkbox (unchecked first), a single select by the option's place in the
  *  field's order. A multi select and a person field have no order; every node counts as
@@ -2856,6 +3188,25 @@ export type Workspace = {
 	audit: Audit,
 };
 
+/**  What `workspace_backup` wrote. */
+export type WorkspaceBackup = {
+	path: string,
+	/**  The size of the file in bytes, in decimal digits: it can pass what a number holds exactly. */
+	size: string,
+	/**  A newer Keel wrote the workspace, so a restore of this file opens read-only. */
+	restores_read_only: boolean,
+	/**
+	 *  How many places of other processes' logs could not be read; what only they hold from there
+	 *  on is not in the backup.
+	 */
+	unread_changes: number,
+	/**
+	 *  How many attachment files do not have the content their name says; they are in the backup
+	 *  as they are.
+	 */
+	mismatched_attachments: number,
+};
+
 /**  A workspace. */
 export type WorkspaceId = string;
 
@@ -2873,8 +3224,16 @@ export type WorkspaceInfo_Deserialize = {
 	 *  open workspace was closed by a failure), and restoring the person makes it live again.
 	 */
 	person: Person_Deserialize,
-	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	/**
+	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
+	 *  one has it open (see `older_writer`).
+	 */
 	read_only: boolean,
+	/**
+	 *  The client of the older Keel that had the workspace open when it was opened and keeps it
+	 *  read-only; absent for any other workspace.
+	 */
+	older_writer?: Client | null,
 };
 
 /**  The open workspace and who the app acts as in it. */
@@ -2888,9 +3247,46 @@ export type WorkspaceInfo_Serialize = {
 	 *  open workspace was closed by a failure), and restoring the person makes it live again.
 	 */
 	person: Person_Serialize,
-	/**  Whether the workspace was written by a newer Keel, so every change is refused. */
+	/**
+	 *  Whether every change is refused: the workspace was written by a newer Keel, or an older
+	 *  one has it open (see `older_writer`).
+	 */
 	read_only: boolean,
+	/**
+	 *  The client of the older Keel that had the workspace open when it was opened and keeps it
+	 *  read-only; absent for any other workspace.
+	 */
+	older_writer?: Client,
 };
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore = WorkspaceRestore_Serialize | WorkspaceRestore_Deserialize;
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore_Deserialize = { outcome: "restored"; workspace: WorkspaceId; name?: string | null; 
+/**  A newer Keel wrote the workspace, so it opens read-only. */
+read_only: boolean; 
+/**  `false` for a backup of the document only: the restored workspace has no attachments. */
+attachments_in_backup: boolean; 
+/**  The folders that held the workspace are here now. */
+set_aside: string[] } | 
+/**  The workspace is there and was not to be set aside; nothing was written. */
+{ outcome: "exists"; name?: string | null; folders: string[] } | 
+/**  A process has the folder to set aside open; nothing of the backup was written. */
+{ outcome: "in_use"; message: string };
+
+/**  What `workspace_restore` came to, where it did not fail. */
+export type WorkspaceRestore_Serialize = { outcome: "restored"; workspace: WorkspaceId; name: string | null; 
+/**  A newer Keel wrote the workspace, so it opens read-only. */
+read_only: boolean; 
+/**  `false` for a backup of the document only: the restored workspace has no attachments. */
+attachments_in_backup: boolean; 
+/**  The folders that held the workspace are here now. */
+set_aside: string[] } | 
+/**  The workspace is there and was not to be set aside; nothing was written. */
+{ outcome: "exists"; name: string | null; folders: string[] } | 
+/**  A process has the folder to set aside open; nothing of the backup was written. */
+{ outcome: "in_use"; message: string };
 
 /**  One workspace folder of a data folder, as [`list_workspaces`] found it. */
 export type WorkspaceSummary = WorkspaceSummary_Serialize | WorkspaceSummary_Deserialize;

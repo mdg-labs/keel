@@ -1,18 +1,23 @@
 //! The reads: open the workspace as the agent, turn the arguments into a core query, and view
 //! what it answers. Nothing here changes a workspace.
 
+use std::fs::{self, File};
+use std::io::{self, Write as _};
+use std::path::Path;
+
 use keel_core::{
-    AgentIdentity, Client, CompactionPolicy, Core, DateFilter, Filter, HistoryEntity, ItemKey,
-    ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query, QueryResult, SearchQuery,
-    ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace, default_data_dir,
-    list_workspaces, resolve_item, resolve_person, resolve_project, resolve_status, view_history,
-    view_item, view_item_page, view_project, view_projects,
+    AgentIdentity, BackupOptions, Client, CompactionPolicy, Core, DateFilter, ExportScope, Filter,
+    HistoryEntity, ItemKey, ItemQuery, KeelError, NodeId, NodeKind, Page, Predicate, Query,
+    QueryResult, SearchQuery, ValidationError, WorkspaceId, WorkspaceSummary, choose_workspace,
+    default_data_dir, list_workspaces, resolve_item, resolve_person, resolve_project,
+    resolve_status, view_history, view_item, view_item_page, view_project, view_projects,
 };
 
 use crate::Failure;
 use crate::args::{
-    Command, FieldCommand, HistoryArgs, PageArgs, PersonCommand, ProjectCommand, SearchArgs,
-    TaskCommand, TaskListArgs, ViewCommand, WorkflowCommand, WorkspaceCommand,
+    Command, ExportCommand, ExportCsvArgs, ExportJsonArgs, FieldCommand, HistoryArgs, PageArgs,
+    PersonCommand, ProjectCommand, SearchArgs, TaskCommand, TaskListArgs, ViewCommand,
+    WorkflowCommand, WorkspaceCommand,
 };
 use crate::dependencies;
 use crate::output::Answer;
@@ -38,11 +43,15 @@ type Result<T> = std::result::Result<T, KeelError>;
 
 pub fn run(command: &Command, settings: &Settings) -> Done {
     let mut notes = Vec::new();
-    let answer = answer(command, settings, &mut notes).map_err(Failure::from);
+    let answer = answer(command, settings, &mut notes);
     Done { answer, notes }
 }
 
-fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Result<Answer> {
+fn answer(
+    command: &Command,
+    settings: &Settings,
+    notes: &mut Vec<String>,
+) -> std::result::Result<Answer, Failure> {
     if matches!(
         command,
         Command::Workspace {
@@ -51,8 +60,84 @@ fn answer(command: &Command, settings: &Settings, notes: &mut Vec<String>) -> Re
     ) {
         return Ok(Answer::Workspaces(list_workspaces(&default_data_dir()?)?));
     }
-    let (core, _) = connect(settings, notes)?;
-    ask(&core, command)
+    let (mut core, _) = connect(settings, notes)?;
+    if let Command::Workspace {
+        command: WorkspaceCommand::Backup { file, force },
+    } = command
+    {
+        let report = core.backup(
+            file,
+            BackupOptions {
+                replace: *force,
+                ..BackupOptions::default()
+            },
+        )?;
+        return Ok(Answer::Backup(Box::new(report)));
+    }
+    if let Command::Export { command } = command {
+        return match command {
+            ExportCommand::Json(args) => export_json(&core, args),
+            ExportCommand::Csv(args) => export_csv(&core, args),
+        };
+    }
+    Ok(ask(&core, command)?)
+}
+
+/// The export as the core builds it, printed or written to the file `-o` names.
+fn export_json(core: &Core, args: &ExportJsonArgs) -> std::result::Result<Answer, Failure> {
+    let project = named_project(core, args.project.as_deref(), args.include_deleted)?;
+    let export = core.export_json(ExportScope {
+        project,
+        include_deleted: args.include_deleted,
+    })?;
+    let json = serde_json::to_string_pretty(&export)
+        .map_err(|error| Failure::Output(format!("cannot write the export as JSON: {error}")))?;
+    let Some(path) = &args.output else {
+        return Ok(Answer::Json(json));
+    };
+    into_file(path, &(json + "\n"))
+}
+
+/// The CSV as the core builds it, without its byte order mark under `--no-bom`, printed or
+/// written to the file `-o` names.
+fn export_csv(core: &Core, args: &ExportCsvArgs) -> std::result::Result<Answer, Failure> {
+    let project = resolve_project(core, &args.project, false)?.id;
+    let mut csv = core.export_csv(project)?;
+    if args.no_bom && csv.starts_with('\u{feff}') {
+        csv.remove(0);
+    }
+    let Some(path) = &args.output else {
+        return Ok(Answer::Csv(csv));
+    };
+    into_file(path, &csv)
+}
+
+fn into_file(path: &Path, text: &str) -> std::result::Result<Answer, Failure> {
+    replace_file(path, text)
+        .map_err(|error| Failure::Output(format!("cannot write {}: {error}", path.display())))?;
+    Ok(Answer::InFile)
+}
+
+/// Puts `text` in the file at `path`, replacing one that is there. It is written to a new file
+/// next to it, which is then moved over it, so a failure leaves what was there as it was.
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "it names no file"))?
+        .to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = path.with_file_name(name);
+    let mut file = File::create_new(&temporary)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let moved = written.and_then(|()| fs::rename(&temporary, path));
+    if moved.is_err() {
+        // The temporary file is this call's own; what is reported is why the export failed.
+        let _ = fs::remove_file(&temporary);
+    }
+    moved
 }
 
 /// The workspace `settings` names, opened as the agent, with its ID. The notes of the open are
@@ -76,7 +161,9 @@ fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> 
         config.with_compaction(CompactionPolicy::never())
     })?;
     let mut notes = Vec::new();
-    if core.is_read_only() {
+    if let Some(notice) = core.older_writer_notice() {
+        notes.push(notice);
+    } else if core.is_read_only() {
         notes.push(
             "this workspace was written by a newer Keel and is opened read-only; what this \
              version understands is shown"
@@ -100,13 +187,21 @@ fn open(summary: &WorkspaceSummary, agent: &str) -> Result<(Core, Vec<String>)> 
 
 fn ask(core: &Core, command: &Command) -> Result<Answer> {
     match command {
-        // `run` answers it before a workspace is chosen.
+        // `answer` answers them itself.
         Command::Workspace { .. } => Err(KeelError::Storage(
             "`workspace list` does not read inside a workspace".to_owned(),
         )),
         // `main` runs them through `json`.
         Command::Query(_) | Command::Exec(_) => Err(KeelError::Storage(
             "`query` and `exec` do not run as a read of the commands".to_owned(),
+        )),
+        // `main` runs it through `write`.
+        Command::Import { .. } => Err(KeelError::Storage(
+            "`import` does not run as a read of the workspace".to_owned(),
+        )),
+        // `answer` runs it: it can fail to write a file, which is no error of the core.
+        Command::Export { .. } => Err(KeelError::Storage(
+            "`export` does not run as a query of the workspace".to_owned(),
         )),
         Command::Project { command } => project(core, command),
         Command::Task { command } => task(core, command),
@@ -438,4 +533,67 @@ fn history(core: &Core, args: &HistoryArgs) -> Result<Answer> {
         view_history(core, &found)?,
         args.page.offset,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::temp_dir::TempDir;
+
+    /// A workspace "Home" under `data` of the document schema before this build's, which an older
+    /// `keel-mcp` has open for writing: it holds the workspace lock and the lock of its peer slot,
+    /// for as long as the returned files live.
+    fn held_by_an_older_build(data: &std::path::Path) -> [std::fs::File; 2] {
+        let dir = data.join("workspaces").join("Home");
+        let slot = dir.join("doc").join("updates").join("12345");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"format_version":1,"workspace_id":"01900000-0000-7000-8000-000000000001","created_at":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../keel-store/tests/fixtures/schema-v4.bin"
+            )),
+        )
+        .unwrap();
+        std::fs::write(
+            slot.join("owner"),
+            "mcp\n01900000-0000-7000-8000-000000000011\n",
+        )
+        .unwrap();
+        let lock = |path: std::path::PathBuf| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let held = [
+            lock(dir.join("workspace.lock")),
+            lock(slot.join("peer.lock")),
+        ];
+        held[0].lock_shared().unwrap();
+        held[1].lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn an_open_of_a_workspace_an_older_build_holds_notes_that_process() {
+        let data = TempDir::new();
+        let data_dir = data.path("data");
+        let _older = held_by_an_older_build(&data_dir);
+        let summary = choose_workspace(&data_dir, None).unwrap();
+
+        let (core, notes) = open(&summary, "Claude").unwrap();
+
+        assert_eq!(core.older_writer(), Some(Client::Mcp));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("older Keel (keel-mcp)"), "{notes:?}");
+    }
 }

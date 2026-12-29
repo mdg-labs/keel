@@ -292,6 +292,45 @@ describe("the mock core judges the workspace a call names, as the shell does", (
   });
 });
 
+describe("the exports of the mock core", () => {
+  const invoke = (command: string, args: Record<string, unknown>): Promise<unknown> =>
+    (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__.invoke(command, args);
+
+  it("refuse a file in the open workspace's folder, however it is spelled, and no other", async () => {
+    core.state.projects.push(node("p1", "project", "KEEL", "Keel"));
+    for (const path of [
+      "C:\\data\\workspaces\\w1\\workspace.json",
+      "c:/data/workspaces/W1/doc/all.csv",
+    ]) {
+      const refused = {
+        kind: "validation",
+        message: `invalid: an export cannot be written into the workspace folder: ${path}`,
+      };
+      await expect(invoke("export_json", { workspace: "w1", path, project: null })).rejects.toEqual(
+        refused,
+      );
+      await expect(invoke("export_csv", { workspace: "w1", path, project: "p1" })).rejects.toEqual(
+        refused,
+      );
+    }
+    for (const path of ["C:\\data\\workspaces\\beside.json", "C:\\data\\workspaces\\w10\\a.json"]) {
+      const args = { workspace: "w1", path, project: null };
+      await expect(invoke("export_json", args)).resolves.toBeNull();
+    }
+  });
+
+  it("refuses a CSV export without a project, as the shell's command does", async () => {
+    const args = { workspace: "w1", path: "D:\\all.csv", project: null };
+    await expect(invoke("export_csv", args)).rejects.toMatch(
+      /^invalid args `project` for command `export_csv`/,
+    );
+  });
+});
+
 describe("the items query of the mock core", () => {
   const inProject = (project: string) => ({
     type: "items",

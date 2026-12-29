@@ -234,11 +234,25 @@ pnpm --dir apps/desktop install --frozen-lockfile
 The gate runs, in order and stopping at the first failure: the frontend dependency install
 (`pnpm --dir apps/desktop install --frozen-lockfile`, from `bootstrap` in `.claude/workflow.json`),
 `scripts/check-deps.sh` (adapter crates depend on `keel-core` only, never on `keel-domain`,
-`keel-store` or `keel-index`), `cargo fmt`,
-`cargo clippy`, `cargo test`, the frontend check (typecheck, ESLint and both Vitest projects: the
-component tests in Chromium and the unit tests in node), `cargo deny check licenses` and
-`scripts/check-npm-licenses.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
+`keel-store` or `keel-index`),
+`scripts/check-versions.sh` (the app, the frontend package and the crates, in their manifests and in
+`Cargo.lock`, have the same version; `scripts/set-version.sh` sets it, see
+[release.md](release.md)), `cargo fmt`,
+`cargo clippy`, `cargo test`, `scripts/check-bindings.sh` (the generated `bindings.gen.ts` is
+current), the frontend check (typecheck, ESLint and both Vitest projects: the component tests in
+Chromium and the unit tests in node), `cargo deny check licenses`, `scripts/check-npm-licenses.sh`
+and `scripts/check-notices.sh`. It first checks that `jq`, `cargo`, `pnpm` and `cargo-deny` are on
 `PATH`. The first run compiles the whole dependency tree, which takes several minutes.
+
+The last step regenerates the license notices the installer ships, `THIRD_PARTY_LICENSES_RUST.txt`
+and `THIRD_PARTY_LICENSES_NPM.txt`, from the dependency trees of `Cargo.lock` and
+`apps/desktop/pnpm-lock.yaml`, and compares them with the two files in the git index. When they are
+stale it has already rewritten them: review and stage them, then run
+`bash scripts/check-notices.sh` again. The same command regenerates them at any time, once the
+frontend dependencies are installed. The Rust standard library's entry in the first file comes from
+the license files of the installed toolchain (`share/doc/rust/` in its sysroot) and names no
+toolchain version: a toolchain update leaves the file as it is unless those texts or the library's
+copyright line change, and then the step fails until the file is regenerated and committed.
 
 `pnpm --dir apps/desktop tauri dev` starts the Vite dev server on port 1420 and the app window.
 Vite uses `strictPort`, so the command fails when something else already holds port 1420. The
@@ -260,6 +274,38 @@ An agent always runs the app this way. `pnpm --dir apps/desktop run e2e` builds 
 their own give it a new folder under `target/e2e/specs`, and the helper that runs `keel` and
 `keel-mcp` on that folder refuses any folder outside `target/e2e`.
 
+## Content security policy
+
+`app.security.csp` in `apps/desktop/src-tauri/tauri.conf.json` is the content security policy of
+the app window. By default the window loads only what the app ships (`default-src 'self'`, and
+`script-src 'self'`: no inline script and no `eval`), and no remote origin is allowed. The
+relaxations beyond the app's own origin:
+
+| Source | Why |
+|--------|-----|
+| `style-src 'unsafe-inline'` | DHTMLX Gantt draws its rows and bars from HTML that carries `style` attributes, and CodeMirror and Base UI add `<style>` elements to the page |
+| `img-src data:` | The coss components and the DHTMLX stylesheet hold small images as `data:` URLs |
+| `font-src data:` | The DHTMLX stylesheet holds its icon font as a `data:` URL |
+| `connect-src http://ipc.localhost` | Tauri's IPC on Windows: a custom protocol the app serves itself, not a network address |
+
+`base-uri` and `form-action` do not fall back to `default-src`, so both are set to `'self'`.
+
+No relaxation names a remote origin, fonts included. The DHTMLX stylesheet declares a font named
+`Inter` on `fonts.gstatic.com`; Keel draws the Gantt chart in the bundled font
+(`features/gantt/gantt-theme.css`), but the webview reports a violation for a declared face whether
+or not it is used. The plugin `keel:no-remote-gantt-fonts` in `apps/desktop/vite.config.ts` drops
+those rules from the stylesheet in a build (the dev server and the component tests see it as DHTMLX
+ships it, and have no policy). It fails the build when the stylesheet does not hold the six rules
+it expects, still loads something remote without them, or is no longer read by that path, so an
+update of DHTMLX cannot bring a remote origin back unnoticed.
+
+The update check and the download are made by the Rust side of the updater plugin, and the release
+notes open in the system browser, so the policy covers neither and names no address for them.
+
+The policy applies to the built app. `tauri dev` loads the page from the Vite server, which sends
+none, so a change that loads something new is checked with `pnpm --dir apps/desktop run e2e`: the
+specs fail when a page they used has reported a violation (`apps/desktop/e2e/support/csp.ts`).
+
 ## Workspace data
 
 Workspace data lives in `%APPDATA%\Keel\workspaces\<workspace-id>\`, resolved by `keel-core` (not
@@ -270,7 +316,7 @@ itself, not a `Keel` folder inside it. When the app starts it opens the workspac
 `last-workspace.json`, in the data directory itself, remembers, written each time a workspace
 opens. A missing, unreadable or stale file, or a remembered workspace that cannot be opened, is
 passed over: the app then opens the first workspace folder under `workspaces/` by folder name, and
-when the first cannot be opened the start fails and creates nothing. When there is no workspace,
+when the first cannot be opened the start fails and creates no other workspace. When there is no workspace,
 it creates one named "My workspace" with one person, "Me"
 (`apps/desktop/src-tauri/src/state.rs`). Keep the data directory out of OneDrive for
 the reason given [above](#where-the-repository-lives).
@@ -289,7 +335,8 @@ KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-cli -- --help
 KEEL_DATA_DIR="$(mktemp -d)" cargo run -p keel-mcp -- --help
 ```
 
-Neither creates a workspace: start the app once with the same `KEEL_DATA_DIR` (see
+Neither creates a new workspace (`keel workspace restore` makes one from a backup): start the app
+once with the same `KEEL_DATA_DIR` (see
 [Everyday commands](#everyday-commands)) before you run a command that reads or writes. Their
 tests run in `cargo test --workspace`. A `keel-mcp` that runs from `target\` keeps the build from
 replacing its file on Windows, so close it before the next `cargo build`; for daily use install

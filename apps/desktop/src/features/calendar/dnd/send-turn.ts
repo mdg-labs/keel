@@ -63,10 +63,15 @@ export type Press = { id: string; name: string };
 
 /**
  * How a key ended: its change was sent and made, the core refused it (`said` is what `run`
- * announced of that), or nothing was sent (`stays`: the item cannot move that way, or the workspace
- * is read-only), which `run` announced.
+ * announced of that), the items could not be read after the core made it, or before the next key
+ * (`unconfirmed`: `said` is what `run` announced), or nothing was sent (`stays`: the item cannot
+ * move that way, or the workspace is read-only), which `run` announced.
  */
-export type KeyEnd = { type: "sent" } | { type: "stays" } | { type: "refused"; said: string };
+export type KeyEnd =
+  | { type: "sent" }
+  | { type: "stays" }
+  | { type: "refused"; said: string }
+  | { type: "unconfirmed"; said: string };
 
 /**
  * The keys that move an item, pressed one after another without waiting for the answer to the
@@ -74,7 +79,9 @@ export type KeyEnd = { type: "sent" } | { type: "stays" } | { type: "refused"; s
  * from the items as the core answered the key before it. A key that comes while a pointer edit is
  * on its way waits for that answer the same way. When the core refuses a key, the keys behind it
  * for the same item are not sent, since they were meant to follow a move that did not happen, and
- * the announcement of the refusal says so. Keys still waiting when the component goes are dropped.
+ * the announcement of the refusal says so. The same holds when the items could not be read after a
+ * key: the keys behind it would be planned from dates the core has since changed. Keys still
+ * waiting when the component goes are dropped.
  */
 export function useKeyQueue<P extends Press>({
   turn,
@@ -109,7 +116,7 @@ export function useKeyQueue<P extends Press>({
         await turn.idle();
         if (!alive.current) return;
         const ended = await latest.current.run(next);
-        if (ended.type !== "refused") continue;
+        if (ended.type === "sent" || ended.type === "stays") continue;
         const skipped = waiting.current.filter((press) => press.id === next.id).length;
         if (skipped === 0) continue;
         waiting.current = waiting.current.filter((press) => press.id !== next.id);

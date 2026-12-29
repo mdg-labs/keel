@@ -1016,7 +1016,7 @@ fn a_missing_index_is_rebuilt_without_a_commit() {
         home.core.version().unwrap()
     };
     let before = list(&data, &["--sort", "title"]).json();
-    let index = folder(&data, "Home").join("index.sqlite");
+    let index = folder(&data, "Home").join(keel_core::index_file_name());
     assert!(index.exists());
     std::fs::remove_file(&index).unwrap();
     let after = ok(&data, &["--json", "task", "list", "--sort", "title"]);

@@ -29,9 +29,43 @@ function dependencyImports(): Plugin {
   return { name: `keel:dependency-imports-${hash.slice(0, 12)}` };
 }
 
+// The DHTMLX Gantt stylesheet declares its `Inter` faces on fonts.gstatic.com. The chart is set in
+// the bundled font, but the webview holds a declared face against the content security policy
+// whether or not it is used, and the app names no remote origin. The rules are dropped here, and the
+// build fails when the stylesheet is not what this expects, so that an update of the library cannot
+// bring a remote origin back unnoticed.
+function noRemoteGanttFonts(): Plugin {
+  const stylesheet = "/dhtmlx-gantt/codebase/dhtmlxgantt.css";
+  const remoteFace = /@font-face\s*\{[^}]*url\(\s*["']?https:\/\/fonts\.gstatic\.com\/[^}]*\}/g;
+  const remoteLoad = /(?:url\(|@import)\s*["']?(?:[a-z][a-z0-9+.-]*:)?\/\//i;
+  const faces = 6;
+  let seen = false;
+  return {
+    name: "keel:no-remote-gantt-fonts",
+    // The policy is that of the built app: the dev server and the tests have none.
+    apply: "build",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.split("?")[0].endsWith(stylesheet)) return null;
+      seen = true;
+      const found = code.match(remoteFace)?.length ?? 0;
+      if (found !== faces) {
+        this.error(`${stylesheet} declares ${found} faces on fonts.gstatic.com, expected ${faces}`);
+      }
+      const local = code.replace(remoteFace, "");
+      if (remoteLoad.test(local)) this.error(`${stylesheet} still loads from a remote origin`);
+      return { code: local, map: null };
+    },
+    // A stylesheet that is no longer imported by this path was not checked.
+    generateBundle() {
+      if (!seen) this.error(`the build did not read ${stylesheet}, so its fonts were not checked`);
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), noRemoteGanttFonts()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "src"),

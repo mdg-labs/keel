@@ -335,6 +335,25 @@ describe("a read-only workspace", () => {
     expect(state.sent).toBe(0);
   });
 
+  it("names the older Keel that holds the workspace when it refuses, until an answer names none", async () => {
+    let answered: object = { ...info(true), older_writer: "mcp" };
+    mockIPC(async () => answered);
+    const older =
+      "An older version of Keel (the keel-mcp server) had it open when Keel opened it. Close that one and restart Keel to make changes here.";
+    await workspaceInfo(false);
+    expect((await failure(execute(command))).message).toBe(older);
+    expect((await failure(replay(command))).message).toBe(older);
+    answered = info(true);
+    await openWorkspace("w2");
+    expect((await failure(execute(command))).message).toBe(message);
+    answered = { ...info(true), older_writer: "mcp" };
+    await openWorkspace("w3");
+    expect((await failure(execute(command))).message).toBe(older);
+    answered = info(true);
+    await workspaceInfo(false);
+    expect((await failure(execute(command))).message).toBe(message);
+  });
+
   it("refuses once openWorkspace has opened a read-only workspace, and sends again after a writable one", async () => {
     const state = shell();
     state.readOnly = true;

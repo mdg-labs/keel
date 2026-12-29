@@ -231,6 +231,23 @@ pub fn children(core: &Core, parent: NodeId, include_deleted: bool) -> Vec<Node>
     }
 }
 
+/// Every node in tree order as `ListProjects` and `ListChildren` give it: each project in list
+/// order, then depth-first what is listed under each node, in the order it is listed.
+pub fn walked(core: &Core, include_deleted: bool) -> Vec<NodeId> {
+    fn below(core: &Core, parent: NodeId, include_deleted: bool, found: &mut Vec<NodeId>) {
+        for child in children(core, parent, include_deleted) {
+            found.push(child.id);
+            below(core, child.id, include_deleted, found);
+        }
+    }
+    let mut found = Vec::new();
+    for project in projects(core, include_deleted) {
+        found.push(project.id);
+        below(core, project.id, include_deleted, &mut found);
+    }
+    found
+}
+
 pub fn child_ids(core: &Core, parent: NodeId) -> Vec<NodeId> {
     children(core, parent, false)
         .into_iter()

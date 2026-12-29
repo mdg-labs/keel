@@ -1,13 +1,16 @@
 //! Why a command, query or import failed.
 
 use keel_domain::{
-    AuthorContext, Client, DependencyError, FieldError, FieldId, FieldType, FilterError, KeyError,
-    NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError, ReadError,
-    StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
+    AuthorContext, Client, CommandId, DependencyError, FieldError, FieldId, FieldType, FilterError,
+    KeyError, NodeError, NodeId, NodeKind, OptionId, PersonError, PersonId, ProjectKey, RankError,
+    ReadError, StatusId, ViewError, ViewId, WorkflowError, WorkflowId, WorkspaceError,
 };
 use keel_store::StoreError;
 use serde::{Serialize, Serializer};
 use std::fmt;
+
+use crate::core::Executed;
+use crate::event::{ChangedEntity, Version};
 
 /// Why a command or an import is not valid. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,6 +167,36 @@ pub enum ValidationError {
         first: String,
         second: String,
     },
+    /// A backup is not written to the destination named: something is there that it was not
+    /// told to replace, or the destination is inside the workspace folder.
+    #[error("{0}")]
+    BackupDestination(String),
+    /// A file to restore is not a whole backup: it is damaged, was cut off, or is something
+    /// else.
+    #[error("{path} is not a backup Keel can use: {reason}")]
+    BadBackup { path: String, reason: String },
+    /// A file to restore was written by a newer Keel in a newer backup format.
+    #[error("the backup has format version {found}; this Keel reads up to {supported}")]
+    NewerBackup { found: u32, supported: u32 },
+    /// A restore found the backup's workspace in the data folder already, in `folders`, and
+    /// was not asked to set it aside.
+    #[error("{}", keel_store::workspace_exists_message(.workspace, .name.as_deref(), .folders))]
+    WorkspaceExists {
+        workspace: String,
+        name: Option<String>,
+        folders: Vec<String>,
+    },
+    /// A restore was to set aside a workspace folder that a process has open, or that it
+    /// cannot tell of whether one has.
+    #[error("{folder} is not set aside: {reason}")]
+    WorkspaceInUse { folder: String, reason: String },
+    /// A file to import cannot be read as a table at all: it is too large, has too many rows or
+    /// columns, its header is not UTF-8, its quotes do not balance.
+    #[error("the file cannot be imported: {0}")]
+    ImportFile(String),
+    /// An import plan that has problems was to be applied.
+    #[error("the import has {0} problem(s), so nothing is imported")]
+    ImportProblems(usize),
     /// The bytes handed to `import_updates` are damaged, are not an update or belong to another
     /// workspace.
     #[error("not an update of this workspace: {0}")]
@@ -244,7 +277,7 @@ impl fmt::Display for Candidates {
 /// screen can act on (see `KeelErrorWire`): the error types of the domain nested in it are not
 /// part of the wire form. Its TypeScript type is that wire form, exported under the name
 /// `KeelError`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum KeelError {
     /// The command or input breaks a rule. The document and the logs are as they were.
@@ -257,12 +290,47 @@ pub enum KeelError {
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
     )]
     ReadOnly { doc_version: u32, supported: u32 },
+    /// An older build had the workspace open for writing when this one opened it with
+    /// migrations pending: it can be read, and nothing is written. A client receives it as
+    /// `read_only`, with a message that names the older process.
+    #[error("{}", keel_store::older_writer_message(*.writer, *.supported))]
+    OlderWriter {
+        writer: Client,
+        doc_version: u32,
+        supported: u32,
+    },
+    /// The workspace was to be migrated and the backup that comes first could not be written:
+    /// nothing was migrated, and it was not opened. A client receives it as `storage`.
+    #[error("{}", keel_store::migration_backup_message(*.from, .reason))]
+    MigrationBackup { from: u32, reason: String },
     /// The command's input no longer fits the document, for example after a merge.
     #[error("conflict: {0}")]
     Conflict(String),
-    /// Reading or writing the workspace failed.
+    /// Reading or writing the workspace failed. For a command, the workspace was read again and
+    /// holds nothing of it: the failure came before the command's record reached the log, or the
+    /// reopened document shows that it did not.
     #[error("storage: {0}")]
     Storage(String),
+    /// A command failed after its commit was made, and the workspace read again holds that
+    /// commit: the command was written, though the write did not report success (its flush may
+    /// not have completed). `executed` is what the command did, as a successful call reports
+    /// it, except that `change` names the commit by its first operation.
+    #[error(
+        "storage: {message}; the command {} was written to the log all the same, so do not repeat it: read the workspace to see its result",
+        .executed.command_id
+    )]
+    Recovered {
+        message: String,
+        executed: Box<Executed>,
+    },
+    /// A command failed after its commit was made, and the core cannot say whether the log holds
+    /// it: the workspace could not be read again (the core is closed then), or it holds changes
+    /// that do not settle it either way. Whoever sees it reads the workspace before repeating the
+    /// command.
+    #[error(
+        "storage: {0}; it is not known whether the command was written: read the workspace before repeating it (open it again first when it is closed)"
+    )]
+    OutcomeUnknown(String),
 }
 
 impl From<StoreError> for KeelError {
@@ -275,6 +343,38 @@ impl From<StoreError> for KeelError {
                 doc_version,
                 supported,
             },
+            StoreError::OlderWriter {
+                writer,
+                doc_version,
+                supported,
+            } => Self::OlderWriter {
+                writer,
+                doc_version,
+                supported,
+            },
+            StoreError::MigrationBackup { from, reason } => Self::MigrationBackup { from, reason },
+            StoreError::BackupExists(_) | StoreError::BackupInsideWorkspace(_) => {
+                ValidationError::BackupDestination(err.to_string()).into()
+            }
+            StoreError::BadBackup { path, reason } => {
+                ValidationError::BadBackup { path, reason }.into()
+            }
+            StoreError::NewerBackup { found, supported } => {
+                ValidationError::NewerBackup { found, supported }.into()
+            }
+            StoreError::WorkspaceExists {
+                workspace,
+                name,
+                folders,
+            } => ValidationError::WorkspaceExists {
+                workspace,
+                name,
+                folders,
+            }
+            .into(),
+            StoreError::WorkspaceInUse { folder, reason } => {
+                ValidationError::WorkspaceInUse { folder, reason }.into()
+            }
             StoreError::InvalidBlob(reason) | StoreError::ImportRejected(reason) => {
                 ValidationError::InvalidUpdates(reason).into()
             }
@@ -303,7 +403,8 @@ enum KeelErrorWire {
         id: String,
         message: String,
     },
-    /// The workspace was written by a newer Keel: it can be read and not changed.
+    /// The workspace was written by a newer Keel, or an older one has it open while it is still
+    /// to be migrated: it can be read and not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -313,6 +414,19 @@ enum KeelErrorWire {
     Conflict { message: String },
     /// Reading or writing the workspace failed.
     Storage { message: String },
+    /// A command failed after its commit was made, and the workspace read again holds it: the
+    /// command was written, and `changed` is `true`. `command_id`, `version` and `created` are
+    /// what a successful call would have reported.
+    Recovered {
+        message: String,
+        changed: bool,
+        command_id: CommandId,
+        version: Version,
+        created: Vec<ChangedEntity>,
+    },
+    /// A command failed after its commit was made, and it is not known whether the log holds it:
+    /// read the workspace before repeating the command.
+    OutcomeUnknown { message: String },
 }
 
 impl Serialize for KeelError {
@@ -328,13 +442,26 @@ impl Serialize for KeelError {
             Self::ReadOnly {
                 doc_version,
                 supported,
+            }
+            | Self::OlderWriter {
+                doc_version,
+                supported,
+                ..
             } => KeelErrorWire::ReadOnly {
                 doc_version: *doc_version,
                 supported: *supported,
                 message,
             },
             Self::Conflict(_) => KeelErrorWire::Conflict { message },
-            Self::Storage(_) => KeelErrorWire::Storage { message },
+            Self::Storage(_) | Self::MigrationBackup { .. } => KeelErrorWire::Storage { message },
+            Self::Recovered { executed, .. } => KeelErrorWire::Recovered {
+                message,
+                changed: true,
+                command_id: executed.command_id,
+                version: executed.version.clone(),
+                created: executed.created.clone(),
+            },
+            Self::OutcomeUnknown(_) => KeelErrorWire::OutcomeUnknown { message },
         }
         .serialize(serializer)
     }

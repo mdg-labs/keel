@@ -6,7 +6,10 @@ mod common;
 mod open {
     use std::fs;
 
-    use keel_index::{INDEX_SCHEMA_VERSION, Index, IndexError, IndexState, RebuildReason};
+    use keel_index::{
+        INDEX_SCHEMA_VERSION, Index, IndexError, IndexState, RebuildReason, has_superseded_indexes,
+        index_file_name, remove_superseded_indexes,
+    };
     use rusqlite::Connection;
 
     use crate::common::{Rng, TempDir, canonical_dump, generate, token, value_rows};
@@ -234,6 +237,46 @@ mod open {
         drop(index);
         let (_, state) = Index::open(&path, &version).unwrap();
         assert_eq!(state, IndexState::Fresh);
+    }
+
+    #[test]
+    fn the_index_files_of_earlier_schema_versions_are_removed_and_no_others() {
+        let dir = TempDir::new();
+        let folder = dir.path("");
+        let current = index_file_name();
+        assert_eq!(current, format!("index-v{INDEX_SCHEMA_VERSION}.sqlite"));
+        let earlier = [
+            "index.sqlite".to_owned(),
+            format!("index-v{}.sqlite", INDEX_SCHEMA_VERSION - 1),
+        ];
+        let kept = [
+            current,
+            format!("index-v{}.sqlite", INDEX_SCHEMA_VERSION + 1),
+            "index.sqlite.corrupt".to_owned(),
+        ];
+        assert!(!has_superseded_indexes(&folder));
+        for name in &earlier {
+            for suffix in ["", "-wal", "-shm"] {
+                fs::write(dir.path(&format!("{name}{suffix}")), b"old").unwrap();
+            }
+        }
+        for name in &kept {
+            fs::write(dir.path(name), b"kept").unwrap();
+        }
+        assert!(has_superseded_indexes(&folder));
+
+        remove_superseded_indexes(&folder).unwrap();
+
+        assert!(!has_superseded_indexes(&folder));
+        for name in &earlier {
+            for suffix in ["", "-wal", "-shm"] {
+                let file = format!("{name}{suffix}");
+                assert!(!dir.path(&file).exists(), "{file} is still there");
+            }
+        }
+        for name in &kept {
+            assert_eq!(fs::read(dir.path(name)).unwrap(), b"kept", "{name}");
+        }
     }
 
     #[test]

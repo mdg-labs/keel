@@ -19,7 +19,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
-use keel_core::KeelError;
+use keel_core::{CsvImportPlan, KeelError};
 use serde_json::json;
 
 use crate::args::Cli;
@@ -40,13 +40,19 @@ enum Failure {
     Output(String),
     /// A `task create` that made the task and could not describe it.
     Partial(Box<write::Partial>),
+    /// An `import csv` of a file with problems, which imported nothing: exit code 1.
+    Import(Box<CsvImportPlan>),
 }
 
 impl Failure {
     fn code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
-            Self::Keel(_) | Self::Input(_) | Self::Output(_) | Self::Partial(_) => 1,
+            Self::Keel(_)
+            | Self::Input(_)
+            | Self::Output(_)
+            | Self::Partial(_)
+            | Self::Import(_) => 1,
         }
     }
 
@@ -60,6 +66,7 @@ impl Failure {
             Self::Input(message) => json!({"kind": "validation", "message": message}).to_string(),
             Self::Output(message) => json!({"kind": "output", "message": message}).to_string(),
             Self::Partial(partial) => partial.json(),
+            Self::Import(plan) => write::refused_import_json(plan),
         }
     }
 
@@ -69,6 +76,7 @@ impl Failure {
             Self::Usage(message) | Self::Output(message) => message.clone(),
             Self::Input(message) => format!("invalid: {message}"),
             Self::Partial(partial) => partial.message(),
+            Self::Import(plan) => write::refused_import_message(plan),
         };
         let lines: Vec<String> = message.lines().map(clean).collect();
         format!("keel: {}\n", lines.join("\n"))
@@ -127,7 +135,10 @@ fn execute(cli: &Cli) -> (Vec<String>, Result<String, Failure>) {
         Ok(answer) => answer,
         Err(failure) => return (done.notes, Err(failure)),
     };
-    let stdout = if cli.json || matches!(answer, Answer::Json(_)) {
+    // An answer that went into a file leaves standard output empty, and CSV stays CSV, with
+    // --json too.
+    let as_json = cli.json || matches!(answer, Answer::Json(_));
+    let stdout = if as_json && !matches!(answer, Answer::InFile | Answer::Csv(_)) {
         match answer.json() {
             Ok(mut json) => {
                 json.push('\n');
@@ -155,6 +166,20 @@ fn settings(cli: &Cli) -> Result<Settings, Failure> {
     {
         return Err(Failure::Usage(
             "`workspace list` lists every workspace of the data folder; --workspace does not apply"
+                .to_owned(),
+        ));
+    }
+    if (cli.workspace.is_some() || cli.agent.is_some())
+        && matches!(
+            cli.command,
+            args::Command::Workspace {
+                command: args::WorkspaceCommand::Restore { .. }
+            }
+        )
+    {
+        return Err(Failure::Usage(
+            "`workspace restore` restores the workspace of the backup file and runs as no agent; \
+             --workspace and --agent do not apply"
                 .to_owned(),
         ));
     }

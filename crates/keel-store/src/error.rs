@@ -1,6 +1,6 @@
 //! Why a document operation failed.
 
-use keel_domain::{NodeId, ReadError};
+use keel_domain::{Client, NodeId, ReadError};
 
 /// Why a document operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -39,6 +39,13 @@ pub enum StoreError {
     /// A row was written to a workspace it does not belong to.
     #[error("the row belongs to workspace {found}, the document to {expected}")]
     WrongWorkspace { expected: String, found: String },
+    /// The folder holds another workspace than the one the caller meant to open.
+    #[error("the folder {dir} holds workspace {found}, not {expected}")]
+    OtherWorkspace {
+        dir: String,
+        expected: String,
+        found: String,
+    },
     /// A file operation on the workspace folder failed.
     #[error("{path}: {message}")]
     Io { path: String, message: String },
@@ -88,6 +95,14 @@ pub enum StoreError {
         "the document has schema version {doc_version}; this Keel supports up to {supported} and opens it read-only"
     )]
     ReadOnly { doc_version: u32, supported: u32 },
+    /// An older build had the workspace open for writing when the store was opened with
+    /// migrations pending, so nothing was migrated and the store is read-only.
+    #[error("{}", older_writer_message(*.writer, *.supported))]
+    OlderWriter {
+        writer: Client,
+        doc_version: u32,
+        supported: u32,
+    },
     /// A migration failed. Steps before it are kept. The document on disk is as it was before
     /// the failed step unless the step's record reached the log whole before a flush failed: the
     /// next open then finds the document at that step's version.
@@ -98,17 +113,84 @@ pub enum StoreError {
         to: u32,
         reason: String,
     },
+    /// The backup that comes before a migration could not be written, so no step ran and the
+    /// document on disk is as it was.
+    #[error("{}", migration_backup_message(*.from, .reason))]
+    MigrationBackup { from: u32, reason: String },
     /// The document is at a schema version no migration starts from.
     #[error("no migration starts at schema version {from}")]
     NoMigration { from: u32 },
     /// The list of migrations has a gap, a duplicate or does not end at the current version.
     #[error("the migration registry is not contiguous: {0}")]
     BadRegistry(String),
+    /// A backup was to be written where something is already, without replacing it.
+    #[error("{0} exists already and is not replaced")]
+    BackupExists(String),
+    /// A backup was to be written into the folder it backs up.
+    #[error("{0} is inside the workspace folder; a backup is written outside it")]
+    BackupInsideWorkspace(String),
+    /// A file is not a whole backup.
+    #[error("{path} is not a backup Keel can use: {reason}")]
+    BadBackup { path: String, reason: String },
+    /// A backup was written by a newer Keel in a newer format.
+    #[error("the backup has format version {found}; this Keel reads up to {supported}")]
+    NewerBackup { found: u32, supported: u32 },
+    /// A restore found the backup's workspace in the data folder already and was not asked to
+    /// set it aside, or found one that appeared while it ran; nothing of the backup was
+    /// written.
+    #[error("{}", workspace_exists_message(.workspace, .name.as_deref(), .folders))]
+    WorkspaceExists {
+        workspace: String,
+        name: Option<String>,
+        folders: Vec<String>,
+    },
+    /// A restore was to set a workspace folder aside that a process has open, or that it cannot
+    /// tell of whether one has; nothing was moved.
+    #[error("{folder} is not set aside: {reason}")]
+    WorkspaceInUse { folder: String, reason: String },
     /// An earlier write did not reach the log, or the workspace lock was lost. The document in
     /// memory may hold changes the log does not, so nothing more is accepted until the
     /// workspace is opened again.
     #[error("the store is unusable after a failed write; open the workspace again")]
     Unusable,
+}
+
+/// What a user is told when `writer`, an older build, kept a workspace from being migrated to
+/// schema version `supported`.
+#[must_use]
+pub fn older_writer_message(writer: Client, supported: u32) -> String {
+    let name = match writer {
+        Client::App => "the desktop app",
+        Client::Cli => "keel",
+        Client::Mcp => "keel-mcp",
+        Client::System => "a process",
+    };
+    format!(
+        "an older Keel ({name}) had this workspace open when it was opened here, so it was not \
+         upgraded to schema version {supported} and is read-only here; close the older Keel and \
+         open the workspace again"
+    )
+}
+
+/// What a user is told when a restore finds the workspace `workspace` in `folders` already.
+#[must_use]
+pub fn workspace_exists_message(workspace: &str, name: Option<&str>, folders: &[String]) -> String {
+    let name = name.map_or_else(String::new, |name| format!(" {name:?}"));
+    format!(
+        "the workspace{name} ({workspace}) is in this data folder already, in {}; a restore does \
+         not replace it unless asked to set it aside",
+        folders.join(" and ")
+    )
+}
+
+/// What a user is told when a workspace of schema version `from` was not migrated because the
+/// backup that comes first failed with `reason`.
+#[must_use]
+pub fn migration_backup_message(from: u32, reason: &str) -> String {
+    format!(
+        "the workspace was not upgraded from schema version {from}, because a backup of it could \
+         not be written first: {reason}"
+    )
 }
 
 impl StoreError {

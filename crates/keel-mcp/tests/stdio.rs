@@ -73,6 +73,13 @@ fn the_server_initializes_and_lists_exactly_its_tools() {
             "{tool} is named: {instructions}"
         );
     }
+    // The two refusals after which a call may not have left everything as it was.
+    for exception in ["\"changed\": true", "outcome_unknown"] {
+        assert!(
+            instructions.contains(exception),
+            "{exception} is named: {instructions}"
+        );
+    }
 
     let listed = mcp.request("tools/list", &json!({}));
     let tools = listed["tools"].as_array().unwrap();

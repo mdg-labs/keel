@@ -17,6 +17,7 @@ import {
   barOf,
   DHTMLX_DIALOGS,
   DOING,
+  failReads,
   linkIds,
   linkOf,
   NOW,
@@ -731,6 +732,48 @@ describe("removing a link", () => {
   });
 });
 
+describe("a dependency asked for after an edit whose items could not be read", () => {
+  it.each([
+    {
+      verb: "added",
+      press: () => dropLink("b", "d"),
+      sent: { type: "add_dependency", from: "b", to: "d" },
+    },
+    {
+      verb: "removed",
+      press: () => library.instance?.deleteLink("dep1"),
+      sent: { type: "remove_dependency", from: "a", to: "b" },
+    },
+  ])("is $verb only once the chart is read again, and nothing is planned from the old days meanwhile", async ({ verb, press, sent }) => {
+    const { shell } = await chart();
+    const reads = failReads();
+    reads.on();
+    const before = barOf("d")?.style.left;
+    rowOf("d")?.focus();
+    await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    const moved = barOf("d")?.style.left;
+    expect(moved).not.toBe(before);
+
+    const why = "the chart could not be refreshed after the edit before. storage: the index is busy";
+    press();
+    await vi.waitFor(() => expect(announcer()).toBe(`The dependency was not ${verb}: ${why}`));
+    await quiet();
+    expect(commands(shell, sent.type)).toEqual([]);
+    expect(barOf("d")?.style.left).toBe(moved);
+    rowOf("d")?.focus();
+    await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    await vi.waitFor(() => expect(announcer()).toBe(`Docs was not moved: ${why}`));
+    expect(commands(shell, "update_item")).toHaveLength(1);
+
+    reads.off();
+    press();
+    await vi.waitFor(() => expect(commands(shell, sent.type)).toEqual([sent]));
+    await quiet();
+    expect(barOf("d")?.style.left).toBe(moved);
+  });
+});
+
 describe("keeping the links current", () => {
   it("draws the dependency that another process added, and drops the one it removed, without a remount", async () => {
     const { shell } = await chart();
@@ -811,11 +854,11 @@ describe("keeping the links current", () => {
       });
     };
     const { client } = await renderApp("/projects/p1/gantt");
-    // Every other read of the chart has been answered: the items, the outline's order and the project's statuses.
+    // Every other read of the chart has been answered: the items and the project's statuses.
     const reads = () => client.getQueryCache().findAll({ predicate: (query) => queryType(query) !== "" && queryType(query) !== "list_dependencies" });
     await vi.waitFor(() => {
       expect(shell.callsOf("core_query:list_dependencies")).toHaveLength(1);
-      expect(reads().map(queryType)).toEqual(expect.arrayContaining(["items", "list_children", "get_project", "list_workflows"]));
+      expect(reads().map(queryType)).toEqual(expect.arrayContaining(["items", "get_project", "list_workflows"]));
       expect(reads().filter((query) => query.state.status !== "success" || query.state.fetchStatus !== "idle")).toEqual([]);
     });
     await settled();

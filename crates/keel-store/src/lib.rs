@@ -9,11 +9,15 @@
 //!
 //! [`Store`] is the workspace folder on disk: it creates and opens it, loads the document from
 //! the newest snapshot and the per-peer update logs, runs the document migrations that are
-//! pending (the `migrate` module docs have the rules), appends each command's update to the log
+//! pending, after writing a backup of the document as it was outside the workspace folder (the
+//! `migrate` module docs have the rules), appends each command's update to the log
 //! before the command is acknowledged, and compacts the logs into a new snapshot. A document
-//! newer than this client understands opens read-only. It also takes in updates another replica
+//! newer than this client understands opens read-only, and so does an older one while an older
+//! build has the workspace open for writing. It also takes in updates another replica
 //! exported and logs them durably, and, when asked, the records that other processes of the
 //! workspace appended to their own logs since it last looked. The commands that write the document are another layer's work.
+//! [`Store::write_backup`] writes a workspace to one backup file, which [`BackupArchive`] reads
+//! and checks, and [`restore_workspace`] makes a workspace folder of a data folder from it.
 //! [`WorkspaceDoc::history_walk`] derives the history of the document from its change log.
 
 mod codec;
@@ -30,12 +34,16 @@ mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
 pub use entities::{StoredDependencies, StoredViews};
-pub use error::StoreError;
+pub use error::{
+    StoreError, migration_backup_message, older_writer_message, workspace_exists_message,
+};
 pub use history::{HistorySince, HistoryWalk};
 pub use migrate::AppliedMigration;
 pub use persist::{
-    CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource, PeerPolicy,
-    SkipKind, Skipped, Source, Store, TakenIn, WorkspacePeek, peek_workspace,
+    BACKUP_FORMAT_VERSION, BackupArchive, BackupEntry, BackupManifest, BackupOptions,
+    BackupOutcome, CompactReport, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
+    PeerPolicy, RestoreOptions, RestoreOutcome, RestoreStage, SkipKind, Skipped, Source, Store,
+    TakenIn, WorkspacePeek, peek_workspace, restore_workspace,
 };
 pub use tree::Position;
 

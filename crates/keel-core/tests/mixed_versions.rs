@@ -1,0 +1,301 @@
+//! Builds of different versions on one workspace: a build with a newer document schema that
+//! opens a workspace an older build has open for writing migrates nothing and leaves that build's
+//! index file alone, and the next open after the older build let go migrates.
+//!
+//! The older build is stood in for by what it holds: the workspace lock, the lock of its peer
+//! slot and, for a build that records its schema version, the lock of that record. Every test
+//! works in temporary directories it creates and removes.
+
+mod common;
+
+mod mixed_versions {
+    use std::collections::BTreeMap;
+    use std::fs::{self, File};
+    use std::path::{Path, PathBuf};
+
+    use keel_core::{
+        AgentIdentity, Client, Core, KeelError, PersonKind, Query, QueryResult, WorkspaceSummary,
+        index_file_name,
+    };
+    use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
+    use keel_store::{CURRENT_SCHEMA_VERSION, Store};
+
+    use crate::common::{TempDir, author, config, create, create_person, person};
+
+    /// The document schema version of the committed fixture, one the current build migrates.
+    const OLDER: u32 = 4;
+
+    fn workspace_id() -> WorkspaceId {
+        "01900000-0000-7000-8000-000000000001".parse().unwrap()
+    }
+
+    /// A workspace folder whose document is the committed fixture of schema version 4.
+    fn workspace_at_v4(dir: &Path) {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("keel-store")
+            .join("tests")
+            .join("fixtures")
+            .join("schema-v4.bin");
+        let clock = FixedClock::new(Timestamp::from_millis(1_770_000_000_000));
+        Store::create(dir, workspace_id(), &SeededIdSource::new(7), &clock).unwrap();
+        fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            fs::read(fixture).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn lock_file(path: &Path) -> File {
+        File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap()
+    }
+
+    /// Another process that has the workspace open for writing, for as long as this lives.
+    struct OtherProcess {
+        _workspace: File,
+        _peer: File,
+        _record: Option<File>,
+    }
+
+    /// A process of `client` with the workspace lock and a peer slot. `records` is the schema
+    /// version it shows it writes; the released builds show none.
+    fn other_process(dir: &Path, client: &str, records: Option<u32>) -> OtherProcess {
+        let slot = dir.join("doc").join("updates").join("12345");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("owner"), format!("{client}\n{}\n", person(1))).unwrap();
+        let workspace = lock_file(&dir.join("workspace.lock"));
+        workspace.lock_shared().unwrap();
+        let peer = lock_file(&slot.join("peer.lock"));
+        peer.lock().unwrap();
+        let record = records.map(|version| {
+            let record = lock_file(&slot.join(format!("writes-v{version}.lock")));
+            record.lock().unwrap();
+            record
+        });
+        OtherProcess {
+            _workspace: workspace,
+            _peer: peer,
+            _record: record,
+        }
+    }
+
+    /// Every file of the folder but the lock files, which hold nothing.
+    fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(at: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, into);
+                } else if path.extension().is_none_or(|ext| ext != "lock") {
+                    into.insert(path.clone(), fs::read(path).unwrap());
+                }
+            }
+        }
+        let mut found = BTreeMap::new();
+        walk(dir, &mut found);
+        found
+    }
+
+    fn schema_version(core: &Core) -> serde_json::Value {
+        core.canonical_export().unwrap()["meta"]["schema_version"].clone()
+    }
+
+    /// The files the older build's index consists of, written as stand-ins.
+    fn older_index(dir: &Path) {
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            fs::write(dir.join(name), b"the older build's index").unwrap();
+        }
+    }
+
+    /// Asserts that `core` is the read-only open of a workspace `writer` holds, that it changed
+    /// no file since `before` and that it refuses a command with a message naming `name`.
+    fn assert_held_back(
+        core: &mut Core,
+        dir: &Path,
+        before: &BTreeMap<PathBuf, Vec<u8>>,
+        writer: Client,
+        name: &str,
+    ) {
+        assert!(core.is_read_only());
+        assert_eq!(core.older_writer(), Some(writer));
+        let notice = core.older_writer_notice().expect("a notice");
+        assert!(notice.contains(name), "{notice}");
+        assert_eq!(schema_version(core), OLDER);
+        let author = core.author();
+        let refused = core
+            .execute(&author, create_person(PersonKind::Human, "Grace"))
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            KeelError::OlderWriter {
+                writer,
+                doc_version: OLDER,
+                supported: CURRENT_SCHEMA_VERSION,
+            }
+        );
+        assert_eq!(refused.to_string(), notice);
+        assert_eq!(serde_json::to_value(&refused).unwrap()["kind"], "read_only");
+        // The people are read from the document; the index is not used.
+        let people = core
+            .query(&Query::ListPeople {
+                include_deleted: false,
+            })
+            .unwrap();
+        assert!(matches!(people, QueryResult::People(ref found) if !found.is_empty()));
+        assert!(!core.index_is_current());
+        assert_eq!(&files(dir), before, "something was written");
+    }
+
+    #[test]
+    fn a_newer_build_neither_migrates_nor_touches_the_index_under_an_older_writer() {
+        // A released build records nothing; a later one records the version it writes.
+        for records in [None, Some(OLDER)] {
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            workspace_at_v4(&dir);
+            let _older = other_process(&dir, "app", records);
+            older_index(&dir);
+            let before = files(&dir);
+
+            let mut core = Core::open(&dir, config(1, 11)).unwrap();
+
+            assert_held_back(&mut core, &dir, &before, Client::App, "the desktop app");
+        }
+    }
+
+    #[test]
+    fn an_agent_opens_a_workspace_an_older_build_holds_read_only() {
+        for (client, name) in [(Client::Cli, "cli"), (Client::Mcp, "mcp")] {
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            workspace_at_v4(&dir);
+            let _older = other_process(&dir, name, None);
+            older_index(&dir);
+            let before = files(&dir);
+            let summary = WorkspaceSummary {
+                id: Some(workspace_id()),
+                dir: dir.clone(),
+                name: None,
+                read_only: false,
+                problem: None,
+            };
+            let identity = AgentIdentity::new("Claude", client).unwrap();
+
+            let mut core = Core::open_as_agent(&summary, &identity).unwrap();
+
+            let shown = if client == Client::Cli {
+                "(keel)"
+            } else {
+                "(keel-mcp)"
+            };
+            assert_held_back(&mut core, &dir, &before, client, shown);
+        }
+    }
+
+    #[test]
+    fn a_record_an_earlier_holder_left_does_not_count_for_the_one_that_holds_the_slot_now() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        let _older = other_process(&dir, "app", None);
+        fs::write(
+            dir.join("doc")
+                .join("updates")
+                .join("12345")
+                .join(format!("writes-v{CURRENT_SCHEMA_VERSION}.lock")),
+            b"",
+        )
+        .unwrap();
+
+        let core = Core::open(&dir, config(1, 11)).unwrap();
+
+        assert_eq!(core.older_writer(), Some(Client::App));
+        assert_eq!(schema_version(&core), OLDER);
+    }
+
+    #[test]
+    fn a_holder_that_writes_this_schema_does_not_hold_the_migration_back() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        let _peer = other_process(&dir, "app", Some(CURRENT_SCHEMA_VERSION));
+
+        let core = Core::open(&dir, config(1, 11)).unwrap();
+
+        assert!(!core.is_read_only());
+        assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn once_the_older_build_let_go_the_next_open_migrates_and_removes_its_index() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        let older = other_process(&dir, "app", None);
+        older_index(&dir);
+        let mut held_back = Core::open(&dir, config(1, 11)).unwrap();
+        assert!(held_back.is_read_only());
+        drop(older);
+
+        // The core that was held back stays read-only: a refused import does not open the
+        // workspace again behind the caller's back.
+        let refused = held_back.import_updates(b"anything").unwrap_err();
+        assert!(
+            matches!(refused, KeelError::OlderWriter { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(schema_version(&held_back), OLDER);
+        drop(held_back);
+
+        let mut core = Core::open(&dir, config(1, 11)).unwrap();
+
+        assert!(!core.is_read_only());
+        assert_eq!(core.older_writer(), None);
+        assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+        assert!(core.index_is_current());
+        assert!(dir.join(index_file_name()).is_file());
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            assert!(!dir.join(name).exists(), "{name} is still there");
+        }
+        let author = core.author();
+        core.execute(&author, create_person(PersonKind::Human, "Grace"))
+            .unwrap();
+    }
+
+    #[test]
+    fn an_older_index_stays_while_another_process_writes_and_goes_once_it_has_let_go() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        drop(create(&dir));
+        // The document is current, so only the index file tells the two builds apart.
+        let older = other_process(&dir, "app", None);
+        older_index(&dir);
+
+        let core = Core::open(&dir, config(1, 11)).unwrap();
+
+        assert!(!core.is_read_only());
+        assert!(core.index_is_current());
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            assert_eq!(
+                fs::read(dir.join(name)).unwrap(),
+                b"the older build's index",
+                "{name}"
+            );
+        }
+        drop(core);
+        drop(older);
+
+        let core = Core::open(&dir, config(1, 11)).unwrap();
+        assert!(core.index_is_current());
+        for name in ["index.sqlite", "index.sqlite-wal", "index.sqlite-shm"] {
+            assert!(!dir.join(name).exists(), "{name} is still there");
+        }
+        assert_eq!(core.author(), author(1));
+    }
+}

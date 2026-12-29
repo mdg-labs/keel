@@ -129,6 +129,7 @@ export function installDetailCore() {
                   project: "p1",
                   description: state.descriptions.get(item.id) ?? "",
                   unreadable_fields: state.unreadable.get(item.id) ?? unreadableFields(item, state.fields),
+                  version: version.toString(16).padStart(2, "0"),
                 }),
               )
             : null,

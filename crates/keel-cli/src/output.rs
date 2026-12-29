@@ -1,24 +1,31 @@
-//! What a command prints: one JSON value, or text for people.
+//! What a command prints: one JSON value, text for people, or the CSV of `keel export csv`.
 //!
 //! The JSON of a read is the core's own view types, serialized as they are (`task show` adds the
 //! task's dependencies, `dependencies::TaskShown`); a write prints what `write::Written`
 //! holds. The text is made here, and every piece of data in it (a title, a name, a description,
 //! a value) goes through [`clean`]: the data was written by someone else, and a line break in a
 //! title must not forge a line, nor an escape sequence drive the terminal.
+//!
+//! Two answers are handed on as they were written elsewhere and do not go through [`clean`].
+//! [`Answer::Json`] is JSON with or without `--json`, with only JSON's own escaping, so direction
+//! marks stay as stored. [`Answer::Csv`] is CSV with or without `--json`, a file's content: it
+//! holds stored text as it is, apart from the `'` before a cell a spreadsheet would run as a
+//! formula.
 
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, ChangeView, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
-    HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView, SavedView,
-    Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvImportParent, CsvImportPlan,
+    CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
+    HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView,
+    RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::dependencies::{Related, TaskShown};
 use crate::when;
-use crate::write::Written;
+use crate::write::{Imported, Written};
 
 /// What a command found or did.
 pub enum Answer {
@@ -38,9 +45,21 @@ pub enum Answer {
     History(HistoryPageView, u32),
     /// What a write did.
     Written(Box<Written>),
+    /// What `import csv --dry-run` would do.
+    ImportPlan(Box<CsvImportPlan>),
+    /// What `import csv` created.
+    Imported(Box<Imported>),
     /// The one JSON value a core query or command answered, already written: `keel query` and
     /// `keel exec` print JSON whether or not `--json` is given.
     Json(String),
+    /// The CSV of `keel export csv`, printed byte for byte whether or not `--json` is given.
+    Csv(String),
+    /// What the command found went into the file it names: nothing is printed.
+    InFile,
+    /// The backup file that was written.
+    Backup(Box<BackupReport>),
+    /// The workspace that was restored from a backup.
+    Restored(Box<RestoreReport>),
     /// The names of the core's commands, one per line as text and an array as JSON.
     Names(&'static [&'static str]),
 }
@@ -67,8 +86,14 @@ impl Answer {
             Self::Views(value) => to(value),
             Self::History(value, _) => to(value),
             Self::Written(value) => to(value),
+            Self::ImportPlan(value) => to(value),
+            Self::Imported(value) => to(value),
             Self::Json(value) => Ok(value.clone()),
+            Self::InFile => Ok(String::new()),
+            Self::Backup(value) => to(value),
+            Self::Restored(value) => to(value),
             Self::Names(value) => to(value),
+            Self::Csv(value) => to(value),
         }
     }
 
@@ -87,9 +112,141 @@ impl Answer {
             Self::Views(views) => views_text(views),
             Self::History(page, offset) => history_text(page, *offset),
             Self::Written(written) => written.text(),
+            Self::ImportPlan(plan) => import_plan_text(plan),
+            Self::Imported(imported) => imported_text(imported),
             Self::Json(value) => format!("{value}\n"),
+            Self::Csv(value) => value.clone(),
+            Self::InFile => String::new(),
+            Self::Backup(report) => backup_text(report),
+            Self::Restored(report) => restored_text(report),
             Self::Names(names) => names.join("\n") + "\n",
         }
+    }
+}
+
+/// One problem of an import as a line.
+#[must_use]
+pub fn problem_line(problem: &CsvProblem) -> String {
+    let column = problem.column.as_ref().map_or_else(String::new, |column| {
+        format!(", column \"{}\"", clean(column))
+    });
+    format!("row {}{column}: {}", problem.row, clean(&problem.reason))
+}
+
+fn import_plan_text(plan: &CsvImportPlan) -> String {
+    let mut out = if plan.problems.is_empty() {
+        format!(
+            "Dry run: {} would be created; nothing is written.\n",
+            items(plan.rows.len())
+        )
+    } else {
+        format!(
+            "Dry run: the import has {} problem(s) and would be refused; nothing is written.\n",
+            plan.problems.len()
+        )
+    };
+    let columns: Vec<String> = plan
+        .columns
+        .iter()
+        .filter_map(|column| {
+            let target = column.target.as_ref()?;
+            Some(if column.column.eq_ignore_ascii_case(target) {
+                clean(&column.column)
+            } else {
+                format!("{} as {}", clean(&column.column), clean(target))
+            })
+        })
+        .collect();
+    let _ = writeln!(out, "Columns read: {}", columns.join(", "));
+    let left_out: Vec<String> = plan
+        .columns
+        .iter()
+        .filter(|column| column.kind == CsvColumnKind::Ignored)
+        .map(|column| clean(&column.column))
+        .collect();
+    if !left_out.is_empty() {
+        let _ = writeln!(out, "Columns left out by --map: {}", left_out.join(", "));
+    }
+    ignored_line(&mut out, &plan.ignored_columns);
+    for row in &plan.rows {
+        import_row_line(&mut out, row);
+    }
+    for problem in &plan.problems {
+        let _ = writeln!(out, "{}", problem_line(problem));
+    }
+    out
+}
+
+fn import_row_line(out: &mut String, row: &CsvImportRow) {
+    let kind = format!("{:?}", row.kind).to_lowercase();
+    let _ = write!(out, "  row {}  {kind}  {}", row.row, clean(&row.title));
+    match &row.parent {
+        Some(CsvImportParent::Row { row }) => {
+            let _ = write!(out, "  under row {row}");
+        }
+        Some(CsvImportParent::Item { key, .. }) => {
+            let _ = write!(out, "  under {key}");
+        }
+        None => {}
+    }
+    if let Some(status) = &row.status {
+        let _ = write!(out, "  status {}", clean(status));
+    }
+    if !row.assignees.is_empty() {
+        let names: Vec<String> = row.assignees.iter().map(|name| clean(name)).collect();
+        let _ = write!(out, "  assignees {}", names.join("; "));
+    }
+    if let Some(start) = row.start_date {
+        let _ = write!(out, "  start {start}");
+    }
+    if let Some(due) = row.due_date {
+        let _ = write!(out, "  due {due}");
+    }
+    for field in &row.fields {
+        let _ = write!(out, "  {}={}", clean(&field.name), clean(&field.value));
+    }
+    if !row.description.is_empty() {
+        let _ = write!(
+            out,
+            "  description of {} characters",
+            row.description.chars().count()
+        );
+    }
+    out.push('\n');
+}
+
+fn imported_text(imported: &Imported) -> String {
+    let project = clean(&imported.project);
+    let mut out = match (imported.items.first(), imported.items.last()) {
+        (Some(first), Some(last)) => {
+            let keys = if first.id == last.id {
+                first.key.clone()
+            } else {
+                format!("{} to {}", first.key, last.key)
+            };
+            format!(
+                "Imported {} into {project} ({keys}).\n",
+                items(imported.items.len())
+            )
+        }
+        _ => "No change: the file has no rows to import.\n".to_owned(),
+    };
+    ignored_line(&mut out, &imported.ignored_columns);
+    out
+}
+
+fn items(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} items")
+    }
+}
+
+fn ignored_line(out: &mut String, ignored: &[String]) {
+    if !ignored.is_empty() {
+        let names: Vec<String> = ignored.iter().map(|name| clean(name)).collect();
+        let _ = writeln!(out, "Ignored columns: {}", names.join(", "));
     }
 }
 
@@ -227,6 +384,71 @@ fn footer(what: &str, rows: usize, total: u64, offset: u32) -> String {
     } else {
         format!("Showing {first}-{last} of {total} {what}.\n")
     }
+}
+
+/// Where the backup is, and a line for each thing about it that the person has to know.
+fn backup_text(report: &BackupReport) -> String {
+    let mut out = format!(
+        "Backed up to {}: {} files, {} bytes.\n",
+        clean(&report.path.display().to_string()),
+        report.entries.len(),
+        report.size
+    );
+    for path in &report.mismatched_attachments {
+        let _ = writeln!(
+            out,
+            "Warning: {} does not have the content its name says; it is in the backup as it is.",
+            clean(path)
+        );
+    }
+    for damage in &report.left_out {
+        let _ = writeln!(
+            out,
+            "Warning: the log of peer {}, segment {}, could not be read from byte {}, so what only \
+             it holds is not in the backup: {}",
+            damage.peer,
+            damage.segment,
+            damage.offset,
+            clean(&damage.detail)
+        );
+    }
+    out
+}
+
+/// Where the workspace is now, what the backup did not hold, and where a replaced folder went.
+fn restored_text(report: &RestoreReport) -> String {
+    let shown = |path: &std::path::Path| clean(&path.display().to_string());
+    let name = report
+        .name
+        .as_deref()
+        .map_or_else(|| "(no name)".to_owned(), clean);
+    let mut out = format!(
+        "Restored {name} ({}) to {}.\n",
+        report.workspace_id,
+        shown(&report.dir)
+    );
+    if report.attachments_in_backup {
+        let _ = writeln!(out, "Attachment files: {}.", report.attachments);
+    } else {
+        out.push_str(
+            "The backup holds the document only: the restored workspace has no attachment \
+             files.\n",
+        );
+    }
+    for folder in &report.set_aside {
+        let _ = writeln!(
+            out,
+            "The folder that held the workspace is now {}; nothing in it was deleted.",
+            shown(folder)
+        );
+    }
+    if !report.attachments_in_backup && !report.set_aside.is_empty() {
+        out.push_str("Any attachment files of it stay there and were not copied.\n");
+    }
+    if report.read_only {
+        out.push_str("It was written by a newer Keel and opens read-only.\n");
+    }
+    out
 }
 
 fn workspaces_text(workspaces: &[WorkspaceSummary]) -> String {

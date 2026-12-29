@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { SearchXIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,14 +19,21 @@ import {
   CommandPanel,
   CommandShortcut,
 } from "@/components/ui/command";
+import { Spinner } from "@/components/ui/spinner";
+import { startImport } from "@/features/import/import";
+import { ImportDialog } from "@/features/import/import-dialog";
+import { useReadOnlyReason } from "@/features/import/read-only-reason";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
+import { exportToFile, useIsExporting } from "@/features/projects/export";
 import {
   type ProjectView,
   readRecentItems,
   storeRecentItem,
 } from "@/features/shell/device-state";
 import { EmptyState } from "@/features/shell/states";
+import { backUpWorkspace } from "@/features/workspaces/backup";
+import { useRestoreBackup } from "@/features/workspaces/restore";
 import { useReadOnly } from "@/lib/read-only";
 import { useBuiltinActions } from "./builtin-actions";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
@@ -119,13 +127,19 @@ function Palette({
             <CommandGroup items={group.items} key={group.value}>
               <CommandGroupLabel>{group.value}</CommandGroupLabel>
               <CommandCollection>
-                {(entry: Entry) =>
-                  entry.kind === "item" ? (
-                    <CommandItem key={entry.value} onClick={() => open(entry.item)} value={entry}>
-                      <ItemLine item={entry.item} />
-                    </CommandItem>
-                  ) : (
+                {(entry: Entry) => {
+                  if (entry.kind === "item") {
+                    return (
+                      <CommandItem key={entry.value} onClick={() => open(entry.item)} value={entry}>
+                        <ItemLine item={entry.item} />
+                      </CommandItem>
+                    );
+                  }
+                  const busy = entry.action.isBusy?.(context) ?? false;
+                  const reason = entry.action.disabledReason?.(context) ?? null;
+                  return (
                     <CommandItem
+                      disabled={busy || reason !== null}
                       key={entry.value}
                       onClick={() => {
                         onClose();
@@ -133,10 +147,19 @@ function Palette({
                       }}
                       value={entry}
                     >
-                      {entry.action.icon ? (
+                      {busy ? (
+                        <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : entry.action.icon ? (
                         <entry.action.icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : null}
-                      <span className="ms-2 truncate">{entry.action.title}</span>
+                      {reason === null ? (
+                        <span className="ms-2 truncate">{entry.action.title}</span>
+                      ) : (
+                        <span className="ms-2 flex min-w-0 flex-col">
+                          <span className="truncate">{entry.action.title}</span>
+                          <span className="text-muted-foreground text-xs">{reason}</span>
+                        </span>
+                      )}
                       {entry.action.shortcut ? (
                         <CommandShortcut className="flex gap-1">
                           {entry.action.shortcut.map((key) => (
@@ -145,8 +168,8 @@ function Palette({
                         </CommandShortcut>
                       ) : null}
                     </CommandItem>
-                  )
-                }
+                  );
+                }}
               </CommandCollection>
             </CommandGroup>
           )}
@@ -195,6 +218,10 @@ export function CommandPalette({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { resolvedTheme, setTheme } = useTheme();
   const readOnly = useReadOnly();
+  const readOnlyReason = useReadOnlyReason();
+  const client = useQueryClient();
+  const restoreBackup = useRestoreBackup();
+  const isExporting = useIsExporting();
   const [creatingItemIn, setCreatingItemIn] = useState<string | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [showingShortcuts, setShowingShortcuts] = useState(false);
@@ -251,11 +278,17 @@ export function CommandPalette({
     projectId,
     view: view ?? null,
     readOnly,
+    readOnlyReason,
     navigate,
     toggleTheme: () => setTheme(resolvedTheme === "dark" ? "light" : "dark"),
     openCreateItem: setCreatingItemIn,
     openCreateProject: () => setCreatingProject(true),
     openShortcuts: () => setShowingShortcuts(true),
+    backUpWorkspace: () => void backUpWorkspace(client),
+    restoreBackup,
+    exportToFile: (target) => void exportToFile(client, target),
+    isExporting,
+    importCsv: (project) => void startImport(client, project),
   };
   useShortcuts(context, !open && creatingItemIn === null && !creatingProject && !showingShortcuts);
 
@@ -287,6 +320,7 @@ export function CommandPalette({
         open={creatingProject}
       />
       <ShortcutsDialog onOpenChange={setShowingShortcuts} open={showingShortcuts} />
+      <ImportDialog />
     </>
   );
 }

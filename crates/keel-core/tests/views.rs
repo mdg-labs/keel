@@ -722,6 +722,63 @@ mod views {
         assert_eq!(get(&core, id).sort, by_change);
     }
 
+    #[test]
+    fn a_saved_view_cannot_sort_by_the_place_in_the_tree() {
+        let (_tmp, _dir, mut core, _alpha) = world();
+        let id = make(&mut core, "View", ViewScope::Workspace);
+        let by_tree = vec![
+            by_title()[0],
+            SortSpec {
+                key: SortKey::Tree,
+                direction: Direction::Ascending,
+            },
+        ];
+        let refusal = ValidationError::View(ViewError::SortByTree);
+
+        // On a new view and on an update, with the document, the version and the events as
+        // they were.
+        assert_refused(
+            &mut core,
+            Command::CreateView {
+                name: "Outline".to_owned(),
+                kind: ViewKind::List,
+                scope: ViewScope::Workspace,
+                filter: Filter::default(),
+                sort: by_tree.clone(),
+                group_by: None,
+                columns: Vec::new(),
+            },
+            &refusal,
+        );
+        assert_refused(
+            &mut core,
+            update(id, |c| {
+                if let Command::UpdateView { sort, .. } = c {
+                    *sort = Patch::Set(by_tree.clone());
+                }
+            }),
+            &refusal,
+        );
+        assert_eq!(names(&core, None, true), ["View"]);
+        assert_eq!(get(&core, id).sort, Vec::<SortSpec>::new());
+
+        // The refusal says in plain words what the view cannot do.
+        let error = core
+            .execute(
+                &author(1),
+                update(id, |c| {
+                    if let Command::UpdateView { sort, .. } = c {
+                        *sort = Patch::Set(by_tree.clone());
+                    }
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid: a saved view cannot sort by the place in the tree, because the list offers no such order"
+        );
+    }
+
     fn missing_node() -> NodeId {
         SeededIdSource::new(8_000).next_id()
     }

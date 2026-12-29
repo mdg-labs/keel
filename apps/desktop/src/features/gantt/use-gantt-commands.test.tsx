@@ -38,6 +38,7 @@ const item = (id: string, over: Partial<GanttItem> = {}): GanttItem => ({
   due: "2026-12-05",
   category: "todo",
   overdue: false,
+  violations: [],
   ...over,
 });
 

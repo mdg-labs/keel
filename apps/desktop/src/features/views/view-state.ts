@@ -102,8 +102,9 @@ export function stateOfView(view: SavedView_Serialize): {
   unsupported: Unsupported;
 } {
   const { conditions, unsupported } = conditionsOfFilter(view.filter);
-  // The list offers no sort by the time of deletion: `sortsOf` leaves out a key that is not one of
-  // its columns, so a view that names it opens in the order of the rest.
+  // The list offers no sort by the time of deletion or by the place in the tree, and the core refuses
+  // both in a saved view. A stored view is read as it is: `sortsOf` leaves out a key that is not one
+  // of the list's columns, so a view that names one opens in the order of the rest.
   const sorts = sortsOf(
     sortParams(
       view.sort.map((spec) => ({

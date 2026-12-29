@@ -1,4 +1,4 @@
-import { BriefcaseIcon, PlusIcon } from "lucide-react";
+import { ArchiveRestoreIcon, BriefcaseIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { WorkspaceSummary_Serialize } from "@/lib/bindings.gen";
 import { NewWorkspaceDialog } from "./new-workspace-dialog";
+import { useRestoreBackup } from "./restore";
 import { folderName, useOpenWorkspace, useStartWorkspaces } from "./use-workspaces";
 
 /** The shape of the workspace buttons that are coming. */
@@ -18,6 +19,22 @@ function LoadingWorkspaces() {
         ))}
       </div>
     </Delayed>
+  );
+}
+
+function RestoreButton({ disabled = false }: { disabled?: boolean }) {
+  const restoreBackup = useRestoreBackup();
+  return (
+    <Button
+      className="self-start"
+      disabled={disabled}
+      onClick={restoreBackup}
+      size="sm"
+      variant="ghost"
+    >
+      <ArchiveRestoreIcon />
+      Restore from a backup…
+    </Button>
   );
 }
 
@@ -69,7 +86,8 @@ function WorkspaceRow({
  * and cannot be chosen; one that is read-only is badged. Choosing one opens it and the app shows
  * it; when that fails the list stays with the error. "New workspace…" is offered once the list
  * has loaded, and its workspace is opened as soon as it is created. A failed list is an error with
- * its own retry, never an empty list.
+ * its own retry, never an empty list. "Restore from a backup…" does not wait for the list and is
+ * offered with a failed one too.
  */
 export function StartWorkspaces() {
   const workspaces = useStartWorkspaces();
@@ -77,16 +95,22 @@ export function StartWorkspaces() {
   const [creating, setCreating] = useState(false);
 
   if (workspaces.isPending) {
-    return <LoadingWorkspaces />;
+    return (
+      <div className="flex w-full flex-col gap-2">
+        <LoadingWorkspaces />
+        <RestoreButton />
+      </div>
+    );
   }
   if (workspaces.isError) {
     return (
-      <div className="w-full">
+      <div className="flex w-full flex-col gap-2">
         <ErrorState
           error={workspaces.error}
           onRetry={() => void workspaces.refetch()}
           title="The workspaces could not be loaded"
         />
+        <RestoreButton />
       </div>
     );
   }
@@ -124,6 +148,7 @@ export function StartWorkspaces() {
         <PlusIcon />
         New workspace…
       </Button>
+      <RestoreButton disabled={switching.isPending} />
       <NewWorkspaceDialog onOpenChange={setCreating} open={creating} />
     </section>
   );

@@ -1,5 +1,6 @@
 import type { LocalDate, Status_Serialize } from "@/lib/bindings.gen";
 import type { Placed, Range } from "./calendar-days";
+import type { Violations } from "./violations";
 import { WeekRow } from "./week-row";
 
 /**
@@ -16,6 +17,7 @@ export function WeekGrid({
   openItem,
   tabDay,
   skeleton,
+  violations,
   onOpenItem,
   onOpenDay,
 }: {
@@ -27,6 +29,7 @@ export function WeekGrid({
   openItem: string | undefined;
   tabDay: LocalDate;
   skeleton: boolean;
+  violations: Violations;
   onOpenItem: (id: string) => void;
   onOpenDay: (day: LocalDate) => void;
 }) {
@@ -44,6 +47,7 @@ export function WeekGrid({
         statuses={statuses}
         tabDay={tabDay}
         today={today}
+        violations={violations}
         week={range.weeks[0] as LocalDate[]}
         weekend={weekend}
       />

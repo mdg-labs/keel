@@ -17,10 +17,11 @@
 //!
 //! [`SavedView::validate`] refuses a blank name, a filter beyond the limits of
 //! [`ItemQuery`](crate::ItemQuery), a sort of more than [`MAX_SORT_KEYS`] keys and a sort by
-//! [`SortKey::DeletedAt`]: a view never lists deleted items, so the time of deletion orders
-//! nothing in it, and a row that names the key could not be read by a build without it. It is a
-//! rule for writing: a view read from the document is returned as stored even when it breaks one
-//! (it was written under other limits, or a merge produced it).
+//! [`SortKey::DeletedAt`] or [`SortKey::Tree`]: a view never lists deleted items, so the time
+//! of deletion orders nothing in it, the list offers no order by the place in the tree, and a
+//! row that names either key could not be read by a build without it. It is a rule for writing:
+//! a view read from the document is returned as stored even when it breaks one (it was written
+//! under other limits, or a merge produced it).
 //!
 //! # Merging
 //!
@@ -98,6 +99,10 @@ pub enum ViewError {
         "a saved view cannot sort by the time of deletion, because it never lists deleted items"
     )]
     SortByDeletion,
+    #[error(
+        "a saved view cannot sort by the place in the tree, because the list offers no such order"
+    )]
+    SortByTree,
 }
 
 /// An entry of the document's `views` map. A tombstoned view stays in the document.
@@ -128,8 +133,9 @@ impl SavedView {
     ///
     /// [`ViewError::EmptyName`] for a blank name, [`ViewError::Filter`] when the filter nests
     /// deeper or holds more parts or values than an item query allows, or the sort has more than
-    /// [`MAX_SORT_KEYS`](crate::MAX_SORT_KEYS) keys, and [`ViewError::SortByDeletion`] when a
-    /// key of the sort is [`SortKey::DeletedAt`].
+    /// [`MAX_SORT_KEYS`](crate::MAX_SORT_KEYS) keys, [`ViewError::SortByDeletion`] when a key
+    /// of the sort is [`SortKey::DeletedAt`], and [`ViewError::SortByTree`] when one is
+    /// [`SortKey::Tree`].
     pub fn validate(&self) -> Result<(), ViewError> {
         if self.name.trim().is_empty() {
             return Err(ViewError::EmptyName);
@@ -142,6 +148,9 @@ impl SavedView {
         .validate()?;
         if self.sort.iter().any(|spec| spec.key == SortKey::DeletedAt) {
             return Err(ViewError::SortByDeletion);
+        }
+        if self.sort.iter().any(|spec| spec.key == SortKey::Tree) {
+            return Err(ViewError::SortByTree);
         }
         Ok(())
     }
@@ -290,6 +299,29 @@ mod tests {
         assert_eq!(
             over.validate(),
             Err(ViewError::Filter(FilterError::TooManySortKeys))
+        );
+    }
+
+    #[test]
+    fn a_sort_by_the_place_in_the_tree_is_refused() {
+        let by_tree = SavedView {
+            sort: vec![
+                SortSpec {
+                    key: SortKey::Title,
+                    direction: Direction::Ascending,
+                },
+                SortSpec {
+                    key: SortKey::Tree,
+                    direction: Direction::Ascending,
+                },
+            ],
+            ..view()
+        };
+        let refused = by_tree.validate();
+        assert_eq!(refused, Err(ViewError::SortByTree));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "a saved view cannot sort by the place in the tree, because the list offers no such order"
         );
     }
 

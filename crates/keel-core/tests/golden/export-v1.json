@@ -1,0 +1,507 @@
+{
+  "format": "keel-export",
+  "version": 1,
+  "workspace": {
+    "id": "018bcfe5-6800-7510-83bc-38d6c6b89fe4",
+    "name": "Home",
+    "created_at": 1760000000000,
+    "created_by": "01900000-0000-7000-8000-000000000011",
+    "updated_at": 1760000000000,
+    "updated_by": "01900000-0000-7000-8000-000000000011"
+  },
+  "people": [
+    {
+      "id": "018bcfe5-6807-7d25-8fe4-7b56bf4ebefd",
+      "kind": "human",
+      "display_name": "Bea",
+      "email": null,
+      "created_at": 1760000003000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000003000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-6809-7eec-a6b8-626bba7e76e6",
+      "kind": "human",
+      "display_name": "Gone person",
+      "email": null,
+      "created_at": 1760000004000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000004000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": {
+        "deleted_at": 1760000043000,
+        "deleted_by": "01900000-0000-7000-8000-000000000011"
+      }
+    },
+    {
+      "id": "01900000-0000-7000-8000-000000000011",
+      "kind": "human",
+      "display_name": "Ada",
+      "email": "ada@example.com",
+      "created_at": 1760000000000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000000000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    }
+  ],
+  "workflows": [
+    {
+      "id": "018bcfe5-6801-7735-80db-d7e668859a70",
+      "name": "Default",
+      "statuses": [
+        {
+          "id": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "name": "To do",
+          "category": "todo",
+          "color": "#6b7280",
+          "deleted": null
+        },
+        {
+          "id": "018bcfe5-6803-7ea7-93f8-3d888a182e12",
+          "name": "In progress",
+          "category": "in_progress",
+          "color": "#3b82f6",
+          "deleted": null
+        },
+        {
+          "id": "018bcfe5-680b-7e85-bab2-c5154c6d337c",
+          "name": "Review",
+          "category": "in_progress",
+          "color": "violet",
+          "deleted": {
+            "deleted_at": 1760000007000,
+            "deleted_by": "01900000-0000-7000-8000-000000000011"
+          }
+        },
+        {
+          "id": "018bcfe5-6804-76b6-8f17-7744bb83aba9",
+          "name": "Done",
+          "category": "done",
+          "color": "#22c55e",
+          "deleted": null
+        }
+      ],
+      "transitions": [
+        {
+          "from": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "to": "018bcfe5-6803-7ea7-93f8-3d888a182e12"
+        },
+        {
+          "from": "018bcfe5-6803-7ea7-93f8-3d888a182e12",
+          "to": "018bcfe5-6804-76b6-8f17-7744bb83aba9"
+        },
+        {
+          "from": "018bcfe5-6803-7ea7-93f8-3d888a182e12",
+          "to": "018bcfe5-680b-7e85-bab2-c5154c6d337c"
+        }
+      ],
+      "created_at": 1760000000000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000007000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    }
+  ],
+  "fields": [
+    {
+      "id": "018bcfe5-680f-72ba-8d7f-2e690c5b0c24",
+      "name": "Size",
+      "type": "single_select",
+      "required": false,
+      "options": [
+        {
+          "id": "018bcfe5-6810-7765-a3a7-8d55d8423e2f",
+          "name": "S",
+          "deleted": null
+        },
+        {
+          "id": "018bcfe5-6811-723e-b734-1e2535ea0103",
+          "name": "L",
+          "deleted": {
+            "deleted_at": 1760000044000,
+            "deleted_by": "01900000-0000-7000-8000-000000000011"
+          }
+        }
+      ],
+      "created_at": 1760000008000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000044000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-6813-7c51-8898-b7f953224b8e",
+      "name": "Owner",
+      "type": "person",
+      "required": false,
+      "options": [],
+      "created_at": 1760000009000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000009000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-6815-743f-8ad5-a836224a0edc",
+      "name": "Points",
+      "type": "number",
+      "required": false,
+      "options": [],
+      "created_at": 1760000010000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000010000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-6817-77cf-b792-8865ec7b1868",
+      "name": "Legacy",
+      "type": "text",
+      "required": false,
+      "options": [],
+      "created_at": 1760000011000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000011000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": {
+        "deleted_at": 1760000045000,
+        "deleted_by": "01900000-0000-7000-8000-000000000011"
+      }
+    }
+  ],
+  "projects": [
+    {
+      "id": "018bcfe5-6819-7ab6-b8f2-e80168325b16",
+      "key": "KEEL",
+      "name": "Keel",
+      "workflow": "018bcfe5-6801-7735-80db-d7e668859a70",
+      "enabled_fields": [
+        "018bcfe5-680f-72ba-8d7f-2e690c5b0c24",
+        "018bcfe5-6813-7c51-8898-b7f953224b8e",
+        "018bcfe5-6815-743f-8ad5-a836224a0edc",
+        "018bcfe5-6817-77cf-b792-8865ec7b1868"
+      ],
+      "created_at": 1760000012000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000017000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null,
+      "items": [
+        {
+          "id": "018bcfe5-6821-7c56-a2ad-510d3509dea4",
+          "key": "KEEL-1",
+          "title": "Launch",
+          "type": "epic",
+          "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "priority": null,
+          "assignees": [],
+          "start_date": null,
+          "due_date": null,
+          "field_values": {},
+          "description": "",
+          "attachments": [],
+          "created_at": 1760000018000,
+          "created_by": "01900000-0000-7000-8000-000000000011",
+          "updated_at": 1760000018000,
+          "updated_by": "01900000-0000-7000-8000-000000000011",
+          "deleted": null,
+          "items": [
+            {
+              "id": "018bcfe5-6823-72ec-bd07-8903c4828f4f",
+              "key": "KEEL-2",
+              "title": "Write docs",
+              "type": "task",
+              "status": "018bcfe5-6803-7ea7-93f8-3d888a182e12",
+              "priority": "high",
+              "assignees": [
+                "018bcfe5-6807-7d25-8fe4-7b56bf4ebefd",
+                "01900000-0000-7000-8000-000000000011"
+              ],
+              "start_date": "2026-12-01",
+              "due_date": "2026-12-24",
+              "field_values": {
+                "018bcfe5-680f-72ba-8d7f-2e690c5b0c24": {
+                  "type": "single_select",
+                  "value": "018bcfe5-6811-723e-b734-1e2535ea0103"
+                },
+                "018bcfe5-6813-7c51-8898-b7f953224b8e": {
+                  "type": "person",
+                  "value": "018bcfe5-6807-7d25-8fe4-7b56bf4ebefd"
+                },
+                "018bcfe5-6815-743f-8ad5-a836224a0edc": {
+                  "type": "number",
+                  "value": 2.5
+                },
+                "018bcfe5-6817-77cf-b792-8865ec7b1868": {
+                  "type": "text",
+                  "value": "old note"
+                }
+              },
+              "description": "# Docs\n\nGärten \"quoted\"",
+              "attachments": [
+                {
+                  "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                  "file_name": "plan.pdf",
+                  "size": 12,
+                  "media_type": "application/pdf",
+                  "added_by": "01900000-0000-7000-8000-000000000011",
+                  "added_at": 1761000000000
+                }
+              ],
+              "created_at": 1760000019000,
+              "created_by": "01900000-0000-7000-8000-000000000011",
+              "updated_at": 1760000033000,
+              "updated_by": "01900000-0000-7000-8000-000000000011",
+              "deleted": null,
+              "items": [
+                {
+                  "id": "018bcfe5-6825-7088-8f90-e267b86439d2",
+                  "key": "KEEL-3",
+                  "title": "Review docs",
+                  "type": "subtask",
+                  "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+                  "priority": null,
+                  "assignees": [
+                    "018bcfe5-6809-7eec-a6b8-626bba7e76e6"
+                  ],
+                  "start_date": null,
+                  "due_date": null,
+                  "field_values": {},
+                  "description": "",
+                  "attachments": [],
+                  "created_at": 1760000020000,
+                  "created_by": "01900000-0000-7000-8000-000000000011",
+                  "updated_at": 1760000028000,
+                  "updated_by": "01900000-0000-7000-8000-000000000011",
+                  "deleted": null,
+                  "items": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "018bcfe5-6827-74cb-a191-ceef5267bf88",
+          "key": "KEEL-4",
+          "title": "Ship",
+          "type": "task",
+          "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "priority": null,
+          "assignees": [],
+          "start_date": null,
+          "due_date": null,
+          "field_values": {},
+          "description": "",
+          "attachments": [],
+          "created_at": 1760000021000,
+          "created_by": "01900000-0000-7000-8000-000000000011",
+          "updated_at": 1760000021000,
+          "updated_by": "01900000-0000-7000-8000-000000000011",
+          "deleted": null,
+          "items": []
+        },
+        {
+          "id": "018bcfe5-6829-793b-839c-e74f0ba9e738",
+          "key": "KEEL-5",
+          "title": "Dropped",
+          "type": "task",
+          "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "priority": null,
+          "assignees": [],
+          "start_date": null,
+          "due_date": null,
+          "field_values": {},
+          "description": "",
+          "attachments": [],
+          "created_at": 1760000022000,
+          "created_by": "01900000-0000-7000-8000-000000000011",
+          "updated_at": 1760000022000,
+          "updated_by": "01900000-0000-7000-8000-000000000011",
+          "deleted": {
+            "deleted_at": 1760000041000,
+            "deleted_by": "01900000-0000-7000-8000-000000000011"
+          },
+          "items": [
+            {
+              "id": "018bcfe5-682b-7506-afaa-31c476b6892c",
+              "key": "KEEL-6",
+              "title": "Dropped with it",
+              "type": "subtask",
+              "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+              "priority": null,
+              "assignees": [],
+              "start_date": null,
+              "due_date": null,
+              "field_values": {},
+              "description": "",
+              "attachments": [],
+              "created_at": 1760000023000,
+              "created_by": "01900000-0000-7000-8000-000000000011",
+              "updated_at": 1760000023000,
+              "updated_by": "01900000-0000-7000-8000-000000000011",
+              "deleted": {
+                "deleted_at": 1760000041000,
+                "deleted_by": "01900000-0000-7000-8000-000000000011",
+                "cascaded_from": "018bcfe5-6829-793b-839c-e74f0ba9e738"
+              },
+              "items": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "018bcfe5-681b-7ca8-aee2-fcb4bce9207d",
+      "key": "OLD",
+      "name": "Shelved",
+      "workflow": "018bcfe5-6801-7735-80db-d7e668859a70",
+      "enabled_fields": [],
+      "created_at": 1760000013000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000013000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": {
+        "deleted_at": 1760000042000,
+        "deleted_by": "01900000-0000-7000-8000-000000000011"
+      },
+      "items": [
+        {
+          "id": "018bcfe5-682d-7924-a075-0c12be0d9ef4",
+          "key": "OLD-1",
+          "title": "Shelved work",
+          "type": "task",
+          "status": "018bcfe5-6802-7cdc-8389-c4663807ce68",
+          "priority": null,
+          "assignees": [],
+          "start_date": null,
+          "due_date": null,
+          "field_values": {},
+          "description": "",
+          "attachments": [],
+          "created_at": 1760000024000,
+          "created_by": "01900000-0000-7000-8000-000000000011",
+          "updated_at": 1760000024000,
+          "updated_by": "01900000-0000-7000-8000-000000000011",
+          "deleted": null,
+          "items": []
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "018bcfe5-6838-70db-9a46-aa4e3b10057c",
+      "from": "018bcfe5-6823-72ec-bd07-8903c4828f4f",
+      "to": "018bcfe5-6827-74cb-a191-ceef5267bf88",
+      "kind": "finish_to_start",
+      "created_at": 1760000034000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-683a-7cb3-bbc5-e02d0c999abd",
+      "from": "018bcfe5-6827-74cb-a191-ceef5267bf88",
+      "to": "018bcfe5-6825-7088-8f90-e267b86439d2",
+      "kind": "finish_to_start",
+      "created_at": 1760000035000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": {
+        "deleted_at": 1760000036000,
+        "deleted_by": "01900000-0000-7000-8000-000000000011"
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "018bcfe5-683d-7124-9875-1ef08967ce89",
+      "name": "Mine",
+      "kind": "board",
+      "scope": {
+        "type": "workspace"
+      },
+      "filter": {
+        "type": "predicate",
+        "value": {
+          "type": "assignee",
+          "people": [
+            "01900000-0000-7000-8000-000000000011"
+          ]
+        }
+      },
+      "sort": [
+        {
+          "key": {
+            "type": "due_date"
+          },
+          "direction": "descending"
+        }
+      ],
+      "group_by": {
+        "type": "custom",
+        "field": "018bcfe5-680f-72ba-8d7f-2e690c5b0c24"
+      },
+      "columns": [
+        {
+          "type": "title"
+        },
+        {
+          "type": "custom",
+          "field": "018bcfe5-6815-743f-8ad5-a836224a0edc"
+        }
+      ],
+      "created_at": 1760000037000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000037000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    },
+    {
+      "id": "018bcfe5-6841-76ce-8d1d-8bde8aa4913e",
+      "name": "Old view",
+      "kind": "list",
+      "scope": {
+        "type": "workspace"
+      },
+      "filter": {
+        "type": "and",
+        "value": []
+      },
+      "sort": [],
+      "group_by": null,
+      "columns": [],
+      "created_at": 1760000039000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000039000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": {
+        "deleted_at": 1760000040000,
+        "deleted_by": "01900000-0000-7000-8000-000000000011"
+      }
+    },
+    {
+      "id": "018bcfe5-683f-747f-9f09-3c774e17d11f",
+      "name": "Keel list",
+      "kind": "list",
+      "scope": {
+        "type": "project",
+        "project": "018bcfe5-6819-7ab6-b8f2-e80168325b16"
+      },
+      "filter": {
+        "type": "and",
+        "value": []
+      },
+      "sort": [],
+      "group_by": null,
+      "columns": [],
+      "created_at": 1760000038000,
+      "created_by": "01900000-0000-7000-8000-000000000011",
+      "updated_at": 1760000038000,
+      "updated_by": "01900000-0000-7000-8000-000000000011",
+      "deleted": null
+    }
+  ],
+  "unreadable": []
+}

@@ -18,6 +18,11 @@
 //! Switching opens the other workspace first and lets go of the open one only when that has
 //! worked, so a switch that fails leaves the open workspace as it was.
 //!
+//! An update and a restore that sets a folder aside need the app to hold no workspace: it closes
+//! the open one once the calls running on it have finished, refuses every call meanwhile and opens
+//! the same workspace, by its ID, afterwards. A switch does not wait for the calls that run on the
+//! workspace it leaves, an export for instance, so closing waits for those as well.
+//!
 //! Other local processes (the CLI, the MCP server) write to the same workspace folder. While a
 //! workspace is open, a thread of its own asks the core to take in what they wrote
 //! ([`Session::look`], ADR-0012), every [`Host::look_every`]; the core announces what it took in
@@ -35,14 +40,16 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, Client, Command, Core, CoreConfig, EntityId, Executed, IdSource, IdSourceExt,
-    KeelError, LogDamage, NewPerson, Person, PersonId, PersonKind, Query, QueryResult,
-    SYSTEM_PERSON, Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary,
-    list_workspaces,
+    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig,
+    CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export, ExportScope,
+    IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId, PersonKind,
+    Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Subscription, SystemIdSource,
+    Workspace, WorkspaceId, WorkspaceSummary, list_workspaces, restore,
 };
 use uuid::Uuid;
 
 use crate::commands::{CommandError, WorkspaceInfo};
+use crate::import::Previewed;
 
 /// The folder of the data directory that holds one folder per workspace.
 const WORKSPACES_DIR: &str = "workspaces";
@@ -53,6 +60,8 @@ const LOCK_FILE: &str = "workspaces.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// The pause between two attempts to take the lock.
 const LOCK_POLL: Duration = Duration::from_millis(25);
+/// How long closing the workspace waits for the calls that are running on it.
+const CLOSE_WAIT: Duration = Duration::from_secs(30);
 /// The file, directly in the data directory, that remembers the workspace that was open last.
 const REMEMBER_FILE: &str = "last-workspace.json";
 /// How long the thread that looks for other processes' changes waits after a failed look before
@@ -74,6 +83,15 @@ pub struct Session {
     author: AuthorContext,
     dir: PathBuf,
     workspace: WorkspaceId,
+    /// The CSV import that was previewed and not yet applied or discarded (`import.rs`).
+    import: Mutex<Option<Previewed>>,
+    /// Declared after the core, so that it goes once the core has let go of the workspace: a
+    /// `Weak` of it tells whether a session that was switched away from, or that a retry
+    /// replaced, still holds it.
+    alive: Arc<()>,
+    /// Runs inside the next JSON export, while it holds the core, for tests that keep one running.
+    #[cfg(test)]
+    during_export: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The workspace row of `core`.
@@ -104,6 +122,10 @@ impl Session {
             author,
             dir: dir.to_path_buf(),
             workspace,
+            import: Mutex::new(None),
+            alive: Arc::new(()),
+            #[cfg(test)]
+            during_export: Mutex::new(None),
         };
         Ok((session, subscription))
     }
@@ -181,6 +203,63 @@ impl Session {
         self.core()?.query(query)
     }
 
+    /// The place of the previewed CSV import. A plan that runs holds it until it is kept.
+    pub fn previewed_import(&self) -> MutexGuard<'_, Option<Previewed>> {
+        self.import.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What `Core::plan_csv_import` gives. It writes nothing.
+    pub fn plan_csv_import(
+        &self,
+        project: NodeId,
+        source: impl std::io::Read,
+        options: &CsvImportOptions,
+    ) -> Result<CsvImportPlan, KeelError> {
+        self.core()?.plan_csv_import(project, source, options)
+    }
+
+    /// Runs `plan` as the app's author (`Core::apply_csv_import`).
+    pub fn apply_csv_import(&self, plan: &CsvImportPlan) -> Result<CsvImported, KeelError> {
+        self.core()?.apply_csv_import(&self.author, plan)
+    }
+
+    /// The workspace folder.
+    pub fn folder(&self) -> &Path {
+        &self.dir
+    }
+
+    /// What `Core::export_json` gives. It writes nothing; like every call it holds the core until
+    /// it is done.
+    pub fn export_json(&self, scope: ExportScope) -> Result<Export, KeelError> {
+        let core = self.core()?;
+        #[cfg(test)]
+        if let Some(during) = self.during_export.lock().unwrap().take() {
+            during();
+        }
+        core.export_json(scope)
+    }
+
+    /// What `Core::export_csv` gives, as [`export_json`](Self::export_json) does.
+    pub fn export_csv(&self, project: NodeId) -> Result<String, KeelError> {
+        self.core()?.export_csv(project)
+    }
+
+    /// Writes the whole workspace to the backup file `dest`, replacing a file that is there: the
+    /// save dialog that names `dest` asks about that before it answers. Also says whether the
+    /// workspace is read-only because a newer Keel wrote it, which a restore of the file is too.
+    pub fn backup(&self, dest: &Path) -> Result<(BackupReport, bool), KeelError> {
+        let mut core = self.core()?;
+        let report = core.backup(
+            dest,
+            BackupOptions {
+                replace: true,
+                document_only: false,
+            },
+        )?;
+        let newer = core.is_read_only() && core.older_writer().is_none();
+        Ok((report, newer))
+    }
+
     /// The workspace, the person the app acts as and whether commands are refused.
     pub fn info(&self) -> Result<WorkspaceInfo, CommandError> {
         let core = self.core()?;
@@ -202,6 +281,7 @@ impl Session {
             workspace,
             person,
             read_only: core.is_read_only(),
+            older_writer: core.older_writer(),
         })
     }
 
@@ -387,6 +467,8 @@ struct Shared {
     /// Held by whoever opens another workspace or opens the open one again, so that one such
     /// change runs at a time.
     changing: Mutex<()>,
+    /// The sessions a switch or a retry let go of that may still be held by a call.
+    left: Mutex<Vec<Weak<()>>>,
     /// The threads that look for other processes' changes, which tests wait for: a look thread
     /// can hold the last reference to a session, so the core is dropped on that thread, after
     /// whoever closed the workspace has returned.
@@ -407,6 +489,7 @@ impl AppState {
             changed: Condvar::new(),
             host,
             changing: Mutex::new(()),
+            left: Mutex::new(Vec::new()),
             #[cfg(test)]
             looks: Mutex::new(Vec::new()),
         }))
@@ -421,6 +504,18 @@ impl AppState {
             .changing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn left(&self) -> MutexGuard<'_, Vec<Weak<()>>> {
+        self.0.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records `session`, which is being let go of and which a call may still hold, so that what
+    /// closes a workspace waits for that call.
+    fn leave(&self, session: &Session) {
+        let mut left = self.left();
+        left.retain(|held| held.strong_count() > 0);
+        left.push(Arc::downgrade(&session.alive));
     }
 
     /// The data directory the workspaces live in.
@@ -527,6 +622,9 @@ impl AppState {
             }
             std::mem::replace(&mut *phase, Phase::Starting)
         };
+        if let Phase::Ready(previous) = &replaced {
+            self.leave(previous);
+        }
         // The closed session lets go of the workspace before it is opened again.
         drop(seen);
         drop(replaced);
@@ -609,6 +707,9 @@ impl AppState {
         let session = self.opened(session, changes)?;
         let previous = std::mem::replace(&mut *self.phase(), Phase::Ready(session));
         self.0.changed.notify_all();
+        if let Phase::Ready(previous) = &previous {
+            self.leave(previous);
+        }
         drop(previous);
         Ok(info)
     }
@@ -654,6 +755,92 @@ impl AppState {
         drop(lock);
         let (session, _changes) = created?;
         session.summary()
+    }
+
+    /// Closes the open workspace so that an update can replace the app: waits until a start that
+    /// is under way has ended and the calls running on the workspace, or on a session that a switch
+    /// or a retry let go of, have finished, then drops the core, which releases its locks. Every
+    /// later call answers with a startup error until [`retry`](Self::retry) opens the same
+    /// workspace again. Nothing is closed when no workspace is open. When a call does not finish
+    /// in time the workspace stays open and this fails.
+    pub fn close_for_update(&self) -> Result<(), CommandError> {
+        self.close_for_update_within(CLOSE_WAIT)
+    }
+
+    fn close_for_update_within(&self, wait: Duration) -> Result<(), CommandError> {
+        let _one_change = self.changing();
+        self.close_locked("Keel closed the workspace to install an update", wait)
+            .map(drop)
+    }
+
+    /// [`close_for_update`](Self::close_for_update) for a caller that holds the lock of changes;
+    /// `why` is what the calls made meanwhile are told. Returns whether a workspace was closed.
+    fn close_locked(&self, why: &str, wait: Duration) -> Result<bool, CommandError> {
+        let open = self.open_session();
+        let deadline = Instant::now() + wait;
+        let still_running = || CommandError::Other {
+            message: "a change or an export is still running; the workspace stays open".to_owned(),
+        };
+        // A call on a session that a switch or a retry let go of keeps its folder open too.
+        while self.left().iter().any(|held| held.strong_count() > 0) {
+            if Instant::now() >= deadline {
+                return Err(still_running());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let Some(mut session) = open else {
+            return Ok(false);
+        };
+        let closed = Phase::Failed {
+            error: CommandError::Startup {
+                message: why.to_owned(),
+            },
+            reopen: Some(session.workspace_id()),
+        };
+        // No call takes the session from here on; the ones that have it are waited for.
+        drop(std::mem::replace(&mut *self.phase(), closed));
+        loop {
+            match Arc::try_unwrap(session) {
+                Ok(last) => {
+                    drop(last);
+                    return Ok(true);
+                }
+                Err(held) => session = held,
+            }
+            if Instant::now() >= deadline {
+                *self.phase() = Phase::Ready(session);
+                return Err(still_running());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Restores the backup at `file` into the data folder, with `keel_core::restore`, whose
+    /// answer is the inner result.
+    ///
+    /// With `set_aside_existing` the folder that holds the backup's workspace is moved away, which
+    /// the core does only while no process has it open, this app included. The open workspace is
+    /// therefore closed first, as for an update, and opened again afterwards whether the restore
+    /// worked or not. It is opened by its ID, so when it is the one that was restored it is the
+    /// restored one that opens. The outer error is why nothing was restored at all.
+    pub fn restore(
+        &self,
+        file: &Path,
+        set_aside_existing: bool,
+    ) -> Result<Result<RestoreReport, KeelError>, CommandError> {
+        let data_dir = self.data_dir()?;
+        let run = || restore(data_dir, file, RestoreOptions { set_aside_existing });
+        if !set_aside_existing {
+            return Ok(run());
+        }
+        let _one_change = self.changing();
+        let closed =
+            self.close_locked("Keel closed the workspace to restore a backup", CLOSE_WAIT)?;
+        let restored = run();
+        if closed {
+            self.retry_locked();
+        }
+        Ok(restored)
     }
 
     /// Lets go of the open workspace and waits until every thread that looked at it has ended,
@@ -1120,9 +1307,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, mpsc};
 
-    use keel_core::{Audit, ChangedEntity, ItemQuery, NodeKind, Timestamp, Tombstone};
+    use keel_core::{
+        Audit, BackupOptions, ChangedEntity, ItemQuery, NodeKind, RestoreOptions, Timestamp,
+        Tombstone, restore, restore_hooked,
+    };
 
     use crate::commands::WorkspaceInfo;
+    use tauri::Manager;
 
     fn only_env(name: &'static str, value: &Path) -> impl Fn(&str) -> Option<OsString> {
         let value = value.as_os_str().to_owned();
@@ -1157,6 +1348,148 @@ mod tests {
         );
     }
 
+    /// A workspace "Home" under `data` of the document schema before this build's, which an older
+    /// `keel-mcp` has open for writing: it holds the workspace lock and the lock of its peer slot,
+    /// for as long as the returned files live.
+    fn held_by_an_older_build(data: &std::path::Path) -> [std::fs::File; 2] {
+        let dir = data.join("workspaces").join("Home");
+        let slot = dir.join("doc").join("updates").join("12345");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"format_version":1,"workspace_id":"01900000-0000-7000-8000-000000000001","created_at":1}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("doc").join("snapshot-1.bin"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../crates/keel-store/tests/fixtures/schema-v4.bin"
+            )),
+        )
+        .unwrap();
+        std::fs::write(
+            slot.join("owner"),
+            "mcp\n01900000-0000-7000-8000-000000000011\n",
+        )
+        .unwrap();
+        let lock = |path: std::path::PathBuf| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap()
+        };
+        let held = [
+            lock(dir.join("workspace.lock")),
+            lock(slot.join("peer.lock")),
+        ];
+        held[0].lock_shared().unwrap();
+        held[1].lock().unwrap();
+        held
+    }
+
+    #[test]
+    fn a_workspace_an_older_build_holds_starts_read_only_and_names_it() {
+        let data = Dir::new();
+        let older = held_by_an_older_build(data.path());
+
+        let (session, events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert!(info.read_only);
+        assert_eq!(info.older_writer, Some(Client::Mcp));
+        // It backs up all the same, and is not said to restore read-only: the restored folder is
+        // held by nothing and migrates.
+        let file = data.path().join("home.keelbackup");
+        let (_report, restores_read_only) = session.backup(&file).unwrap();
+        assert!(!restores_read_only);
+        assert!(file.is_file());
+        drop((session, events, older));
+
+        let (session, _events) = open_or_create(data.path()).unwrap();
+        let info = session.info().unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.older_writer, None);
+    }
+
+    /// Every file and folder under `root`, by path, with the content of each file.
+    fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut found = std::collections::BTreeMap::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                    found.insert(path, None);
+                } else {
+                    let content = fs::read(&path).unwrap();
+                    found.insert(path, Some(content));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn an_export_of_a_workspace_held_read_only_writes_nothing_once_the_older_build_is_gone() {
+        let data = Dir::new();
+        let out = Dir::new();
+        let older = held_by_an_older_build(data.path());
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        assert!(state.session().unwrap().info().unwrap().read_only);
+        // Nothing holds the workspace now but this app, which still has it read-only.
+        drop(older);
+        let QueryResult::Projects(projects) = state
+            .session()
+            .unwrap()
+            .query(&Query::ListProjects {
+                include_deleted: false,
+            })
+            .unwrap()
+        else {
+            panic!("projects");
+        };
+        let project = projects.first().expect("the fixture has a project").id;
+        let workspace = state.session().unwrap().workspace_id();
+        let before = tree(data.path());
+        let app = tauri::test::mock_app();
+        app.manage(state.clone());
+
+        for exported in [
+            tauri::async_runtime::block_on(crate::export::export_json(
+                app.state(),
+                workspace,
+                out.path().join("all.json"),
+                None,
+            ))
+            .map(drop),
+            tauri::async_runtime::block_on(crate::export::export_csv(
+                app.state(),
+                workspace,
+                out.path().join("items.csv"),
+                project,
+            ))
+            .map(drop),
+        ] {
+            exported.unwrap();
+        }
+
+        assert_eq!(
+            fs::read_dir(out.path()).unwrap().count(),
+            2,
+            "both files were written"
+        );
+        assert_eq!(tree(data.path()), before);
+        let info = state.session().unwrap().info().unwrap();
+        assert!(info.read_only);
+        assert_eq!(info.workspace.schema_version, 4);
+        state.close();
+    }
+
     #[test]
     fn an_environment_without_a_data_directory_does_not_start() {
         // No variable at all: the lookup fails instead of picking a directory, so this test can
@@ -1175,6 +1508,7 @@ mod tests {
             workspace,
             person,
             read_only,
+            older_writer,
         } = session.info().unwrap();
         assert_eq!(workspace.name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(person.display_name, DEFAULT_PERSON_NAME);
@@ -1182,6 +1516,7 @@ mod tests {
         assert_eq!(person.id, session.author().person);
         assert_eq!(session.author().client, Client::App);
         assert!(!read_only);
+        assert_eq!(older_writer, None);
     }
 
     #[test]
@@ -1484,6 +1819,119 @@ mod tests {
         assert_eq!(workspace_folders(data.path()), ["left-over"]);
         assert_ne!(info.workspace.id.to_string(), "left-over");
         assert!(folder.join(WORKSPACE_MARKER).is_file());
+    }
+
+    /// A restore that stops leaves an unfinished folder, which the next start finishes. The
+    /// workspace made there has an ID of its own, so the backup can be restored again.
+    #[test]
+    fn a_start_after_a_stopped_restore_does_not_take_the_backups_workspace_id() {
+        // At the fourth stage of a restore every file is written; the fifth is reached once the
+        // workspace that was there is set aside.
+        for (stops_at, sets_aside) in [(4, false), (5, true)] {
+            let source = Dir::new();
+            let empty = Dir::new();
+            let home = source.path().join(WORKSPACES_DIR).join("home");
+            let author =
+                AuthorContext::new(SystemIdSource::new().next_id::<PersonId>(), Client::App);
+            let mut core = Core::create(
+                &home,
+                "Home",
+                &default_first_person(),
+                CoreConfig::new(author),
+            )
+            .unwrap();
+            fs::write(home.join("attachments").join("note.txt"), b"note").unwrap();
+            let backup = source.path().join("home.keelbackup");
+            core.backup(&backup, BackupOptions::default()).unwrap();
+            drop(core);
+            let backed_up = list_workspaces(source.path()).unwrap()[0].id.unwrap();
+            let data = if sets_aside {
+                source.path()
+            } else {
+                empty.path()
+            };
+            let stages = std::cell::Cell::new(0);
+            let stopped = catch_unwind(AssertUnwindSafe(|| {
+                restore_hooked(
+                    data,
+                    &backup,
+                    RestoreOptions {
+                        set_aside_existing: sets_aside,
+                    },
+                    &|_| {
+                        stages.set(stages.get() + 1);
+                        if stages.get() == stops_at {
+                            std::panic::resume_unwind(Box::new("stopped"));
+                        }
+                    },
+                )
+            }));
+            assert!(stopped.is_err());
+
+            let (session, events) = open_or_create(data).unwrap();
+            let made = session.info().unwrap().workspace;
+            assert_eq!(made.name, DEFAULT_WORKSPACE_NAME);
+            assert_ne!(made.id, backed_up, "stopped at stage {stops_at}");
+            drop((session, events));
+
+            let report = restore(data, &backup, RestoreOptions::default()).unwrap();
+            assert_eq!(report.workspace_id, backed_up);
+            let ids: BTreeSet<_> = list_workspaces(data)
+                .unwrap()
+                .into_iter()
+                .map(|workspace| workspace.id)
+                .collect();
+            assert_eq!(ids, BTreeSet::from([Some(made.id), Some(backed_up)]));
+            assert_eq!(data.join("replaced").is_dir(), sets_aside);
+        }
+    }
+
+    /// A restore that fails leaves its folder with only the lock file, which is no unfinished
+    /// creation: a start leaves it alone and makes its workspace in a folder of its own.
+    #[test]
+    fn a_start_after_a_failed_restore_leaves_its_folder_alone() {
+        let source = Dir::new();
+        let data = Dir::new();
+        let home = source.path().join(WORKSPACES_DIR).join("home");
+        let author = AuthorContext::new(SystemIdSource::new().next_id::<PersonId>(), Client::App);
+        let mut core = Core::create(
+            &home,
+            "Home",
+            &default_first_person(),
+            CoreConfig::new(author),
+        )
+        .unwrap();
+        fs::write(home.join("attachments").join("note.txt"), b"note").unwrap();
+        let backup = source.path().join("home.keelbackup");
+        core.backup(&backup, BackupOptions::default()).unwrap();
+        drop(core);
+        let backed_up = list_workspaces(source.path()).unwrap()[0].id.unwrap();
+        let left = format!("{backed_up}-restored");
+        let folder = data.path().join(WORKSPACES_DIR).join(&left);
+        let stages = std::cell::Cell::new(0);
+        let failed = restore_hooked(data.path(), &backup, RestoreOptions::default(), &|_| {
+            stages.set(stages.get() + 1);
+            // Once the snapshot is written, a file is in the way of the backup's attachment.
+            if stages.get() == 3 {
+                fs::write(folder.join("attachments").join("note.txt"), b"in the way").unwrap();
+            }
+        });
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(workspace_folders(data.path()), std::slice::from_ref(&left));
+
+        let (session, events) = open_or_create(data.path()).unwrap();
+        let made = session.info().unwrap().workspace;
+        assert_ne!(made.id, backed_up);
+        drop((session, events));
+
+        let mut expected = vec![left, made.id.to_string()];
+        expected.sort();
+        assert_eq!(workspace_folders(data.path()), expected);
+        let in_left: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(in_left, ["workspace.lock"]);
     }
 
     #[test]
@@ -1910,6 +2358,219 @@ mod tests {
         assert_eq!(remembered(data.path()), Some(second_id));
         assert_eq!(state.session().unwrap().workspace_id(), second_id);
         state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_waits_for_the_calls_that_are_running() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(|| state.close_for_update());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!closing.is_finished(), "closed under a running call");
+            // New calls are refused while the running one finishes.
+            assert!(matches!(
+                state.session().map(|_| ()),
+                Err(CommandError::Startup { .. })
+            ));
+            running
+                .execute(create_project_command("Alpha", "ALPHA"))
+                .unwrap();
+            drop(running);
+            closing.join().unwrap().unwrap();
+        });
+
+        state.retry();
+        let reopened = state.session().unwrap();
+        assert_eq!(project_titles(&reopened), ["Alpha"]);
+        drop(reopened);
+        state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_waits_for_a_call_on_a_session_that_a_retry_replaced() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        // A failed write closes the workspace under the running call, and a retry replaces it.
+        let marker = running.dir.join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        running.core().unwrap().fail_next_command_after(1);
+        assert!(
+            running
+                .execute(create_project_command("Lost", "LOST"))
+                .is_err()
+        );
+        assert!(!running.is_usable());
+        fs::write(&marker, marker_bytes).unwrap();
+        state.retry();
+        assert!(!Arc::ptr_eq(&running, &state.session().unwrap()));
+
+        let refused = state.close_for_update_within(Duration::from_millis(100));
+
+        assert!(
+            matches!(&refused, Err(CommandError::Other { message }) if message.contains("still running")),
+            "{refused:?}"
+        );
+        drop(running);
+        state
+            .close_for_update_within(Duration::from_secs(60))
+            .unwrap();
+        state.close();
+    }
+
+    #[test]
+    fn a_call_that_does_not_finish_keeps_the_workspace_open_and_the_update_refused() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        let refused = state.close_for_update_within(Duration::from_millis(100));
+
+        assert!(
+            matches!(refused, Err(CommandError::Other { .. })),
+            "{refused:?}"
+        );
+        assert!(Arc::ptr_eq(&running, &state.session().unwrap()));
+        drop(running);
+        state.close();
+    }
+
+    /// A JSON export of the open workspace that runs on a thread of its own and stays inside the
+    /// core until the returned sender is used or dropped. Nothing but the export holds the
+    /// session when this returns.
+    fn paused_export(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        path: PathBuf,
+    ) -> (
+        std::thread::JoinHandle<Result<(), CommandError>>,
+        mpsc::Sender<()>,
+    ) {
+        let (entered, inside) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let session = app.state::<AppState>().session().unwrap();
+        *session.during_export.lock().unwrap() = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            let _ = released.recv();
+        }));
+        let workspace = session.workspace_id();
+        drop(session);
+        let handle = app.handle().clone();
+        let export = std::thread::spawn(move || {
+            tauri::async_runtime::block_on(crate::export::export_json(
+                handle.state(),
+                workspace,
+                path,
+                None,
+            ))
+        });
+        inside
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the export reached the core");
+        (export, release)
+    }
+
+    /// An app whose open workspace has the project "Alpha", and a second workspace to switch to.
+    fn app_with_two_workspaces(data: &Path) -> (tauri::App<tauri::test::MockRuntime>, WorkspaceId) {
+        let (state, _opened) = counting_state(data);
+        state.run_start();
+        state
+            .session()
+            .unwrap()
+            .execute(create_project_command("Alpha", "ALPHA"))
+            .unwrap();
+        let second = state.create_workspace("Second").unwrap().id.unwrap();
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        (app, second)
+    }
+
+    /// The export finished and left its file and nothing else in `out`.
+    fn assert_exported(export: std::thread::JoinHandle<Result<(), CommandError>>, out: &Path) {
+        export.join().unwrap().unwrap();
+        let written: Vec<_> = fs::read_dir(out)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(written, ["all.json"]);
+        assert!(
+            fs::read_to_string(out.join("all.json"))
+                .unwrap()
+                .contains("Alpha")
+        );
+    }
+
+    #[test]
+    fn closing_for_an_update_waits_for_an_export_of_a_workspace_that_was_switched_away_from() {
+        let data = Dir::new();
+        let out = Dir::new();
+        let (app, second) = app_with_two_workspaces(data.path());
+        let state = app.state::<AppState>();
+        let (export, release) = paused_export(&app, out.path().join("all.json"));
+        state.open_workspace(second).unwrap();
+
+        let refused = state.close_for_update_within(Duration::from_millis(100));
+        assert_eq!(
+            refused,
+            Err(CommandError::Other {
+                message: "a change or an export is still running; the workspace stays open"
+                    .to_owned()
+            })
+        );
+        assert_eq!(state.session().unwrap().workspace_id(), second);
+
+        std::thread::scope(|scope| {
+            let closing = scope.spawn(|| state.close_for_update());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!closing.is_finished(), "closed under a running export");
+            release.send(()).unwrap();
+            closing.join().unwrap().unwrap();
+        });
+        assert_exported(export, out.path());
+        state.close();
+    }
+
+    #[test]
+    fn a_restore_waits_for_an_export_of_the_workspace_it_sets_aside() {
+        let data = Dir::new();
+        let out = Dir::new();
+        let backups = Dir::new();
+        let (app, second) = app_with_two_workspaces(data.path());
+        let state = app.state::<AppState>();
+        let file = backups.path().join("first.keelbackup");
+        state.session().unwrap().backup(&file).unwrap();
+        let (export, release) = paused_export(&app, out.path().join("all.json"));
+        state.open_workspace(second).unwrap();
+
+        std::thread::scope(|scope| {
+            let restoring = scope.spawn(|| state.restore(&file, true));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!restoring.is_finished(), "restored under a running export");
+            release.send(()).unwrap();
+            restoring.join().unwrap().unwrap().unwrap();
+        });
+        assert_exported(export, out.path());
+        state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_leaves_a_failed_start_as_it_was() {
+        let data = Dir::new();
+        block(data.path());
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let failed = state.session().map(|_| ());
+
+        state.close_for_update().unwrap();
+
+        assert_eq!(state.session().map(|_| ()), failed);
     }
 
     #[test]

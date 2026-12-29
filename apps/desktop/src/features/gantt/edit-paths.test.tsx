@@ -153,6 +153,7 @@ function mount(edits?: GanttEdits): { handle: GanttHandle; g: GanttStatic; box: 
     due: null,
     category: "todo",
     overdue: false,
+    violations: [],
     ...over,
   });
   const items = [

@@ -24,6 +24,7 @@ const item = (id: string, over: Partial<GanttItem> = {}): GanttItem => ({
   due: null,
   category: "todo",
   overdue: false,
+  violations: [],
   ...over,
 });
 

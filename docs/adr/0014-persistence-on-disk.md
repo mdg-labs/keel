@@ -28,13 +28,15 @@ history grows, and updates remain discrete units that a future relay can carry
    identifier. `KEEL_DATA_DIR` overrides it for tests and development runs. The folder is named
    by the workspace ID when the app creates it. A workspace is identified by the ID in its
    `workspace.json`, never by the name of its folder: a creation that is resumed in the folder an
-   interrupted creation left (point 8) keeps that folder's name, so the two can differ.
+   interrupted creation left (point 8) keeps that folder's name, and a restore names its folder
+   otherwise (point 12), so the two can differ.
 
    ```text
    <workspace-id>/
      workspace.json          # format version, workspace id, created_at (no business data);
                              # the folder is a workspace once it exists (point 8)
      workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
+     workspace.restoring     # beside it while a restore fills the folder (point 12)
      workspace.lock          # held shared by every open process, exclusively by a compactor
                              # and by a creation until it has committed (point 8)
      doc/
@@ -43,13 +45,18 @@ history grows, and updates remain discrete units that a future relay can carry
          <peer-id>/          # one append-only log per writing peer
            peer.lock         # OS file lock held by the one process writing as <peer-id>
            owner             # client kind (app, cli, mcp or system) and person owning this peer id
+           writes-v<n>.lock  # OS file lock held with peer.lock; <n> is the schema the holder writes
            retired           # present when nobody may write as <peer-id> again (point 5)
            <n>.seg           # segments: 56-byte header, then update records (see "Loro notes")
      attachments/
        sha256/ab/cdef…       # content-addressed blobs
-     index.sqlite            # rebuildable index (ADR-0002); safe to delete
-     index.sqlite-wal
+     index-v<n>.sqlite       # rebuildable index of index schema <n> (ADR-0002); safe to delete
+     index-v<n>.sqlite-wal
    ```
+
+   Next to `workspaces/`, the data directory holds the backups Keel writes on its own,
+   `backups/<workspace-id>/` (point 11), and the workspace folders a restore replaced,
+   `replaced/` (point 12).
 
 3. **Durability:** a command is acknowledged only after its update is written to the peer's log and
    the segment is flushed (`sync_all`). A snapshot is written to a temporary file, flushed and
@@ -151,6 +158,17 @@ history grows, and updates remain discrete units that a future relay can carry
      (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
      `crates/keel-store/src/persist/mod.rs`). A read-only open never rewrites a register that a
      merge left below the version (`the_version_after_concurrent_migrations_is_the_higher_whichever_wrote_last`).
+   - **An older build at work holds back the migration (#247).** A document older than this build
+     is not migrated while a peer slot is held by a process that does not hold
+     `writes-v<n>.lock` with `<n>` at least this build's schema version in it: that is an older
+     build, which would go on writing against the schema the document has left. The number is in the
+     file's name because Windows lets no other process read a locked file, and a lock file nobody
+     holds says nothing. The open is read-only and writes nothing, like that of a newer document,
+     and its message names the older process. The slots are looked at before a slot is taken and
+     once more before the migrations; an older build that opens the workspace after that is not
+     seen. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
+     taken `peer.lock` and not yet the other. An open after the older process has let go migrates
+     (`crates/keel-core/tests/mixed_versions.rs`).
    - **A log is read up to its first record that does not check out.** Nothing after it is read,
      because no trusted length says where the next record starts. A file that merely ends inside a
      record is an `IncompleteTail`; anything else, including damage in the middle of the log, is
@@ -206,7 +224,10 @@ history grows, and updates remain discrete units that a future relay can carry
      a format this Keel understands, and `workspace.json` is absent. It then removes `doc/`
      (the snapshot, the logs and the peer slots the creation made), an empty `attachments/`, the
      marker's temporary file and, last, the marker, so that a clearing that is interrupted is
-     recognised again. What the creation command wrote goes with it, because a creation is
+     recognised again. A restore (point 12) copies files into `attachments/` and says so with
+     `workspace.restoring` before it does; where that file is, `attachments/` is removed with
+     everything in it, and the file before the marker. What the creation command wrote goes with
+     it, because a creation is
      acknowledged only after the rename. Everything else is refused, and neither `doc/`,
      `attachments/` nor the marker is removed: a folder without a marker that holds anything
      beyond the files a creation writes before it (`doc/`, `attachments/` or any other entry;
@@ -243,13 +264,142 @@ history grows, and updates remain discrete units that a future relay can carry
      busy slot is skipped, as one held by a live process is, and the next is tried. Nothing is
      written before a refusal, and no wait changes which lock is taken when.
 
+10. **A backup is one file (#251).** `Core::backup` (`keel workspace backup <file>`) writes a zip
+    archive, by convention `*.keelbackup`, format version 1, with its entries stored uncompressed:
+
+    ```text
+    manifest.json       format_version, workspace_id, workspace_name, schema_version, created_at,
+                        keel_version, attachments, and entries (path, size, sha256) for every
+                        other entry
+    workspace.json      the folder's file, byte for byte
+    doc/snapshot.bin    one snapshot of the whole document, history included
+    attachments/…       every file under attachments/
+    ```
+
+    - **What it holds.** The snapshot is exported from a copy of the document in memory into which
+      every peer's log, and any newer snapshot, on disk was read, so it holds what other processes
+      wrote since this one last looked. A snapshot newer than the one the document is based on
+      that cannot be read or is damaged fails the backup, as it fails a compaction (point 4), also
+      when the open passed it over for an older one: it may hold changes whose segments are gone
+      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). Where a log on disk cannot be read
+      (damage) or a record is orphaned (point 7), the report of the backup names it: what only that
+      log holds from there on is not in the backup
+      (`a_backup_says_what_of_a_damaged_log_it_does_not_hold`). The index, the lock files and the
+      peer slots are not part of it.
+    - **It writes nothing in the workspace folder** and does not compact, so it works on a
+      read-only workspace, both a newer one and one an older build holds (point 7). A destination
+      inside the folder is refused.
+    - **Attachments** are plain files in plain folders. A link or anything else under
+      `attachments/` fails the backup rather than being followed or left out, and so does a name an
+      archive entry cannot carry. A file whose content does not match its
+      `sha256/<first two characters>/<the rest>` path is included and reported.
+      `attachments` in the manifest is `false` for a backup of the document only.
+    - **Durability.** The archive is written to `<destination>.<process id>.tmp`, flushed and moved
+      to the destination, which is then flushed as in point 3. A write that fails before the move is
+      done puts nothing under the destination's name. Where the flush after the move fails, the
+      error is returned with the whole archive at the destination, not confirmed durable, so a
+      further backup to that name finds a file there. A destination that exists is not replaced
+      unless asked for. Without that request the move is a hard link, which fails on a name that was
+      taken meanwhile; a file system without hard links is looked at once more and renamed on.
+    - **Reading.** `BackupArchive::open` checks a backup whole before anything of it is used: a
+      format newer than this Keel reads is refused, the archive has to hold exactly the entries the
+      manifest lists, no listed name can leave the folder it is unpacked into, and every size and
+      checksum has to match.
+
+11. **A backup before a migration (#254).** A migrated document is read-only for every older
+    build, so a writing open with a pending migration first writes a backup of the document as it
+    was: the way back to the previous Keel version with a writable workspace.
+
+    - **Where.** `<data dir>/backups/<workspace-id>/pre-schema-v<from>-<time>.keelbackup`, next to
+      `workspaces/` and outside every workspace folder. `<from>` is the schema version of the
+      document in the file and `<time>` the time of the open in milliseconds since 1970.
+      `keel-store` derives the data directory from the folder it opens:
+      `<data dir>/workspaces/<folder>` (point 2) belongs to `<data dir>`, and for a workspace
+      folder that is not in a folder named `workspaces`, the folder it is in stands for the data
+      directory.
+    - **What.** The format of point 10, for the document only (`attachments` is `false`):
+      migrations never touch attachments. It holds what is on disk before the first step, records
+      other processes wrote included.
+    - **Order.** The first step runs only once the file is flushed (point 10, durability; the
+      folders made for it are made durable as those of a creation are, point 8).
+    - **When it cannot be written** (a full disk, a folder that cannot be made, a damaged newer
+      snapshot), no step runs, the document on disk is as it was and the open fails with
+      `StoreError::MigrationBackup` (`KeelError::MigrationBackup`), which names the reason. A
+      migration without a way back is what this point exists to prevent.
+    - **When none is written.** An open with no pending migration, and a read-only one, the open
+      an older build holds back (point 7) included.
+    - **None is replaced or removed.** A name that is taken gets `-2`, `-3` and so on before the
+      extension, so an open that is tried again after a step failed writes a further file, and no
+      code in Keel removes these backups.
+    - **Another process migrating at the same time.** A process that finds the workspace migrated
+      on disk when it comes to write its backup names the file after the version it then holds. A
+      build that writes these backups wrote its own before its first step, and that one holds the
+      document from before.
+
+12. **Restoring a backup (#252).** `keel_core::restore` (`keel workspace restore <file>
+    [--set-aside-existing]`) makes a workspace folder of the data directory from a backup (points
+    10 and 11). The workspace keeps its ID: it is the same workspace, which sync relies on. A
+    restore does not go back in time: the document is a CRDT, so an older backup merged into a
+    newer copy changes nothing. It is a write to the data directory and not a command
+    ([ADR-0004](0004-single-write-path.md)): it makes no commit, no change has it as its author,
+    and it takes no peer slot and builds no index, which the first open does.
+
+    - **Checked first.** Nothing is written before the whole archive is read once: the manifest,
+      the size and SHA-256 of every entry (point 10, reading), and that `workspace.json` and the
+      snapshot load and name the manifest's workspace. On Windows a name ending in a period or a
+      space is refused too, since the file system would keep another one. A refused file leaves
+      the data directory as it was. Each entry is checked again while it is copied; a file that
+      changed in between fails the restore like any failed step, before the commit point.
+    - **A workspace that is there.** It is every folder of `workspaces/` whose `workspace.json`
+      names the ID, and a folder named by the ID, or as a restore names it, that is damaged (no
+      readable `workspace.json`, and not an unfinished creation). The restore is refused and
+      names the workspace and its folders, unless it is asked to set them aside. Then each must be free of processes, or the
+      restore is refused before anything of the backup is written: its `workspace.lock` is taken
+      exclusively, which every open of any build holds shared, and held until the folder is
+      moved, and no `peer.lock` of it may be held. A lock that cannot be asked about counts as held.
+    - **Order.** The new folder is made by the sequence of point 8, with the backup's
+      `workspace.json` as the marker's content, and every file is written and flushed. It is
+      named `<id>-restored`, or `<id>-restored-2` and so on while that name is taken, for
+      instance by the folder about to be replaced, and never by the bare ID: a client that
+      finishes an unfinished folder (point 8) may take the workspace ID from a name that is one,
+      as the app does, and would then make a second workspace under the backup's ID. Once its
+      lock is held the folders that hold the workspace are looked for again, so that one another
+      restore made meanwhile refuses this one. Then each replaced folder is moved to
+      `<data dir>/replaced/<workspace-id>-<time>/` (`<time>` in milliseconds since 1970; a name
+      that is taken gets `-2` and so on). The rename of `workspace.creating` to `workspace.json`
+      is the commit point. Nothing in a replaced folder is changed, and no code removes it.
+    - **A restore that fails** before the commit point moves back what it had moved and clears
+      what it wrote into its own folder, under that folder's lock. The folder stays, with only
+      `workspace.lock` in it. That file is never removed: a process that waits for it has it open
+      already, and would be granted a lock on a removed file while another locks a new one at the
+      same path, so two would hold the folder. Without a marker the folder is not a workspace and
+      not an unfinished one: it is not listed, the app does not finish it, it does not count as
+      the workspace being there, and the next restore takes it. What cannot be cleared stays as
+      an unfinished folder. When only the flush after the commit point fails, the workspace is
+      restored and the error says so.
+    - **A restore that is killed** leaves the new folder unfinished, which is not a workspace; the
+      next restore or creation at that place clears it. Killed before the move, what was there is
+      untouched. Killed between the move and the commit point, no workspace in `workspaces/` has
+      this ID and the replaced folder is whole in `replaced/`: restoring again, or moving that
+      folder back into `workspaces/`, gets the workspace back. An app started in between, with no
+      other workspace, creates its default workspace in the unfinished folder under an ID of its
+      own, so the backup restores again without setting anything aside.
+    - **Document only.** A backup with `attachments: false` restores the document with an empty
+      `attachments/`, and the report says so. The attachments of a replaced folder are not copied
+      over; they stay in `replaced/`.
+    - **Newer documents** restore as they are and open read-only (point 7). `last-workspace.json`
+      is not touched: it names a workspace by ID, which the restored one keeps.
+    - **Tests.** `crates/keel-core/tests/restore.rs` kills real processes at each stage of a
+      restore and shows the refusals leaving the data directory unchanged.
+
 ## Consequences
 
 - Load = newest snapshot + all updates not yet in it. The CRDT spike measured Loro at 10,000 tasks:
   the snapshot alone loads and answers a first read in 122 ms; importing 10,000 further single-field
   updates one by one took another 157 ms, so a log that is never compacted still loads in about
   0.3 s at that size.
-- Backup (M5) is a copy of the `doc/` and `attachments/` folders, or an export of one snapshot.
+- A backup (point 10) is an export of one snapshot with the attachments, not a copy of `doc/`,
+  whose logs other processes append to while it would be read.
 - The snapshot and update formats and APIs are Loro's (ADR-0003); see "Loro 1.20.0 notes" below.
 
 ## Alternatives considered

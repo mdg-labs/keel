@@ -93,6 +93,30 @@ export function seedLinks(shell: Shell) {
   shell.state.dependencies.push(dependency("dep1", "a", "b"), dependency("dep2", "a", "c"));
 }
 
+/** Makes every read of the items, or of what `type` names, fail, as the core's own answer, while it is on. */
+export function failReads(type = "items") {
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+    }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals.invoke;
+  let failing = false;
+  internals.invoke = async (command, args, options) => {
+    const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
+    if (failing && query?.type === type) throw { kind: "storage", message: "storage: the index is busy" };
+    return invoke(command, args, options);
+  };
+  return {
+    on: () => {
+      failing = true;
+    },
+    off: () => {
+      failing = false;
+    },
+  };
+}
+
 /** The drawing of the link of the dependency `id` (the element that holds its lines), if it is drawn. */
 export const linkOf = (id: string) => document.querySelector<HTMLElement>(`.gantt_task_link[data-link-id="${id}"]`);
 

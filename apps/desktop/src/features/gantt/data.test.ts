@@ -39,20 +39,6 @@ function row(
 }
 
 describe("the outline", () => {
-  it("puts the children of each parent in the order of the tree, which a move changes and the rank does not", () => {
-    // The rows come in the order of the ranks; the tree has `c` first under `a` and `e` first at the top.
-    const rows = [row("a", "p"), row("b", "a"), row("c", "a"), row("e", "p"), row("d", "a")];
-    const order = new Map([
-      ["p", new Map([["e", 0], ["a", 1]])],
-      ["a", new Map([["c", 0], ["d", 1], ["b", 2]])],
-    ]);
-    const items = buildItems(rows, STATUSES, "2026-12-16", order);
-    expect(items.map((item) => item.id)).toEqual(["e", "a", "c", "d", "b"]);
-    // A parent the tree order has no list for keeps the order of the rows, and so do rows it does not know.
-    const partial = buildItems(rows, STATUSES, "2026-12-16", new Map([["a", new Map([["d", 0]])]]));
-    expect(partial.map((item) => item.id)).toEqual(["a", "d", "b", "c", "e"]);
-  });
-
   it("names the node each item is under in the tree, the project for an item at the top", () => {
     const items = buildItems([row("a", "p"), row("b", "a"), row("x", "hidden")], STATUSES, "2026-12-16");
     expect(items.map((item) => `${item.id}:${item.parent}:${item.home}`)).toEqual(["a:null:p", "b:a:a", "x:null:hidden"]);

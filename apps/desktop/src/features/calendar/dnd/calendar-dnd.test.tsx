@@ -3,6 +3,7 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
+import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { setViewport } from "@/test/viewport";
@@ -800,6 +801,32 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     return { texts, stop: () => observer.disconnect() };
   }
 
+  /** Makes every read of the items fail, as the core's own answer, while it is on. */
+  function failItemReads() {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let failing = false;
+    internals.invoke = async (command, args, options) => {
+      const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
+      if (failing && query?.type === "items") {
+        throw { kind: "storage", message: "storage: the index is busy" };
+      }
+      return invoke(command, args, options);
+    };
+    return {
+      on: () => {
+        failing = true;
+      },
+      off: () => {
+        failing = false;
+      },
+    };
+  }
+
   /** Runs `after` once the core has run an `UpdateItem`, as the core's own answer to it. */
   function afterUpdate(after: (id: string, count: number) => void) {
     const internals = (
@@ -949,6 +976,107 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     expect(updates(shell)).toHaveLength(1);
   });
 
+  it("stops the keys behind a move whose items could not be read, keeps it drawn and undoable, and plans the next key from the items a retry reads", async () => {
+    const shell = seed();
+    await ready();
+    const heard = listen();
+    const reads = failItemReads();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight") + alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await vi.waitFor(() =>
+      expect(announcer()).toBe(
+        `Due only moved to ${dayText("2026-12-11")}, but the calendar could not be refreshed. storage: the index is busy. The key pressed after it was not sent.`,
+      ),
+    );
+    await quiet();
+    heard.stop();
+    // The move is made once and still drawn; the key behind it was not planned from the old day.
+    expect(updates(shell)).toEqual([update("i1", keep, set("2026-12-11"))]);
+    expect(chipDay("Due only")).toBe("2026-12-11");
+    await expect.element(page.getByRole("button", { name: "Undo", exact: true })).toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+
+    reads.off();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("button", { name: "Retry", exact: true }).elements()).toHaveLength(0));
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-11"));
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("i1", keep, set("2026-12-12")));
+  });
+
+  it("draws what the core holds after an Undo of a move whose items could not be read", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failItemReads();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-11"));
+
+    // The error toast covers the toast's Undo button, so the shortcut takes the change back.
+    reads.off();
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-10"));
+  });
+
+  it("reads the items before it plans a key pressed after a move whose items could not be read, and says why when it cannot", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failItemReads();
+    const release = hold(shell, "core_execute:update_item");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    reads.on();
+    release();
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-11"));
+
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() =>
+      expect(announcer()).toBe(
+        "Due only was not moved: the calendar could not be refreshed after the change before. storage: the index is busy",
+      ),
+    );
+    await quiet();
+    expect(updates(shell)).toHaveLength(1);
+
+    // With the items readable again the same key reads them first and moves the item once more.
+    reads.off();
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(2));
+    expect(updates(shell)[1]).toEqual(update("i1", keep, set("2026-12-12")));
+    await vi.waitFor(() => expect(announcer()).toBe(`Due only moved to ${dayText("2026-12-12")}.`));
+  });
+
+  it("sends nothing for a chip that was picked up before a key's change could not be read back", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failItemReads();
+    const from = chip("Span");
+    await drag(from, centre(from), [inDay("2026-12-15")], false);
+    reads.on();
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(page.getByRole("button", { name: "Retry", exact: true })).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=calendar-lifted-chip]")).not.toBeNull();
+    fire(document, "pointerup", inDay("2026-12-15"));
+    await quiet();
+    expect(updates(shell)).toEqual([update("i1", keep, set("2026-12-11"))]);
+  });
+
   const WEEK = "/projects/p1/calendar?layout=week&date=2026-12-09";
 
   /**
@@ -1059,5 +1187,122 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     release();
     await quiet();
     expect(updates(shell)).toHaveLength(1);
+  });
+});
+
+describe("the mark of a violated dependency", () => {
+  /** The warning mark of the (first) chip of an item, if it has one. */
+  const markOf = (title: string) =>
+    chip(title)?.querySelector<HTMLElement>("[data-slot=calendar-chip-violation]") ?? null;
+
+  /** Adds `Later` (KEEL-5, starts on the 14th, after `Due only` is due) as the successor of `Due only`: a kept dependency. */
+  function seedLater() {
+    const shell = seed();
+    task(shell, "i5", "Later", { start: "2026-12-14" });
+    shell.state.dependencies.push(dependency("dep1", "i1", "i5"));
+    return shell;
+  }
+
+  /** Refuses the reads of the dependencies while on. */
+  function failDependencyReads() {
+    const internals = (
+      window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown, options: unknown) => Promise<unknown> };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let failing = false;
+    internals.invoke = async (command, args, options) => {
+      const query = command === "core_query" ? (args as { query: { type: string } }).query : null;
+      if (failing && query?.type === "list_dependencies") {
+        throw { kind: "storage", message: "storage: the index is busy" };
+      }
+      return invoke(command, args, options);
+    };
+    return {
+      on: () => {
+        failing = true;
+      },
+      off: () => {
+        failing = false;
+      },
+    };
+  }
+
+  it("appears on a chip dropped on a day that makes the violation, once the core has answered the dependencies", async () => {
+    const shell = seedLater();
+    await ready();
+    expect(markOf("Later")).toBeNull();
+
+    const release = hold(shell, "core_query:list_dependencies");
+    await moveChip("Later", "2026-12-09");
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await vi.waitFor(() => expect(chipDay("Later")).toBe("2026-12-09"));
+    // The dependencies have not been answered: the chip is on its new day and carries no mark.
+    await quiet();
+    expect(markOf("Later")).toBeNull();
+    release();
+    await vi.waitFor(() => expect(markOf("Later")?.getAttribute("aria-label")).toBe("Starts before KEEL-1 is due"));
+    expect(chip("Later").getAttribute("aria-label")).toBe("Later, To do, Starts before KEEL-1 is due");
+    expect(chipDay("Later")).toBe("2026-12-09");
+  });
+
+  it("goes when a drop ends the violation", async () => {
+    const shell = seedLater();
+    const violated = shell.state.items.find((item) => item.id === "i5");
+    if (violated) violated.start_date = "2026-12-09";
+    await ready();
+    await vi.waitFor(() => expect(markOf("Later")).not.toBeNull());
+    await moveChip("Later", "2026-12-14");
+    await vi.waitFor(() => expect(chipDay("Later")).toBe("2026-12-14"));
+    await vi.waitFor(() => expect(markOf("Later")).toBeNull());
+  });
+
+  it("reads the dependencies with the items after a change, so that a read that fails is said and the change stays drawn until a retry reads them", async () => {
+    const shell = seedLater();
+    await ready();
+    const reads = failDependencyReads();
+    reads.on();
+    await moveChip("Later", "2026-12-09");
+    await vi.waitFor(() => expect(updates(shell)).toHaveLength(1));
+    await expect
+      .element(page.getByText("Rescheduled KEEL-5, but the calendar could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    expect(chipDay("Later")).toBe("2026-12-09");
+    expect(markOf("Later")).toBeNull();
+    reads.off();
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await vi.waitFor(() => expect(markOf("Later")).not.toBeNull());
+  });
+
+  it("draws the days an Undo put back once the items are read, and holds pointer drops off until the dependencies are read too", async () => {
+    const shell = seed();
+    await ready();
+    const reads = failDependencyReads();
+    reads.on();
+    await moveChip("Due only", "2026-12-09");
+    await expect
+      .element(page.getByText("Rescheduled KEEL-1, but the calendar could not be refreshed", { exact: true }))
+      .toBeInTheDocument();
+    expect(chipDay("Due only")).toBe("2026-12-09");
+
+    // The error toast covers the toast's Undo button, so the shortcut takes the change back.
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-10"));
+    const sent = updates(shell).length;
+    await moveChip("Due only", "2026-12-15", false);
+    expect(document.querySelector("[data-slot=calendar-lifted-chip]")).toBeNull();
+    fire(document, "pointerup", inDay("2026-12-15"));
+    await quiet();
+    expect(updates(shell)).toHaveLength(sent);
+    expect(chipDay("Due only")).toBe("2026-12-10");
+
+    // The calendar's own retry reads the dependencies, with no change kept drawn any more.
+    reads.off();
+    await page.getByRole("button", { name: "Try again" }).click();
+    await vi.waitFor(() => expect(page.getByRole("button", { name: "Try again" }).elements()).toHaveLength(0));
+    await moveChip("Due only", "2026-12-15");
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-15"));
+    expect(updates(shell)).toHaveLength(sent + 1);
   });
 });

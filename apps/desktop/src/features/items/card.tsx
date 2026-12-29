@@ -2,6 +2,7 @@ import { CalendarCheckIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { AvatarStack, Chip, ItemKey, PriorityMark } from "@/components/marks";
 import { DELETED_PERSON } from "@/features/items/assignees";
+import { DateText } from "@/features/items/date-text";
 import type {
   ItemRow_Serialize,
   LocalDate,
@@ -10,19 +11,6 @@ import type {
   StatusCategory,
 } from "@/lib/bindings.gen";
 import { cn } from "@/lib/utils";
-
-const dateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeZone: "UTC",
-});
-
-/** A date-only value (open question Q11), shown as the calendar day it names in any time zone. */
-function DueDate({ date }: { date: LocalDate }) {
-  const parsed = new Date(`${date}T00:00:00Z`);
-  return (
-    <time dateTime={date}>{Number.isNaN(parsed.getTime()) ? date : dateFormat.format(parsed)}</time>
-  );
-}
 
 /**
  * An item as a card (docs/design.md section 6.4): its key and assignees, then its title, then its
@@ -99,7 +87,7 @@ export function ItemCard({
                   icon={<CalendarCheckIcon />}
                   overdue={overdue}
                 >
-                  <DueDate date={node.due_date} />
+                  <DateText date={node.due_date} today={today} />
                 </Chip>
               ) : null}
             </div>

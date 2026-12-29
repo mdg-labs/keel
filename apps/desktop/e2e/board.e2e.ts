@@ -79,7 +79,7 @@ describe("Board", () => {
     await waitFor(browser, "the dropped card to be first", async () => (await titles()).join() === "Third,First,Second");
 
     // Reading the board again from the core shows the same order: the move was written.
-    await browser.refresh();
+    await app.reload();
     await waitFor(browser, "three cards after the reload", async () => (await titles()).length === 3);
     expect(await titles()).toEqual(["Third", "First", "Second"]);
   });

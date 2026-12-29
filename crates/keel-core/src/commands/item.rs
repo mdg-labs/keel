@@ -1228,7 +1228,19 @@ pub(crate) fn get_item(
         parent,
         description: doc.description_text(id)?,
         unreadable_fields,
+        version: version_text(doc)?,
     }))
+}
+
+/// The version of the document as a client is sent it: the lower-case hex of its bytes, as
+/// [`Version`](crate::event::Version) serializes.
+fn version_text(doc: &WorkspaceDoc) -> Result<String, KeelError> {
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for byte in doc.version()?.to_bytes() {
+        write!(hex, "{byte:02x}").map_err(|error| KeelError::Storage(error.to_string()))?;
+    }
+    Ok(hex)
 }
 
 /// The fields `node` holds a stored value for that `read_value` does not read for the field's

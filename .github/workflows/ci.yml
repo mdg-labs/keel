@@ -99,6 +99,9 @@ jobs:
       - name: Install Chromium system libraries
         run: pnpm --dir apps/desktop exec playwright install-deps chromium
 
+      # The gate also regenerates the license notices the installer ships and compares them with the
+      # committed files (scripts/check-notices.sh). That takes Cargo, Node and pnpm, installed above,
+      # and no tool of its own.
       - name: Run the gate
         run: bash scripts/gate.sh
 
@@ -161,7 +164,29 @@ jobs:
         run: pnpm --dir apps/desktop install --frozen-lockfile
 
       - name: Build the app and installer
-        run: pnpm --dir apps/desktop tauri build
+        run: bash scripts/build-installer.sh
+
+      # Installs on the runner as a person would, into an empty folder, and runs the two agent
+      # programs from there on a data folder of their own.
+      - name: Check the installed keel and keel-mcp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installers = @(Get-ChildItem target/release/bundle/nsis/*-setup.exe)
+          if ($installers.Count -ne 1) { throw "expected one NSIS installer, found $($installers.Count)" }
+          $dir = Join-Path $env:RUNNER_TEMP "keel-install"
+          # NSIS takes /D, the install folder, as the last argument and unquoted.
+          $setup = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S", "/D=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "the installer exited with $($setup.ExitCode)" }
+          if (-not (Test-Path (Join-Path $dir "keel-desktop.exe"))) { throw "the app is not in $dir" }
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $env:KEEL_DATA_DIR = Join-Path $env:RUNNER_TEMP "keel-install-data"
+          foreach ($program in "keel", "keel-mcp") {
+            $printed = & (Join-Path $dir "$program.exe") --version
+            if ($LASTEXITCODE -ne 0) { throw "$program --version exited with $LASTEXITCODE" }
+            if ($printed -ne "$program $version") { throw "$program --version printed '$printed', the app is $version" }
+          }
+          Write-Output "keel and keel-mcp $version run from $dir"
 
       - name: Show the WebView2 runtime version
         shell: pwsh
