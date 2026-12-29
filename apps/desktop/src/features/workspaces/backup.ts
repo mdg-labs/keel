@@ -11,7 +11,7 @@ import {
   type WorkspaceId,
   type WorkspaceInfo_Serialize,
 } from "@/lib/bindings.gen";
-import { settle } from "@/lib/core";
+import { CoreError, settle } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { folderName } from "./use-workspaces";
 
@@ -107,7 +107,9 @@ function announce(backup: WorkspaceBackup) {
 
 /**
  * Asks where to and backs the open workspace up there. Nothing happens when no workspace is open,
- * while a backup is under way, or when the save dialog is closed without a file.
+ * while a backup is under way, or when the save dialog is closed without a file. The backup is of
+ * the workspace that was open when it was asked for: when the app has switched to another one by
+ * the time the shell runs it, the shell writes nothing and no failure is shown.
  */
 export async function backUpWorkspace(client: QueryClient): Promise<void> {
   const workspace = client.getQueryData<WorkspaceInfo_Serialize>(WORKSPACE_INFO_KEY)?.workspace;
@@ -126,8 +128,10 @@ export async function backUpWorkspace(client: QueryClient): Promise<void> {
       title: "Backing up the workspace…",
       timeout: 0,
     });
-    announce(await settle(commands.workspaceBackup(path)));
+    announce(await settle(commands.workspaceBackup(workspace.id, path)));
   } catch (error) {
+    // A refusal for a workspace that was left says nothing about the one that is open now.
+    if (error instanceof CoreError && error.workspaceLeft) return;
     const reason = error instanceof Error ? error.message : String(error);
     set({ failure: { workspace: workspace.id, reason } });
     toastManager.add({ type: "error", title: "The backup failed", description: reason });

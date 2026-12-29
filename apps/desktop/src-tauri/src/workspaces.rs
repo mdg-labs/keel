@@ -11,7 +11,7 @@ use serde::Serialize;
 use specta::Type;
 use tauri::State;
 
-use crate::commands::{CommandError, WorkspaceInfo, blocking};
+use crate::commands::{CommandError, WorkspaceInfo, blocking, require_workspace};
 use crate::state::AppState;
 
 /// Runs `work` with the state on the blocking pool.
@@ -124,16 +124,20 @@ fn count(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
 }
 
-/// Writes the open workspace, with its history and attachments, to the backup file `path`,
-/// replacing a file that is there (`Core::backup`). It works on a read-only workspace.
+/// Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
+/// replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
+/// reads `workspace` before the save dialog; when it is no longer the open one, the call is
+/// refused (`workspace_changed`) and nothing is written.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn workspace_backup(
     state: State<'_, AppState>,
+    workspace: WorkspaceId,
     path: PathBuf,
 ) -> Result<WorkspaceBackup, CommandError> {
     run(state, move |state| {
         let session = state.session()?;
+        require_workspace(&session, workspace)?;
         let (report, restores_read_only) = session
             .backup(&path)
             .map_err(|error| session.classify(error))?;
@@ -620,7 +624,8 @@ mod tests {
     }
 
     fn back_up(app: &App, file: &Path) -> Result<WorkspaceBackup, CommandError> {
-        block_on(workspace_backup(app.state(), file.to_path_buf()))
+        let workspace = app.state().session().unwrap().workspace_id();
+        block_on(workspace_backup(app.state(), workspace, file.to_path_buf()))
     }
 
     fn restore(app: &App, file: &Path, set_aside: bool) -> Result<WorkspaceRestore, CommandError> {
@@ -659,6 +664,30 @@ mod tests {
         assert!(!report.restores_read_only);
         assert_eq!(report.unread_changes, 0);
         assert_eq!(report.mismatched_attachments, 0);
+    }
+
+    #[test]
+    fn a_backup_for_a_workspace_that_was_left_is_refused_and_writes_no_file() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        let left = id_of(&current(&app));
+        let second = create(&app, "Second").unwrap();
+        open(&app, id_of(&second)).unwrap();
+
+        let refused = block_on(workspace_backup(
+            app.state(),
+            left,
+            files.path().join("home.keelbackup"),
+        ));
+
+        assert_eq!(
+            refused,
+            Err(CommandError::WorkspaceChanged {
+                message: format!("the workspace {left} is no longer the open one"),
+            })
+        );
+        assert_eq!(fs::read_dir(files.path()).unwrap().count(), 0);
     }
 
     #[test]

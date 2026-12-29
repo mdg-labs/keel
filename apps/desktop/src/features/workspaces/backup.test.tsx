@@ -8,6 +8,7 @@ import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse } from "@/test/mock-core";
+import { expectNeverShown, expectToastClosed } from "@/test/toast-absence";
 import { backupFileName, formatSize, resetBackup } from "./backup";
 
 type Shell = ReturnType<typeof installMockCore>;
@@ -62,7 +63,7 @@ describe("Back up now in Settings", () => {
 
     await expect.element(text("Workspace backed up")).toBeInTheDocument();
     await expect.element(text("1.2 MB · home.keelbackup")).toBeInTheDocument();
-    expect(calls(shell, "workspace_backup")).toEqual([{ path: FILE }]);
+    expect(calls(shell, "workspace_backup")).toEqual([{ workspace: "w1", path: FILE }]);
     expect(calls(shell, "plugin:dialog|save")).toEqual([
       {
         options: {
@@ -144,6 +145,45 @@ describe("Back up now in Settings", () => {
     expect(calls(shell, "workspace_backup")).toEqual([]);
   });
 
+  it("backs up the workspace it was asked for, and shows no failure when the app left it meanwhile", async () => {
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    const choose = hold(shell, "plugin:dialog|save");
+    await renderApp("/settings");
+    await button().click();
+    await expect.poll(() => calls(shell, "plugin:dialog|save")).toHaveLength(1);
+
+    // A switch finishes while the save dialog is open.
+    await page.getByRole("button", { name: "My workspace", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Second", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Second", exact: true }))
+      .toBeInTheDocument();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect.element(button()).toBeDisabled();
+    choose();
+
+    // The button is free again once the refusal has been handled.
+    await expect.element(button()).toBeEnabled();
+    expect(calls(shell, "workspace_backup")).toEqual([{ workspace: "w1", path: FILE }]);
+    await expectNeverShown("The backup failed");
+    await expectToastClosed(text("Backing up the workspace…"));
+    await expect.element(text("Workspace backed up")).not.toBeInTheDocument();
+
+    // The workspace that was left has no failure to show either.
+    await page.getByRole("button", { name: "Second", exact: true }).click();
+    await page.getByRole("menuitem", { name: "My workspace", exact: true }).click();
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect.element(button()).toBeEnabled();
+    await expectNeverShown("The backup failed");
+  });
+
   it("works in a read-only workspace and says when the backup restores read-only", async () => {
     const shell = seed({ readOnly: true });
     shell.state.backupReport = { restores_read_only: true };
@@ -153,7 +193,7 @@ describe("Back up now in Settings", () => {
 
     await expect.element(text("Workspace backed up")).toBeInTheDocument();
     await expect.element(text("This backup restores read-only")).toBeInTheDocument();
-    expect(calls(shell, "workspace_backup")).toEqual([{ path: FILE }]);
+    expect(calls(shell, "workspace_backup")).toEqual([{ workspace: "w1", path: FILE }]);
   });
 
   it("warns about what a backup may lack and about damaged attachments", async () => {
@@ -182,7 +222,7 @@ describe("Back up workspace in the palette", () => {
     await page.getByRole("option", { name: "Back up workspace…", exact: true }).click();
 
     await expect.element(text("Workspace backed up")).toBeInTheDocument();
-    expect(calls(shell, "workspace_backup")).toEqual([{ path: FILE }]);
+    expect(calls(shell, "workspace_backup")).toEqual([{ workspace: "w1", path: FILE }]);
   });
 });
 

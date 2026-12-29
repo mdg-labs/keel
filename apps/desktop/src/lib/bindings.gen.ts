@@ -61,10 +61,12 @@ export const commands = {
 	 */
 	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
 	/**
-	 * Writes the open workspace, with its history and attachments, to the backup file `path`,
-	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace.
+	 * Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
+	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
+	 * reads `workspace` before the save dialog; when it is no longer the open one, the call is
+	 * refused (`workspace_changed`) and nothing is written.
 	 */
-	workspaceBackup: (path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { path }, options)),
+	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
 	/**
 	 * Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
 	 * without opening it. A workspace that is there already is answered as `exists`, unless
@@ -79,16 +81,17 @@ export const commands = {
 	 */
 	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
 	/**
-	 * Writes the workspace, or its project `project`, as JSON to `path`, replacing a file that is
-	 * there: the save dialog that names `path` asks about that before it answers. A `path` in the
-	 * workspace folder is refused. It works on a read-only workspace.
+	 * Writes the workspace `workspace`, or its project `project`, as JSON to `path`, replacing a
+	 * file that is there: the save dialog that names `path` asks about that before it answers. A
+	 * `path` in the workspace folder is refused, and so is a `workspace` that is no longer the open
+	 * one (`workspace_changed`). It works on a read-only workspace.
 	 */
-	exportJson: (path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { path, project }, options)),
+	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
 	/**
 	 * Writes the items of the project `project` as CSV to `path`, as `export_json` writes its
 	 * file.
 	 */
-	exportCsv: (path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { path, project }, options)),
+	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
 	/**
 	 * Reads the file at `path` into a plan of the items it would create in `project`, keeps it for
 	 * `import_csv_apply` and answers what is shown of it. `mapping` names the columns that are not
@@ -345,7 +348,7 @@ export type CommandError =
 { kind: "workspace_closed"; message: string } | 
 /**
  *  The call was meant for a workspace that is no longer the open one, because the app
- *  switched workspaces after it sent the call. Nothing ran.
+ *  switched workspaces before the shell ran the call. Nothing ran.
  */
 { kind: "workspace_changed"; message: string } | 
 /**  The app could not open a workspace at start. */

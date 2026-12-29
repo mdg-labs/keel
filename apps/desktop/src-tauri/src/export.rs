@@ -8,29 +8,35 @@
 //!
 //! No file is written into the folder of the open workspace, as no backup is: the export could
 //! replace one of the workspace's own files.
+//!
+//! Each command names the workspace it is meant for. The UI reads it before the save dialog, and
+//! a switch can finish while that dialog is open, so a call for a workspace that is no longer the
+//! open one is refused before anything is read or written.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use keel_core::{ExportScope, IdSource, KeelError, NodeId, SystemIdSource};
+use keel_core::{ExportScope, IdSource, KeelError, NodeId, SystemIdSource, WorkspaceId};
 use tauri::State;
 
-use crate::commands::CommandError;
+use crate::commands::{CommandError, require_workspace};
 use crate::state::{AppState, Session};
 use crate::workspaces::run;
 
-/// Writes the workspace, or its project `project`, as JSON to `path`, replacing a file that is
-/// there: the save dialog that names `path` asks about that before it answers. A `path` in the
-/// workspace folder is refused. It works on a read-only workspace.
+/// Writes the workspace `workspace`, or its project `project`, as JSON to `path`, replacing a
+/// file that is there: the save dialog that names `path` asks about that before it answers. A
+/// `path` in the workspace folder is refused, and so is a `workspace` that is no longer the open
+/// one (`workspace_changed`). It works on a read-only workspace.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn export_json(
     state: State<'_, AppState>,
+    workspace: WorkspaceId,
     path: PathBuf,
     project: Option<NodeId>,
 ) -> Result<(), CommandError> {
-    export(state, path, move |session| {
+    export(state, workspace, path, move |session| {
         let export = session
             .export_json(ExportScope {
                 project,
@@ -53,10 +59,11 @@ pub async fn export_json(
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn export_csv(
     state: State<'_, AppState>,
+    workspace: WorkspaceId,
     path: PathBuf,
     project: NodeId,
 ) -> Result<(), CommandError> {
-    export(state, path, move |session| {
+    export(state, workspace, path, move |session| {
         session
             .export_csv(project)
             .map_err(|error: KeelError| session.classify(error))
@@ -64,15 +71,19 @@ pub async fn export_csv(
     .await
 }
 
-/// Writes the text `read` gives of the open workspace to `path`. The session is held until the
-/// file is there, so what closes the workspace waits for the whole export.
+/// Writes the text `read` gives of the open workspace to `path`, when that is `workspace`. The
+/// session is taken once, so a switch that happens meanwhile leaves the export on the workspace it
+/// was checked against, and is held until the file is there, so what closes the workspace waits
+/// for the whole export.
 async fn export(
     state: State<'_, AppState>,
+    workspace: WorkspaceId,
     path: PathBuf,
     read: impl FnOnce(&Session) -> Result<String, CommandError> + Send + 'static,
 ) -> Result<(), CommandError> {
     run(state, move |state| {
         let session = state.session()?;
+        require_workspace(&session, workspace)?;
         let unwritable = |error: io::Error| CommandError::Storage {
             message: format!("cannot write {}: {error}", path.display()),
         };
@@ -242,12 +253,28 @@ mod tests {
             names
         }
 
+        fn open_workspace_id(&self) -> WorkspaceId {
+            self.state().session().unwrap().workspace_id()
+        }
+
         fn json(&self, path: &Path, project: Option<NodeId>) -> Result<(), CommandError> {
-            block_on(export_json(self.state(), path.to_path_buf(), project))
+            let workspace = self.open_workspace_id();
+            block_on(export_json(
+                self.state(),
+                workspace,
+                path.to_path_buf(),
+                project,
+            ))
         }
 
         fn csv(&self, path: &Path, project: NodeId) -> Result<(), CommandError> {
-            block_on(export_csv(self.state(), path.to_path_buf(), project))
+            let workspace = self.open_workspace_id();
+            block_on(export_csv(
+                self.state(),
+                workspace,
+                path.to_path_buf(),
+                project,
+            ))
         }
 
         fn folder(&self) -> PathBuf {
@@ -456,6 +483,29 @@ mod tests {
         drop(held);
         assert_eq!(fs::read_to_string(&path).unwrap(), "what was there");
         assert_eq!(app.written(), ["held.json"]);
+    }
+
+    #[test]
+    fn an_export_for_a_workspace_that_was_left_is_refused_and_writes_no_file() {
+        let app = App::new();
+        let alpha = app.project("Alpha", "ALPHA");
+        let left = app.open_workspace_id();
+        let second = app.state().create_workspace("Second").unwrap().id.unwrap();
+        app.state().open_workspace(second).unwrap();
+
+        for refused in [
+            block_on(export_json(app.state(), left, app.file("all.json"), None)),
+            block_on(export_csv(app.state(), left, app.file("alpha.csv"), alpha)),
+        ] {
+            assert_eq!(
+                refused,
+                Err(CommandError::WorkspaceChanged {
+                    message: format!("the workspace {left} is no longer the open one"),
+                })
+            );
+        }
+
+        assert_eq!(app.written(), Vec::<String>::new());
     }
 
     #[test]

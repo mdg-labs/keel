@@ -310,16 +310,22 @@ describe("the exports of the mock core", () => {
         kind: "validation",
         message: `invalid: an export cannot be written into the workspace folder: ${path}`,
       };
-      await expect(invoke("export_json", { path, project: null })).rejects.toEqual(refused);
-      await expect(invoke("export_csv", { path, project: "p1" })).rejects.toEqual(refused);
+      await expect(invoke("export_json", { workspace: "w1", path, project: null })).rejects.toEqual(
+        refused,
+      );
+      await expect(invoke("export_csv", { workspace: "w1", path, project: "p1" })).rejects.toEqual(
+        refused,
+      );
     }
     for (const path of ["C:\\data\\workspaces\\beside.json", "C:\\data\\workspaces\\w10\\a.json"]) {
-      await expect(invoke("export_json", { path, project: null })).resolves.toBeNull();
+      const args = { workspace: "w1", path, project: null };
+      await expect(invoke("export_json", args)).resolves.toBeNull();
     }
   });
 
   it("refuses a CSV export without a project, as the shell's command does", async () => {
-    await expect(invoke("export_csv", { path: "D:\\all.csv", project: null })).rejects.toMatch(
+    const args = { workspace: "w1", path: "D:\\all.csv", project: null };
+    await expect(invoke("export_csv", args)).rejects.toMatch(
       /^invalid args `project` for command `export_csv`/,
     );
   });

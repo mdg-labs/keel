@@ -1444,6 +1444,7 @@ mod tests {
             panic!("projects");
         };
         let project = projects.first().expect("the fixture has a project").id;
+        let workspace = state.session().unwrap().workspace_id();
         let before = tree(data.path());
         let app = tauri::test::mock_app();
         app.manage(state.clone());
@@ -1451,12 +1452,14 @@ mod tests {
         for exported in [
             tauri::async_runtime::block_on(crate::export::export_json(
                 app.state(),
+                workspace,
                 out.path().join("all.json"),
                 None,
             ))
             .map(drop),
             tauri::async_runtime::block_on(crate::export::export_csv(
                 app.state(),
+                workspace,
                 out.path().join("items.csv"),
                 project,
             ))
@@ -2412,10 +2415,16 @@ mod tests {
             entered.send(()).unwrap();
             let _ = released.recv();
         }));
+        let workspace = session.workspace_id();
         drop(session);
         let handle = app.handle().clone();
         let export = std::thread::spawn(move || {
-            tauri::async_runtime::block_on(crate::export::export_json(handle.state(), path, None))
+            tauri::async_runtime::block_on(crate::export::export_json(
+                handle.state(),
+                workspace,
+                path,
+                None,
+            ))
         });
         inside
             .recv_timeout(Duration::from_secs(60))

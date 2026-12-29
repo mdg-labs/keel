@@ -10,7 +10,7 @@ import { toastManager } from "@/components/ui/toast";
 import { datedFileName } from "@/features/workspaces/backup";
 import { folderName } from "@/features/workspaces/use-workspaces";
 import { commands, type Node_Serialize, type WorkspaceInfo_Serialize } from "@/lib/bindings.gen";
-import { settle } from "@/lib/core";
+import { CoreError, settle } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 
 type ExportedProject = Pick<Node_Serialize, "id" | "title">;
@@ -97,7 +97,9 @@ function announce(target: ExportTarget, path: string) {
 /**
  * Asks where to and exports `target` there. Nothing happens when no workspace is open, while the
  * same export is under way, or when the save dialog is closed without a file. A file that is there
- * is replaced, which the save dialog has asked about.
+ * is replaced, which the save dialog has asked about. The export is of the workspace that was open
+ * when it was asked for: when the app has switched to another one by the time the shell runs it,
+ * the shell writes nothing and no failure is shown.
  */
 export async function exportToFile(client: QueryClient, target: ExportTarget): Promise<void> {
   const workspace = openWorkspaceOf(client);
@@ -130,11 +132,13 @@ export async function exportToFile(client: QueryClient, target: ExportTarget): P
     });
     await settle(
       target.format === "csv"
-        ? commands.exportCsv(path, target.project.id)
-        : commands.exportJson(path, target.project?.id ?? null),
+        ? commands.exportCsv(workspace.id, path, target.project.id)
+        : commands.exportJson(workspace.id, path, target.project?.id ?? null),
     );
     announce(target, path);
   } catch (error) {
+    // A refusal for a workspace that was left says nothing about the one that is open now.
+    if (error instanceof CoreError && error.workspaceLeft) return;
     const reason = reasonOf(error);
     set({ failures: new Map(state.failures).set(key, reason) });
     toastManager.add({ type: "error", title: "The export failed", description: reason });

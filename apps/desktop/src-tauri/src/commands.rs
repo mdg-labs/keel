@@ -52,7 +52,7 @@ pub enum CommandError {
     /// until `workspace_info` is asked to retry, which opens it again.
     WorkspaceClosed { message: String },
     /// The call was meant for a workspace that is no longer the open one, because the app
-    /// switched workspaces after it sent the call. Nothing ran.
+    /// switched workspaces before the shell ran the call. Nothing ran.
     WorkspaceChanged { message: String },
     /// The app could not open a workspace at start.
     Startup { message: String },
@@ -151,14 +151,21 @@ fn run_for<T>(
     work: impl FnOnce(&Session) -> Result<T, KeelError>,
 ) -> Result<T, CommandError> {
     let session = state.session()?;
-    if let Some(meant) = workspace
-        && meant != session.workspace_id()
-    {
-        return Err(CommandError::WorkspaceChanged {
-            message: format!("the workspace {meant} is no longer the open one"),
-        });
+    if let Some(meant) = workspace {
+        require_workspace(&session, meant)?;
     }
     work(&session).map_err(|error| session.classify(error))
+}
+
+/// Refuses a call that is meant for the workspace `meant`, as `workspace_changed`, when `session`
+/// is another workspace.
+pub(crate) fn require_workspace(session: &Session, meant: WorkspaceId) -> Result<(), CommandError> {
+    if meant == session.workspace_id() {
+        return Ok(());
+    }
+    Err(CommandError::WorkspaceChanged {
+        message: format!("the workspace {meant} is no longer the open one"),
+    })
 }
 
 /// The open workspace, the person the app acts as and whether the workspace is read-only.

@@ -1097,6 +1097,9 @@ function executed(
   };
 }
 
+/** The commands that write a file of the workspace the call names. */
+const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
+
 /**
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
  * answer from `projects` and `items`, and a command that wrote something sends `core-changed`
@@ -1615,10 +1618,14 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
     await state.queued.get(key);
     // As in the shell, the workspace a call names is judged when the shell runs the call, against
     // the workspace that is open then: a call for one that is no longer open is refused and runs
-    // nothing. A call that names none (the app has not been told which one is open) runs on the
-    // open one.
-    if (tagged) {
+    // nothing. A core call that names none (the app has not been told which one is open) runs on
+    // the open one; an export or a backup has to name one.
+    const writesFile = WRITES_FILE.has(command);
+    if (tagged || writesFile) {
       const { workspace } = payload as { workspace?: string | null };
+      if (writesFile && typeof workspace !== "string") {
+        throw `invalid args \`workspace\` for command \`${command}\`: missing`;
+      }
       if (workspace != null && workspace !== state.openWorkspaceId) {
         throw {
           kind: "workspace_changed",

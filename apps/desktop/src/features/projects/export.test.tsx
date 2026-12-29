@@ -10,6 +10,7 @@ import { datedFileName } from "@/features/workspaces/backup";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, node, refuse, workspaceInfo } from "@/test/mock-core";
+import { expectNeverShown, expectToastClosed } from "@/test/toast-absence";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { exportToFile, resetExports, WORKSPACE_EXPORT } from "./export";
 
@@ -85,7 +86,9 @@ describe("Export workspace as JSON in Settings", () => {
 
     await expect.element(text("Workspace exported")).toBeInTheDocument();
     await expect.element(text("everything.json")).toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path: JSON_FILE, project: null }]);
+    expect(calls(shell, "export_json")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: null },
+    ]);
     expect(calls(shell, "plugin:dialog|save")).toEqual([
       {
         options: {
@@ -206,7 +209,45 @@ describe("Export workspace as JSON in Settings", () => {
       .toBeInTheDocument();
     await expect.element(text(reason)).toBeInTheDocument();
     await expect.element(text("Workspace exported")).not.toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path, project: null }]);
+    expect(calls(shell, "export_json")).toEqual([{ workspace: "w1", path, project: null }]);
+  });
+
+  it("exports the workspace it was asked for, and shows no failure when the app left it meanwhile", async () => {
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    const choose = hold(shell, "plugin:dialog|save");
+    await renderApp("/settings");
+    await settingsButton().click();
+    await expect.poll(() => calls(shell, "plugin:dialog|save")).toHaveLength(1);
+
+    // A switch finishes while the save dialog is open.
+    await page.getByRole("button", { name: "My workspace", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Second", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "Second", exact: true }))
+      .toBeInTheDocument();
+    choose();
+
+    await expect.poll(() => calls(shell, "export_json")).toHaveLength(1);
+    expect(calls(shell, "export_json")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: null },
+    ]);
+    await expectNeverShown("The export failed");
+    await expectToastClosed(text("Exporting the workspace…"));
+    await expect.element(text("Workspace exported")).not.toBeInTheDocument();
+
+    // Back in the workspace that was left, its export is over and has left no failure.
+    await page.getByRole("button", { name: "Second", exact: true }).click();
+    await page.getByRole("menuitem", { name: "My workspace", exact: true }).click();
+    await projectLink("Settings").click();
+    await expect.element(settingsButton()).toBeEnabled();
+    await expectNeverShown("The export failed");
   });
 
   it("works in a read-only workspace", async () => {
@@ -216,7 +257,9 @@ describe("Export workspace as JSON in Settings", () => {
     await settingsButton().click();
 
     await expect.element(text("Workspace exported")).toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path: JSON_FILE, project: null }]);
+    expect(calls(shell, "export_json")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: null },
+    ]);
   });
 });
 
@@ -246,7 +289,7 @@ describe("the exports in a project's menu", () => {
 
     await expect.element(text("Project exported")).toBeInTheDocument();
     await expect.element(text("keel.csv")).toBeInTheDocument();
-    expect(calls(shell, "export_csv")).toEqual([{ path: CSV, project: "p2" }]);
+    expect(calls(shell, "export_csv")).toEqual([{ workspace: "w1", path: CSV, project: "p2" }]);
     expect(calls(shell, "export_json")).toEqual([]);
     expect(calls(shell, "plugin:dialog|save")).toEqual([
       {
@@ -266,7 +309,9 @@ describe("the exports in a project's menu", () => {
     await menuItem("Export as JSON…").click();
 
     await expect.element(text("Project exported")).toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path: JSON_FILE, project: "p1" }]);
+    expect(calls(shell, "export_json")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: "p1" },
+    ]);
   });
 
   it("is busy for the export that runs alone, while the other exports can still start", async () => {
@@ -286,13 +331,13 @@ describe("the exports in a project's menu", () => {
     await expect.element(menuItem("Export as CSV…")).not.toHaveAttribute("aria-disabled");
     await menuItem("Export as JSON…").click();
     await expect.element(text("Project exported")).toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path: CSV, project: "p2" }]);
+    expect(calls(shell, "export_json")).toEqual([{ workspace: "w1", path: CSV, project: "p2" }]);
 
     release();
     await expect.element(text("Exporting the project…")).not.toBeInTheDocument();
     await openMenu("KEEL Keel");
     await expect.element(menuItem("Export as CSV…")).not.toHaveAttribute("aria-disabled");
-    expect(calls(shell, "export_csv")).toEqual([{ path: CSV, project: "p1" }]);
+    expect(calls(shell, "export_csv")).toEqual([{ workspace: "w1", path: CSV, project: "p1" }]);
   });
 
   it("shows the core's reason when the export is refused", async () => {
@@ -317,7 +362,9 @@ describe("the exports in a project's menu", () => {
     await menuItem("Export as CSV…").click();
 
     await expect.element(text("Project exported")).toBeInTheDocument();
-    expect(calls(shell, "export_csv")).toEqual([{ path: JSON_FILE, project: "p1" }]);
+    expect(calls(shell, "export_csv")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: "p1" },
+    ]);
   });
 });
 
@@ -333,7 +380,9 @@ describe("the exports in the command palette", () => {
     await option("Export workspace as JSON…").click();
 
     await expect.element(text("Workspace exported")).toBeInTheDocument();
-    expect(calls(shell, "export_json")).toEqual([{ path: JSON_FILE, project: null }]);
+    expect(calls(shell, "export_json")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: null },
+    ]);
   });
 
   it("exports the open project, and no other", async () => {
@@ -347,13 +396,15 @@ describe("the exports in the command palette", () => {
     await option("Export Website as CSV…").click();
 
     await expect.element(text("Project exported")).toBeInTheDocument();
-    expect(calls(shell, "export_csv")).toEqual([{ path: JSON_FILE, project: "p2" }]);
+    expect(calls(shell, "export_csv")).toEqual([
+      { workspace: "w1", path: JSON_FILE, project: "p2" },
+    ]);
 
     await openPalette();
     await userEvent.keyboard("export");
     await option("Export Website as JSON…").click();
     await expect.poll(() => calls(shell, "export_json")).toEqual([
-      { path: JSON_FILE, project: "p2" },
+      { workspace: "w1", path: JSON_FILE, project: "p2" },
     ]);
   });
 });
