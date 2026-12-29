@@ -80,8 +80,9 @@ export class CoreError extends Error {
   }
 
   /**
-   * The request was sent for a workspace that is no longer the open one, because the app switched
-   * after sending it; the shell ran nothing. It says nothing about the workspace that is open now.
+   * The request was meant for a workspace that is no longer the open one, because the app switched
+   * before the shell ran it; the shell ran nothing. It says nothing about the workspace that is
+   * open now.
    */
   get workspaceLeft(): boolean {
     return this.error?.kind === "workspace_changed";
