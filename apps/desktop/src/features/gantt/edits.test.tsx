@@ -1011,6 +1011,32 @@ describe("keys pressed without waiting for the answer to the one before", () => 
     expect(updates(shell)[1]).toEqual(update("t1", set("2026-12-05"), set("2026-12-12")));
   });
 
+  it.each([
+    ["a bar", () => dragBar("t2", 2), updates],
+    ["a row", () => dragRow("t3", "e1", 0.1), moves],
+  ] as const)("picks up no drag of %s until the items of an edit that could not be read have been", async (_what, drag, sent) => {
+    const { shell } = await outline();
+    const reads = failReads();
+    reads.on();
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await expect.element(retry()).toBeInTheDocument();
+    const before = sent(shell).length;
+    const rows = rowIds();
+    await drag();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(sent(shell)).toHaveLength(before);
+    expect(rowIds()).toEqual(rows);
+    expect(daysOf("t1")).toBe("2026-12-04..2026-12-11");
+    expect(daysOf("t2")).toBe("2026-12-12..2026-12-12");
+
+    reads.off();
+    await retry().click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await drag();
+    await vi.waitFor(() => expect(sent(shell)).toHaveLength(before + 1));
+  });
+
   it("draws what the core holds after an Undo of an edit whose items could not be read", async () => {
     const { shell } = await outline();
     const reads = failReads();

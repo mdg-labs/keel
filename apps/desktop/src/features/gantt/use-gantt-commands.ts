@@ -129,11 +129,11 @@ function shownWith(items: readonly GanttItem[], pending: Pending | null, today: 
  * the workspace that was left, so it says nothing over the one that is open now. `announce` tells
  * assistive technology what a key did.
  *
- * A pointer edit of a bar or a row is not picked up while another edit is on its way. A key is: it
- * waits, and is planned from the item as the core answered the edit before it, so that two keys
- * pressed one after the other move the bar twice. A link is: it has no drag of the chart to hold
- * off (the chart cannot ask), so its dependency is sent when the edit before it has been drawn,
- * and is drawn once the dependencies have been read again.
+ * A pointer edit of a bar or a row is not picked up while another edit is on its way, or while the
+ * items drawn are unconfirmed (below). A key is: it waits, and is planned from the item as the core
+ * answered the edit before it, so that two keys pressed one after the other move the bar twice. A
+ * link is: it has no drag of the chart to hold off (the chart cannot ask), so its dependency is sent
+ * when the edit before it has been drawn, and is drawn once the dependencies have been read again.
  *
  * When the reads cannot be repeated after the core made an edit, the edit stays drawn until a read
  * of the items replaces it, keeps its Undo and is never sent again; an error toast offers a retry.
@@ -371,7 +371,8 @@ export function useGanttCommands({
     const now = () => latest.current;
     // A key that waits for its turn holds the chart's pointer edits off as well: its edit is sent as
     // soon as the edit before it is answered, with no moment in between that a pointer could use.
-    const allowed = () => !now().readOnly && !turn.busy();
+    // While the items drawn are unconfirmed, a drag would be planned from them, so none is either.
+    const allowed = () => !now().readOnly && !turn.busy() && !unconfirmed.current;
 
     /** Sends a change of dates; the pending edit that shows it meanwhile is returned with it. */
     function reschedule(change: DateChange): Pending {
