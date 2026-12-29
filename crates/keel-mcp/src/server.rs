@@ -588,8 +588,10 @@ impl Server {
                  the answer names the restore tool (add_dependency for a removed dependency). \
                  set_description and set_assignees replace the whole text or set, so read the task with get_task right before. Calls run in the order they were \
                  sent. A refusal is a tool error with a kind and a message, and a refused call \
-                 changes no project or task, except a tool error that carries \"changed\": true: the change \
-                 was made and the call must not be repeated. A result can carry notes after its \
+                 changes no project or task, except a tool error that carries \"changed\": true (the \
+                 change was made and the call must not be repeated) and one of kind outcome_unknown, \
+                 which carries no \"changed\" (the change may have been made: read the project or \
+                 task before repeating the call). A result can carry notes after its \
                  JSON (lines starting with \"note:\"); they say what could make an answer \
                  incomplete. An argument that is null counts as left out, except the value of \
                  set_field_value, where null clears the field."
