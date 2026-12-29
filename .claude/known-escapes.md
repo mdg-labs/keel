@@ -15,14 +15,16 @@ existing line by adding its PR number.
 - **Overstated evidence** — an ADR or spike report says more than the spike code did (an edit
   "routed through a command" that was only recorded and vetoed; a guarantee stated for every
   command that holds only for commands that write an operation; a decision row that calls
-  scripted pointer events a drag) — PR 42, PR 175, PR 243
+  scripted pointer events a drag; "a failed write leaves no file" where a flush can fail after
+  the file is in place) — PR 42, PR 175, PR 243, PR 285
 - **Missing prerequisite** — a guide lists a command that only works after a step the gate runs
   (dependency install) without naming that step — PR 42
 - **ADR allows what the code must refuse** — a design record describes continuing past a
   damaged artefact that the implementation has to stop on — PR 118
 - **Docs left behind by the change** — a command, hint or classification changes and the guide
   or ARCHITECTURE still shows the old form (key-based restore commands, the old list of
-  destructive tools) — PR 243
+  destructive tools; a new error kind that the instructions an agent reads do not name; a
+  format guide silent on what its import refuses or does not bring back) — PR 243, PR 285
 
 ## CI and scripts
 
@@ -90,6 +92,9 @@ existing line by adding its PR number.
 - **Resolution narrower than the command** — an adapter refuses an input the command would
   accept (a deleted person or option written back unchanged by ID; a key-shaped project name
   because only items were tried) — PR 243
+- **Second reading of an input disagrees with its parser** — a counter or check that walks the
+  same bytes knows fewer cases than the parser it reports for (lines counted at LF only where
+  the reader also ends a row at CR) — PR 285
 
 ## Index
 
@@ -202,6 +207,17 @@ existing line by adding its PR number.
 - **Projected value sent as stored** — a command is built from what the view shows (the nearest
   live ancestor) where the core checks the stored value (the anchor's real parent) — PR 243
 - **Overflow out of reach** — a popover list grows past the space it has with no scroll — PR 243
+- **Confirmation narrower than what failed** — a flag a failed read set is cleared by a later
+  success that did not repeat that read, or a kept preview waits for a read it is not drawn
+  from — PR 285
+- **Guard on one entry path only** — a stale-state guard that one way into a command follows
+  (keys) is missing on the others (pointer edits, link edits) — PR 285
+- **Target read before a wait and not sent with the call** — an action reads which workspace it
+  is for, waits (a dialog), and its command then runs on whatever is open — PR 285
+- **Bookkeeping on one of two paths** — a second way of replacing a session skips what the
+  first records for those who wait for its users — PR 285
+- **Session state kept over a replacement with the same ID** — undo entries survive when the
+  open workspace is replaced by another document under its ID — PR 285
 
 ## Agent adapters
 
