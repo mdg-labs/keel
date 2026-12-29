@@ -1503,6 +1503,41 @@ mod import_csv {
         );
     }
 
+    /// Hands out its bytes one per read, so that a CR and the LF after it arrive apart.
+    struct ByteByByte<'a>(&'a [u8]);
+
+    impl Read for ByteByByte<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let one = buffer.len().min(1);
+            self.0.read(&mut buffer[..one])
+        }
+    }
+
+    #[test]
+    fn a_stray_quote_is_located_whatever_ends_the_lines() {
+        let tmp = TempDir::new();
+        let (core, keel) = home(&tmp.path("ws"));
+        let on_line_3 = "line 3 has text after the closing quote of a cell; a quote inside a quoted \
+                         cell is written twice";
+
+        for end in ["\r", "\n", "\r\n"] {
+            let csv = format!("title{end}ok{end}\"bad\"x{end}");
+            assert_eq!(refused(&core, keel, csv.as_bytes()), on_line_3, "{csv:?}");
+
+            let apart = core.plan_csv_import(
+                keel,
+                ByteByByte(csv.as_bytes()),
+                &CsvImportOptions::default(),
+            );
+            match apart {
+                Err(KeelError::Validation(ValidationError::ImportFile(reason))) => {
+                    assert_eq!(reason, on_line_3, "{csv:?} read byte by byte");
+                }
+                other => panic!("not a refusal of the file: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_file_that_is_no_table_is_refused_with_the_reason() {
         let tmp = TempDir::new();

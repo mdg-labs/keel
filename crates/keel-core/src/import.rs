@@ -538,7 +538,11 @@ struct Checked<R> {
     inner: R,
     delimiter: u8,
     quoting: Quoting,
+    /// The line being read: a CR, an LF and a CR followed by an LF each end one.
     line: u64,
+    /// Whether the last byte was a CR, so that an LF next to it ends no further line, also when
+    /// the next read brings it.
+    after_cr: bool,
     bytes: u64,
     /// The delimiters of the row being read.
     delimiters: usize,
@@ -575,9 +579,10 @@ impl<R: Read> Read for Checked<R> {
                     self.delimiters = 0;
                 }
             }
-            if byte == b'\n' {
+            if byte == b'\r' || (byte == b'\n' && !self.after_cr) {
                 self.line += 1;
             }
+            self.after_cr = byte == b'\r';
         }
         Ok(count)
     }
@@ -665,6 +670,7 @@ fn read_table(source: impl Read, delimiter: Option<CsvDelimiter>) -> Result<Tabl
             delimiter: delimiter.byte(),
             quoting: Quoting::CellStart,
             line: 1,
+            after_cr: false,
             bytes: 0,
             delimiters: 0,
             too_large: false,
