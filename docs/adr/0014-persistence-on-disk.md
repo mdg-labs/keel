@@ -37,8 +37,12 @@ history grows, and updates remain discrete units that a future relay can carry
                              # the folder is a workspace once it exists (point 8)
      workspace.creating      # instead of workspace.json while a creation is unfinished (point 8)
      workspace.restoring     # beside it while a restore fills the folder (point 12)
-     workspace.lock          # held shared by every open process, exclusively by a compactor
-                             # and by a creation until it has committed (point 8)
+     workspace.lock          # held shared by every open process (one an older build holds back:
+                             # only while it reads, point 7), exclusively by a compactor, by an
+                             # open that migrates (point 7), by a restore that sets the folder
+                             # aside (point 12) and by a creation until it has committed (point 8)
+     migration.lock          # held by the one open that is about to migrate (point 7)
+     held-back.lock          # held shared by every process an older build holds back (point 7)
      doc/
        snapshot-<n>.bin      # whole-document snapshots; the newest that loads is the base of a load
        updates/
@@ -150,10 +154,10 @@ history grows, and updates remain discrete units that a future relay can carry
      ADR-0005) decides what the rest of the open does: a document newer than this client understands is
      opened read-only, without a peer slot, a log segment, a removed temporary file or a
      compaction. That is why the logs are read once before a slot is taken. The workspace lock is
-     shared, so another process can migrate the document between that read and the second read a
-     writing open makes with its slot held; the open checks the version again after the second
-     read and opens read-only, creating no segment and running no migration, but the temporary
-     file removal and the slot allocation it did before are not undone: the slot is a peer
+     shared, so another process can write a newer schema between that read and the second read a
+     writing open makes with its slot held (point 7 keeps a migration of this build out); the open
+     checks the version again after the second read and opens read-only, creating no segment and
+     running no migration, but the temporary file removal and the slot allocation it did before are not undone: the slot is a peer
      directory with no segment, and its lock is let go
      (`a_newer_schema_that_appears_after_the_slot_is_taken_opens_read_only`, a unit test in
      `crates/keel-store/src/persist/mod.rs`). A read-only open never rewrites a register that a
@@ -165,10 +169,48 @@ history grows, and updates remain discrete units that a future relay can carry
      file's name because Windows lets no other process read a locked file, and a lock file nobody
      holds says nothing. The open is read-only and writes nothing, like that of a newer document,
      and its message names the older process. The slots are looked at before a slot is taken and
-     once more before the migrations; an older build that opens the workspace after that is not
-     seen. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
-     taken `peer.lock` and not yet the other. An open after the older process has let go migrates
+     once more before the migrations. A held slot is given `RECORD_WAIT` (250 ms) to show its version, for a holder that has
+     taken `peer.lock` and not yet the other. An open after the older process has let go migrates,
+     also while processes that were held back are still open
      (`crates/keel-core/tests/mixed_versions.rs`).
+   - **No build opens the workspace for writing during a migration (#274).** A slot shows an older
+     build that already writes, not one that is still opening. What every build does, the released
+     ones included, is take `workspace.lock` shared before it reads anything of the document. So an
+     open with a migration pending holds that lock exclusively from before it reads the document it
+     migrates until the last step is flushed, and takes its share back before it returns. A build
+     that opens meanwhile waits for the lock (`SHARED_WAIT`, 2 s, from the builds that wait; an
+     earlier one tries once) and then reads the migrated document, which is read-only for it, or is
+     refused with `StoreError::WorkspaceLocked`. The operating system releases the lock of a
+     process that dies, and the next open finds whole migration steps. An open with no migration
+     pending takes the lock shared and no other.
+     - Migrating opens go one at a time, by `migration.lock`, which only they take. Each first lets
+       go of its share, so that opens that all found the migration pending do not keep each other
+       from the exclusive hold, waits up to `MIGRATION_WAIT` (10 s) for the turn, and reads the
+       document again once it has it.
+     - The exclusive hold is waited for up to `SHARED_WAIT`. A process that keeps the workspace
+       open past that keeps it from being migrated: with a held slot of an older build by then, the
+       open is read-only as above; otherwise it fails with `StoreError::Io` naming
+       `workspace.lock`, and nothing is written. That process may be an older build that has not
+       taken its slot, or an older build that opened the workspace read-only.
+   - **A process that is held back keeps no share of `workspace.lock` (#274).** It stays open, and
+     read-only, for as long as it runs, and a share would keep every later open from migrating
+     after the older build has ended. It takes one for a call that reads the folder. Taking in
+     changes does not wait for it: with the workspace held exclusively the call takes in nothing
+     and the next one looks. A backup waits `SHARED_WAIT`, holds it while the document is copied,
+     so that no compaction removes a segment meanwhile, and fails with
+     `StoreError::WorkspaceLocked` after the wait. What another process migrated, wrote and
+     compacted is taken in like any other change; the process never writes.
+     - A restore must still not move the folder under it, so it holds `held-back.lock` shared for
+       as long as it is open, taken before it lets go of `workspace.lock`. A restore tries that
+       lock exclusively while it holds `workspace.lock` and is refused when it cannot. No open and
+       no compaction looks at it, so it neither lets an older build in during a migration nor
+       delays an open with nothing to migrate. The operating system releases it when a process
+       ends or dies; the empty file stays and means nothing.
+     - A build that knows no `held-back.lock` neither takes it nor looks at it: its restore moves
+       the folder under a held-back process of this build (which Windows refuses while that
+       process has the file open), and that process still writes nothing.
+     - The tests are `crates/keel-store/tests/migration_exclusion.rs`, where the older build is this
+       code with the migrations of schema version 4, and `crates/keel-core/tests/mixed_versions.rs`.
    - **A log is read up to its first record that does not check out.** Nothing after it is read,
      because no trusted length says where the next record starts. A file that merely ends inside a
      record is an `IncompleteTail`; anything else, including damage in the middle of the log, is
@@ -242,8 +284,12 @@ history grows, and updates remain discrete units that a future relay can carry
    bound, and refused after it: on Unix a child process forked while a lock is held keeps it
    until it execs, so the lock can outlive the handle that took it by a few milliseconds. The
    waits are in `crates/keel-store/src/persist/peer_lock.rs`:
-   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation or compaction in another
-     process to end, then returns `StoreError::WorkspaceLocked`.
+   - **An open** (shared) waits up to `SHARED_WAIT` (2 s) for a creation, compaction or migration
+     in another process to end, then returns `StoreError::WorkspaceLocked`.
+   - **A migrating open** (exclusive) waits up to `SHARED_WAIT` for the other shares to go
+     (point 7).
+   - **A process that is held back** (shared) waits up to `SHARED_WAIT` before a backup and not at
+     all before it takes in changes (point 7).
    - **A compaction and a creation** (exclusive) wait up to `EXCLUSIVE_WAIT` (250 ms) for the
      other holds to go, then return `StoreError::CompactionBusy` / `StoreError::CreationBusy`. The
      wait is short because the usual holder is a process that has the workspace open for as long
@@ -356,7 +402,9 @@ history grows, and updates remain discrete units that a future relay can carry
       names the workspace and its folders, unless it is asked to set them aside. Then each must be free of processes, or the
       restore is refused before anything of the backup is written: its `workspace.lock` is taken
       exclusively, which every open of any build holds shared, and held until the folder is
-      moved, and no `peer.lock` of it may be held. A lock that cannot be asked about counts as held.
+      moved; its `held-back.lock`, which a process that is held back keeps instead (point 7), must
+      be free to take exclusively; and no `peer.lock` of it may be held. A lock that cannot be
+      asked about counts as held.
     - **Order.** The new folder is made by the sequence of point 8, with the backup's
       `workspace.json` as the marker's content, and every file is written and flushed. It is
       named `<id>-restored`, or `<id>-restored-2` and so on while that name is taken, for
@@ -502,11 +550,13 @@ Adjusted:
   still holds an undelivered concurrent change. In Keel the app, the CLI and the MCP server each
   write through their own peer ([ADR-0012](0012-agent-access-process-model.md)).
   **Local peers (process-model spike):** every process that has the workspace open holds
-  `workspace.lock` shared, so a compactor that takes it exclusively knows that no other local
-  process is running and that every local change that was acknowledged is in a log on disk (it
+  `workspace.lock` shared (one that an older build holds back writes nothing and holds it only
+  while it reads, point 7), so a compactor that takes it exclusively knows that no other local
+  process is writing and that every local change that was acknowledged is in a log on disk (it
   was flushed before it was acknowledged). A creation also holds it exclusively, from taking it
   until it has committed (point 8), so another process that creates the folder meanwhile is
-  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). Holding it, a
+  refused (`CreationBusy`) and one that opens it is refused (`NotAWorkspace`). An open that
+  migrates the document holds it exclusively too (point 7). Holding it, a
   compactor that dropped history would import every log, commit once (a single head) and only then
   take a shallow snapshot; no local
   peer could hold an undelivered concurrent change, and none could open the workspace until the

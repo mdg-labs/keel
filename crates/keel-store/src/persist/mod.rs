@@ -6,7 +6,11 @@
 //!   workspace.json            format version, workspace ID, creation time; no business data
 //!   workspace.creating        instead of workspace.json while a creation is unfinished
 //!   workspace.restoring       beside it while a restore fills the folder
-//!   workspace.lock            held shared by every open process, exclusively by a compactor
+//!   workspace.lock            held shared by every open process (one an older build holds
+//!                             back: only while it reads the folder), exclusively by a
+//!                             compactor, an open that migrates, a creation and a restore
+//!   migration.lock            held by the one open that is about to migrate
+//!   held-back.lock            held shared by every process an older build holds back
 //!   doc/
 //!     snapshot-<n>.bin        the whole document; the newest that loads is the base of a load
 //!     updates/<peer>/
@@ -163,8 +167,10 @@
 //!   directory that does not exist yet. The library keeps it pending; it takes effect when the
 //!   record it waits for is imported, by the same call or a later one. Such a record counts in
 //!   [`TakenIn::records`] and does not make [`TakenIn::changed`] true.
-//! * Another process can compact only while this store has let go of the workspace lock (inside
-//!   [`Store::compact`], or between the two halves of [`Store::finish_create`]); the segments it
+//! * Another process can compact only while this store does not hold the workspace lock (inside
+//!   [`Store::compact`], between the two halves of [`Store::finish_create`], where a migrating
+//!   open takes its share back, or between the calls of a store an older build holds back, which
+//!   keeps none); the segments it
 //!   removed are then in a snapshot this store has not read. The next call finds the snapshot,
 //!   takes it in and reads every log again. A compaction of this store reads every log, and the
 //!   store keeps where it stopped; what the compaction removes is forgotten, because a segment of
@@ -219,9 +225,46 @@
 //! checked against a schema the document has left, so the open migrates nothing and is read-only,
 //! with [`Store::older_writer`] naming that process; like a read-only open of a newer document it
 //! writes nothing. The older slots are looked for before a slot is taken and once more before
-//! the migrations, where what the open already did stays done. An older build that opens the
-//! workspace after that second look is not seen. Once no older build holds a slot, the next
-//! open migrates. A **newer** one is
+//! the migrations, where what the open already did stays done. Once no older build holds a slot,
+//! the next open migrates.
+//!
+//! That open needs the workspace to itself (next paragraph), so a store that an older build holds
+//! back keeps no share of `workspace.lock`: it may stay open for as long as its process runs, and
+//! it stays read-only until it is opened again. It takes a share only for a call that reads the
+//! folder. [`Store::take_in_local_changes`] does not wait for it: while another process has the
+//! workspace to itself the call takes in nothing and the next one looks. A backup
+//! ([`Store::write_backup`]) waits for it as an open does, holds it while the document is copied,
+//! so that no compaction removes a segment meanwhile, and fails with
+//! [`StoreError::WorkspaceLocked`] after the wait. What another process migrated, wrote and
+//! compacted meanwhile is taken in like any other change. So that [`restore_workspace`] still
+//! does not move the folder under it, such a store holds `held-back.lock` shared for as long as it
+//! is open, taken before it lets go of `workspace.lock`. A restore tries that lock exclusively,
+//! with `workspace.lock` held, and is refused when it cannot. Nothing else looks at it, and the
+//! operating system releases it when the process ends; the empty file stays. A build that knows
+//! no `held-back.lock` neither takes it nor looks at it: its restore moves the folder under a
+//! held-back store (which Windows refuses while the file is open).
+//!
+//! An older build that opens the workspace **while** it is being migrated is kept out by
+//! `workspace.lock`, which every build takes shared before it reads the document: the migrating
+//! open holds it exclusively from before it reads the document it migrates until the last step is
+//! flushed, and takes its share back before it returns. A build that opens meanwhile waits for
+//! the lock as long as it waits for a compaction and then finds the migrated document, which is
+//! read-only for it, or it is refused with [`StoreError::WorkspaceLocked`]; it never writes at
+//! the old schema. The lock is the operating system's, so a migration that dies lets go of it and
+//! the next open finds whole steps. Only an open with a migration pending does any of this; every
+//! other open takes the lock shared and nothing else.
+//!
+//! * One migrating open goes at a time, by `migration.lock`. It first lets go of its share, so
+//!   that opens which all found the migration pending do not keep each other from the exclusive
+//!   hold, and it reads the document again once it has the turn: one that waited usually finds the
+//!   work done.
+//! * The exclusive hold is waited for as long as an open waits for the shared one. A process that
+//!   keeps the workspace open past that keeps it from being migrated. When it is an older build
+//!   that holds a slot by then, the open is read-only as above; otherwise it fails with
+//!   [`StoreError::Io`] and nothing is written. That other process may be an older build that has
+//!   not taken its slot yet, or one that opened the workspace read-only.
+//!
+//! A **newer** one is
 //! opened read-only, and then the open writes nothing at all: it takes no peer slot, creates no
 //! log segment, removes no temporary file and never compacts, so every file in the folder is
 //! what it was and [`Store::command`] and [`Store::compact`] return [`StoreError::ReadOnly`].
@@ -229,9 +272,11 @@
 //! version. A writing open reads them again, in full, with the slot held (see the previous
 //! section), and checks the schema version once more: a document that another process
 //! migrated in between is opened read-only too, before a log is created or written and before
-//! a migration runs. The workspace lock is shared, so nothing keeps another process from
-//! migrating between the two reads; what that open already did stays done, the temporary files
-//! it removed and the peer slot it took (a directory with no segment, whose lock is let go).
+//! a migration runs. An open with no migration pending holds the workspace shared, so nothing
+//! keeps another process from writing a newer schema between the two reads (an import from a newer
+//! replica, or a newer build that migrates without the exclusive hold); what that open already did
+//! stays done, the temporary files it removed and the peer slot it took (a directory with no
+//! segment, whose lock is let go).
 //! A store whose compaction imports a newer schema becomes read-only too (see Compaction), and so
 //! does one that takes in other processes' records of a newer schema while it is open (see "What
 //! other processes append while the workspace is open").
@@ -239,8 +284,9 @@
 //! # Compaction
 //!
 //! [`Store::compact`] takes `workspace.lock` exclusively, so no other process has the workspace
-//! open and none can open it. It imports every log (a process that ran and exited since this
-//! one loaded left records this one has not seen), writes the whole document, history
+//! open (but one that an older build holds back, which writes nothing) and none can open it. It
+//! imports every log (a process that ran and exited since this one loaded left records this one
+//! has not seen), writes the whole document, history
 //! included, as the next snapshot, reads it back and compares its version with the document's,
 //! and only then deletes the segments whose records the snapshot holds and the older
 //! snapshots, except any newer than the snapshot this store is based on that it did not take
@@ -277,8 +323,11 @@
 //!
 //! A lock that is released a moment late is waited for, not refused at once: on Unix a child
 //! process forked while a lock is held keeps it alive until it execs. An open waits up to
-//! `SHARED_WAIT` (2 s) for a creation or compaction in another process to end, then returns
-//! [`StoreError::WorkspaceLocked`]. A compaction and a creation wait up to `EXCLUSIVE_WAIT`
+//! `SHARED_WAIT` (2 s) for a creation, compaction or migration in another process to end, then
+//! returns [`StoreError::WorkspaceLocked`]. A migrating open waits up to `SHARED_WAIT` for the
+//! other shares to go and up to `MIGRATION_WAIT` (10 s) for another migrating open (see
+//! "Migrations and read-only documents", which also has the waits of a store that keeps no
+//! share). A compaction and a creation wait up to `EXCLUSIVE_WAIT`
 //! (250 ms) for the other shares of the lock to go, then return
 //! [`StoreError::CompactionBusy`] / [`StoreError::CreationBusy`]; it is short because the usual
 //! holder is a process that has the workspace open for as long as it runs, so a refusal is the
@@ -331,6 +380,11 @@ pub use peer_lock::{BusyHook, LockWaits, on_lock_busy};
 pub use restore::{RestoreOptions, RestoreOutcome, RestoreStage, restore_workspace};
 
 type Result<T> = std::result::Result<T, StoreError>;
+
+/// The file in the workspace folder a migrating open locks, so that only one goes at a time.
+const MIGRATION_LOCK: &str = "migration.lock";
+/// The file in the workspace folder a store an older build holds back keeps a share of.
+const HELD_BACK_LOCK: &str = "held-back.lock";
 
 /// Where a process takes the peer ID of a new slot from. The default is random; a source can
 /// be injected so that equal inputs give equal documents (the peer ID breaks ties between
@@ -520,8 +574,12 @@ pub struct Store {
     /// Segments of other peers that records were imported from and that this process has not
     /// flushed yet; flushed before the next append.
     unflushed_foreign: Vec<PathBuf>,
-    /// The shared workspace lock; `None` only inside [`compact`](Self::compact).
+    /// The share of `workspace.lock`; `None` inside [`compact`](Self::compact), and between the
+    /// calls of a store an older build held back.
     shared: Option<File>,
+    /// The share of `held-back.lock` a store an older build held back keeps instead, which
+    /// [`restore_workspace`] sees it by.
+    _held_back: Option<File>,
     /// How long [`compact`](Self::compact) waits for the other shares of the lock to go.
     waits: LockWaits,
     usable: bool,
@@ -567,6 +625,13 @@ struct Writing {
     peer_lock: File,
     /// Held as long as `peer_lock`: shows the schema version this process writes.
     _schema_record: File,
+}
+
+/// The hold on `workspace.lock` a load is made under.
+struct Held {
+    lock: File,
+    /// No other process has the workspace open: a creation, or an open that migrates.
+    exclusive: bool,
 }
 
 impl Store {
@@ -655,15 +720,20 @@ impl Store {
             LockWaits::default().exclusive,
             hook,
         )?;
+        let held = Held {
+            lock: prepared.lock,
+            exclusive: true,
+        };
         let (store, _report) = Self::load(
             prepared.layout,
             workspace_id,
-            prepared.lock,
+            held,
             policy,
             &registry,
             clock,
             true,
-        )?;
+        )?
+        .ok_or(StoreError::WorkspaceLocked)?;
         hook(CreateStage::StoreOpened);
         Ok(store)
     }
@@ -709,27 +779,31 @@ impl Store {
     /// Opens the workspace folder `dir` and loads it: the newest snapshot that loads, then
     /// every record of every peer's log, then runs the document migrations that are pending,
     /// after writing a backup of the document as it was outside the folder (see the `migrate`
-    /// module docs). Nothing in the folder is touched when the format is newer than this Keel
-    /// reads.
+    /// module docs). Migrations run while no other process can open the workspace (see
+    /// "Migrations and read-only documents" in the module docs). Nothing in the folder is touched
+    /// when the format is newer than this Keel reads.
     ///
     /// The store is read-only (see [`is_read_only`](Self::is_read_only)) when the document's
     /// schema version is newer, and when it is older and an older build has the workspace open
     /// for writing (see [`older_writer`](Self::older_writer)): no migration runs then, so an
     /// `Ok` does not say that the document is current. Such an open writes nothing, with one
     /// exception: when the newer schema or the older writer is met only by the second look (another
-    /// process migrated or opened the workspace meanwhile), the open has removed temporary files
-    /// and taken a peer slot already. It then creates no segment and appends nothing, and lets
-    /// the slot go.
+    /// process wrote a newer schema, or an older one held a slot, meanwhile), the open has
+    /// removed temporary files and taken a peer slot already. It then creates no segment and
+    /// appends nothing, and lets the slot go. A store an older writer holds back keeps no share
+    /// of the workspace lock, so it does not stop a later open from migrating.
     ///
     /// # Errors
     ///
     /// [`StoreError::NotAWorkspace`], [`StoreError::BadWorkspaceFile`] and
     /// [`StoreError::NewerFormat`] for a folder that is not one this Keel can read,
-    /// [`StoreError::WorkspaceLocked`] when a creation or a compaction in another process still
-    /// holds the workspace after [`SHARED_WAIT`](peer_lock::SHARED_WAIT),
+    /// [`StoreError::WorkspaceLocked`] when a creation, a compaction or a migration in another
+    /// process still holds the workspace after [`SHARED_WAIT`](peer_lock::SHARED_WAIT),
     /// [`StoreError::NoSnapshot`] when no snapshot loads, [`StoreError::Io`] for a file
-    /// operation, [`StoreError::MigrationBackup`] when a migration is pending and the backup
-    /// that comes first cannot be written (nothing is migrated),
+    /// operation and, with a migration pending, when another process keeps the workspace open or
+    /// goes on migrating it past the wait (nothing is written), [`StoreError::MigrationBackup`]
+    /// when a migration is pending and the backup that comes first cannot be written (nothing is
+    /// migrated),
     /// [`StoreError::Migration`] when a pending migration fails (the document on
     /// disk is as it was before that step, unless its record reached the log whole before a
     /// flush failed; see the `migrate` module docs). Damage in logs is not an error: it is in the
@@ -756,7 +830,7 @@ impl Store {
             policy,
             &Registry::shipped(),
             &SystemClock,
-            peer_lock::SHARED_WAIT,
+            LockWaits::default(),
             Some(expected),
         )
     }
@@ -773,14 +847,8 @@ impl Store {
         policy: &PeerPolicy,
         waits: LockWaits,
     ) -> Result<(Self, OpenReport)> {
-        let (mut store, report) = Self::open_waiting(
-            dir,
-            policy,
-            &Registry::shipped(),
-            &SystemClock,
-            waits.shared,
-            None,
-        )?;
+        let (mut store, report) =
+            Self::open_waiting(dir, policy, &Registry::shipped(), &SystemClock, waits, None)?;
         store.waits = waits;
         Ok((store, report))
     }
@@ -800,7 +868,7 @@ impl Store {
         registry: &Registry,
         clock: &impl Clock,
     ) -> Result<(Self, OpenReport)> {
-        Self::open_waiting(dir, policy, registry, clock, peer_lock::SHARED_WAIT, None)
+        Self::open_waiting(dir, policy, registry, clock, LockWaits::default(), None)
     }
 
     fn open_waiting(
@@ -808,7 +876,7 @@ impl Store {
         policy: &PeerPolicy,
         registry: &Registry,
         clock: &impl Clock,
-        shared_wait: Duration,
+        waits: LockWaits,
         expected: Option<WorkspaceId>,
     ) -> Result<(Self, OpenReport)> {
         registry.check()?;
@@ -823,29 +891,85 @@ impl Store {
                 found: file.workspace_id.to_string(),
             });
         }
-        let shared = peer_lock::lock_shared(&layout.workspace_lock(), shared_wait)?;
-        Self::load(
-            layout,
-            file.workspace_id,
-            shared,
+        let workspace = file.workspace_id;
+        let lock_path = layout.workspace_lock();
+        let open_shared = || {
+            let held = Held {
+                lock: peer_lock::lock_shared(&lock_path, waits.shared)?,
+                exclusive: false,
+            };
+            Self::load(
+                layout.clone(),
+                workspace,
+                held,
+                policy,
+                registry,
+                clock,
+                false,
+            )
+        };
+        if let Some(opened) = open_shared()? {
+            return Ok(opened);
+        }
+        // A migration is pending. One open at a time goes on to it, and the others wait here
+        // without a share of the workspace, which is what lets that one have it to itself.
+        let _turn = peer_lock::take_migration_turn(&layout.root().join(MIGRATION_LOCK))?;
+        // Another open may have migrated while this one waited.
+        if let Some(opened) = open_shared()? {
+            return Ok(opened);
+        }
+        let in_use = || StoreError::Io {
+            path: lock_path.display().to_string(),
+            message: "another process has the workspace open, so it cannot be migrated; close it \
+                      and open the workspace again"
+                .to_owned(),
+        };
+        let Some(lock) = peer_lock::lock_exclusive(&lock_path, waits.shared)? else {
+            // It may be an older build that holds a slot by now, and then the open is read-only.
+            return open_shared()?.ok_or_else(in_use);
+        };
+        let held = Held {
+            lock,
+            exclusive: true,
+        };
+        let (mut store, report) = Self::load(
+            layout.clone(),
+            workspace,
+            held,
             policy,
             registry,
             clock,
             false,
-        )
+        )?
+        .ok_or_else(in_use)?;
+        // The exclusive hold is let go before the shared one is taken, as a compaction does, and
+        // in that gap another process may compact and remove this peer's segments. A store an
+        // older writer held back keeps neither.
+        if store.shared.take().is_some() {
+            #[cfg(test)]
+            tests::between_release_and_retake();
+            store.retake_shared()?;
+            store.ensure_writer()?;
+        }
+        Ok((store, report))
     }
 
-    /// Loads the workspace of `layout` while holding its lock `shared` (exclusively, for an
-    /// unfinished creation), and writes as a peer of `policy`.
+    /// Loads the workspace of `layout` while holding its lock as `held` says, and writes as a
+    /// peer of `policy`. `None` when a migration is pending and the hold does not keep other
+    /// processes out: the lock is let go and nothing was written.
     fn load(
         layout: Layout,
         workspace: WorkspaceId,
-        shared: File,
+        held: Held,
         policy: &PeerPolicy,
         registry: &Registry,
         clock: &impl Clock,
         creating: bool,
-    ) -> Result<(Self, OpenReport)> {
+    ) -> Result<Option<(Self, OpenReport)>> {
+        let Held {
+            lock: shared,
+            exclusive,
+        } = held;
         let mut skipped = Vec::new();
         let (snapshot, mut doc) = snapshot::load_newest(&layout, workspace, &mut skipped)?;
         let snapshots_seen = newest_snapshot(&layout, snapshot)?;
@@ -865,7 +989,10 @@ impl Store {
         if let Some(why) = why_read_only(&layout, &doc, registry, None)? {
             skipped.extend(first_skipped);
             let read = (first, skipped, snapshots_seen);
-            return Self::read_only(layout, workspace, doc, snapshot, shared, why, read);
+            return Self::read_only(layout, workspace, doc, snapshot, shared, why, read).map(Some);
+        }
+        if !exclusive && migration_pending(&doc, registry)? {
+            return Ok(None);
         }
 
         #[cfg(test)]
@@ -888,17 +1015,17 @@ impl Store {
             &baseline,
             &mut skipped,
         )?;
-        // Another process may have migrated the document since the first read, and an older
-        // build may have opened it. The open result follows the schema this read loaded and the
-        // slots held now: a newer schema, or an older writer while migrations are pending, opens
-        // read-only, before a log is written or a migration runs. What the open did before the
-        // first verdict was overturned (temporary files removed, a slot taken) stays done.
+        // Another process may have brought a newer schema since the first read. The open result
+        // follows the schema this read loaded and the slots held now: a newer schema, or an older
+        // writer while migrations are pending, opens read-only, before a log is written or a
+        // migration runs. What the open did before the first verdict was overturned (temporary
+        // files removed, a slot taken) stays done.
         if let Some(why) = why_read_only(&layout, &doc, registry, Some(slot.peer))? {
             let read = (loaded, skipped, snapshots_seen);
             let (store, mut report) =
                 Self::read_only(layout, workspace, doc, snapshot, shared, why, read)?;
             report.removed_temp_files = removed_temp_files;
-            return Ok((store, report));
+            return Ok(Some((store, report)));
         }
         // If records that wait for missing predecessors hold or depend on operations of the
         // slot's peer ID, the document does not continue after them and a write would reuse
@@ -925,6 +1052,7 @@ impl Store {
             supported: registry.current(),
             unflushed_foreign: loaded.foreign_to_flush,
             shared: Some(shared),
+            _held_back: None,
             waits: LockWaits::default(),
             usable: true,
             fail_next_rewrite: false,
@@ -948,7 +1076,7 @@ impl Store {
             orphaned: loaded.orphaned,
             removed_temp_files,
         };
-        Ok((store, report))
+        Ok(Some((store, report)))
     }
 
     /// Retires `slot` and takes a new one; the records of the retired peer, read as its own,
@@ -998,6 +1126,17 @@ impl Store {
             removed_temp_files: 0,
         };
         let logged = doc.version()?;
+        // A store an older writer holds back must not keep a later open from migrating, which
+        // takes the workspace exclusively. What a restore sees it by is taken before its share
+        // is let go.
+        let (shared, held_back) = if older_writer.is_some() {
+            let path = layout.root().join(HELD_BACK_LOCK);
+            let held_back = peer_lock::lock_shared(&path, peer_lock::SHARED_WAIT)?;
+            drop(shared);
+            (None, Some(held_back))
+        } else {
+            (Some(shared), None)
+        };
         let store = Self {
             layout,
             workspace,
@@ -1012,7 +1151,8 @@ impl Store {
             },
             supported,
             unflushed_foreign: Vec::new(),
-            shared: Some(shared),
+            shared,
+            _held_back: held_back,
             waits: LockWaits::default(),
             usable: true,
             fail_next_rewrite: false,
@@ -1304,6 +1444,8 @@ impl Store {
     /// whose length is what it was, unless that segment ends in a record that does not check out
     /// (see the module docs). The records are in the logs they came from, so a store
     /// that ends right after has lost none; it flushes those segments before its next append.
+    /// A store an older build holds back takes nothing in while another process has the
+    /// workspace to itself.
     ///
     /// When what was taken in raises the schema version above what this client understands the
     /// store becomes read-only, as a compaction that meets such records does (its peer slot is let
@@ -1328,6 +1470,18 @@ impl Store {
             return Ok(TakenIn::default());
         }
         self.doc.require_committed("taking in local changes")?;
+        // A store that keeps no share of the workspace reads the logs under one, so that no
+        // compaction removes a segment meanwhile. A process that has the workspace to itself is
+        // not waited for: the next call looks.
+        let _for_this_call = if self.shared.is_none() {
+            let path = self.layout.workspace_lock();
+            match peer_lock::lock_shared_within(&path, Duration::ZERO)? {
+                Some(share) => Some(share),
+                None => return Ok(TakenIn::default()),
+            }
+        } else {
+            None
+        };
         let before = self.doc.doc.oplog_vv();
         let mut skipped = Vec::new();
         let result = self.follow_other_logs(&mut skipped);
@@ -1378,9 +1532,10 @@ impl Store {
             .copied()
             .unwrap_or(self.follow.snapshots_seen);
         if newest > self.follow.snapshots_seen {
-            // Another process compacted while this one let go of the lock (a compaction, or the
-            // end of a creation, of this store): the segments it removed are in its snapshot,
-            // and a segment of the same name may be another file. Every log is read again.
+            // Another process compacted while this one did not hold the lock (in a compaction
+            // or at the end of a creation of this store, or between the calls of one an older
+            // build held back): the segments it removed are in its snapshot, and a segment of
+            // the same name may be another file. Every log is read again.
             for (_, mut newer) in
                 snapshot::load_newer(&self.layout, self.workspace, self.follow.snapshots_seen)?
             {
@@ -1796,6 +1951,12 @@ fn newest_snapshot(layout: &Layout, loaded: u64) -> Result<u64> {
 /// is why, the client of the older build that has the workspace open.
 type ReadOnlyWhy = (u32, u32, Option<Client>);
 
+/// Whether an open of `doc` with `registry` has migrations to run that other builds have to be
+/// kept from: a registry that migrates under an open process (see [`Registry::new`]) has none.
+fn migration_pending(doc: &WorkspaceDoc, registry: &Registry) -> Result<bool> {
+    Ok(registry.waits_for_older_writers() && doc.schema_version()? < registry.current())
+}
+
 /// Why an open of `doc` by a build with the migrations of `registry` has to be read-only, or
 /// `None` when it may write: the document is newer, or it has migrations pending while an older
 /// build, other than the holder of `own`, has the workspace open for writing.
@@ -1807,7 +1968,7 @@ fn why_read_only(
 ) -> Result<Option<ReadOnlyWhy>> {
     let doc_version = doc.schema_version()?;
     let supported = registry.current();
-    let older = if doc_version < supported && registry.waits_for_older_writers() {
+    let older = if migration_pending(doc, registry)? {
         peer_lock::older_writer(layout, supported, own)?
     } else {
         None
@@ -2086,6 +2247,7 @@ mod tests {
         static HOOK: Hook = const { std::cell::RefCell::new(None) };
         static RELEASED: Hook = const { std::cell::RefCell::new(None) };
         static SLOTTED: Hook = const { std::cell::RefCell::new(None) };
+        static COPYING: Hook = const { std::cell::RefCell::new(None) };
     }
 
     fn run_hook(slot: &'static std::thread::LocalKey<Hook>) {
@@ -2106,10 +2268,16 @@ mod tests {
         run_hook(&SLOTTED);
     }
 
-    /// Runs the hook a test set, once: what another process does after a creation let go of
-    /// its exclusive hold on the workspace and before it takes the shared one.
+    /// Runs the hook a test set, once: what another process does after a creation or a migrating
+    /// open let go of its exclusive hold on the workspace and before it takes the shared one.
     pub(super) fn between_release_and_retake() {
         run_hook(&RELEASED);
+    }
+
+    /// Runs the hook a test set, once: what another process does while a copy of the document is
+    /// made, after the snapshots were read and before the logs are.
+    pub(super) fn between_snapshots_and_logs_of_a_copy() {
+        run_hook(&COPYING);
     }
 
     #[test]
@@ -2505,6 +2673,9 @@ mod tests {
         assert!(report.read_only && report.migrated.is_empty(), "{report:?}");
         assert_eq!(store.older_writer(), Some(Client::App));
         assert_eq!(store.doc().schema_version().unwrap(), 4);
+        // Held back under the exclusive hold, it keeps neither that nor a share.
+        let lock = Layout::new(&dir).workspace_lock();
+        assert!(peer_lock::try_lock_exclusive(&lock).unwrap().is_some());
         drop(store);
         older.borrow_mut().take();
 
@@ -2512,6 +2683,121 @@ mod tests {
         assert_eq!(report.migrated.len(), 1);
         assert_eq!(store.older_writer(), None);
         assert_eq!(store.doc().schema_version().unwrap(), 5);
+    }
+
+    #[test]
+    fn a_compaction_cannot_take_records_from_under_the_backup_of_a_held_back_store() {
+        let scratch = ScratchDir::new("held-back-backup");
+        let dir = scratch.path().join("ws");
+        let ids = SeededIdSource::new(16);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let workspace = "01900000-0000-7000-8000-000000000001".parse().unwrap();
+        Store::create(&dir, workspace, &ids, &clock).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v4.bin");
+        fs::write(Layout::new(&dir).snapshot(1), fs::read(fixture).unwrap()).unwrap();
+        let held = AuthorContext::new(ids.next_id(), Client::App);
+        let other = AuthorContext::new(ids.next_id(), Client::Cli);
+        let added = person(&ids);
+
+        // An older build has the workspace open while the store under test opens it.
+        let layout = Layout::new(&dir);
+        let peer = PeerId::new(77);
+        fs::create_dir_all(layout.peer_dir(peer)).unwrap();
+        fs::write(layout.peer_owner(peer), b"app\nsomeone\n").unwrap();
+        let older = peer_lock::try_lock_exclusive(&layout.peer_lock(peer)).unwrap();
+        let (mut store, _) = Store::open(&dir, &PeerPolicy::new(held)).unwrap();
+        assert!(store.older_writer().is_some());
+        drop(older);
+        // Another process migrates and writes what the held-back store has not read.
+        let (mut writer, _) = Store::open(&dir, &PeerPolicy::new(other)).unwrap();
+        let meta = CommitMeta::new(
+            ids.next_id(),
+            other,
+            "add_person",
+            Timestamp::from_millis(1_760_000_000_000),
+        );
+        writer.command(&meta, |doc| doc.put_person(&added)).unwrap();
+        drop(writer);
+
+        // While the backup is between the snapshots and the logs, another process compacts.
+        let compacted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (seen, hook_dir) = (std::rc::Rc::clone(&compacted), dir.clone());
+        COPYING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let (mut remote, _) = Store::open(&hook_dir, &PeerPolicy::new(other)).unwrap();
+                seen.set(Some(remote.compact().map(drop)));
+            }));
+        });
+        let dest = scratch.path().join("copy.keelbackup");
+        let options = BackupOptions {
+            replace: false,
+            document_only: true,
+        };
+        let at = Timestamp::from_millis(1_760_000_000_000);
+        store.write_backup(&dest, at, options).unwrap();
+
+        let mut snapshot = Vec::new();
+        BackupArchive::open(&dest)
+            .unwrap()
+            .read_entry(backup::SNAPSHOT_ENTRY, &mut snapshot)
+            .unwrap();
+        let copy = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
+        assert!(
+            copy.get_person(added.id).unwrap().is_some(),
+            "the backup misses a record"
+        );
+        assert_eq!(compacted.take(), Some(Err(StoreError::CompactionBusy)));
+        // The share was for the copy only.
+        let lock = layout.workspace_lock();
+        assert!(peer_lock::try_lock_exclusive(&lock).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_compaction_while_a_migrating_open_lets_go_of_the_lock_leaves_it_a_segment() {
+        let scratch = ScratchDir::new("migrate-gap");
+        let dir = scratch.path().join("ws");
+        let ids = SeededIdSource::new(15);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        let workspace = "01900000-0000-7000-8000-000000000001".parse().unwrap();
+        Store::create(&dir, workspace, &ids, &clock).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v4.bin");
+        fs::write(Layout::new(&dir).snapshot(1), fs::read(fixture).unwrap()).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::App);
+        let other = AuthorContext::new(ids.next_id(), Client::Cli);
+        let added = person(&ids);
+
+        // Between the two halves of the hand-back another process opens the migrated workspace
+        // and compacts it, which removes the segment the migration was written to.
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (seen, hook_dir) = (std::rc::Rc::clone(&ran), dir.clone());
+        RELEASED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let (mut remote, _) = Store::open(&hook_dir, &PeerPolicy::new(other)).unwrap();
+                remote.compact().unwrap();
+                seen.set(true);
+            }));
+        });
+        let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert!(ran.get(), "the other process ran in the gap");
+        assert_eq!(report.migrated.len(), 1);
+
+        let segment = store.writing().unwrap().writer.path().to_path_buf();
+        assert!(
+            segment.is_file(),
+            "the store writes to a segment that exists"
+        );
+        let meta = CommitMeta::new(
+            ids.next_id(),
+            author,
+            "add_person",
+            Timestamp::from_millis(1_760_000_000_000),
+        );
+        store.command(&meta, |doc| doc.put_person(&added)).unwrap();
+        drop(store);
+
+        let (store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        assert!(report.is_clean(), "{:?}", report.skipped);
+        assert!(store.doc().get_person(added.id).unwrap().is_some());
     }
 
     #[test]

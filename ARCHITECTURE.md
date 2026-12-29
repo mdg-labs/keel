@@ -425,8 +425,21 @@ writing process holds, next to the lock of its peer slot, a lock file named afte
 its build writes (`writes-v<N>.lock`); a held slot without one for this build's version or a later
 one belongs to an older build, which includes every build that records nothing. The open is then
 read-only, writes nothing, indexes nothing, and refuses every change with a message that names the
-older process; an open after that process has let go migrates. No process is told anything: an older
-build that opens the workspace after the newer one has looked is not seen.
+older process; an open after that process has let go migrates, also while processes that were held
+back are still open. No process is told anything.
+
+Nor can an older build start writing while a migration runs. Every build takes `workspace.lock`
+shared before it reads the document, so an open with a migration pending holds it exclusively from
+before it reads the document it migrates until the last step is flushed; `migration.lock` lets one
+such open go at a time. A build that opens meanwhile waits and then finds the document migrated,
+which is read-only for it, or is refused. A process that keeps the workspace open and holds no
+older writer's slot makes the migrating open fail, having written nothing, until it has let go.
+Every other open takes the lock shared.
+
+A process that an older build holds back therefore keeps no share of `workspace.lock`: it takes
+one only while it reads the folder (taking in changes, a backup). What keeps a restore from moving
+the folder under it is a share of `held-back.lock`, which it holds while it is open and which only
+a restore tries, exclusively (ADR-0014, point 7).
 
 Before the first pending migration of a writing open runs, the store writes a backup of the
 document as it was, so that a person can go back to the previous Keel version with a writable
@@ -642,8 +655,10 @@ How to install the two programs, register the server in Claude Code and use them
     the system author (the CLI reports a repair in a note) and a missing index is rebuilt, unless
     the workspace opens read-only (a newer Keel's, or one an older build holds back from being
     migrated, section 4), which changes none of this. A
-    workspace another process has open is read; an open waits up to 2 s for a compaction or
-    creation in another process and then fails with a storage error.
+    workspace another process has open is read; an open waits up to 2 s for a compaction,
+    creation or migration in another process and then fails with a storage error. An open that has
+    a migration to run fails with one too while another process keeps the workspace open
+    (section 4).
   - *Query and exec:* `keel query` and `keel exec` read one core `Query` or `Command` as JSON from
     an argument, from `--file <path>` or from standard input (`-`; a UTF-8 byte order mark in
     front is ignored) and print the core's `QueryResult` or `Executed` as one JSON value, with or
@@ -836,7 +851,8 @@ is killed leaves no half workspace. One that fails clears what it wrote and leav
 only `workspace.lock`, which is not a workspace; the lock file stays because a process that waits
 for it has it open already. A workspace that is there already is refused; on request
 (`--set-aside-existing`) its folder is moved to `replaced/` of the data directory first, only while
-no process has it open. No workspace folder is deleted (ADR-0014, point 12).
+no process has it open: neither `workspace.lock` nor, for a process an older build holds back,
+`held-back.lock`, and no peer slot. No workspace folder is deleted (ADR-0014, point 12).
 
 ## 9. Quality: tests and CI
 

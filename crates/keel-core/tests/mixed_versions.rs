@@ -1,6 +1,7 @@
 //! Builds of different versions on one workspace: a build with a newer document schema that
 //! opens a workspace an older build has open for writing migrates nothing and leaves that build's
-//! index file alone, and the next open after the older build let go migrates.
+//! index file alone, and the next open after the older build let go migrates. A build that is still
+//! opening, with no peer slot yet, is not migrated under either.
 //!
 //! The older build is stood in for by what it holds: the workspace lock, the lock of its peer
 //! slot and, for a build that records its schema version, the lock of that record. Every test
@@ -12,12 +13,14 @@ mod mixed_versions {
     use std::collections::BTreeMap;
     use std::fs::{self, File};
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
 
     use keel_core::{
         AgentIdentity, Client, Core, KeelError, PersonKind, Query, QueryResult, WorkspaceSummary,
         index_file_name,
     };
     use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
+    use keel_store::test_support::on_lock_busy;
     use keel_store::{CURRENT_SCHEMA_VERSION, Store};
 
     use crate::common::{TempDir, author, config, create, create_person, person};
@@ -178,16 +181,9 @@ mod mixed_versions {
             let _older = other_process(&dir, name, None);
             older_index(&dir);
             let before = files(&dir);
-            let summary = WorkspaceSummary {
-                id: Some(workspace_id()),
-                dir: dir.clone(),
-                name: None,
-                read_only: false,
-                problem: None,
-            };
             let identity = AgentIdentity::new("Claude", client).unwrap();
 
-            let mut core = Core::open_as_agent(&summary, &identity).unwrap();
+            let mut core = Core::open_as_agent(&summary(&dir), &identity).unwrap();
 
             let shown = if client == Client::Cli {
                 "(keel)"
@@ -219,17 +215,93 @@ mod mixed_versions {
         assert_eq!(schema_version(&core), OLDER);
     }
 
+    fn summary(dir: &Path) -> WorkspaceSummary {
+        WorkspaceSummary {
+            id: Some(workspace_id()),
+            dir: dir.to_path_buf(),
+            name: None,
+            read_only: false,
+            problem: None,
+        }
+    }
+
+    /// Asserts that an open failed because another process keeps the workspace open.
+    fn assert_in_use(opened: Result<Core, KeelError>) {
+        match opened {
+            Err(KeelError::Storage(message)) => {
+                assert!(message.contains("has the workspace open"), "{message}");
+            }
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("the workspace opened"),
+        }
+    }
+
     #[test]
-    fn a_holder_that_writes_this_schema_does_not_hold_the_migration_back() {
+    fn a_holder_that_writes_this_schema_is_not_taken_for_an_older_writer() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         workspace_at_v4(&dir);
-        let _peer = other_process(&dir, "app", Some(CURRENT_SCHEMA_VERSION));
+        let peer = other_process(&dir, "app", Some(CURRENT_SCHEMA_VERSION));
+
+        // It keeps the workspace open, so it cannot be migrated; the open is not the read-only
+        // one an older writer causes.
+        assert_in_use(Core::open(&dir, config(1, 11)));
+        drop(peer);
 
         let core = Core::open(&dir, config(1, 11)).unwrap();
-
         assert!(!core.is_read_only());
         assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn an_older_build_that_has_not_taken_its_slot_yet_is_not_migrated_under() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        // An older build between taking the workspace lock and taking its peer slot.
+        let older = lock_file(&dir.join("workspace.lock"));
+        older.lock_shared().unwrap();
+        older_index(&dir);
+        let before = files(&dir);
+        let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+
+        assert_in_use(Core::open(&dir, config(1, 11)));
+        assert_in_use(Core::open_as_agent(&summary(&dir), &identity));
+        assert_eq!(files(&dir), before, "something was written");
+
+        drop(older);
+        let core = Core::open_as_agent(&summary(&dir), &identity).unwrap();
+        assert!(!core.is_read_only());
+        assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn an_older_build_that_takes_its_slot_while_the_open_waits_holds_the_migration_back() {
+        for as_agent in [false, true] {
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            workspace_at_v4(&dir);
+            let workspace = lock_file(&dir.join("workspace.lock"));
+            workspace.lock_shared().unwrap();
+            let older = Arc::new(Mutex::new(None));
+            let (slot, other_dir) = (Arc::clone(&older), dir.clone());
+            let _hook = on_lock_busy(move || {
+                *slot.lock().unwrap() = Some(other_process(&other_dir, "app", None));
+            });
+
+            let core = if as_agent {
+                let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+                Core::open_as_agent(&summary(&dir), &identity)
+            } else {
+                Core::open(&dir, config(1, 11))
+            }
+            .unwrap();
+
+            assert!(older.lock().unwrap().is_some(), "the open did not wait");
+            assert!(core.is_read_only());
+            assert_eq!(core.older_writer(), Some(Client::App));
+            assert_eq!(schema_version(&core), OLDER);
+        }
     }
 
     #[test]
@@ -266,6 +338,49 @@ mod mixed_versions {
         let author = core.author();
         core.execute(&author, create_person(PersonKind::Human, "Grace"))
             .unwrap();
+    }
+
+    #[test]
+    fn a_held_back_core_that_stays_open_does_not_stop_the_next_open_from_migrating() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        let older = other_process(&dir, "app", None);
+        older_index(&dir);
+        let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+        let mut held_back = Core::open_as_agent(&summary(&dir), &identity).unwrap();
+        let mut also_held_back = Core::open(&dir, config(2, 12)).unwrap();
+        assert!(held_back.is_read_only() && also_held_back.is_read_only());
+        drop(older);
+
+        let mut core = Core::open(&dir, config(1, 11)).unwrap();
+
+        assert!(!core.is_read_only());
+        assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+        let author = core.author();
+        core.execute(&author, create_person(PersonKind::Human, "Grace"))
+            .unwrap();
+        let written = files(&dir);
+
+        // The cores that were held back read what the migrating one wrote and stay read-only.
+        for held in [&mut held_back, &mut also_held_back] {
+            assert!(held.take_in_local_changes().unwrap().changed);
+            assert_eq!(schema_version(held), CURRENT_SCHEMA_VERSION);
+            assert_eq!(
+                held.canonical_export().unwrap(),
+                core.canonical_export().unwrap()
+            );
+            assert!(held.is_read_only());
+            let author = held.author();
+            let refused = held
+                .execute(&author, create_person(PersonKind::Human, "Hopper"))
+                .unwrap_err();
+            assert!(
+                matches!(refused, KeelError::OlderWriter { .. }),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(files(&dir), written, "a held-back core wrote");
     }
 
     #[test]

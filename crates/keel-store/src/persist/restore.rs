@@ -16,9 +16,11 @@
 //!    cannot be read as a workspace and is not an unfinished creation (a damaged one). With one
 //!    of them there and no request to set it aside, the restore is refused with [`StoreError::WorkspaceExists`]. With the
 //!    request, each has to be free of processes: its `workspace.lock` is taken exclusively,
-//!    which every open of any build holds shared, and held until the folder is moved, and no
-//!    peer slot of it is held. A lock that is held, or that cannot be asked about, refuses the
-//!    restore with [`StoreError::WorkspaceInUse`], before anything of the backup is written.
+//!    which every open process holds shared, and held until the folder is moved; its
+//!    `held-back.lock`, which a process an older build holds back keeps instead, can be taken
+//!    exclusively too; and no peer slot of it is held. A lock that is held, or that cannot be
+//!    asked about, refuses the restore with [`StoreError::WorkspaceInUse`], before anything of
+//!    the backup is written.
 //! 3. The new folder is made by the creation sequence (the `create` module): its lock is held,
 //!    `workspace.creating` holds the backup's `workspace.json`, `workspace.restoring` says that
 //!    `attachments/` will hold copies, and the snapshot and the attachments are written and
@@ -55,7 +57,7 @@ use super::layout::{
     Layout, REPLACED_DIR, WORKSPACES_DIR, io_err, parse_workspace_file, read_creating_file,
     read_workspace_file, sync_dir, write_atomic,
 };
-use super::{peek_workspace, peer_lock, snapshot};
+use super::{HELD_BACK_LOCK, peek_workspace, peer_lock, snapshot};
 use crate::doc::WorkspaceDoc;
 use crate::error::StoreError;
 
@@ -411,6 +413,19 @@ fn hold(dir: &Path) -> Result<File> {
     let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), peer_lock::EXCLUSIVE_WAIT)
         .map_err(unknown)?
         .ok_or_else(open)?;
+    // A process an older build holds back keeps no share of that lock between its calls and
+    // holds this one instead. No other one can take it while the workspace lock is held, so it
+    // is let go at once. Only a file that is there is tried: the folder gets none from here.
+    let held_back = layout.root().join(HELD_BACK_LOCK);
+    if held_back
+        .try_exists()
+        .map_err(|err| unknown(io_err(&held_back, &err)))?
+        && peer_lock::lock_exclusive(&held_back, peer_lock::EXCLUSIVE_WAIT)
+            .map_err(unknown)?
+            .is_none()
+    {
+        return Err(open());
+    }
     if peer_lock::another_holds_a_slot(&layout, None).map_err(unknown)? {
         return Err(open());
     }

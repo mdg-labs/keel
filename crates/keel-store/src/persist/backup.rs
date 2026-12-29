@@ -67,7 +67,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::create::{missing_directories, sync_parents};
 use super::layout::{Layout, flush_file, io_err, read_workspace_bytes, sync_dir};
-use super::{LogPosition, SkipKind, Skipped, Store, load_logs, snapshot};
+use super::{LogPosition, SkipKind, Skipped, Store, load_logs, peer_lock, snapshot};
 use crate::doc::{Version, WorkspaceDoc};
 use crate::entities::read_workspace_row;
 use crate::error::StoreError;
@@ -178,9 +178,10 @@ impl Store {
     /// it, [`StoreError::BackupInsideWorkspace`] for a destination in the workspace folder,
     /// [`StoreError::Unusable`], [`StoreError::Io`] when a file of the workspace cannot be read
     /// or is not a plain file, when a snapshot newer than the one the document is based on is
-    /// damaged, or when the backup cannot be written. Nothing is at `dest` then that was not
-    /// there before, except when the flush after the move fails: the error is returned and the
-    /// whole backup is at `dest`.
+    /// damaged, or when the backup cannot be written. [`StoreError::WorkspaceLocked`] for a store
+    /// an older build holds back, while another process has the workspace to itself past the
+    /// wait. Nothing is at `dest` then that was not there before, except when the flush after the
+    /// move fails: the error is returned and the whole backup is at `dest`.
     pub fn write_backup(
         &mut self,
         dest: &Path,
@@ -320,13 +321,22 @@ impl Store {
     }
 
     /// A copy of the document in memory with what is on disk read into it: every snapshot
-    /// newer than the one the document is based on, then every log. The shared workspace lock
-    /// this store holds keeps a compaction from removing a segment meanwhile.
+    /// newer than the one the document is based on, then every log. A share of the workspace
+    /// lock keeps a compaction from removing a segment meanwhile: the one this store holds, or,
+    /// for a store that keeps none (an older build held it back), one taken for the copy.
     fn copy_with_local_changes(&mut self) -> Result<Copied> {
+        let _for_the_copy = if self.shared.is_none() {
+            let path = self.layout.workspace_lock();
+            Some(peer_lock::lock_shared(&path, self.waits.shared)?)
+        } else {
+            None
+        };
         let mut doc = WorkspaceDoc::from_snapshot(&self.doc.export_snapshot()?)?;
         for (_, mut newer) in snapshot::load_newer(&self.layout, self.workspace, self.snapshot)? {
             doc.import(&newer.export_snapshot()?)?;
         }
+        #[cfg(test)]
+        super::tests::between_snapshots_and_logs_of_a_copy();
         let baseline = doc.doc.oplog_vv();
         let mut skipped = Vec::new();
         let loaded = load_logs(

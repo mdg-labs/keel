@@ -229,8 +229,8 @@
 //! nor indexed, queries answer from the document, and [`Core::execute`] returns
 //! [`KeelError::OlderWriter`], whose message names the older process
 //! ([`Core::older_writer_notice`]). It stays read-only until it is opened again; an open after the
-//! older process has let go migrates. The `keel-store` persistence docs say how such a process is
-//! told and which one is not seen.
+//! older process has let go migrates, also while this core is still open. The `keel-store`
+//! persistence docs say how such a process is told and how one that is still opening is kept out.
 //!
 //! # Compaction
 //!
