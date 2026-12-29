@@ -53,6 +53,7 @@ const TARGETS = [
   { value: "type", label: "Type" },
   { value: "parent", label: "Parent" },
   { value: "status", label: "Status" },
+  { value: "priority", label: "Priority" },
   { value: "assignees", label: "Assignees" },
   { value: "start", label: "Start date" },
   { value: "due", label: "Due date" },

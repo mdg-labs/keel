@@ -1209,6 +1209,7 @@ export type CsvImportRow_Deserialize = {
 	parent?: CsvImportParent | null,
 	/**  The name of the status, or `None` for the workflow's initial one. */
 	status?: string | null,
+	priority?: Priority | null,
 	assignees: string[],
 	start_date?: LocalDate | null,
 	due_date?: LocalDate | null,
@@ -1226,6 +1227,7 @@ export type CsvImportRow_Serialize = {
 	parent: CsvImportParent | null,
 	/**  The name of the status, or `None` for the workflow's initial one. */
 	status: string | null,
+	priority: Priority | null,
 	assignees: string[],
 	start_date: LocalDate | null,
 	due_date: LocalDate | null,

@@ -2346,17 +2346,17 @@ fn the_types_of_the_csv_import_keep_their_json_form() {
         );
     }
 
-    let csv = "title;status;x\nA;Nowhere;1\nB;;2\n";
+    let csv = "title;status;x;priority\nA;Nowhere;1;high\nB;;2;\n";
     let planned = core
         .plan_csv_import(project, csv.as_bytes(), &CsvImportOptions::default())
         .unwrap();
     let mut value = serde_json::to_value(&planned).unwrap();
     assert_eq!(value["project"].take(), json!(project.to_string()));
-    let row = |number: u64, title: &str| {
+    let row = |number: u64, title: &str, priority: Option<&str>| {
         json!({
             "row": number, "type": "task", "title": title, "parent": null, "status": null,
-            "assignees": [], "start_date": null, "due_date": null, "fields": [],
-            "description": "",
+            "priority": priority, "assignees": [], "start_date": null, "due_date": null,
+            "fields": [], "description": "",
         })
     };
     assert_eq!(
@@ -2368,9 +2368,10 @@ fn the_types_of_the_csv_import_keep_their_json_form() {
                 {"column": "title", "kind": "fixed", "target": "title", "field": null},
                 {"column": "status", "kind": "fixed", "target": "status", "field": null},
                 {"column": "x", "kind": "unmapped", "target": null, "field": null},
+                {"column": "priority", "kind": "fixed", "target": "priority", "field": null},
             ],
             "ignored_columns": ["x"],
-            "rows": [row(2, "A"), row(3, "B")],
+            "rows": [row(2, "A", Some("high")), row(3, "B", None)],
             "problems": [{
                 "row": 2,
                 "column": "status",

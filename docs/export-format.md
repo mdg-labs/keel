@@ -427,8 +427,9 @@ enabled. It does not bring back:
   item out, includes the new one;
 - what a CSV export does not hold, such as dependencies and attachments.
 
-The app's dialog reads the priority from a column named `priority`; it has no target to choose for
-it, and its preview does not show the priorities.
+Before anything is written, the preview of the app's dialog and `keel import csv --dry-run` show
+the priority of each row they list. The dialog reads it from a column named `priority`, or from
+the column that "Priority" is chosen for.
 
 A cell that names a deleted person or option, which the export still writes by name, is a problem
 of the import, as is a name that two live people, statuses or options bear, and a name that holds

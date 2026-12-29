@@ -229,6 +229,7 @@ pub struct CsvImportRow {
     pub parent: Option<CsvImportParent>,
     /// The name of the status, or `None` for the workflow's initial one.
     pub status: Option<String>,
+    pub priority: Option<Priority>,
     pub assignees: Vec<String>,
     pub start_date: Option<LocalDate>,
     pub due_date: Option<LocalDate>,
@@ -244,7 +245,6 @@ pub struct CsvImportRow {
 struct RowValues {
     under: Under,
     status: Option<StatusId>,
-    priority: Option<Priority>,
     assignees: BTreeSet<PersonId>,
     fields: BTreeMap<FieldId, Value>,
 }
@@ -460,7 +460,7 @@ fn plan_rows(
                     assignees: row.values.assignees.clone(),
                     start_date: row.start_date,
                     due_date: row.due_date,
-                    priority: row.values.priority,
+                    priority: row.priority,
                     fields: row.values.fields.clone(),
                 },
                 env,
@@ -1390,7 +1390,7 @@ impl<'a> Reading<'a> {
             }
         }
 
-        self.priority(record, &mut values);
+        let priority = self.priority(record);
         let assignees = self.assignees(record, &mut values)?;
         let start_date = self.date(record, Target::Start);
         let due_date = self.date(record, Target::Due);
@@ -1430,6 +1430,7 @@ impl<'a> Reading<'a> {
                 title,
                 parent: None,
                 status,
+                priority,
                 assignees,
                 start_date,
                 due_date,
@@ -1441,15 +1442,13 @@ impl<'a> Reading<'a> {
         ))
     }
 
-    fn priority(&mut self, record: &Record, values: &mut RowValues) {
-        let Some((at, cell)) = self.cell(record, Target::Priority) else {
-            return;
-        };
+    fn priority(&mut self, record: &Record) -> Option<Priority> {
+        let (at, cell) = self.cell(record, Target::Priority)?;
         let wanted = fold(cell);
         if wanted.is_empty() {
-            return;
+            return None;
         }
-        values.priority = [
+        let priority = [
             Priority::Low,
             Priority::Medium,
             Priority::High,
@@ -1457,10 +1456,11 @@ impl<'a> Reading<'a> {
         ]
         .into_iter()
         .find(|priority| priority_text(*priority) == wanted);
-        if values.priority.is_none() {
+        if priority.is_none() {
             let reason = format!("{} is not low, medium, high or urgent", shown(cell.trim()));
             self.problem(record.row, Some(at), reason);
         }
+        priority
     }
 
     fn assignees(

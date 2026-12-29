@@ -201,6 +201,73 @@ describe("Import from CSV", () => {
     expect(shell.state.items.map((item) => item.start_date)).toEqual(["2027-04-01", null]);
   });
 
+  it("previews each row's priority, and sets an ignored column back to Priority", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "priority"],
+      rows: [
+        ["Plant beans", " HIGH "],
+        ["Water them", ""],
+      ],
+    });
+    await startFromMenu();
+    const high = preview().getByRole("cell", { name: "High", exact: true });
+
+    await expect.element(targetOf(2, "priority")).toHaveTextContent("Priority");
+    await expect.element(high).toBeInTheDocument();
+    expect(high.element().querySelector("[data-priority=high]")).not.toBeNull();
+
+    await choose(2, "priority", "Ignore");
+    await expect.element(high).not.toBeInTheDocument();
+
+    await choose(2, "priority", "Priority");
+    await expect
+      .poll(() => calls(shell, "import_csv_plan").at(-1))
+      .toEqual({
+        path: FILE,
+        project: "p1",
+        mapping: [{ position: 1, column: "priority", target: "priority" }],
+      });
+    await expect.element(targetOf(2, "priority")).toHaveTextContent("Priority");
+    await expect.element(high).toBeInTheDocument();
+  });
+
+  it("offers Priority for a column of another name", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "Urgency"],
+      rows: [["Plant beans", "urgent"]],
+    });
+    await startFromMenu();
+
+    await choose(2, "Urgency", "Priority");
+
+    await expect
+      .element(preview().getByRole("cell", { name: "Urgent", exact: true }))
+      .toBeInTheDocument();
+  });
+
+  it("creates each task with the priority the preview showed for its row", async () => {
+    const shell = seed();
+    shell.state.csvFiles.set(FILE, {
+      header: ["title", "priority"],
+      rows: [
+        ["Plant beans", "high"],
+        ["Water them", ""],
+        ["Mend the fence", "Urgent"],
+      ],
+    });
+    await startFromMenu();
+    await importButton().click();
+    await expect.element(text("3 tasks created")).toBeInTheDocument();
+
+    expect(shell.state.items.map((item) => [item.title, item.priority])).toEqual([
+      ["Plant beans", "high"],
+      ["Water them", null],
+      ["Mend the fence", "urgent"],
+    ]);
+  });
+
   it("lists every problem with row, column and reason, and imports only once there is none", async () => {
     const shell = seed();
     shell.state.csvFiles.set(FILE, {

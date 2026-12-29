@@ -165,6 +165,7 @@ const CSV_TARGETS = [
   "type",
   "parent",
   "status",
+  "priority",
   "assignees",
   "start",
   "due",
@@ -262,6 +263,7 @@ function planCsv(
       title: "",
       parent: null,
       status: null,
+      priority: null,
       assignees: [],
       start_date: null,
       due_date: null,
@@ -284,6 +286,11 @@ function planCsv(
         const status = statuses.find((one) => fold(one.name) === fold(cell));
         if (status) row.status = status.name;
         else problem(`no status of the project's workflow is named "${cell}"`);
+      } else if (target === "priority" && cell.trim() !== "") {
+        const priority = fold(cell);
+        if (priority === "low" || priority === "medium" || priority === "high" || priority === "urgent") {
+          row.priority = priority;
+        } else problem(`"${cell.trim()}" is not low, medium, high or urgent`);
       } else if ((target === "start" || target === "due") && cell.trim() !== "") {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(cell)) problem(`"${cell}" is not a date YYYY-MM-DD`);
         else if (target === "start") row.start_date = cell;
@@ -1570,6 +1577,7 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
       const id = `imported-${version}-${index}`;
       state.items.push({
         ...node(id, row.type, `IMP-${state.items.length + 1}`, row.title),
+        priority: row.priority,
         start_date: row.start_date,
         due_date: row.due_date,
       });

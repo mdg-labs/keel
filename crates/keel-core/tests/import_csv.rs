@@ -649,6 +649,30 @@ mod import_csv {
     }
 
     #[test]
+    fn the_plan_lists_the_priority_each_row_will_be_created_with() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let csv = "key,title,type,priority,parent\n\
+                   b,Child,subtask, HIGH ,a\n\
+                   a,Parent,task,urgent,\n\
+                   c,None,,,\n";
+
+        let planned = plan(&core, keel, csv);
+
+        assert_eq!(planned.problems, []);
+        let listed: Vec<_> = planned.rows.iter().map(|row| row.priority).collect();
+        assert_eq!(listed, [Some(Priority::High), Some(Priority::Urgent), None]);
+        let wire = serde_json::to_value(&planned).unwrap();
+        assert_eq!(wire["rows"][0]["priority"], "high");
+        assert_eq!(wire["rows"][2]["priority"], json!(null));
+        let done = core.apply_csv_import(&author(1), &planned).unwrap();
+        assert_eq!(priorities(&core, &done), listed);
+
+        let unread = plan(&core, keel, "title,priority\nA,P1\n");
+        assert_eq!(unread.rows[0].priority, None);
+    }
+
+    #[test]
     fn map_reads_leaves_out_and_tells_apart_the_priority_column() {
         let tmp = TempDir::new();
         let (mut core, keel) = home(&tmp.path("ws"));
@@ -2266,7 +2290,8 @@ mod import_csv {
             value["rows"][0],
             json!({
                 "row": 2, "type": "epic", "title": "A", "parent": null, "status": "Done",
-                "assignees": ["Bea"], "start_date": null, "due_date": "2026-12-31",
+                "priority": null, "assignees": ["Bea"], "start_date": null,
+                "due_date": "2026-12-31",
                 "fields": [], "description": "Text",
             })
         );

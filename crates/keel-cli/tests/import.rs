@@ -514,3 +514,44 @@ fn priorities_go_through_export_csv_and_import_csv() {
         ]
     );
 }
+
+#[test]
+fn a_dry_run_lists_the_priority_of_each_row() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    let path = file(
+        &data,
+        "priorities.csv",
+        "title,status,priority,assignees\nPressing,To do, URGENT ,Bea\nWhenever,,,\n",
+    );
+    let before = state(&mut core);
+    let dry_run = ["import", "csv", &path, "--project", "KEEL", "--dry-run"];
+
+    let text = ok(&data, &dry_run).stdout;
+
+    assert_eq!(
+        text,
+        "Dry run: 2 items would be created; nothing is written.\n\
+         Columns read: title, status, priority, assignees\n\
+         \x20 row 2  task  Pressing  status To do  priority urgent  assignees Bea\n\
+         \x20 row 3  task  Whenever\n"
+    );
+    let value = ok(&data, &[&["--json"][..], &dry_run].concat()).json();
+    assert_eq!(value["rows"][0]["priority"], "urgent");
+    assert_eq!(value["rows"][1].get("priority"), Some(&json!(null)));
+    assert_eq!(state(&mut core), before);
+}
+
+#[test]
+fn the_help_of_map_names_the_priority_target() {
+    let data = TempDir::new();
+
+    let help = ok(&data, &["import", "csv", "--help"]).stdout;
+
+    let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("status, priority, assignees"), "{help}");
+    assert!(
+        words.contains("field:priority for a field called priority"),
+        "{help}"
+    );
+}

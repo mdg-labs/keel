@@ -403,7 +403,8 @@ meanwhile), nothing is imported and the error has the kind `conflict`: run the c
 
 With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
 `rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
-`value`). A row of the plan does not list its priority, in text or in JSON. `columns` lists every
+`value`). A row's `priority` is `low`, `medium`, `high`, `urgent` or `null`, and in the text output
+the line of a row with a priority says `priority <level>`. `columns` lists every
 column of the file in the order of the header, each with:
 
 | Key | Value |

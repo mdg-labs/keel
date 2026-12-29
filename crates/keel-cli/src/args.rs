@@ -406,9 +406,10 @@ pub struct ImportCsvArgs {
     /// The project the tasks are created in (key prefix, name or ID)
     #[arg(long, value_name = "KEY")]
     pub project: String,
-    /// Read a column as this target: key, title, type, parent, status, assignees, start, due,
-    /// description or a field of the project (field:NAME for a field named like one of those).
-    /// With no target (COLUMN=) the column is not read. Repeat for several columns
+    /// Read a column as this target: key, title, type, parent, status, priority, assignees,
+    /// start, due, description or a field of the project (field:NAME for a field named like one
+    /// of those, so field:priority for a field called priority). With no target (COLUMN=) the
+    /// column is not read. Repeat for several columns
     #[arg(long, value_name = "COLUMN=TARGET", value_parser = parse_mapping)]
     pub map: Vec<CsvColumnMapping>,
     /// What separates the cells, , or ; [default: read from the header line]

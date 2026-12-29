@@ -264,8 +264,8 @@ mod tests {
     use std::time::Duration;
 
     use keel_core::{
-        AuthorContext, Client, Command, CsvColumnKind, Filter, ItemQuery, Predicate, Query,
-        QueryResult,
+        AuthorContext, Client, Command, CsvColumnKind, Filter, ItemQuery, Predicate, Priority,
+        Query, QueryResult,
     };
     use tauri::test::{MockRuntime, mock_app};
     use tauri::{Listener, Manager};
@@ -480,6 +480,20 @@ mod tests {
         assert_eq!(mapped.columns[1].kind, CsvColumnKind::Ignored);
         assert_eq!(mapped.rows[0].values.title, "First");
         assert_eq!(app.titles(alpha), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_plan_answers_the_priority_of_each_row() {
+        let app = App::new();
+        let alpha = app.project("Alpha", "ALPHA");
+        let path = app.file("a.csv", "title,Prio\nFirst,HIGH\nSecond,\n");
+
+        let shown = app
+            .plan(&path, alpha, &[map(1, "Prio", "priority")])
+            .unwrap();
+
+        let priorities: Vec<_> = shown.rows.iter().map(|row| row.values.priority).collect();
+        assert_eq!(priorities, [Some(Priority::High), None]);
     }
 
     #[test]

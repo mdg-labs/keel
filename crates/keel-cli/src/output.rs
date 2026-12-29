@@ -235,6 +235,9 @@ fn import_row_line(out: &mut String, row: &CsvImportRow) {
     if let Some(status) = &row.status {
         let _ = write!(out, "  status {}", clean(status));
     }
+    if let Some(priority) = &row.priority {
+        let _ = write!(out, "  priority {}", tag(priority));
+    }
     if !row.assignees.is_empty() {
         let names: Vec<String> = row.assignees.iter().map(|name| clean(name)).collect();
         let _ = write!(out, "  assignees {}", names.join("; "));
