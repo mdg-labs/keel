@@ -189,7 +189,8 @@ mod export {
         })
     }
 
-    /// Adds an attachment below the command layer, since no command adds one yet.
+    /// Adds an attachment below the command layer: the golden file pins a reference to content
+    /// the store does not hold, which `Command::AddAttachment` refuses.
     fn attach(core: Core, dir: &Path, item: NodeId) -> Core {
         drop(core);
         let (mut store, _) = Store::open(dir, &PeerPolicy::new(author(1))).unwrap();
