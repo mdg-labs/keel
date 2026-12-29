@@ -27,7 +27,8 @@ use ::csv::{ByteRecord, ReaderBuilder};
 use keel_domain::node::TITLE_MAX_CHARS;
 use keel_domain::{
     AuthorContext, FieldDef, FieldId, FieldLookup, FieldType, LocalDate, NodeError, NodeId,
-    NodeKey, NodeKind, PersonId, StatusId, Write, allowed_parent, check_required, validate_raw,
+    NodeKey, NodeKind, PersonId, Priority, StatusId, Write, allowed_parent, check_required,
+    validate_raw,
 };
 use keel_store::WorkspaceDoc;
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,8 @@ use serde_json::Value;
 use crate::commands::{BatchPlanner, Command, Env, LastRanks, Place, Plan};
 use crate::core::{Core, Executed};
 use crate::csv::{
-    AFTER_FIELDS, BEFORE_FIELDS, SEPARATOR, check_live_project, kind_text, unguarded,
+    AFTER_FIELDS, BEFORE_FIELDS, PRIORITY, SEPARATOR, check_live_project, kind_text, priority_text,
+    unguarded,
 };
 use crate::error::{KeelError, ValidationError};
 use crate::event::Version;
@@ -87,10 +89,10 @@ impl CsvDelimiter {
 pub struct CsvColumnMapping {
     /// The name of the column in the header row, compared ignoring case.
     pub column: String,
-    /// `key`, `title`, `type`, `parent`, `status`, `assignees`, `start`, `due`, `description`,
-    /// or a field of the project by name or ID; `field:<name or ID>` is a field whose name is
-    /// one of those words. Empty, or only white space, means the column is not read: no field
-    /// can have such a name.
+    /// `key`, `title`, `type`, `parent`, `status`, `priority`, `assignees`, `start`, `due`,
+    /// `description`, or a field of the project by name or ID; `field:<name or ID>` is a field
+    /// whose name is one of those words. Empty, or only white space, means the column is not
+    /// read: no field can have such a name.
     pub target: String,
 }
 
@@ -220,6 +222,7 @@ pub struct CsvImportRow {
 struct RowValues {
     under: Under,
     status: Option<StatusId>,
+    priority: Option<Priority>,
     assignees: BTreeSet<PersonId>,
     fields: BTreeMap<FieldId, Value>,
 }
@@ -434,7 +437,7 @@ fn plan_rows(
                     assignees: row.values.assignees.clone(),
                     start_date: row.start_date,
                     due_date: row.due_date,
-                    priority: None,
+                    priority: row.values.priority,
                     fields: row.values.fields.clone(),
                 },
                 env,
@@ -758,6 +761,7 @@ enum Target {
     Kind,
     Parent,
     Status,
+    Priority,
     Assignees,
     Start,
     Due,
@@ -772,6 +776,7 @@ const BEFORE_TARGETS: [Target; BEFORE_FIELDS.len()] = [
     Target::Kind,
     Target::Parent,
     Target::Status,
+    Target::Priority,
     Target::Assignees,
     Target::Start,
     Target::Due,
@@ -982,9 +987,8 @@ impl Columns<'_> {
 
     /// Whether the column at `at` stands where the export writes the fields.
     fn between(&self, at: usize) -> bool {
-        is_exported(self.header)
-            && at >= BEFORE_FIELDS.len()
-            && at < self.header.len() - AFTER_FIELDS.len()
+        exported_fields_start(self.header)
+            .is_some_and(|start| at >= start && at < self.header.len() - AFTER_FIELDS.len())
     }
 
     /// Reads by their names the columns no mapping speaks of.
@@ -1058,18 +1062,30 @@ impl Columns<'_> {
     }
 }
 
-/// Whether the header begins and ends with the fixed columns of the export.
-fn is_exported(header: &[String]) -> bool {
-    header.len() >= BEFORE_FIELDS.len() + AFTER_FIELDS.len()
-        && header
-            .iter()
-            .zip(BEFORE_FIELDS)
-            .all(|(name, fixed)| fold(name) == fixed)
-        && header
-            .iter()
-            .rev()
-            .zip(AFTER_FIELDS.iter().rev())
-            .all(|(name, fixed)| fold(name) == *fixed)
+/// Where the fields start in a header that begins and ends with the fixed columns of the export,
+/// with the priority column or, as exports were written before there was one, without it. The two
+/// differ at the place of that column, so no header is both. `None` for any other header.
+fn exported_fields_start(header: &[String]) -> Option<usize> {
+    let ends = header
+        .iter()
+        .rev()
+        .zip(AFTER_FIELDS.iter().rev())
+        .all(|(name, fixed)| fold(name) == *fixed);
+    [true, false].into_iter().find_map(|with_priority| {
+        let before = || {
+            BEFORE_FIELDS
+                .into_iter()
+                .filter(move |fixed| with_priority || *fixed != PRIORITY)
+        };
+        let start = before().count();
+        (ends
+            && header.len() >= start + AFTER_FIELDS.len()
+            && header
+                .iter()
+                .zip(before())
+                .all(|(name, fixed)| fold(name) == fixed))
+        .then_some(start)
+    })
 }
 
 /// What each column is read as: as the mappings of `options` say, and by its name where they say
@@ -1335,6 +1351,7 @@ impl<'a> Reading<'a> {
             }
         }
 
+        self.priority(record, &mut values);
         let assignees = self.assignees(record, &mut values)?;
         let start_date = self.date(record, Target::Start);
         let due_date = self.date(record, Target::Due);
@@ -1383,6 +1400,28 @@ impl<'a> Reading<'a> {
             },
             links,
         ))
+    }
+
+    fn priority(&mut self, record: &Record, values: &mut RowValues) {
+        let Some((at, cell)) = self.cell(record, Target::Priority) else {
+            return;
+        };
+        let wanted = fold(cell);
+        if wanted.is_empty() {
+            return;
+        }
+        values.priority = [
+            Priority::Low,
+            Priority::Medium,
+            Priority::High,
+            Priority::Urgent,
+        ]
+        .into_iter()
+        .find(|priority| priority_text(*priority) == wanted);
+        if values.priority.is_none() {
+            let reason = format!("{} is not low, medium, high or urgent", shown(cell.trim()));
+            self.problem(record.row, Some(at), reason);
+        }
     }
 
     fn assignees(

@@ -356,6 +356,7 @@ In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 | `type` | `epic`, `task` or `subtask`. |
 | `parent` | Key of the item it is under; empty for an item directly under the project. It is the parent the app shows: below a deleted item, the nearest one above that is not deleted. |
 | `status` | Name of the status the app shows, or empty when it shows none. |
+| `priority` | `low`, `medium`, `high` or `urgent`, or empty for an item without a priority. |
 | `assignees` | Display names, joined with `; `, in the order of the people's IDs. |
 | `start`, `due` | Date `YYYY-MM-DD`, or empty. |
 | one per custom field | See below. |
@@ -365,7 +366,13 @@ In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 Between `due` and `description` stands one column for each custom field that is enabled for the
 project and not deleted, in the project's order, named by the field. A field can have the name of
 another column, and two fields can have one name (copies of a workspace that were merged can
-produce that), so tell the columns apart by position: the first eight and the last three are fixed.
+produce that), so tell the columns apart by position: the first nine and the last three are fixed.
+An export of an earlier Keel has no `priority` column, and so eight fixed columns before the
+fields; the sixth column, `priority` or `assignees`, says which of the two a file is.
+
+The import reads `priority` ignoring case and surrounding spaces. An empty cell is no priority.
+Any other text than the four values is a problem of the import, which names the row, the column
+and the reason (`"P1" is not low, medium, high or urgent`), and nothing is imported.
 
 A custom value is written by the field's type:
 
@@ -409,8 +416,8 @@ Apart from that `'`, cells hold text exactly as stored, control characters inclu
 a project's menu, where the columns are chosen in place of `--map` and the delimiter is always
 detected); [agent access](agent-access.md#import) has the command and every rule of the reading. It
 takes the `'` off by the rule above. From an export it
-brings back the titles, the hierarchy, types, statuses, assignees, dates, custom values and
-descriptions, into a project that follows a workflow with those statuses and has those fields
+brings back the titles, the hierarchy, types, statuses, priorities, assignees, dates, custom values
+and descriptions, into a project that follows a workflow with those statuses and has those fields
 enabled. It does not bring back:
 
 - the keys: Keel assigns new ones, and `parent` is followed to the row whose `key` it names;
@@ -418,15 +425,19 @@ enabled. It does not bring back:
 - a `text` value stored as an empty string: the export writes it as an empty cell, like no value, so
   the new item has no value, and a saved filter on "is empty" for the field, which leaves the old
   item out, includes the new one;
-- what a CSV export does not hold, such as priorities, dependencies and attachments.
+- what a CSV export does not hold, such as dependencies and attachments.
+
+The app's dialog reads the priority from a column named `priority`; it has no target to choose for
+it, and its preview does not show the priorities.
 
 A cell that names a deleted person or option, which the export still writes by name, is a problem
 of the import, as is a name that two live people, statuses or options bear, and a name that holds
 `;` among several values. So is a column named like two fields of the project. When only one column
 of the file has that name, `--map "<column>=field:<ID>"` says which field it is; when two have it,
 as in an export of such a project, `--map` reaches neither, so rename one of the fields, and its
-column in the file to match. A header with the first eight and the last three columns of this table
-is read by position, so a field named like one of them is read as the field. A column of it can be
+column in the file to match. A header with the first nine and the last three columns of this table,
+or the same without `priority`, is read by position, so a field named like one of them is read as
+the field. A column of it can be
 [left out](agent-access.md#leaving-a-column-out) (`--map "status="`, when no other column has the
 name), and the others are still read by position.
 An export with a field whose name is longer than 200 characters is refused as a whole.

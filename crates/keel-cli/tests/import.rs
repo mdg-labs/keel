@@ -371,3 +371,43 @@ fn a_file_that_cannot_be_taken_is_refused_with_the_reason() {
     }
     assert_eq!(state(&mut core), before);
 }
+
+#[test]
+fn priorities_go_through_export_csv_and_import_csv() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    project(&mut core, "Copy", "COPY");
+    ok(
+        &data,
+        &[
+            "task",
+            "create",
+            "Pressing",
+            "--project",
+            "KEEL",
+            "--priority",
+            "urgent",
+        ],
+    );
+    ok(&data, &["task", "create", "Whenever", "--project", "KEEL"]);
+    let path = data.path("out.csv");
+    let path = path.to_str().unwrap();
+
+    ok(&data, &["export", "csv", "--project", "KEEL", "-o", path]);
+    ok(&data, &["import", "csv", path, "--project", "COPY"]);
+
+    let rows = ok(&data, &["--json", "task", "list", "--project", "COPY"]).json();
+    let priorities: Vec<_> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["title"].clone(), row["priority"].clone()))
+        .collect();
+    assert_eq!(
+        priorities,
+        [
+            (json!("Pressing"), json!("urgent")),
+            (json!("Whenever"), json!(null)),
+        ]
+    );
+}

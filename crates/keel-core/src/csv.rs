@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use ::csv::{Terminator, WriterBuilder};
 use keel_domain::{
     Direction, FieldDef, FieldRead, FieldValue, Filter, ItemQuery, NodeId, NodeKind, Page,
-    Predicate, SortKey, SortSpec, Timestamp, read_value,
+    Predicate, Priority, SortKey, SortSpec, Timestamp, read_value,
 };
 use serde_json::Value;
 
@@ -26,13 +26,17 @@ use crate::readable::{ItemView, view_item_page};
 /// The byte order mark, without which Excel on Windows reads UTF-8 as the local code page.
 const BOM: &str = "\u{feff}";
 
+/// The column of the priority. Exports written before there was one are still read by position.
+pub(crate) const PRIORITY: &str = "priority";
+
 /// The columns before those of the custom fields, and after them.
-pub(crate) const BEFORE_FIELDS: [&str; 8] = [
+pub(crate) const BEFORE_FIELDS: [&str; 9] = [
     "key",
     "title",
     "type",
     "parent",
     "status",
+    PRIORITY,
     "assignees",
     "start",
     "due",
@@ -97,6 +101,7 @@ impl Core {
                 item.status.as_ref().map_or_else(String::new, |status| {
                     named(status.name.as_deref(), &status.id)
                 }),
+                item.priority.map_or("", priority_text).to_owned(),
                 joined(
                     item.assignees
                         .iter()
@@ -245,6 +250,16 @@ pub(crate) const fn kind_text(kind: NodeKind) -> &'static str {
         NodeKind::Epic => "epic",
         NodeKind::Task => "task",
         NodeKind::Subtask => "subtask",
+    }
+}
+
+/// The text of a priority in its column.
+pub(crate) const fn priority_text(priority: Priority) -> &'static str {
+    match priority {
+        Priority::Low => "low",
+        Priority::Medium => "medium",
+        Priority::High => "high",
+        Priority::Urgent => "urgent",
     }
 }
 

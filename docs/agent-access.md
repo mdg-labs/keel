@@ -317,6 +317,7 @@ no value in any other column (except a required custom field).
 | `type` | `epic`, `task` or `subtask`; `task` when the cell is empty or there is no column. |
 | `parent` | The `key` cell of another row of the file, else the key of an existing task of the project. Empty: directly under the project. |
 | `status` | The name of a status of the project's workflow. Empty: the workflow's initial status. |
+| `priority` | `low`, `medium`, `high` or `urgent`, in any case. Empty: no priority. |
 | `assignees` | Names of people, separated by `;`. An email or ID works too. |
 | `start`, `due` | A date `YYYY-MM-DD`. No other format is read. |
 | a custom field enabled for the project, by its name | See below. |
@@ -328,8 +329,7 @@ point (`2.5`, not `2,5`); `date` as `YYYY-MM-DD`; `single_select` as the name of
 `multi_select` as names of options separated by `;`; `person` as the name of a person;
 `checkbox` as `true` or `false`, in any case. An empty cell is no value.
 
-There is no column for the priority, and the export writes none: priorities, dependencies and
-attachments do not come over.
+Dependencies and attachments do not come over: the export has no column for them.
 
 A file of another tool is read with `--map "<column>=<target>"`, repeated for several columns. A
 target is one of the names above (but not `created_at` or `updated_at`) or a field of the project
@@ -365,6 +365,7 @@ mapping.
 - A value that does not resolve: a status, person or option that the project does not have, that is
   deleted, or whose name two of them bear. When a live and a deleted one share a name, the live one
   is taken.
+- A `priority` that is none of `low`, `medium`, `high` and `urgent`.
 - A name that holds a `;`, also a deleted one's, in `assignees` or a `multi_select` cell: it
   cannot be told apart from two names. A cell with several values reports its first problem.
 - A parent that is neither a key of the file nor of a task of the project, a key two rows have and
@@ -376,10 +377,11 @@ mapping.
 - Two columns that are read as the same thing, and no column for the title.
 - A row with another number of cells than the header.
 
-A field can have the name of another column. A header that begins with the export's first eight
+A field can have the name of another column. A header that begins with the export's first nine
 columns and ends with its last three is read by position, as the export writes it, so the columns
-between are fields. In any other file such a name means the fixed column; use `field:` in `--map`
-for the field.
+between are fields. So is one that begins with those nine without `priority`, as exports were
+written before there was that column; its tasks get no priority. In any other file such a name
+means the fixed column; use `field:` in `--map` for the field.
 
 ### The file
 
@@ -401,7 +403,8 @@ meanwhile), nothing is imported and the error has the kind `conflict`: run the c
 
 With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
 `rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
-`value`). `columns` lists every column of the file in the order of the header, each with:
+`value`). A row of the plan does not list its priority, in text or in JSON. `columns` lists every
+column of the file in the order of the header, each with:
 
 | Key | Value |
 |-----|-------|
