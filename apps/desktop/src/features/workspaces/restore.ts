@@ -6,6 +6,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSyncExternalStore } from "react";
 import { toastManager } from "@/components/ui/toast";
+import { undoStack } from "@/features/undo/instance";
 import {
   commands,
   type WorkspaceInfo_Serialize,
@@ -75,7 +76,9 @@ async function run(file: string, setAside: boolean): Promise<void> {
     outcome = await settle(commands.workspaceRestore(file, setAside));
   } catch (error) {
     // The shell may have closed and opened the workspace again, and a restore can fail after the
-    // folder is in place.
+    // folder is in place. One that set the folder aside can then leave the restored workspace open
+    // under the same ID, where nothing recorded on the replaced document may be undone or redone.
+    if (setAside) undoStack.clear();
     void client.invalidateQueries();
     set({ type: "failed", reason: reasonOf(error) });
     return;

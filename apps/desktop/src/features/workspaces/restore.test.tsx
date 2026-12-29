@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
+import { undoStack } from "@/features/undo/instance";
 import { installMatchMedia } from "@/test/match-media";
 import { installMockCore, type MockBackup, node, refuse } from "@/test/mock-core";
 import { resetRestore } from "./restore";
@@ -52,6 +53,14 @@ async function restoreFromSwitcher() {
   await page.getByRole("menuitem", { name: "Restore from a backup…", exact: true }).click();
 }
 
+/** Leaves one command to undo and one to redo, as after two commands and one undo. */
+function recordUndoAndRedo() {
+  undoStack.record("first", { type: "delete_item", id: "i1" });
+  undoStack.record("second", { type: "delete_item", id: "i2" });
+  const undone = undoStack.takeUndo();
+  if (undone) undoStack.pushRedo(undone.id, undone.command);
+}
+
 /** Waits out the exit transition of a dialog, so that a dialog that was dismissed is gone. */
 function settled(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 400));
@@ -62,6 +71,7 @@ beforeEach(async () => {
   installMatchMedia(false);
   window.localStorage.clear();
   resetRestore();
+  undoStack.clear();
 });
 
 afterEach(async () => {
@@ -277,6 +287,41 @@ describe("a restore that fails", () => {
     await failed.getByRole("button", { name: "Choose another file…", exact: true }).click();
     await expect.element(trigger("Garden")).toBeInTheDocument();
     await expect.element(failed).not.toBeInTheDocument();
+  });
+
+  it("forgets what could be undone when the folder was set aside, since the restored one may be open", async () => {
+    const shell = seed(OPEN_WORKSPACE);
+    await renderApp();
+    await restoreFromSwitcher();
+    const asked = dialog("My workspace already exists");
+    await expect.element(asked).toBeInTheDocument();
+    recordUndoAndRedo();
+    expect([undoStack.canUndo, undoStack.canRedo]).toEqual([true, true]);
+    const reason = "storage: the workspace is restored here, but not flushed";
+    shell.state.failNext.set("workspace_restore", refuse({ kind: "storage", message: reason }));
+
+    await asked.getByRole("button", { name: "Set aside and restore", exact: true }).click();
+
+    await expect
+      .element(dialog("The restore reported an error").getByText(reason, { exact: true }))
+      .toBeInTheDocument();
+    expect([undoStack.canUndo, undoStack.canRedo]).toEqual([false, false]);
+  });
+
+  it("keeps what can be undone when nothing was to be set aside", async () => {
+    const shell = seed();
+    const reason = "storage: the backup cannot be read";
+    shell.state.failNext.set("workspace_restore", refuse({ kind: "storage", message: reason }));
+    await renderApp();
+    await expect.element(trigger()).toBeInTheDocument();
+    recordUndoAndRedo();
+
+    await restoreFromSwitcher();
+
+    await expect
+      .element(dialog("The restore reported an error").getByText(reason, { exact: true }))
+      .toBeInTheDocument();
+    expect([undoStack.canUndo, undoStack.canRedo]).toEqual([true, true]);
   });
 
   it("shows an open dialog that could not be opened", async () => {
