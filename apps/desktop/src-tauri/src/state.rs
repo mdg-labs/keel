@@ -86,7 +86,8 @@ pub struct Session {
     /// The CSV import that was previewed and not yet applied or discarded (`import.rs`).
     import: Mutex<Option<Previewed>>,
     /// Declared after the core, so that it goes once the core has let go of the workspace: a
-    /// `Weak` of it tells whether a session that was switched away from still holds it.
+    /// `Weak` of it tells whether a session that was switched away from, or that a retry
+    /// replaced, still holds it.
     alive: Arc<()>,
     /// Runs inside the next JSON export, while it holds the core, for tests that keep one running.
     #[cfg(test)]
@@ -466,7 +467,7 @@ struct Shared {
     /// Held by whoever opens another workspace or opens the open one again, so that one such
     /// change runs at a time.
     changing: Mutex<()>,
-    /// The sessions a switch let go of that may still be held by a call.
+    /// The sessions a switch or a retry let go of that may still be held by a call.
     left: Mutex<Vec<Weak<()>>>,
     /// The threads that look for other processes' changes, which tests wait for: a look thread
     /// can hold the last reference to a session, so the core is dropped on that thread, after
@@ -507,6 +508,14 @@ impl AppState {
 
     fn left(&self) -> MutexGuard<'_, Vec<Weak<()>>> {
         self.0.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records `session`, which is being let go of and which a call may still hold, so that what
+    /// closes a workspace waits for that call.
+    fn leave(&self, session: &Session) {
+        let mut left = self.left();
+        left.retain(|held| held.strong_count() > 0);
+        left.push(Arc::downgrade(&session.alive));
     }
 
     /// The data directory the workspaces live in.
@@ -613,6 +622,9 @@ impl AppState {
             }
             std::mem::replace(&mut *phase, Phase::Starting)
         };
+        if let Phase::Ready(previous) = &replaced {
+            self.leave(previous);
+        }
         // The closed session lets go of the workspace before it is opened again.
         drop(seen);
         drop(replaced);
@@ -696,9 +708,7 @@ impl AppState {
         let previous = std::mem::replace(&mut *self.phase(), Phase::Ready(session));
         self.0.changed.notify_all();
         if let Phase::Ready(previous) = &previous {
-            let mut left = self.left();
-            left.retain(|held| held.strong_count() > 0);
-            left.push(Arc::downgrade(&previous.alive));
+            self.leave(previous);
         }
         drop(previous);
         Ok(info)
@@ -748,11 +758,11 @@ impl AppState {
     }
 
     /// Closes the open workspace so that an update can replace the app: waits until a start that
-    /// is under way has ended and the calls running on the workspace, or on one that was switched
-    /// away from, have finished, then drops the core, which releases its locks. Every later call
-    /// answers with a startup error until [`retry`](Self::retry) opens the same workspace again.
-    /// Nothing is closed when no workspace is open. When a call does not finish in time the
-    /// workspace stays open and this fails.
+    /// is under way has ended and the calls running on the workspace, or on a session that a switch
+    /// or a retry let go of, have finished, then drops the core, which releases its locks. Every
+    /// later call answers with a startup error until [`retry`](Self::retry) opens the same
+    /// workspace again. Nothing is closed when no workspace is open. When a call does not finish
+    /// in time the workspace stays open and this fails.
     pub fn close_for_update(&self) -> Result<(), CommandError> {
         self.close_for_update_within(CLOSE_WAIT)
     }
@@ -771,7 +781,7 @@ impl AppState {
         let still_running = || CommandError::Other {
             message: "a change or an export is still running; the workspace stays open".to_owned(),
         };
-        // A call on a workspace that was switched away from keeps its folder open too.
+        // A call on a session that a switch or a retry let go of keeps its folder open too.
         while self.left().iter().any(|held| held.strong_count() > 0) {
             if Instant::now() >= deadline {
                 return Err(still_running());
@@ -2377,6 +2387,41 @@ mod tests {
         let reopened = state.session().unwrap();
         assert_eq!(project_titles(&reopened), ["Alpha"]);
         drop(reopened);
+        state.close();
+    }
+
+    #[test]
+    fn closing_for_an_update_waits_for_a_call_on_a_session_that_a_retry_replaced() {
+        let data = Dir::new();
+        let (state, _opened) = counting_state(data.path());
+        state.run_start();
+        let running = state.session().unwrap();
+
+        // A failed write closes the workspace under the running call, and a retry replaces it.
+        let marker = running.dir.join(WORKSPACE_MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        fs::write(&marker, b"not json").unwrap();
+        running.core().unwrap().fail_next_command_after(1);
+        assert!(
+            running
+                .execute(create_project_command("Lost", "LOST"))
+                .is_err()
+        );
+        assert!(!running.is_usable());
+        fs::write(&marker, marker_bytes).unwrap();
+        state.retry();
+        assert!(!Arc::ptr_eq(&running, &state.session().unwrap()));
+
+        let refused = state.close_for_update_within(Duration::from_millis(100));
+
+        assert!(
+            matches!(&refused, Err(CommandError::Other { message }) if message.contains("still running")),
+            "{refused:?}"
+        );
+        drop(running);
+        state
+            .close_for_update_within(Duration::from_secs(60))
+            .unwrap();
         state.close();
     }
 
