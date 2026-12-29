@@ -295,10 +295,12 @@ history grows, and updates remain discrete units that a future relay can carry
       `sha256/<first two characters>/<the rest>` path is included and reported.
       `attachments` in the manifest is `false` for a backup of the document only.
     - **Durability.** The archive is written to `<destination>.<process id>.tmp`, flushed and moved
-      to the destination, which is then flushed as in point 3; a write that fails leaves no file
-      under the destination's name. A destination that exists is not replaced unless asked for.
-      Without that request the move is a hard link, which fails on a name that was taken
-      meanwhile; a file system without hard links is looked at once more and renamed on.
+      to the destination, which is then flushed as in point 3. A write that fails before the move is
+      done puts nothing under the destination's name. Where the flush after the move fails, the
+      error is returned with the whole archive at the destination, not confirmed durable, so a
+      further backup to that name finds a file there. A destination that exists is not replaced
+      unless asked for. Without that request the move is a hard link, which fails on a name that was
+      taken meanwhile; a file system without hard links is looked at once more and renamed on.
     - **Reading.** `BackupArchive::open` checks a backup whole before anything of it is used: a
       format newer than this Keel reads is refused, the archive has to hold exactly the entries the
       manifest lists, no listed name can leave the folder it is unpacked into, and every size and
