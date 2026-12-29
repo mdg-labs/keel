@@ -79,6 +79,17 @@ export const commands = {
 	 */
 	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
 	/**
+	 * Writes the workspace, or its project `project`, as JSON to `path`, replacing a file that is
+	 * there: the save dialog that names `path` asks about that before it answers. A `path` in the
+	 * workspace folder is refused. It works on a read-only workspace.
+	 */
+	exportJson: (path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { path, project }, options)),
+	/**
+	 * Writes the items of the project `project` as CSV to `path`, as `export_json` writes its
+	 * file.
+	 */
+	exportCsv: (path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { path, project }, options)),
+	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */

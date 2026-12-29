@@ -4,6 +4,7 @@ import { BrandPicker } from "@/components/brand-picker";
 import { ThemeSwitch } from "@/components/theme-switch";
 import { AboutSection } from "@/features/settings/about-section";
 import { BackupRow } from "@/features/settings/backup-row";
+import { ExportRow } from "@/features/settings/export-row";
 import { SettingsPage } from "@/features/settings/layout/settings-page";
 import { SettingsRow } from "@/features/settings/layout/settings-row";
 import { SettingsSection } from "@/features/settings/layout/settings-section";
@@ -39,6 +40,7 @@ function SettingsIndex() {
           title="Workspace"
         >
           <BackupRow />
+          <ExportRow />
           <SettingsRow
             description="Statuses and the workflows projects follow."
             leading={<WorkflowIcon />}

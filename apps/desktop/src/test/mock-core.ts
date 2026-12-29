@@ -1395,6 +1395,29 @@ export function installMockCore(options: { readOnly?: boolean } = {}) {
           ...state.backupReport,
         } satisfies WorkspaceBackup;
       }
+      case "export_json":
+      case "export_csv": {
+        const { path, project } = payload as { path: string; project: string | null };
+        // As the shell, whose CSV command takes no export without a project.
+        if (command === "export_csv" && project === null) {
+          throw "invalid args `project` for command `export_csv`: invalid type: null";
+        }
+        if (state.startupError) throw state.startupError;
+        // As the shell, which compares canonical paths: case and the separator do not tell two apart.
+        const spelled = (file: string) => file.toLowerCase().replaceAll("/", "\\");
+        if (spelled(path).startsWith(`${spelled(judged.dir)}\\`)) {
+          throw refusal(`invalid: an export cannot be written into the workspace folder: ${path}`);
+        }
+        // As the core, which refuses a project the workspace does not have or has deleted.
+        if (project !== null) {
+          const found = state.projects.find((candidate) => candidate.id === project);
+          if (!found) throw notFound("project", project);
+          if (found.tombstone) throw refusal(`invalid: project ${project} is deleted`);
+        }
+        return null;
+      }
+      case "plugin:opener|reveal_item_in_dir":
+        return null;
       case "workspace_restore":
         return restoreBackup(payload as { path: string; setAsideExisting: boolean });
       case "workspace_create": {

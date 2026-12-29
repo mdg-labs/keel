@@ -1,7 +1,17 @@
 # The Keel export format, version 1
 
 A Keel export is one JSON document that holds a workspace, or one project of it, for other tools
-to read. `keel export json` writes it, and `Core::export_json` in `keel-core` builds it.
+to read. `keel export json` and the app write it, and `Core::export_json` in `keel-core` builds it.
+
+The app writes the two formats of `keel export`: JSON of the workspace ("Export workspace as
+JSON…" in Settings) or of one project ("Export as JSON…" in the project's menu), and the
+[CSV table](#csv) of one project ("Export as CSV…" there). The command palette has these too. The
+app has no options: it leaves out what is deleted, as `keel` does without `--include-deleted`, and
+its CSV begins with the byte order mark, as without `--no-bom`.
+
+The app exports through the workspace it has open, so while it reads a large one, whatever else it
+asks of that workspace, such as another page's content or saving a change, waits until the read is
+done.
 
 ```bash
 keel export json                                  # the whole workspace, on standard output
@@ -17,8 +27,8 @@ the workspace is what restores one.
 shape of the storage layout, which can change with the storage: it is for tests and diagnostics.
 A tool reads the export described here.
 
-`keel export csv` writes something else for spreadsheets: a [CSV table](#csv) of one project's
-items, which `Core::export_csv` builds.
+`keel export csv` and the app also write something else for spreadsheets: a [CSV table](#csv) of
+one project's items, which `Core::export_csv` builds.
 
 An export, JSON or CSV, writes nothing: it adds no commit and no history entry, and it works on a workspace that
 is read-only (one written by a newer Keel, or one an older Keel holds back from being migrated).
@@ -313,9 +323,9 @@ project was asked for (a dependency in every export that has a project in it).
 
 ## CSV
 
-`keel export csv` writes the live items of one project as a table. It is narrower than the JSON
-export: one project, names in place of IDs, no dependencies, views or attachments, and no deleted
-items.
+`keel export csv` and the app write the live items of one project as a table. It is narrower than
+the JSON export: one project, names in place of IDs, no dependencies, views or attachments, and no
+deleted items.
 
 ```bash
 keel export csv --project GRD                  # on standard output

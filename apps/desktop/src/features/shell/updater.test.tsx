@@ -289,13 +289,13 @@ describe("Install and restart", () => {
     await offered(updater);
     updater.fail("update_prepare", {
       kind: "other",
-      message: "a change is still being made; the workspace stays open",
+      message: "a change or an export is still running; the workspace stays open",
     });
 
     await installButton().click();
 
     await expect
-      .element(dialog().getByText("a change is still being made; the workspace stays open"))
+      .element(dialog().getByText("a change or an export is still running; the workspace stays open"))
       .toBeInTheDocument();
     expect(updater.calls).toEqual(["updater|download", "update_prepare"]);
   });

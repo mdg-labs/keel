@@ -49,16 +49,21 @@ export function useBackup(): BackupState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-/** The name the save dialog proposes: the workspace's name, without what a file name cannot hold, and the day. */
-export function backupFileName(workspace: string, on: Date): string {
-  const clean = workspace.replace(/[<>:"/\\|?*\p{Cc}]/gu, "-").trim();
-  const name = Array.from(clean).slice(0, 80).join("").trim() || "Keel workspace";
+/** A name for a save dialog to propose: `name`, without what a file name cannot hold, and the day. */
+export function datedFileName(name: string, fallback: string, on: Date, extension: string): string {
+  const clean = name.replace(/[<>:"/\\|?*\p{Cc}]/gu, "-").trim();
+  const stem = Array.from(clean).slice(0, 80).join("").trim() || fallback;
   const day = [
     on.getFullYear(),
     String(on.getMonth() + 1).padStart(2, "0"),
     String(on.getDate()).padStart(2, "0"),
   ].join("-");
-  return `${name} ${day}.keelbackup`;
+  return `${stem} ${day}.${extension}`;
+}
+
+/** The name the save dialog proposes for a backup: the workspace's name and the day. */
+export function backupFileName(workspace: string, on: Date): string {
+  return datedFileName(workspace, "Keel workspace", on, "keelbackup");
 }
 
 export function formatSize(bytes: number): string {

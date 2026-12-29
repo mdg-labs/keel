@@ -1,5 +1,14 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { EllipsisIcon, KeyRoundIcon, PencilIcon, SettingsIcon, Trash2Icon } from "lucide-react";
+import {
+  BracesIcon,
+  EllipsisIcon,
+  KeyRoundIcon,
+  PencilIcon,
+  SettingsIcon,
+  TableIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { type ComponentType, type ReactElement, type ReactNode, useState } from "react";
 import {
   ContextMenu,
@@ -18,10 +27,12 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { SidebarMenuAction, SidebarMenuItem } from "@/components/ui/sidebar";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
 import { DeleteProjectDialog } from "./delete-project-dialog";
+import { exportToFile, useIsExporting } from "./export";
 import { KeyPrefixDialog } from "./key-prefix-dialog";
 import { RenameProjectDialog } from "./rename-project-dialog";
 
@@ -32,7 +43,7 @@ function ProjectMenuItems({
   Item,
   LinkItem,
   Separator,
-  projectId,
+  project,
   onChoose,
 }: {
   Item: ComponentType<{
@@ -43,13 +54,19 @@ function ProjectMenuItems({
   }>;
   LinkItem: ComponentType<{ children: ReactNode; render: ReactElement }>;
   Separator: ComponentType;
-  projectId: string;
+  project: Node_Serialize;
   onChoose: (dialog: ProjectDialog) => void;
 }) {
   const readOnly = useReadOnly();
+  const client = useQueryClient();
+  const isExporting = useIsExporting();
+  const exportingCsv = isExporting({ format: "csv", project });
+  const exportingJson = isExporting({ format: "json", project });
   return (
     <>
-      <LinkItem render={<Link params={{ projectId }} to="/projects/$projectId/settings" />}>
+      <LinkItem
+        render={<Link params={{ projectId: project.id }} to="/projects/$projectId/settings" />}
+      >
         <SettingsIcon />
         Project settings
       </LinkItem>
@@ -60,6 +77,21 @@ function ProjectMenuItems({
       <Item disabled={readOnly} onClick={() => onChoose("key-prefix")}>
         <KeyRoundIcon />
         Change key prefix…
+      </Item>
+      <Separator />
+      <Item
+        disabled={exportingCsv}
+        onClick={() => void exportToFile(client, { format: "csv", project })}
+      >
+        {exportingCsv ? <Spinner /> : <TableIcon />}
+        Export as CSV…
+      </Item>
+      <Item
+        disabled={exportingJson}
+        onClick={() => void exportToFile(client, { format: "json", project })}
+      >
+        {exportingJson ? <Spinner /> : <BracesIcon />}
+        Export as JSON…
       </Item>
       <Separator />
       <Item disabled={readOnly} onClick={() => onChoose("delete")} variant="destructive">
@@ -73,7 +105,8 @@ function ProjectMenuItems({
 /**
  * A project's entry in the sidebar (`children` is what the entry shows) with its context menu and
  * a "…" menu that shows on hover and on keyboard focus, both offering "Project settings" (a link
- * to the settings page), "Rename", "Change key prefix" and "Delete" (each opens a dialog);
+ * to the settings page), "Rename", "Change key prefix" and "Delete" (each opens a dialog) and the
+ * exports as CSV and JSON (each opens a save dialog, and works in a read-only workspace);
  * `onDeleted` runs once the project is deleted.
  */
 export function ProjectMenu({
@@ -114,7 +147,7 @@ export function ProjectMenu({
                 Item={MenuItem}
                 LinkItem={MenuLinkItem}
                 onChoose={setDialog}
-                projectId={project.id}
+                project={project}
                 Separator={MenuSeparator}
               />
             </MenuPopup>
@@ -125,7 +158,7 @@ export function ProjectMenu({
             Item={ContextMenuItem}
             LinkItem={ContextMenuLinkItem}
             onChoose={setDialog}
-            projectId={project.id}
+            project={project}
             Separator={ContextMenuSeparator}
           />
         </ContextMenuPopup>

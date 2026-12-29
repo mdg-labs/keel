@@ -4,6 +4,7 @@
 //! TypeScript bindings (`apps/desktop/src/lib/bindings.gen.ts`, ADR-0008).
 
 mod commands;
+mod export;
 mod hazard;
 mod state;
 mod workspaces;
@@ -60,6 +61,8 @@ fn bindings<R: Runtime>() -> Builder<R> {
             workspaces::workspace_backup,
             workspaces::workspace_restore,
             workspaces::backups_folder,
+            export::export_json,
+            export::export_csv,
             hazard::data_dir_hazard,
         ])
         .events(collect_events![CoreChanged])
@@ -102,7 +105,8 @@ fn host<R: Runtime>(
 /// The plugins of the app. The updater takes its public key and endpoint from `tauri.conf.json`
 /// and installs a package only when it is signed with the matching private key. The dialog plugin
 /// gives the native save and open dialogs, which answer with a path; reading and writing the file
-/// is the shell's, so the webview gets no file-system permission.
+/// is the shell's, so the webview gets no file-system permission. The opener plugin opens web
+/// links and shows an exported file in its folder.
 fn plugins<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
         .plugin(
@@ -211,6 +215,25 @@ mod tests {
         };
         assert_eq!(of("dialog:"), ["dialog:allow-save", "dialog:allow-open"]);
         assert_eq!(of("fs:"), Vec::<&str>::new());
+    }
+
+    /// Of the opener plugin the webview may open a web address and show a file in its folder, and
+    /// open no file or folder.
+    #[test]
+    fn the_webview_may_show_a_file_in_its_folder_and_open_none() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let granted: Vec<&str> = capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one.as_str().or_else(|| one["identifier"].as_str()).unwrap())
+            .filter(|one| one.starts_with("opener:"))
+            .collect();
+        assert_eq!(
+            granted,
+            ["opener:allow-reveal-item-in-dir", "opener:allow-open-url"]
+        );
     }
 
     #[cfg(not(feature = "updates"))]

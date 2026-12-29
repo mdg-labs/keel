@@ -19,8 +19,10 @@ import {
   CommandPanel,
   CommandShortcut,
 } from "@/components/ui/command";
+import { Spinner } from "@/components/ui/spinner";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
+import { exportToFile, useIsExporting } from "@/features/projects/export";
 import {
   type ProjectView,
   readRecentItems,
@@ -122,13 +124,18 @@ function Palette({
             <CommandGroup items={group.items} key={group.value}>
               <CommandGroupLabel>{group.value}</CommandGroupLabel>
               <CommandCollection>
-                {(entry: Entry) =>
-                  entry.kind === "item" ? (
-                    <CommandItem key={entry.value} onClick={() => open(entry.item)} value={entry}>
-                      <ItemLine item={entry.item} />
-                    </CommandItem>
-                  ) : (
+                {(entry: Entry) => {
+                  if (entry.kind === "item") {
+                    return (
+                      <CommandItem key={entry.value} onClick={() => open(entry.item)} value={entry}>
+                        <ItemLine item={entry.item} />
+                      </CommandItem>
+                    );
+                  }
+                  const busy = entry.action.isBusy?.(context) ?? false;
+                  return (
                     <CommandItem
+                      disabled={busy}
                       key={entry.value}
                       onClick={() => {
                         onClose();
@@ -136,7 +143,9 @@ function Palette({
                       }}
                       value={entry}
                     >
-                      {entry.action.icon ? (
+                      {busy ? (
+                        <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : entry.action.icon ? (
                         <entry.action.icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                       ) : null}
                       <span className="ms-2 truncate">{entry.action.title}</span>
@@ -148,8 +157,8 @@ function Palette({
                         </CommandShortcut>
                       ) : null}
                     </CommandItem>
-                  )
-                }
+                  );
+                }}
               </CommandCollection>
             </CommandGroup>
           )}
@@ -200,6 +209,7 @@ export function CommandPalette({
   const readOnly = useReadOnly();
   const client = useQueryClient();
   const restoreBackup = useRestoreBackup();
+  const isExporting = useIsExporting();
   const [creatingItemIn, setCreatingItemIn] = useState<string | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [showingShortcuts, setShowingShortcuts] = useState(false);
@@ -263,6 +273,8 @@ export function CommandPalette({
     openShortcuts: () => setShowingShortcuts(true),
     backUpWorkspace: () => void backUpWorkspace(client),
     restoreBackup,
+    exportToFile: (target) => void exportToFile(client, target),
+    isExporting,
   };
   useShortcuts(context, !open && creatingItemIn === null && !creatingProject && !showingShortcuts);
 

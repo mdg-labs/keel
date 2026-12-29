@@ -385,7 +385,8 @@ it too. Esc closes it, and focus returns to what had it before.
   hint when it has one.
 - The highlighted row has `--accent` behind it. The first row is highlighted when the list
   changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
-  Choosing an item opens its detail panel over the current page.
+  Choosing an item opens its detail panel over the current page. An action whose work is still
+  under way (an export) is listed disabled, with a spinner in place of its icon.
 - **States:** while text is being searched the field is followed, after 200 ms, by three skeleton
   rows in the shape of item rows (kind icon, key and title), announced as "Searching items", and
   the actions stay listed. When the search fails the error state "The items could not

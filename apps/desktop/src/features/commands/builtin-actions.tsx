@@ -2,6 +2,7 @@ import {
   ActivityIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
+  BracesIcon,
   CalendarIcon,
   ColumnsIcon,
   FolderIcon,
@@ -13,9 +14,11 @@ import {
   SearchIcon,
   SettingsIcon,
   SunMoonIcon,
+  TableIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useMemo } from "react";
+import { type ExportTarget, WORKSPACE_EXPORT } from "@/features/projects/export";
 import type { ProjectView } from "@/features/shell/device-state";
 import type { Node_Serialize } from "@/lib/bindings.gen";
 import { useCoreQuery } from "@/lib/use-core";
@@ -78,6 +81,21 @@ function goTo(
   };
 }
 
+function exportAction(
+  id: string,
+  title: string,
+  target: ExportTarget,
+): Pick<Action, "id" | "title" | "group" | "icon" | "isBusy" | "run"> {
+  return {
+    id,
+    title,
+    group: "Workspace",
+    icon: target.format === "csv" ? TableIcon : BracesIcon,
+    isBusy: (context) => context.isExporting(target),
+    run: (context) => context.exportToFile(target),
+  };
+}
+
 /** Moves the focus to the search field of the page that is open, for a page that was already open. */
 function focusSearchField() {
   document.querySelector<HTMLInputElement>("input[type=search]")?.focus();
@@ -128,6 +146,10 @@ const FIXED_ACTIONS: readonly Action[] = [
     keywords: ["workspace", "recover", "file"],
     icon: ArchiveRestoreIcon,
     run: (context) => context.restoreBackup(),
+  },
+  {
+    ...exportAction("export-workspace-json", "Export workspace as JSON…", WORKSPACE_EXPORT),
+    keywords: ["file", "download"],
   },
   {
     id: "toggle-theme",
@@ -200,6 +222,29 @@ const FIXED_ACTIONS: readonly Action[] = [
   },
 ];
 
+/** The exports of a project, offered while it is the open one. */
+function projectExports(project: Node_Serialize): Action[] {
+  const isAvailable = (context: ActionContext) => context.projectId === project.id;
+  return [
+    {
+      ...exportAction(`export-csv:${project.id}`, `Export ${project.title} as CSV…`, {
+        format: "csv",
+        project,
+      }),
+      keywords: ["project", project.key, "spreadsheet", "file", "download"],
+      isAvailable,
+    },
+    {
+      ...exportAction(`export-json:${project.id}`, `Export ${project.title} as JSON…`, {
+        format: "json",
+        project,
+      }),
+      keywords: ["project", project.key, "file", "download"],
+      isAvailable,
+    },
+  ];
+}
+
 function projectAction(project: Node_Serialize): Action {
   return {
     id: `go-to-project:${project.id}`,
@@ -213,13 +258,20 @@ function projectAction(project: Node_Serialize): Action {
 
 /**
  * Registers the actions the app has of its own: going to a page or a project, creating an item or
- * a project, backing up and restoring a workspace, the theme, the view of the open project and the
- * list of shortcuts. The projects are listed from the core, so
- * an action exists for each live project.
+ * a project, backing up, restoring and exporting a workspace, exporting the open project, the
+ * theme, the view of the open project and the list of shortcuts. The projects are listed from the
+ * core, so the actions of a project exist for each live one.
  */
 export function useBuiltinActions(): void {
   const projects = useCoreQuery({ type: "list_projects" }, "projects");
-  const projectActions = useMemo(() => (projects.data ?? []).map(projectAction), [projects.data]);
+  const projectActions = useMemo(
+    () =>
+      (projects.data ?? []).flatMap((project) => [
+        projectAction(project),
+        ...projectExports(project),
+      ]),
+    [projects.data],
+  );
   useRegisterActions(FIXED_ACTIONS);
   useRegisterActions(projectActions);
 }

@@ -1,5 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { LucideIcon } from "lucide-react";
+import type { ExportTarget } from "@/features/projects/export";
 import type { ProjectView } from "@/features/shell/device-state";
 
 /**
@@ -23,6 +24,10 @@ export type ActionContext = {
   backUpWorkspace: () => void;
   /** Restores a workspace from a backup file the person chooses. */
   restoreBackup: () => void;
+  /** Exports a project or the workspace to a file the person chooses. */
+  exportToFile: (target: ExportTarget) => void;
+  /** Whether that export is under way. */
+  isExporting: (target: ExportTarget) => boolean;
 };
 
 /** One thing the palette can do. */
@@ -42,6 +47,8 @@ export type Action = {
   icon?: LucideIcon;
   /** Whether the action is offered now; an action that is not is hidden. Offered when absent. */
   isAvailable?: (context: ActionContext) => boolean;
+  /** Whether what the action started is under way: it is listed and cannot be run again. */
+  isBusy?: (context: ActionContext) => boolean;
   run: (context: ActionContext) => void;
 };
 
