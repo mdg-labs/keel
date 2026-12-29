@@ -4718,6 +4718,11 @@ mod undo {
         let tmp = TempDir::new();
         let mut core = create(&tmp.path("ws"));
         seed(&mut core);
+        // A view can only be moved past another of its scope, and the trials delete views about as
+        // readily as they create them: without these, most workspaces never reorder one.
+        for at in 1..=4 {
+            run(&mut core, new_view(&format!("Seeded view {at}")));
+        }
         let mut counter = 0;
         for op in prefix {
             if let Some(next) = command(&world(&core), &mut counter, *op) {
@@ -4903,8 +4908,11 @@ mod undo {
 
     /// The labels the property tallies, and the least number of each that must have been
     /// executed, undone and compared in a run of 40 cases; the bound scales with the case count.
-    /// Every kind that has an inverse is here on its own; a batch has three labels. Each bound is
-    /// a third of the lowest count of three runs of the default 40 cases.
+    /// Every kind that has an inverse is here on its own; a batch has four labels. The bounds are
+    /// far enough below what the generator reaches that a correct run of 40 cases misses any of
+    /// them less than once in 10,000 runs. A change to the picks, the length of a case or a bound
+    /// has to keep that, which the counts of single cases show: a rare miss does not show in a few
+    /// runs.
     const KINDS: [(&str, u64); 49] = [
         ("rename_workspace", 15),
         ("create_person", 20),
@@ -4968,7 +4976,7 @@ mod undo {
         });
         let strategy = (
             proptest::collection::vec(any::<[u8; 4]>(), 0..14),
-            proptest::collection::vec(any::<[u8; 4]>(), 110..140),
+            proptest::collection::vec(any::<[u8; 4]>(), 155..185),
         );
         TALLY.lock().unwrap().clear();
         let result = runner.run(&strategy, |(prefix, trials)| {
