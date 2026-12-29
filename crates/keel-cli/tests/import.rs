@@ -246,6 +246,84 @@ fn map_and_delimiter_say_how_the_file_is_read() {
 }
 
 #[test]
+fn an_empty_map_target_leaves_the_column_out() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    let csv = file(&data, "other.csv", "title,status,x\nFirst,Nowhere,1\n");
+    let import = |extra: &[&str]| {
+        let mut args = vec!["import", "csv", &csv, "--project", "KEEL"];
+        args.extend(extra);
+        ok(&data, &args)
+    };
+    let before = state(&mut core);
+
+    let text = import(&["--map", "Status=", "--dry-run"]).stdout;
+
+    assert_eq!(
+        text,
+        "Dry run: 1 item would be created; nothing is written.\n\
+         Columns read: title\n\
+         Columns left out by --map: status\n\
+         Ignored columns: x\n\
+         \x20 row 2  task  First\n"
+    );
+    let out = run_keel(
+        &data,
+        &[
+            "--json",
+            "import",
+            "csv",
+            &csv,
+            "--project",
+            "KEEL",
+            "--dry-run",
+            "--map",
+            "status=",
+        ],
+    );
+    assert_eq!(
+        out.json()["columns"][1],
+        json!({"column": "status", "kind": "ignored", "target": null, "field": null})
+    );
+    let out = run_keel(
+        &data,
+        &[
+            "import",
+            "csv",
+            &csv,
+            "--project",
+            "KEEL",
+            "--map",
+            "title=",
+        ],
+    );
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains(
+            "row 1, column \"title\": the import needs a title and this column is ignored"
+        ),
+        "{out:?}"
+    );
+    assert_eq!(state(&mut core), before);
+
+    let text = import(&["--map", "status="]).stdout;
+
+    assert_eq!(
+        text,
+        "Imported 1 item into KEEL (KEEL-1).\nIgnored columns: x\n"
+    );
+    let rows = ok(&data, &["--json", "task", "list", "--project", "KEEL"]).json();
+    assert_eq!(rows["rows"][0]["status"]["name"], "To do");
+
+    let help = keel(&data.path("data"))
+        .args(["import", "csv", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("(COLUMN=)"), "{help}");
+}
+
+#[test]
 fn a_file_that_cannot_be_taken_is_refused_with_the_reason() {
     let data = TempDir::new();
     let mut core = home(&data);

@@ -277,6 +277,7 @@ fn import_csv(
     let project = resolve_project(&core, &args.project, false)?;
     let options = CsvImportOptions {
         map: args.map.clone(),
+        map_at: Vec::new(),
         delimiter: args.delimiter,
     };
     let plan = core.plan_csv_import(project.id, file, &options)?;

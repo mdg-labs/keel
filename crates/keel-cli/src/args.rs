@@ -374,8 +374,8 @@ pub struct ImportCsvArgs {
     #[arg(long, value_name = "KEY")]
     pub project: String,
     /// Read a column as this target: key, title, type, parent, status, assignees, start, due,
-    /// description or a field of the project (field:NAME for a field named like one of those);
-    /// repeat for several columns
+    /// description or a field of the project (field:NAME for a field named like one of those).
+    /// With no target (COLUMN=) the column is not read. Repeat for several columns
     #[arg(long, value_name = "COLUMN=TARGET", value_parser = parse_mapping)]
     pub map: Vec<CsvColumnMapping>,
     /// What separates the cells, , or ; [default: read from the header line]
@@ -893,15 +893,13 @@ fn parse_field(text: &str) -> Result<FieldValue, String> {
 }
 
 /// A column and its target, split at the last `=`, so that a column whose name holds one can be
-/// mapped.
+/// mapped. An empty target leaves the column out.
 fn parse_mapping(text: &str) -> Result<CsvColumnMapping, String> {
     match text.rsplit_once('=') {
-        Some((column, target)) if !column.trim().is_empty() && !target.trim().is_empty() => {
-            Ok(CsvColumnMapping {
-                column: column.to_owned(),
-                target: target.to_owned(),
-            })
-        }
+        Some((column, target)) if !column.trim().is_empty() => Ok(CsvColumnMapping {
+            column: column.to_owned(),
+            target: target.to_owned(),
+        }),
         _ => Err(format!("{text:?} is not COLUMN=TARGET")),
     }
 }

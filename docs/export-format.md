@@ -418,5 +418,7 @@ enabled. It does not bring back:
 A cell that names a deleted person or option, which the export still writes by name, is a problem
 of the import, as is a name that two live people, statuses or options bear, and a name that holds
 `;` among several values. A header with the first eight and the last three columns of this table
-is read by position, so a field named like one of them is read as the field.
+is read by position, so a field named like one of them is read as the field. A column of it can be
+[left out](agent-access.md#leaving-a-column-out) (`--map "status="`, when no other column has the
+name), and the others are still read by position.
 An export with a field whose name is longer than 200 characters is refused as a whole.

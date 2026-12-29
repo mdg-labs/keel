@@ -15,10 +15,10 @@
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, BackupReport, ChangeView, CsvImportParent, CsvImportPlan, CsvImportRow,
-    CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView, HistoryPageView,
-    ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView, RestoreReport, SavedView,
-    Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
+    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvImportParent, CsvImportPlan,
+    CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
+    HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView,
+    RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -148,15 +148,25 @@ fn import_plan_text(plan: &CsvImportPlan) -> String {
     let columns: Vec<String> = plan
         .columns
         .iter()
-        .map(|column| {
-            if column.column.eq_ignore_ascii_case(&column.target) {
+        .filter_map(|column| {
+            let target = column.target.as_ref()?;
+            Some(if column.column.eq_ignore_ascii_case(target) {
                 clean(&column.column)
             } else {
-                format!("{} as {}", clean(&column.column), clean(&column.target))
-            }
+                format!("{} as {}", clean(&column.column), clean(target))
+            })
         })
         .collect();
     let _ = writeln!(out, "Columns read: {}", columns.join(", "));
+    let left_out: Vec<String> = plan
+        .columns
+        .iter()
+        .filter(|column| column.kind == CsvColumnKind::Ignored)
+        .map(|column| clean(&column.column))
+        .collect();
+    if !left_out.is_empty() {
+        let _ = writeln!(out, "Columns left out by --map: {}", left_out.join(", "));
+    }
     ignored_line(&mut out, &plan.ignored_columns);
     for row in &plan.rows {
         import_row_line(&mut out, row);

@@ -294,6 +294,7 @@ status, field or option. The server has no tool for it.
 keel import csv garden.csv --project GRD --dry-run    # what would be created, and every problem
 keel import csv garden.csv --project GRD
 keel import csv jira.csv --project GRD --map "Summary=title" --map "Issue key=key"
+keel import csv garden.csv --project GRD --map "status="    # the status column is not read
 ```
 
 `--dry-run` prints the plan, writes nothing and exits with 0, also when the plan has problems; it
@@ -332,6 +333,29 @@ target is one of the names above (but not `created_at` or `updated_at`) or a fie
 by name or ID; `field:<name>` means the field when it is named like one of those columns. The text
 is split at its last `=`. A column that `--map` reads takes its target from a column that is named
 so.
+
+### Leaving a column out
+
+`--map "<column>="`, with no target, leaves a column out: none of its values is read, so none is a
+problem, and the plan lists the column as `ignored`. It is for a column whose name the import knows
+and whose values should not come over, such as a `status` the project's workflow does not have; the
+tasks then get what they get without the column. A column the import does not know needs no
+mapping.
+
+- An ignored column claims no target: another column that is named so, or that `--map` names, is
+  still read as it.
+- Ignoring the title column without reading another as `title` is a problem: every task needs a
+  title. So is leaving out a column that holds a required custom field.
+- Without the `key` column no row is named, so a `parent` cell can only name a task of the project.
+- The rules of `--map` hold: a column the file does not have, a name two columns share and a column
+  mapped twice are problems.
+- `--map` names a column by its name only. An export of a project with a field named like a fixed
+  column has two columns of one name, and `--map` reaches neither: remove one from the file, or
+  rename the field. The core also takes a column by its place in the header (`map_at`, with places
+  counted from 0 as in `columns`); the CLI has no spelling for that.
+- The limits of [the file](#the-file) count an ignored column like any other.
+- A header laid out like the export is still read by position, whichever of its columns are left
+  out.
 
 ### What is a problem
 
@@ -374,7 +398,17 @@ meanwhile), nothing is imported and the error has the kind `conflict`: run the c
 
 With `--json`, `--dry-run` prints the plan (`project`, `delimiter`, `columns`, `ignored_columns`,
 `rows`, `problems`; the `fields` of a row list each custom value with its `field` ID, `name` and
-`value`), an import prints `changed`, `project`, `items` (each with its `row`, `id` and
+`value`). `columns` lists every column of the file in the order of the header, each with:
+
+| Key | Value |
+|-----|-------|
+| `column` | The name in the header. |
+| `kind` | `fixed` (read as a column of the table above), `field` (read as a custom field), `ignored` (left out by `--map`) or `unmapped` (not read: a name the import does not read, a target another column has, or a problem of the column). |
+| `target` | The column of the table above, or the name of the field; `null` when the column is not read. |
+| `field` | The ID of the field for `field`, which tells it from a column of the same name; else `null`. |
+
+`ignored_columns` names the `unmapped` columns; those left out by `--map` are not among them. An
+import prints `changed`, `project`, `items` (each with its `row`, `id` and
 `key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`
 that also holds `problems` and `ignored_columns`.
 

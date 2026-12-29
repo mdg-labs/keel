@@ -30,7 +30,7 @@ use keel_domain::{
     NodeKey, NodeKind, PersonId, StatusId, Write, allowed_parent, check_required, validate_raw,
 };
 use keel_store::WorkspaceDoc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::commands::{BatchPlanner, Command, Env, LastRanks, Place, Plan};
@@ -62,7 +62,8 @@ const MAX_SHOWN_ROWS: usize = 10;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// What separates the cells of a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub enum CsvDelimiter {
     #[serde(rename = ",")]
     Comma,
@@ -80,56 +81,109 @@ impl CsvDelimiter {
 }
 
 /// Which column of a file is read as what.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
 pub struct CsvColumnMapping {
     /// The name of the column in the header row, compared ignoring case.
     pub column: String,
     /// `key`, `title`, `type`, `parent`, `status`, `assignees`, `start`, `due`, `description`,
     /// or a field of the project by name or ID; `field:<name or ID>` is a field whose name is
-    /// one of those words.
+    /// one of those words. Empty, or only white space, means the column is not read: no field
+    /// can have such a name.
+    pub target: String,
+}
+
+/// Which column of a file is read as what, the column given by its place in the header, which
+/// tells apart two columns of one name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
+pub struct CsvPositionMapping {
+    /// The place of the column in the header row, counted from 0: its index in
+    /// [`CsvImportPlan::columns`].
+    pub position: u32,
+    /// The name of the column at that place, compared as [`CsvColumnMapping::column`] is. A
+    /// mapping made for another header is a problem instead of reading another column.
+    pub column: String,
+    /// As [`CsvColumnMapping::target`].
     pub target: String,
 }
 
 /// How a file is read.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(deny_unknown_fields)]
 pub struct CsvImportOptions {
     /// The columns that are not to be read by their names.
     pub map: Vec<CsvColumnMapping>,
+    /// The same for columns given by their place, which reaches each of two columns of one name.
+    pub map_at: Vec<CsvPositionMapping>,
     /// `None` reads it from the header line.
     pub delimiter: Option<CsvDelimiter>,
 }
 
 /// One thing that keeps a file from being imported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvProblem {
     /// The row, the header being row 1. A row with line breaks inside quotes is one row, and an
-    /// empty line is none.
+    /// empty line is none. It crosses to TypeScript as a `number`, exact because a file of
+    /// [`MAX_IMPORT_BYTES`] has fewer rows than 2^53.
+    #[cfg_attr(feature = "specta", specta(type = keel_domain::wire::FiniteNumber))]
     pub row: u64,
     /// The column as the header names it, or `None` for a problem of the row as a whole.
     pub column: Option<String>,
     pub reason: String,
 }
 
-/// A column that is read.
+/// How a column of a file is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum CsvColumnKind {
+    /// As a column of the export.
+    Fixed,
+    /// As a custom field.
+    Field,
+    /// Not at all, as a mapping says.
+    Ignored,
+    /// Not at all, though no mapping leaves it out: its name is none the import reads, another
+    /// column has its target, or a problem of the plan keeps it from one.
+    Unmapped,
+}
+
+/// One column of the file and how it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImportColumn {
+    /// The name of the column in the header row.
     pub column: String,
-    /// What it is read as: a column name of the export, or the name of a field.
-    pub target: String,
+    pub kind: CsvColumnKind,
+    /// The column name of the export, or the name of the field; `None` for a column that is not
+    /// read.
+    pub target: Option<String>,
+    /// The ID of the field, for a column of [`CsvColumnKind::Field`].
+    pub field: Option<FieldId>,
 }
 
 /// What an item of the file goes under, when that is not the project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CsvImportParent {
     /// The item another row creates.
-    Row { row: u64 },
+    Row {
+        #[cfg_attr(feature = "specta", specta(type = keel_domain::wire::FiniteNumber))]
+        row: u64,
+    },
     /// An item the project has.
     Item { key: String, id: NodeId },
 }
 
 /// One custom value of a row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImportField {
     pub field: FieldId,
     /// The name of the field, which another field can have too.
@@ -140,7 +194,9 @@ pub struct CsvImportField {
 
 /// What one row would create.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImportRow {
+    #[cfg_attr(feature = "specta", specta(type = keel_domain::wire::FiniteNumber))]
     pub row: u64,
     #[serde(rename = "type")]
     pub kind: NodeKind,
@@ -182,12 +238,14 @@ enum Under {
 
 /// What an import of a file would do.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImportPlan {
     pub project: NodeId,
     pub delimiter: CsvDelimiter,
-    /// The columns that are read.
+    /// Every column of the file, in the order of the header: the index of one is its
+    /// [`CsvPositionMapping::position`].
     pub columns: Vec<CsvImportColumn>,
-    /// The columns that are not, in the order of the header.
+    /// The names of the [`CsvColumnKind::Unmapped`] columns, in the order of the header.
     pub ignored_columns: Vec<String>,
     /// What the rows would create, in the order of the file.
     pub rows: Vec<CsvImportRow>,
@@ -204,8 +262,10 @@ pub struct CsvImportPlan {
 
 /// One item an import created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImportedItem {
     /// The row of the file it was created from.
+    #[cfg_attr(feature = "specta", specta(type = keel_domain::wire::FiniteNumber))]
     pub row: u64,
     pub id: NodeId,
     /// The key Keel gave it.
@@ -213,7 +273,8 @@ pub struct CsvImportedItem {
 }
 
 /// What [`Core::apply_csv_import`] did.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 pub struct CsvImported {
     /// The items, in the order they were created.
     pub items: Vec<CsvImportedItem>,
@@ -241,7 +302,8 @@ impl Core {
         let version = self.version()?;
         let table = read_table(source, options.delimiter)?;
         let fields = fields_of(self, project)?;
-        let columns = map_columns(&table.header, &fields, &options.map);
+        let columns = map_columns(&table.header, &fields, options);
+        let listed = columns.listed();
         let mut reading = Reading {
             core: self,
             project,
@@ -267,24 +329,12 @@ impl Core {
         let mut plan = CsvImportPlan {
             project,
             delimiter: table.delimiter,
-            columns: table
-                .header
+            ignored_columns: listed
                 .iter()
-                .zip(&columns.targets)
-                .filter_map(|(column, target)| {
-                    target.map(|target| CsvImportColumn {
-                        column: column.clone(),
-                        target: target.name(&fields),
-                    })
-                })
+                .filter(|column| column.kind == CsvColumnKind::Unmapped)
+                .map(|column| column.column.clone())
                 .collect(),
-            ignored_columns: table
-                .header
-                .iter()
-                .zip(&columns.targets)
-                .filter(|(_, target)| target.is_none())
-                .map(|(column, _)| column.clone())
-                .collect(),
+            columns: listed,
             rows,
             problems,
             version,
@@ -819,9 +869,11 @@ struct Columns<'a> {
     fields: &'a [FieldDef],
     /// One for each column of the header.
     targets: Vec<Option<Target>>,
-    /// The columns `--map` names; their names say nothing more about them.
+    /// The columns a mapping speaks of; their names say nothing more about them.
     mapped: Vec<bool>,
-    /// The targets `--map` chose.
+    /// The columns a mapping leaves out.
+    ignored: Vec<bool>,
+    /// The targets the mappings chose.
     asked: BTreeSet<Target>,
     problems: Vec<CsvProblem>,
 }
@@ -851,12 +903,47 @@ impl Columns<'_> {
             self.problem(Some(&mapping.column), reason);
             return;
         };
+        self.choose(at, &mapping.target);
+    }
+
+    fn map_at(&mut self, mapping: &CsvPositionMapping) {
+        let header = self.header;
+        let position = mapping.position;
+        let found = usize::try_from(position)
+            .ok()
+            .and_then(|at| Some((at, header.get(at)?)));
+        let reason = match found {
+            Some((at, name)) if fold(name) == fold(&mapping.column) => {
+                self.choose(at, &mapping.target);
+                return;
+            }
+            Some((_, name)) => format!(
+                "the column at position {position} is {}, not {}",
+                shown(name),
+                shown(&mapping.column)
+            ),
+            None => format!(
+                "the file has no column at position {position}; its columns are at positions 0 \
+                 to {}",
+                header.len().saturating_sub(1)
+            ),
+        };
+        self.problem(Some(&mapping.column), reason);
+    }
+
+    /// Reads the column at `at` as a mapping's `target` says.
+    fn choose(&mut self, at: usize, target: &str) {
+        let header = self.header;
         if self.mapped[at] {
             self.problem(Some(&header[at]), "the column is mapped twice".to_owned());
             return;
         }
         self.mapped[at] = true;
-        match mapped_target(&mapping.target, self.fields) {
+        if target.trim().is_empty() {
+            self.ignored[at] = true;
+            return;
+        }
+        match mapped_target(target, self.fields) {
             Ok(target) if self.asked.insert(target) => self.targets[at] = Some(target),
             Ok(target) => {
                 let reason = format!("two columns are mapped to {}", target.name(self.fields));
@@ -887,19 +974,23 @@ impl Columns<'_> {
         }
     }
 
-    /// Reads by their names the columns `--map` says nothing about.
+    /// Whether the column at `at` stands where the export writes the fields.
+    fn between(&self, at: usize) -> bool {
+        is_exported(self.header)
+            && at >= BEFORE_FIELDS.len()
+            && at < self.header.len() - AFTER_FIELDS.len()
+    }
+
+    /// Reads by their names the columns no mapping speaks of.
     fn read_names(&mut self) {
         let header = self.header;
-        let exported = is_exported(header);
         let mut named = BTreeSet::new();
         for (at, name) in header.iter().enumerate() {
             if self.mapped[at] {
                 continue;
             }
-            let between =
-                exported && at >= BEFORE_FIELDS.len() && at < header.len() - AFTER_FIELDS.len();
             // A column --map chose for the target takes it; this one is then not read.
-            let target = self.by_name(name, between);
+            let target = self.by_name(name, self.between(at));
             let Some(target) = target.filter(|target| !self.asked.contains(target)) else {
                 continue;
             };
@@ -913,6 +1004,51 @@ impl Columns<'_> {
                 self.problem(Some(name), reason);
             }
         }
+    }
+
+    /// The problem of a header of which no column is read as the title.
+    fn no_title(&mut self) {
+        let header = self.header;
+        let left_out = (0..header.len()).find(|&at| {
+            self.ignored[at]
+                && !self.between(at)
+                && matches!(fixed_column(&header[at]), Some(Fixed::Read(Target::Title)))
+        });
+        match left_out {
+            Some(at) => self.problem(
+                Some(&header[at]),
+                "the import needs a title and this column is ignored; read it, or name another \
+                 with --map \"<column>=title\""
+                    .to_owned(),
+            ),
+            None => self.problem(
+                None,
+                "no column is the title; name one with --map \"<column>=title\"".to_owned(),
+            ),
+        }
+    }
+
+    /// Every column of the header as the plan lists it.
+    fn listed(&self) -> Vec<CsvImportColumn> {
+        self.header
+            .iter()
+            .enumerate()
+            .map(|(at, column)| {
+                let target = self.targets[at];
+                let (kind, field) = match target {
+                    Some(Target::Field(id)) => (CsvColumnKind::Field, Some(id)),
+                    Some(_) => (CsvColumnKind::Fixed, None),
+                    None if self.ignored[at] => (CsvColumnKind::Ignored, None),
+                    None => (CsvColumnKind::Unmapped, None),
+                };
+                CsvImportColumn {
+                    column: column.clone(),
+                    kind,
+                    target: target.map(|target| target.name(self.fields)),
+                    field,
+                }
+            })
+            .collect()
     }
 }
 
@@ -930,32 +1066,34 @@ fn is_exported(header: &[String]) -> bool {
             .all(|(name, fixed)| fold(name) == *fixed)
 }
 
-/// What each column is read as: as `map` says, and by its name where it says nothing.
+/// What each column is read as: as the mappings of `options` say, and by its name where they say
+/// nothing.
 ///
 /// A header that begins and ends with the fixed columns of the export is read by position, as
 /// the export writes it: the columns between are fields, also one named like a fixed column.
 fn map_columns<'a>(
     header: &'a [String],
     fields: &'a [FieldDef],
-    map: &[CsvColumnMapping],
+    options: &CsvImportOptions,
 ) -> Columns<'a> {
     let mut columns = Columns {
         header,
         fields,
         targets: vec![None; header.len()],
         mapped: vec![false; header.len()],
+        ignored: vec![false; header.len()],
         asked: BTreeSet::new(),
         problems: Vec::new(),
     };
-    for mapping in map {
+    for mapping in &options.map {
         columns.map(mapping);
+    }
+    for mapping in &options.map_at {
+        columns.map_at(mapping);
     }
     columns.read_names();
     if !columns.targets.contains(&Some(Target::Title)) {
-        columns.problem(
-            None,
-            "no column is the title; name one with --map \"<column>=title\"".to_owned(),
-        );
+        columns.no_title();
     }
     columns
 }

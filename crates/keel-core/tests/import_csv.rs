@@ -13,12 +13,12 @@ mod import_csv {
     use std::path::{Path, PathBuf};
 
     use keel_core::{
-        AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CsvColumnMapping,
-        CsvDelimiter, CsvImportOptions, CsvImportParent, CsvImportPlan, CsvProblem, FieldId,
-        FieldType, FixedClock, HistoryEntry, IdSourceExt, KeelError, MAX_IMPORT_BYTES,
-        MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS, NodeId, NodeKind, OptionId, Page, PersonId,
-        PersonKind, Query, QueryResult, SeededIdSource, StatusCategory, StatusId, Timestamp,
-        ValidationError, list_workspaces,
+        AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CsvColumnKind,
+        CsvColumnMapping, CsvDelimiter, CsvImportOptions, CsvImportParent, CsvImportPlan,
+        CsvPositionMapping, CsvProblem, FieldId, FieldType, FixedClock, HistoryEntry, IdSourceExt,
+        KeelError, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS, NodeId, NodeKind,
+        OptionId, Page, PersonId, PersonKind, Query, QueryResult, SeededIdSource, StatusCategory,
+        StatusId, Timestamp, ValidationError, list_workspaces,
     };
     use keel_domain::WorkspaceId;
     use keel_store::test_support::Migration;
@@ -657,6 +657,442 @@ mod import_csv {
                 reason: "no column is the title; name one with --map \"<column>=title\"".to_owned(),
             }]
         );
+    }
+
+    fn mapping(column: &str, target: &str) -> CsvColumnMapping {
+        CsvColumnMapping {
+            column: column.to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    fn mapped(map: &[(&str, &str)]) -> CsvImportOptions {
+        CsvImportOptions {
+            map: map
+                .iter()
+                .map(|(column, target)| mapping(column, target))
+                .collect(),
+            ..CsvImportOptions::default()
+        }
+    }
+
+    #[test]
+    fn an_ignored_column_is_not_read_and_the_items_get_the_default() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        // The last cell of the ignored column is not UTF-8.
+        let csv = b"title,status,Sprint\nFirst,Nowhere,1\nSecond,Done,2\nThird,\xff,3\n";
+
+        let planned = core
+            .plan_csv_import(keel, &csv[..], &mapped(&[("Status", "")]))
+            .unwrap();
+
+        assert_eq!(planned.problems, []);
+        assert!(planned.rows.iter().all(|row| row.status.is_none()));
+        assert_eq!(planned.ignored_columns, ["Sprint"]);
+        let done = core.apply_csv_import(&author(1), &planned).unwrap();
+        assert_eq!(done.items.len(), 3);
+        for item in &done.items {
+            assert_eq!(
+                crate::common::item(&core, item.id).status,
+                Some(status(&core, "To do"))
+            );
+        }
+    }
+
+    /// The columns of the plan as `(name, kind, target, field)`.
+    fn read_as(
+        planned: &CsvImportPlan,
+    ) -> Vec<(&str, CsvColumnKind, Option<&str>, Option<FieldId>)> {
+        planned
+            .columns
+            .iter()
+            .map(|column| {
+                (
+                    column.column.as_str(),
+                    column.kind,
+                    column.target.as_deref(),
+                    column.field,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ignoring_the_title_is_a_problem_that_says_why() {
+        let tmp = TempDir::new();
+        let (core, keel) = home(&tmp.path("ws"));
+        let csv = "Title,status\nA,Done\n";
+
+        let planned = plan_with(&core, keel, csv, &mapped(&[("title", "  ")]));
+
+        assert_eq!(
+            planned.problems,
+            [problem(
+                1,
+                "Title",
+                "the import needs a title and this column is ignored; read it, or name another \
+                 with --map \"<column>=title\""
+            )]
+        );
+        assert_eq!(planned.rows[0].title, "");
+
+        // Another column chosen for the title takes the place of the ignored one.
+        let planned = plan_with(
+            &core,
+            keel,
+            "title,Summary\nNo,Yes\n",
+            &mapped(&[("title", ""), ("Summary", "title")]),
+        );
+        assert_eq!(planned.problems, []);
+        assert_eq!(planned.rows[0].title, "Yes");
+    }
+
+    #[test]
+    fn an_ignored_column_claims_no_target_and_follows_the_rules_of_a_mapping() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let points = new_field(&mut core, keel, "Points", FieldType::Number, &[]);
+        // Two columns for one field, by its name and by its ID.
+        let csv = format!("title,Points,{points}\nA,1,2\n");
+        assert_eq!(
+            plan(&core, keel, &csv).problems,
+            [problem(
+                1,
+                &points.to_string(),
+                "more than one column is Points; rename or remove one"
+            )]
+        );
+
+        let planned = plan_with(&core, keel, &csv, &mapped(&[("points", "")]));
+
+        assert_eq!(planned.problems, []);
+        assert_eq!(planned.rows[0].fields[0].value, "2");
+        assert_eq!(
+            read_as(&planned),
+            [
+                ("title", CsvColumnKind::Fixed, Some("title"), None),
+                ("Points", CsvColumnKind::Ignored, None, None),
+                (
+                    points.to_string().as_str(),
+                    CsvColumnKind::Field,
+                    Some("Points"),
+                    Some(points)
+                ),
+            ]
+        );
+        assert_eq!(planned.ignored_columns, Vec::<String>::new());
+
+        let planned = plan_with(
+            &core,
+            keel,
+            "title,status,Status \nA,Done,Done\n",
+            &mapped(&[
+                ("status", ""),
+                ("Nothing", ""),
+                ("title", "title"),
+                ("title", ""),
+            ]),
+        );
+        assert_eq!(
+            planned.problems,
+            [
+                problem(
+                    1,
+                    "status",
+                    "more than one column is named \"status\", so --map cannot tell them apart"
+                ),
+                problem(1, "Nothing", "the file has no column \"Nothing\""),
+                problem(1, "title", "the column is mapped twice"),
+                problem(
+                    1,
+                    "Status ",
+                    "more than one column is status; rename or remove one"
+                ),
+            ]
+        );
+
+        // A required field needs its value, so its column cannot be left out.
+        run(
+            &mut core,
+            Command::SetFieldRequired {
+                field: points,
+                required: true,
+            },
+        );
+        let planned = plan_with(
+            &core,
+            keel,
+            "title,Points\nA,1\n",
+            &mapped(&[("Points", "")]),
+        );
+        assert_eq!(
+            planned.problems,
+            [problem(
+                2,
+                "Points",
+                "the field is required and has no value"
+            )]
+        );
+
+        // The limit on a name holds for an ignored column too.
+        let long = "n".repeat(201);
+        let refusal = core.plan_csv_import(
+            keel,
+            format!("title,{long}\n").as_bytes(),
+            &mapped(&[(&long, "")]),
+        );
+        assert!(
+            matches!(&refusal, Err(KeelError::Validation(ValidationError::ImportFile(reason)))
+                if reason == "a column name is longer than 200 characters"),
+            "{refusal:?}"
+        );
+    }
+
+    #[test]
+    fn an_export_with_ignored_columns_is_still_read_by_position() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        // Fields named like fixed columns, which only their place tells apart.
+        let own_assignees = new_field(&mut core, keel, "Assignees", FieldType::Text, &[]);
+        let own_title = new_field(&mut core, keel, "Title", FieldType::Text, &[]);
+        let points = new_field(&mut core, keel, "Points", FieldType::Number, &[]);
+        let task = new_item(&mut core, NodeKind::Task, keel, "Task");
+        let done_status = status(&core, "Done");
+        run(
+            &mut core,
+            Command::SetStatus {
+                id: task,
+                status: done_status,
+            },
+        );
+        run(
+            &mut core,
+            Command::SetDescription {
+                id: task,
+                text: "Text".to_owned(),
+            },
+        );
+        for (field, value) in [(own_assignees, json!("not a person")), (points, json!(3))] {
+            run(
+                &mut core,
+                Command::SetFieldValue {
+                    item: task,
+                    field,
+                    value: Some(value),
+                },
+            );
+        }
+        let csv = core.export_csv(keel).unwrap();
+
+        // One of the first eight columns, one field and two of the last three.
+        let planned = plan_with(
+            &core,
+            keel,
+            &csv,
+            &mapped(&[
+                ("status", ""),
+                ("Points", ""),
+                ("description", ""),
+                ("created_at", ""),
+            ]),
+        );
+
+        assert_eq!(planned.problems, []);
+        let row = &planned.rows[0];
+        assert_eq!(row.title, "Task");
+        assert_eq!(row.status, None);
+        assert_eq!(row.description, "");
+        let values: Vec<(FieldId, &str)> = row
+            .fields
+            .iter()
+            .map(|field| (field.field, field.value.as_str()))
+            .collect();
+        assert_eq!(values, [(own_assignees, "not a person")]);
+        assert_eq!(planned.ignored_columns, ["updated_at"]);
+        let fixed = |name| (name, CsvColumnKind::Fixed, Some(name), None);
+        let ignored = |name| (name, CsvColumnKind::Ignored, None, None);
+        let field = |name, id| (name, CsvColumnKind::Field, Some(name), Some(id));
+        assert_eq!(
+            read_as(&planned),
+            [
+                fixed("key"),
+                fixed("title"),
+                fixed("type"),
+                fixed("parent"),
+                ignored("status"),
+                fixed("assignees"),
+                fixed("start"),
+                fixed("due"),
+                field("Assignees", own_assignees),
+                field("Title", own_title),
+                ignored("Points"),
+                ignored("description"),
+                ignored("created_at"),
+                ("updated_at", CsvColumnKind::Unmapped, None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_plan_tells_a_field_named_status_from_the_status_column() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let own = new_field(&mut core, keel, "status", FieldType::Text, &[]);
+        new_item(&mut core, NodeKind::Task, keel, "Task");
+        let csv = core.export_csv(keel).unwrap();
+
+        let planned = plan(&core, keel, &csv);
+
+        assert_eq!(planned.problems, []);
+        let named: Vec<_> = read_as(&planned)
+            .into_iter()
+            .filter(|column| column.0 == "status")
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("status", CsvColumnKind::Fixed, Some("status"), None),
+                ("status", CsvColumnKind::Field, Some("status"), Some(own)),
+            ]
+        );
+    }
+
+    fn at(position: u32, column: &str, target: &str) -> CsvPositionMapping {
+        CsvPositionMapping {
+            position,
+            column: column.to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    fn mapped_at(map_at: &[CsvPositionMapping]) -> CsvImportOptions {
+        CsvImportOptions {
+            map_at: map_at.to_vec(),
+            ..CsvImportOptions::default()
+        }
+    }
+
+    #[test]
+    fn two_columns_of_one_name_are_told_apart_by_position() {
+        let tmp = TempDir::new();
+        let (mut core, keel) = home(&tmp.path("ws"));
+        let own = new_field(&mut core, keel, "status", FieldType::Text, &[]);
+        let task = new_item(&mut core, NodeKind::Task, keel, "Task");
+        let done_status = status(&core, "Done");
+        run(
+            &mut core,
+            Command::SetStatus {
+                id: task,
+                status: done_status,
+            },
+        );
+        run(
+            &mut core,
+            Command::SetFieldValue {
+                item: task,
+                field: own,
+                value: Some(json!("mine")),
+            },
+        );
+        let csv = core.export_csv(keel).unwrap();
+        // A name alone does not reach either of the two.
+        assert_eq!(
+            plan_with(&core, keel, &csv, &mapped(&[("status", "")])).problems,
+            [problem(
+                1,
+                "status",
+                "more than one column is named \"status\", so --map cannot tell them apart"
+            )]
+        );
+
+        let without_field = plan_with(&core, keel, &csv, &mapped_at(&[at(8, "status", "")]));
+
+        assert_eq!(without_field.problems, []);
+        assert_eq!(without_field.rows[0].status.as_deref(), Some("Done"));
+        assert_eq!(without_field.rows[0].fields, []);
+        assert_eq!(without_field.columns[4].kind, CsvColumnKind::Fixed);
+        assert_eq!(without_field.columns[8].kind, CsvColumnKind::Ignored);
+
+        let without_status = plan_with(&core, keel, &csv, &mapped_at(&[at(4, "status", "")]));
+
+        assert_eq!(without_status.problems, []);
+        assert_eq!(without_status.rows[0].status, None);
+        assert_eq!(without_status.columns[4].kind, CsvColumnKind::Ignored);
+        assert_eq!(without_status.columns[8].field, Some(own));
+        let done = core.apply_csv_import(&author(1), &without_status).unwrap();
+        let item = crate::common::item(&core, done.items[0].id);
+        assert_eq!(item.status, Some(status(&core, "To do")));
+        assert_eq!(item.field_values[&own]["value"], "mine");
+    }
+
+    #[test]
+    fn a_position_the_header_does_not_bear_out_is_a_problem() {
+        let tmp = TempDir::new();
+        let (core, keel) = home(&tmp.path("ws"));
+        let csv = "title,status,status\nA,Done,Done\n";
+
+        let planned = plan_with(
+            &core,
+            keel,
+            csv,
+            &mapped_at(&[
+                at(3, "status", ""),
+                at(u32::MAX, "status", ""),
+                at(1, "title", ""),
+                at(2, " STATUS", ""),
+                at(2, "status", "status"),
+            ]),
+        );
+
+        let beyond = |position: u32| {
+            problem(
+                1,
+                "status",
+                &format!(
+                    "the file has no column at position {position}; its columns are at \
+                     positions 0 to 2"
+                ),
+            )
+        };
+        assert_eq!(
+            planned.problems,
+            [
+                beyond(3),
+                beyond(u32::MAX),
+                problem(
+                    1,
+                    "title",
+                    "the column at position 1 is \"status\", not \"title\""
+                ),
+                problem(1, "status", "the column is mapped twice"),
+            ]
+        );
+        assert_eq!(planned.columns[2].kind, CsvColumnKind::Ignored);
+
+        // One column by its name and by its place.
+        let options = CsvImportOptions {
+            map: vec![mapping("title", "title")],
+            ..mapped_at(&[at(0, "title", "")])
+        };
+        assert_eq!(
+            plan_with(&core, keel, "title\nA\n", &options).problems,
+            [problem(1, "title", "the column is mapped twice")]
+        );
+
+        // A target chosen by place is claimed like one chosen by name.
+        let planned = plan_with(&core, keel, csv, &mapped_at(&[at(2, "status", "status")]));
+        assert_eq!(planned.problems, []);
+        assert_eq!(planned.columns[1].kind, CsvColumnKind::Unmapped);
+        assert_eq!(planned.columns[2].kind, CsvColumnKind::Fixed);
+        let planned = plan_with(
+            &core,
+            keel,
+            "title,Title\nNo,Yes\n",
+            &mapped_at(&[at(0, "title", "")]),
+        );
+        assert_eq!(planned.problems, []);
+        assert_eq!(planned.rows[0].title, "Yes");
     }
 
     #[test]
