@@ -12,9 +12,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type {
+  CsvFault,
   CsvImportColumn_Serialize,
   CsvImportPreview_Serialize,
   CsvPreviewRow_Serialize,
+  CsvProblem_Serialize,
   NodeKind,
 } from "@/lib/bindings.gen";
 
@@ -26,6 +28,20 @@ const KINDS: Record<NodeKind, string> = {
 };
 
 const SCROLLER = "overflow-auto rounded-card border outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/**
+ * How the dialog's choice of a target for each column puts a fault right. It maps columns by their
+ * place to one field each, so the faults of a mapping by name cannot come up in it.
+ */
+const REMEDIES: Partial<Record<CsvFault, string>> = {
+  no_title: "choose Title for a column under Columns",
+  title_ignored: "choose Title for it or for another column under Columns",
+};
+
+function reasonText({ reason, fault }: CsvProblem_Serialize): string {
+  const remedy = fault ? REMEDIES[fault] : undefined;
+  return remedy ? `${reason}; ${remedy}` : reason;
+}
 
 export function Problems({ preview }: { preview: CsvImportPreview_Serialize }) {
   const heading = useId();
@@ -56,7 +72,7 @@ export function Problems({ preview }: { preview: CsvImportPreview_Serialize }) {
                   {problem.column ?? "—"}
                 </TableCell>
                 <TableCell className="wrap-anywhere whitespace-normal py-1.5 align-top leading-4">
-                  {problem.reason}
+                  {reasonText(problem)}
                 </TableCell>
               </TableRow>
             ))}

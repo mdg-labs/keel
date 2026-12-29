@@ -210,8 +210,8 @@ function planCsv(
 ) {
   const fold = (text: string) => text.trim().toLowerCase();
   const problems: CsvProblem_Serialize[] = [];
-  const headerProblem = (column: string | null, reason: string) =>
-    problems.push({ row: 1, column, reason });
+  const headerProblem = (column: string | null, reason: string, fault?: CsvProblem_Serialize["fault"]) =>
+    problems.push({ row: 1, column, reason, fault });
   const targetOf = (text: string) => {
     if (CSV_TARGETS.includes(fold(text))) return fold(text);
     const wanted = fold(text.replace(/^field:/i, ""));
@@ -248,7 +248,11 @@ function planCsv(
     named.add(read);
   });
   if (!targets.includes("title")) {
-    headerProblem(null, 'no column is the title; name one with --map "<column>=title"');
+    const leftOut = file.header.find(
+      (name, position) => ignored.has(position) && fold(name) === "title",
+    );
+    if (leftOut === undefined) headerProblem(null, "no column is the title", "no_title");
+    else headerProblem(leftOut, "the import needs a title and this column is ignored", "title_ignored");
   }
 
   const rows = file.rows.map((cells, index) => {

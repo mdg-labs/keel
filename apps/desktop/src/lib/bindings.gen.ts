@@ -1075,6 +1075,21 @@ export type CsvColumnKind =
  */
 "unmapped";
 
+/**
+ *  The problems whose remedy each client words its own way, such as with its control for the
+ *  columns or its syntax for a mapping. A client tells them apart by this and not by the text of
+ *  [`CsvProblem::reason`].
+ */
+export type CsvFault = 
+/**  No column is read as the title. */
+"no_title" | 
+/**  A column named as the title is left out, and no other column is read as the title. */
+"title_ignored" | 
+/**  The target of a mapping is the name of more than one field. */
+"ambiguous_field" | 
+/**  The column of a mapping by name is the name of more than one column. */
+"ambiguous_column";
+
 /**  One column of the file and how it is read. */
 export type CsvImportColumn = CsvImportColumn_Serialize | CsvImportColumn_Deserialize;
 
@@ -1282,7 +1297,13 @@ export type CsvProblem_Deserialize = {
 	row: number,
 	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
 	column?: string | null,
+	/**
+	 *  What is wrong, in words every client can show: it names no client's way of putting it
+	 *  right.
+	 */
 	reason: string,
+	/**  `None` for a problem no client has its own remedy for. */
+	fault?: CsvFault | null,
 };
 
 /**  One thing that keeps a file from being imported. */
@@ -1295,7 +1316,13 @@ export type CsvProblem_Serialize = {
 	row: number,
 	/**  The column as the header names it, or `None` for a problem of the row as a whole. */
 	column: string | null,
+	/**
+	 *  What is wrong, in words every client can show: it names no client's way of putting it
+	 *  right.
+	 */
 	reason: string,
+	/**  `None` for a problem no client has its own remedy for. */
+	fault?: CsvFault,
 };
 
 /**  A condition on the value of one custom field, by the field's type. */

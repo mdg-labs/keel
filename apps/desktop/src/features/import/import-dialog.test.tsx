@@ -217,7 +217,7 @@ describe("Import from CSV", () => {
         .slice(1)
         .map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
     await expect.poll(rows).toEqual([
-      ["1", "—", 'no column is the title; name one with --map "<column>=title"'],
+      ["1", "—", "no column is the title; choose Title for a column under Columns"],
       ["2", "due", '"in spring" is not a date YYYY-MM-DD'],
     ]);
     await expect.element(importButton()).toBeDisabled();
@@ -229,6 +229,22 @@ describe("Import from CSV", () => {
     await choose(2, "due", "Ignore");
     await expect.element(problems()).not.toBeInTheDocument();
     await expect.element(importButton()).toBeEnabled();
+  });
+
+  it("points at the column control when the title column is ignored", async () => {
+    seed();
+    await startFromMenu();
+
+    await choose(1, "title", "Ignore");
+
+    await expect
+      .element(
+        text(
+          "the import needs a title and this column is ignored; choose Title for it or for another column under Columns",
+        ),
+      )
+      .toBeInTheDocument();
+    await expect.element(importButton()).toBeDisabled();
   });
 
   it("says how many problems are not listed", async () => {

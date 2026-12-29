@@ -15,8 +15,8 @@
 use std::fmt::{Display, Write as _};
 
 use keel_core::{
-    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvImportParent, CsvImportPlan,
-    CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
+    AuditView, AuthorRef, BackupReport, ChangeView, CsvColumnKind, CsvFault, CsvImportParent,
+    CsvImportPlan, CsvImportRow, CsvProblem, FieldDef, FieldRef, FieldValueView, HistoryEntryView,
     HistoryPageView, ItemPageView, ItemView, ParentRef, Person, PersonRef, ProjectView,
     RestoreReport, SavedView, Status, StatusRef, ViewList, ViewScope, Workflow, WorkspaceSummary,
 };
@@ -152,13 +152,28 @@ fn attachments_text(attachments: &[AttachmentShown]) -> String {
     out
 }
 
+/// What a fault of an import means for `--map`, as it follows the reason.
+fn map_remedy(fault: CsvFault) -> &'static str {
+    match fault {
+        CsvFault::NoTitle => "; name one with --map \"<column>=title\"",
+        CsvFault::TitleIgnored => "; read it, or name another with --map \"<column>=title\"",
+        CsvFault::AmbiguousField => "; name one with field:<ID> in --map",
+        CsvFault::AmbiguousColumn => ", so --map cannot tell them apart",
+    }
+}
+
 /// One problem of an import as a line.
 #[must_use]
 pub fn problem_line(problem: &CsvProblem) -> String {
     let column = problem.column.as_ref().map_or_else(String::new, |column| {
         format!(", column \"{}\"", clean(column))
     });
-    format!("row {}{column}: {}", problem.row, clean(&problem.reason))
+    let remedy = problem.fault.map_or("", map_remedy);
+    format!(
+        "row {}{column}: {}{remedy}",
+        problem.row,
+        clean(&problem.reason)
+    )
 }
 
 fn import_plan_text(plan: &CsvImportPlan) -> String {

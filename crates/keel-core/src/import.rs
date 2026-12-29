@@ -136,7 +136,29 @@ pub struct CsvProblem {
     pub row: u64,
     /// The column as the header names it, or `None` for a problem of the row as a whole.
     pub column: Option<String>,
+    /// What is wrong, in words every client can show: it names no client's way of putting it
+    /// right.
     pub reason: String,
+    /// `None` for a problem no client has its own remedy for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<CsvFault>,
+}
+
+/// The problems whose remedy each client words its own way, such as with its control for the
+/// columns or its syntax for a mapping. A client tells them apart by this and not by the text of
+/// [`CsvProblem::reason`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "snake_case")]
+pub enum CsvFault {
+    /// No column is read as the title.
+    NoTitle,
+    /// A column named as the title is left out, and no other column is read as the title.
+    TitleIgnored,
+    /// The target of a mapping is the name of more than one field.
+    AmbiguousField,
+    /// The column of a mapping by name is the name of more than one column.
+    AmbiguousColumn,
 }
 
 /// How a column of a file is read.
@@ -355,6 +377,7 @@ impl Core {
                     row,
                     column: None,
                     reason: error.to_string(),
+                    fault: None,
                 }),
                 Err((_, error)) => return Err(error),
             }
@@ -840,19 +863,25 @@ fn fields_named<'a>(fields: &'a [FieldDef], text: &str) -> Vec<&'a FieldDef> {
         .collect()
 }
 
-fn one_field(fields: &[FieldDef], text: &str, none: String) -> Result<Target, String> {
+/// Why a mapping's target is none.
+type NoTarget = (String, Option<CsvFault>);
+
+fn one_field(fields: &[FieldDef], text: &str, none: String) -> Result<Target, NoTarget> {
     match fields_named(fields, text)[..] {
-        [] => Err(none),
+        [] => Err((none, None)),
         [field] => Ok(Target::Field(field.id)),
-        _ => Err(format!(
-            "more than one field of the project is named {}; name one with field:<ID> in --map",
-            shown(text.trim())
+        _ => Err((
+            format!(
+                "more than one field of the project is named {}",
+                shown(text.trim())
+            ),
+            Some(CsvFault::AmbiguousField),
         )),
     }
 }
 
-/// The target a `--map` names.
-fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, String> {
+/// The target a mapping names.
+fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, NoTarget> {
     let text = text.trim();
     if let Some((prefix, field)) = text.split_once(':')
         && prefix.eq_ignore_ascii_case("field")
@@ -862,7 +891,7 @@ fn mapped_target(text: &str, fields: &[FieldDef]) -> Result<Target, String> {
     }
     match fixed_column(text) {
         Some(Fixed::Read(target)) => Ok(target),
-        Some(Fixed::NotSet) => Err(format!("the import does not set {}", fold(text))),
+        Some(Fixed::NotSet) => Err((format!("the import does not set {}", fold(text)), None)),
         None => one_field(
             fields,
             text,
@@ -891,10 +920,16 @@ struct Columns<'a> {
 
 impl Columns<'_> {
     fn problem(&mut self, column: Option<&str>, reason: String) {
+        self.faulted(column, reason, None);
+    }
+
+    /// A problem of the header, with the fault a client words a remedy for.
+    fn faulted(&mut self, column: Option<&str>, reason: String, fault: Option<CsvFault>) {
         self.problems.push(CsvProblem {
             row: 1,
             column: column.map(str::to_owned),
             reason,
+            fault,
         });
     }
 
@@ -906,12 +941,15 @@ impl Columns<'_> {
             .collect();
         let [at] = found[..] else {
             let name = shown(&mapping.column);
-            let reason = if found.is_empty() {
-                format!("the file has no column {name}")
+            let (reason, fault) = if found.is_empty() {
+                (format!("the file has no column {name}"), None)
             } else {
-                format!("more than one column is named {name}, so --map cannot tell them apart")
+                (
+                    format!("more than one column is named {name}"),
+                    Some(CsvFault::AmbiguousColumn),
+                )
             };
-            self.problem(Some(&mapping.column), reason);
+            self.faulted(Some(&mapping.column), reason, fault);
             return;
         };
         self.choose(at, &mapping.target);
@@ -960,7 +998,7 @@ impl Columns<'_> {
                 let reason = format!("two columns are mapped to {}", target.name(self.fields));
                 self.problem(Some(&header[at]), reason);
             }
-            Err(reason) => self.problem(Some(&header[at]), reason),
+            Err((reason, fault)) => self.faulted(Some(&header[at]), reason, fault),
         }
     }
 
@@ -999,7 +1037,7 @@ impl Columns<'_> {
             if self.mapped[at] {
                 continue;
             }
-            // A column --map chose for the target takes it; this one is then not read.
+            // A column a mapping chose for the target takes it; this one is then not read.
             let target = self.by_name(name, self.between(at));
             let Some(target) = target.filter(|target| !self.asked.contains(target)) else {
                 continue;
@@ -1025,15 +1063,15 @@ impl Columns<'_> {
                 && matches!(fixed_column(&header[at]), Some(Fixed::Read(Target::Title)))
         });
         match left_out {
-            Some(at) => self.problem(
+            Some(at) => self.faulted(
                 Some(&header[at]),
-                "the import needs a title and this column is ignored; read it, or name another \
-                 with --map \"<column>=title\""
-                    .to_owned(),
+                "the import needs a title and this column is ignored".to_owned(),
+                Some(CsvFault::TitleIgnored),
             ),
-            None => self.problem(
+            None => self.faulted(
                 None,
-                "no column is the title; name one with --map \"<column>=title\"".to_owned(),
+                "no column is the title".to_owned(),
+                Some(CsvFault::NoTitle),
             ),
         }
     }
@@ -1245,6 +1283,7 @@ impl<'a> Reading<'a> {
             row,
             column: column.map(|at| self.header[at].clone()),
             reason: reason.into(),
+            fault: None,
         });
     }
 
@@ -1516,6 +1555,7 @@ impl<'a> Reading<'a> {
                         at.map_or_else(|| field.name.clone(), |at| self.header[at].clone()),
                     ),
                     reason: "the field is required and has no value".to_owned(),
+                    fault: None,
                 });
             }
             if let Some(value) = value {

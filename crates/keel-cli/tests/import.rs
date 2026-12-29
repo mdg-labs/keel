@@ -5,8 +5,10 @@ mod common;
 
 use std::fs;
 
-use common::{Out, TempDir, create, keel, person, project, run_keel};
-use keel_core::{Core, Query, QueryResult};
+use common::{
+    Out, TempDir, config_for, copy_dir, create, folder, keel, other, person, project, run, run_keel,
+};
+use keel_core::{Command, Core, FieldType, Query, QueryResult};
 use serde_json::json;
 
 /// A workspace "Home" with the project `Keel` and the person Bea.
@@ -321,6 +323,107 @@ fn an_empty_map_target_leaves_the_column_out() {
         .unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("(COLUMN=)"), "{help}");
+}
+
+#[test]
+fn a_problem_that_map_puts_right_says_which_map_to_give() {
+    let data = TempDir::new();
+    let mut core = home(&data);
+    // Two fields of one name are what a merge of two copies can produce; a command refuses the
+    // second.
+    copy_dir(&folder(&data, "Home"), &data.path("copy"));
+    // Another author, so that the two copies write as different peers.
+    let mut copy = Core::open(&data.path("copy"), config_for(other(), 2)).unwrap();
+    let field = |name: &str| Command::CreateField {
+        name: name.to_owned(),
+        field_type: FieldType::Number,
+        options: Vec::new(),
+    };
+    run(&mut core, field("Points"));
+    copy.execute(&other(), field("points")).unwrap();
+    let updates = copy.export_updates_since(&core.version().unwrap()).unwrap();
+    core.import_updates(&updates).unwrap();
+    let refusal = |name: &str, content: &str, map: &[&str]| {
+        let path = file(&data, name, content);
+        let mut args = vec!["import", "csv", &path, "--project", "KEEL"];
+        for one in map {
+            args.extend(["--map", one]);
+        }
+        let out = run_keel(&data, &args);
+        assert_eq!(out.code, 1, "{out:?}");
+        out.stderr
+            .strip_prefix("keel: the import has 1 problem(s), so nothing is imported\n")
+            .unwrap_or_else(|| panic!("{out:?}"))
+            .to_owned()
+    };
+
+    assert_eq!(
+        refusal("none.csv", "name\nA\n", &[]),
+        "row 1: no column is the title; name one with --map \"<column>=title\"\n"
+    );
+    assert_eq!(
+        refusal("ignored.csv", "title\nA\n", &["title="]),
+        "row 1, column \"title\": the import needs a title and this column is ignored; read it, \
+         or name another with --map \"<column>=title\"\n"
+    );
+    assert_eq!(
+        refusal("columns.csv", "title,x,X\nA,1,2\n", &["x="]),
+        "row 1, column \"x\": more than one column is named \"x\", so --map cannot tell them \
+         apart\n"
+    );
+
+    // A project that has both fields, which only their IDs tell apart.
+    let QueryResult::Fields(fields) = core
+        .query(&Query::ListFields {
+            project: None,
+            include_deleted: false,
+        })
+        .unwrap()
+    else {
+        panic!("not fields");
+    };
+    let QueryResult::Projects(projects) = core
+        .query(&Query::ListProjects {
+            include_deleted: false,
+        })
+        .unwrap()
+    else {
+        panic!("not projects");
+    };
+    for field in &fields {
+        run(
+            &mut core,
+            Command::EnableFieldForProject {
+                field: field.id,
+                project: projects[0].id,
+            },
+        );
+    }
+    assert_eq!(
+        refusal("fields.csv", "title,x\nA,1\n", &["x=Points"]),
+        "row 1, column \"x\": more than one field of the project is named \"Points\"; name one \
+         with field:<ID> in --map\n"
+    );
+
+    // The JSON of a plan holds the reason as the core gives it, and which fault it is.
+    let path = file(&data, "none.csv", "name\nA\n");
+    let value = ok(
+        &data,
+        &[
+            "--json",
+            "import",
+            "csv",
+            &path,
+            "--project",
+            "KEEL",
+            "--dry-run",
+        ],
+    )
+    .json();
+    assert_eq!(
+        value["problems"],
+        json!([{"row": 1, "column": null, "reason": "no column is the title", "fault": "no_title"}])
+    );
 }
 
 #[test]

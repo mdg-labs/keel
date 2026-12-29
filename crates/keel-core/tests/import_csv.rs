@@ -14,7 +14,7 @@ mod import_csv {
 
     use keel_core::{
         AgentIdentity, AuthorContext, ChangedEntity, Client, Command, Core, CsvColumnKind,
-        CsvColumnMapping, CsvDelimiter, CsvImportOptions, CsvImportParent, CsvImportPlan,
+        CsvColumnMapping, CsvDelimiter, CsvFault, CsvImportOptions, CsvImportParent, CsvImportPlan,
         CsvPositionMapping, CsvProblem, FieldId, FieldType, FixedClock, HistoryEntry, IdSourceExt,
         KeelError, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS, NodeId, NodeKind,
         OptionId, Page, PersonId, PersonKind, Priority, Query, QueryResult, SeededIdSource,
@@ -26,7 +26,7 @@ mod import_csv {
     use serde_json::{Value, json};
 
     use crate::common::{
-        TempDir, ahead_of_this_build, author, commit_metas, config, create, create_item,
+        TempDir, ahead_of_this_build, author, commit_metas, config, copy_dir, create, create_item,
         create_person, create_project, created_item, list_workflows, person, project_id,
     };
 
@@ -149,6 +149,15 @@ mod import_csv {
             row,
             column: Some(column.to_owned()),
             reason: reason.to_owned(),
+            fault: None,
+        }
+    }
+
+    /// A problem whose remedy each client words its own way.
+    fn faulted(row: u64, column: &str, fault: CsvFault, reason: &str) -> CsvProblem {
+        CsvProblem {
+            fault: Some(fault),
+            ..problem(row, column, reason)
         }
     }
 
@@ -831,9 +840,69 @@ mod import_csv {
             [CsvProblem {
                 row: 1,
                 column: None,
-                reason: "no column is the title; name one with --map \"<column>=title\"".to_owned(),
+                reason: "no column is the title".to_owned(),
+                fault: Some(CsvFault::NoTitle),
             }]
         );
+    }
+
+    #[test]
+    fn a_target_that_names_two_fields_says_so_and_leaves_the_remedy_to_the_client() {
+        // Two fields of one name are what a merge of two copies can produce; a command refuses
+        // the second.
+        let tmp = TempDir::new();
+        let (a_dir, b_dir) = (tmp.path("a"), tmp.path("b"));
+        let (base, keel) = home(&a_dir);
+        drop(base);
+        copy_dir(&a_dir, &b_dir);
+        let mut core = Core::open(&a_dir, config(1, 11)).unwrap();
+        // Another author, so that the two copies write as different peers.
+        let mut other = Core::open(&b_dir, config(2, 22)).unwrap();
+        new_field(&mut core, keel, "Points", FieldType::Number, &[]);
+        let twin = Command::CreateField {
+            name: "points".to_owned(),
+            field_type: FieldType::Number,
+            options: Vec::new(),
+        };
+        let made = other.execute(&author(2), twin).unwrap();
+        let twin = created(&made, |entity| match entity {
+            ChangedEntity::Field(id) => Some(*id),
+            _ => None,
+        });
+        let updates = other
+            .export_updates_since(&core.version().unwrap())
+            .unwrap();
+        core.import_updates(&updates).unwrap();
+        run(
+            &mut core,
+            Command::EnableFieldForProject {
+                field: twin,
+                project: keel,
+            },
+        );
+
+        for target in ["Points", "field:Points"] {
+            let planned = plan_with(
+                &core,
+                keel,
+                "title,Effort\nA,1\n",
+                &mapped(&[("Effort", target)]),
+            );
+
+            assert_eq!(
+                planned.problems,
+                [faulted(
+                    1,
+                    "Effort",
+                    CsvFault::AmbiguousField,
+                    &format!(
+                        "more than one field of the project is named \"{}\"",
+                        target.trim_start_matches("field:")
+                    )
+                )],
+                "{target}"
+            );
+        }
     }
 
     fn mapping(column: &str, target: &str) -> CsvColumnMapping {
@@ -905,11 +974,11 @@ mod import_csv {
 
         assert_eq!(
             planned.problems,
-            [problem(
+            [faulted(
                 1,
                 "Title",
-                "the import needs a title and this column is ignored; read it, or name another \
-                 with --map \"<column>=title\""
+                CsvFault::TitleIgnored,
+                "the import needs a title and this column is ignored"
             )]
         );
         assert_eq!(planned.rows[0].title, "");
@@ -974,10 +1043,11 @@ mod import_csv {
         assert_eq!(
             planned.problems,
             [
-                problem(
+                faulted(
                     1,
                     "status",
-                    "more than one column is named \"status\", so --map cannot tell them apart"
+                    CsvFault::AmbiguousColumn,
+                    "more than one column is named \"status\""
                 ),
                 problem(1, "Nothing", "the file has no column \"Nothing\""),
                 problem(1, "title", "the column is mapped twice"),
@@ -1177,10 +1247,11 @@ mod import_csv {
         // A name alone does not reach either of the two.
         assert_eq!(
             plan_with(&core, keel, &csv, &mapped(&[("status", "")])).problems,
-            [problem(
+            [faulted(
                 1,
                 "status",
-                "more than one column is named \"status\", so --map cannot tell them apart"
+                CsvFault::AmbiguousColumn,
+                "more than one column is named \"status\""
             )]
         );
 
@@ -1581,6 +1652,7 @@ mod import_csv {
                     row: 15,
                     column: None,
                     reason: "the row has 5 cells and the header has 4".to_owned(),
+                    fault: None,
                 },
             ]
         );

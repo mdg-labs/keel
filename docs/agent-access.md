@@ -413,6 +413,17 @@ column of the file in the order of the header, each with:
 | `target` | The column of the table above, or the name of the field; `null` when the column is not read. |
 | `field` | The ID of the field for `field`, which tells it from a column of the same name; else `null`. |
 
+Each entry of `problems` has its `row`, `column` (`null` for a problem of the row as a whole) and
+`reason`, which says what is wrong. Four problems also have a `fault`, and their line in the text
+output, and so in the `message` of a refused import, adds what it means for `--map`:
+
+| `fault` | What is wrong |
+|---------|---------------|
+| `no_title` | No column is read as the title. |
+| `title_ignored` | A column named `title` is left out and no other is read as the title. |
+| `ambiguous_field` | A `--map` target is the name of more than one field; `field:<ID>` says which. |
+| `ambiguous_column` | A `--map` column is the name of more than one column. |
+
 `ignored_columns` names the `unmapped` columns; those left out by `--map` are not among them. An
 import prints `changed`, `project`, `items` (each with its `row`, `id` and
 `key`), `ignored_columns` and `version`, and a refused import is an error of the kind `validation`

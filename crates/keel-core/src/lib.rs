@@ -179,7 +179,7 @@ pub use event::{
 pub use export::{Export, ExportScope};
 pub use hazard::{SyncProvider, SyncedFolder, synced_folder_hazard, synced_folder_hazard_with};
 pub use import::{
-    CsvColumnKind, CsvColumnMapping, CsvDelimiter, CsvImportColumn, CsvImportField,
+    CsvColumnKind, CsvColumnMapping, CsvDelimiter, CsvFault, CsvImportColumn, CsvImportField,
     CsvImportOptions, CsvImportParent, CsvImportPlan, CsvImportRow, CsvImported, CsvImportedItem,
     CsvPositionMapping, CsvProblem, MAX_IMPORT_BYTES, MAX_IMPORT_COLUMNS, MAX_IMPORT_ROWS,
 };
