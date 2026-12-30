@@ -5,7 +5,6 @@ import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/s
 import { drawSelection, EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
-import { remoteEdits } from "./merge";
 import { isCrlfOnly, normalizeBreaks } from "./text";
 import type { EditorHost, EditorPort } from "./use-save";
 
@@ -103,6 +102,9 @@ export function DescriptionEditor({
           syntaxHighlighting(highlight),
           theme,
           EditorView.domEventHandlers({
+            focus: () => {
+              host.focused();
+            },
             blur: () => {
               host.blurred();
             },
@@ -117,20 +119,22 @@ export function DescriptionEditor({
     });
     view.current = created;
     const port: EditorPort = {
-      merge(base, remote) {
-        const edits = remoteEdits(
-          normalizeBreaks(base),
-          created.state.doc.toString(),
-          normalizeBreaks(remote),
-        );
-        if (edits.length === 0) return;
-        const lineBreak = created.state.lineBreak;
+      show(text) {
+        // Positions of the document count a line break as one, as `toString` writes it.
+        const held = created.state.doc.toString();
+        const next = normalizeBreaks(text);
+        if (held === next) return;
+        const shorter = Math.min(held.length, next.length);
+        let head = 0;
+        while (head < shorter && held[head] === next[head]) head++;
+        let tail = 0;
+        while (tail < shorter - head && held[held.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
         created.dispatch({
-          changes: edits.map((edit) => ({
-            from: edit.from,
-            to: edit.to,
-            insert: edit.insert.replaceAll("\n", lineBreak),
-          })),
+          changes: {
+            from: head,
+            to: held.length - tail,
+            insert: next.slice(head, next.length - tail).replaceAll("\n", created.state.lineBreak),
+          },
           annotations: [remoteChange.of(true), Transaction.addToHistory.of(false)],
         });
       },

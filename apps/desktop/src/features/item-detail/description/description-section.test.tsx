@@ -63,6 +63,7 @@ const shownText = () =>
 const settled = () => query({ type: "list_people" });
 
 const described = (core: Core) => core.commandsOf("set_description");
+const sentTexts = (core: Core) => described(core).map((command) => (command as { text: string }).text);
 const blur = () => (document.activeElement as HTMLElement).blur();
 
 async function openEditing(text: string, delay = NEVER) {
@@ -483,6 +484,26 @@ describe("in a read-only workspace", () => {
   });
 });
 
+/** Lets the queue of the page run: what a finished read set going has been shown by the time this resolves. */
+const frames = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+const pause = (time: number) => new Promise((resolve) => setTimeout(resolve, time));
+
+/** Waits until the item has been read after the first `before` reads, and the answer has been dealt with. */
+async function readAfter(core: Core, before: number) {
+  await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+  await settled();
+  await frames();
+}
+
+/** Another writer sets `text`, and the read of it is answered. */
+async function otherWrites(core: Core, text: string) {
+  const before = core.queriesOf("get_item").length;
+  await core.changeDescription("t1", text);
+  await readAfter(core, before);
+}
+
 describe("a change of the core while the text is edited", () => {
   const BASE = "Alpha\n\nBeta\n\nGamma";
 
@@ -494,54 +515,58 @@ describe("a change of the core while the text is edited", () => {
     expect(described(core)).toEqual([]);
   });
 
-  it("keeps the typed text and the caret in the middle of the text when a line above it changes length", async () => {
+  it("keeps the typed text and the caret, and sends the editor's text over a change above it", async () => {
     const core = await openEditing(BASE);
     await userEvent.click(editor());
     // The caret goes to the end of "Beta", the third line, and "!" is typed there.
     await userEvent.keyboard("{Control>}{Home}{/Control}{ArrowDown}{ArrowDown}{End}");
     await userEvent.keyboard("!");
-    await core.changeDescription("t1", "ALPHA, LONGER\n\nBeta\n\nGamma");
-    await expect.poll(shownText).toBe("ALPHA, LONGER\n\nBeta!\n\nGamma");
+    await otherWrites(core, "ALPHA, LONGER\n\nBeta\n\nGamma");
+    expect(shownText()).toBe("Alpha\n\nBeta!\n\nGamma");
     expect(document.activeElement).toBe(editorElement());
-    // The caret is still after the typed "!", not at the start, the end or the old offset.
     await userEvent.keyboard("?");
-    expect(shownText()).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
+    expect(shownText()).toBe("Alpha\n\nBeta!?\n\nGamma");
     expect(described(core)).toEqual([]);
     blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "ALPHA, LONGER\n\nBeta!?\n\nGamma" },
-    ]);
+    await expect.poll(() => sentTexts(core)).toEqual(["Alpha\n\nBeta!?\n\nGamma"]);
     await settled();
-    expect(core.state.descriptions.get("t1")).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
-    expect(shownText()).toBe("ALPHA, LONGER\n\nBeta!?\n\nGamma");
+    await frames();
+    expect(core.state.descriptions.get("t1")).toBe("Alpha\n\nBeta!?\n\nGamma");
+    expect(shownText()).toBe("Alpha\n\nBeta!?\n\nGamma");
   });
 
-  it("keeps a remote change in a line next to the typed one, and saves both", async () => {
-    const core = await openEditing("Alpha\nBeta\nGamma");
-    await userEvent.click(editor());
-    await userEvent.keyboard("{Control>}{Home}{/Control}{ArrowDown}{End}");
-    await userEvent.keyboard("!");
-    await core.changeDescription("t1", "ALPHA\nBeta (r)\nGamma");
-    await expect.poll(shownText).toBe("ALPHA\nBeta!\nGamma");
-    blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "ALPHA\nBeta!\nGamma" }]);
-    await settled();
-    expect(core.state.descriptions.get("t1")).toBe("ALPHA\nBeta!\nGamma");
-  });
-
-  it("keeps a line that someone appended while the last line was edited, and saves both", async () => {
-    const core = await openEditing("Alpha\nBeta");
+  it.each([
+    ["on blur", NEVER, async () => blur()],
+    ["once typing pauses", 400, async () => {}],
+    ["when the panel is closed", NEVER, async () => page.getByRole("button", { name: "Close" }).click()],
+  ])("sends exactly the editor's text %s after a change by someone else", async (_name, delay, save) => {
+    const core = await openEditing("Alpha\nBeta", delay);
     await typeAtEnd("!");
-    await core.changeDescription("t1", "Alpha\nBeta\nRemote line");
-    await expect.poll(shownText).toBe("Alpha\nBeta!\nRemote line");
-    blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Alpha\nBeta!\nRemote line" }]);
+    await otherWrites(core, "ALPHA\nBeta");
+    expect(shownText()).toBe("Alpha\nBeta!");
+    await save();
+    await expect.poll(() => sentTexts(core)).toEqual(["Alpha\nBeta!"]);
+    await settled();
+    await frames();
+    expect(core.state.descriptions.get("t1")).toBe("Alpha\nBeta!");
   });
 
-  it("saves the merged text once typing pauses, without the editor losing focus", async () => {
+  it("does not bring a change that its save overwrote back into the editor when focus leaves", async () => {
+    const core = await openEditing("Alpha\nBeta", 150);
+    await typeAtEnd("!");
+    await otherWrites(core, "Alpha\nBeta\nRemote line");
+    await expect.poll(() => sentTexts(core)).toEqual(["Alpha\nBeta!"]);
+    await settled();
+    await frames();
+    blur();
+    await settled();
+    await frames();
+    expect(shownText()).toBe("Alpha\nBeta!");
+    expect(core.state.descriptions.get("t1")).toBe("Alpha\nBeta!");
+    expect(described(core)).toHaveLength(1);
+  });
+
+  it("sends the editor's text once typing pauses, without the editor losing focus", async () => {
     const core = seed();
     core.state.descriptions.set("t1", BASE);
     await open();
@@ -552,16 +577,63 @@ describe("a change of the core while the text is edited", () => {
     await userEvent.keyboard("!");
     await core.changeDescription("t1", "ALPHA\n\nBeta\n\nGamma");
     await vi.waitFor(async () => {
-      await vi.advanceTimersByTimeAsync(20);
-      expect(shownText()).toBe("ALPHA\n\nBeta\n\nGamma!");
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
+      expect(described(core)).toHaveLength(1);
     });
-    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS);
     vi.useRealTimers();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "ALPHA\n\nBeta\n\nGamma!" },
-    ]);
+    expect(sentTexts(core)).toEqual(["Alpha\n\nBeta\n\nGamma!"]);
+    expect(shownText()).toBe("Alpha\n\nBeta\n\nGamma!");
     expect(document.activeElement).toBe(editorElement());
+  });
+
+  it("leaves the text and the caret alone while it has focus with nothing typed, and takes the change over on blur", async () => {
+    const core = await openEditing(BASE, 100);
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}{Home}{/Control}{ArrowDown}{ArrowDown}{End}");
+    const caret = () => [window.getSelection()?.anchorNode?.textContent, window.getSelection()?.anchorOffset];
+    expect(caret()).toEqual(["Beta", 4]);
+    await otherWrites(core, "ALPHA, LONGER\n\nBeta\n\nGamma");
+    await pause(400);
+    expect(shownText()).toBe(BASE);
+    expect(caret()).toEqual(["Beta", 4]);
+    expect(described(core)).toEqual([]);
+    blur();
+    await expect.poll(shownText).toBe("ALPHA, LONGER\n\nBeta\n\nGamma");
+    await pause(400);
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("sends nothing for typing that is taken back by hand, and takes over on blur what arrived meanwhile", async () => {
+    const core = await openEditing("abc", 100);
+    await typeAtEnd("x");
+    await userEvent.keyboard("{Backspace}");
+    await otherWrites(core, "remote");
+    await pause(400);
+    expect(shownText()).toBe("abc");
+    blur();
+    await expect.poll(shownText).toBe("remote");
+    await settled();
+    expect(described(core)).toEqual([]);
+  });
+
+  it("keeps the text it holds when focus returns, also when a read asked for earlier is delivered then", async () => {
+    const core = await openEditing("abc");
+    const late = gate();
+    core.state.lateGates.set("get_item", late.held);
+    const before = core.queriesOf("get_item").length;
+    await core.changeDescription("t1", "remote");
+    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
+    await userEvent.click(editor());
+    core.state.lateGates.delete("get_item");
+    late.release();
+    await settled();
+    await frames();
+    expect(shownText()).toBe("abc");
+    blur();
+    await expect.poll(shownText).toBe("remote");
+    await settled();
+    expect(described(core)).toEqual([]);
   });
 
   it("keeps what was typed when the change is in the same line, and saves it", async () => {
@@ -578,11 +650,16 @@ describe("a change of the core while the text is edited", () => {
     expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "Alpha\n\nBeta\n\nGamma!" }]);
   });
 
-  it("keeps the undo history of the editor across a change of the core", async () => {
+  it("keeps the undo history of the editor when it takes a change over, which is no undo step", async () => {
     const core = await openEditing(BASE);
     await typeAtEnd("!");
-    await core.changeDescription("t1", "ALPHA\n\nBeta\n\nGamma");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await settled();
+    await frames();
+    await otherWrites(core, "ALPHA\n\nBeta\n\nGamma!");
     await expect.poll(shownText).toBe("ALPHA\n\nBeta\n\nGamma!");
+    await userEvent.click(editor());
     await userEvent.keyboard("{Control>}z{/Control}");
     expect(shownText()).toBe("ALPHA\n\nBeta\n\nGamma");
   });
@@ -599,10 +676,6 @@ describe("a change of the core while the text is edited", () => {
     expect(described(core)).toHaveLength(1);
   });
 });
-
-/** Lets the queue of the page run: what a finished read set going has been shown by the time this resolves. */
-const frames = () =>
-  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 function gate(): { held: Promise<void>; release: () => void } {
   let release = () => {};
@@ -703,12 +776,11 @@ describe("reads of the core while a save runs", () => {
     core.state.descriptions.set("t1", "ALPHA\n\nBeta");
     core.state.items.find((item) => item.id === "t1")!.audit.updated_at = 2_000;
     await core.emitChange();
-    await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
-    await expect.poll(shownText).toBe("ALPHA\n\nBeta!");
+    await readAfter(core, reads);
+    expect(shownText()).toBe("Alpha\n\nBeta!");
     expect(described(core)).toEqual([]);
     blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)[0]).toEqual({ type: "set_description", id: "t1", text: "ALPHA\n\nBeta!" });
+    await expect.poll(() => sentTexts(core)).toEqual(["Alpha\n\nBeta!"]);
   });
 
   it("keeps the text being typed when an event that names no entity brings no change of the description", async () => {
@@ -723,29 +795,6 @@ describe("reads of the core while a save runs", () => {
     blur();
     await expect.poll(() => described(core)).toHaveLength(1);
     expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "abcx" }]);
-  });
-
-  it("merges a change by someone else that arrives while a save runs, and saves the merged text", async () => {
-    const core = await openEditing("Alpha\n\nBeta", 150);
-    const applied = gate();
-    core.state.commandGates.set("set_description", applied.held);
-    await typeAtEnd("!");
-    blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    await core.changeDescription("t1", "ALPHA\n\nBeta");
-    await expect.poll(shownText).toBe("ALPHA\n\nBeta!");
-    core.state.commandGates.delete("set_description");
-    applied.release();
-    // The first save made the core hold the text it was made from; the merged text is saved after it.
-    await expect.poll(() => described(core)).toHaveLength(2);
-    expect(described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "Alpha\n\nBeta!" },
-      { type: "set_description", id: "t1", text: "ALPHA\n\nBeta!" },
-    ]);
-    await settled();
-    await frames();
-    expect(core.state.descriptions.get("t1")).toBe("ALPHA\n\nBeta!");
-    expect(shownText()).toBe("ALPHA\n\nBeta!");
   });
 
   describe("a write by someone else that goes back to an earlier text while a save runs", () => {
@@ -816,8 +865,8 @@ describe("reads of the core while a save runs", () => {
       core.state.suppressEvents = false;
       const reads = core.queriesOf("get_item").length;
       await core.changeDescription("t1", "one\nTWO\nthree");
-      await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
-      await expect.poll(shownText).toBe("one\nTWO\nthree\nX");
+      await readAfter(core, reads);
+      expect(shownText()).toBe("one\ntwo\nthree\nX");
       await core.changeDescription("t1", "one\ntwo\nthree\nX");
       await settled();
       await frames();
@@ -867,16 +916,9 @@ describe("reads of the core while a save runs", () => {
       core.state.suppressEvents = false;
       await settled();
       await frames();
-      for (const [text, shown] of [
-        ["one\nTWO\nthree", "one\nTWO\nthree\nX"],
-        ["one\ntwo\nthree", "one\ntwo\nthree\nX"],
-      ]) {
-        const reads = core.queriesOf("get_item").length;
-        await core.changeDescription("t1", text);
-        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(reads);
-        await expect.poll(shownText).toBe(shown);
-        await settled();
-        await frames();
+      for (const text of ["one\nTWO\nthree", "one\ntwo\nthree"]) {
+        await otherWrites(core, text);
+        expect(shownText()).toBe("one\ntwo\nthree\nX");
       }
       core.state.ackGates.delete("set_description");
       ack.release();
@@ -886,14 +928,15 @@ describe("reads of the core while a save runs", () => {
     it.each([
       ["was read", true],
       ["was not read", false],
-    ])("ends with the editor and the core holding the same text, the added line saved, when the save's own change %s", async (_name, ownChangeRead) => {
+    ])("ends with the editor and the core at the text written back, sent no more, when the save's own change %s", async (_name, ownChangeRead) => {
       const core = await changedAndWrittenBack(ownChangeRead);
       await settled();
-      await new Promise((resolve) => setTimeout(resolve, 800));
+      await pause(800);
       await settled();
       await frames();
-      expect(shownText()).toBe("one\ntwo\nthree\nX");
-      expect(core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
+      expect(shownText()).toBe("one\ntwo\nthree");
+      expect(core.state.descriptions.get("t1")).toBe("one\ntwo\nthree");
+      expect(sentTexts(core)).toEqual(["one\ntwo\nthree\nX"]);
     });
   });
 
@@ -943,30 +986,28 @@ describe("reads of the core while a save runs", () => {
       };
     }
 
-    it("shows the saved line once, and the core holds the text with the other change", async () => {
+    it("shows the sent text until the answer, and then what the core holds", async () => {
       const { core, answer } = await saveRunning();
-      expect(shownText()).toBe("a\nX\nY");
+      expect(shownText()).toBe("a\nX");
       answer();
+      await expect.poll(shownText).toBe("a\nX\nY");
       await settled();
-      await frames();
-      expect(shownText()).toBe("a\nX\nY");
       expect(core.state.descriptions.get("t1")).toBe("a\nX\nY");
       expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nX" }]);
     });
 
-    it("keeps the text typed after the save was sent, and saves it with the other change", async () => {
+    it("keeps the text typed after the save was sent, and sends it whole over what was written meanwhile", async () => {
       const { core, answer } = await saveRunning();
       await userEvent.click(editor());
       await userEvent.keyboard("{Control>}{End}{/Control}!");
-      expect(shownText()).toBe("a\nX\nY!");
+      expect(shownText()).toBe("a\nX!");
       blur();
       answer();
-      await expect.poll(() => described(core)).toHaveLength(2);
-      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY!" });
+      await expect.poll(() => sentTexts(core)).toEqual(["a\nX", "a\nX!"]);
       await settled();
       await frames();
-      expect(shownText()).toBe("a\nX\nY!");
-      expect(core.state.descriptions.get("t1")).toBe("a\nX\nY!");
+      expect(shownText()).toBe("a\nX!");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX!");
     });
 
     /** Another writer appends each of `lines` in turn, and the read of each is taken before the save is answered. */
@@ -986,14 +1027,12 @@ describe("reads of the core while a save runs", () => {
     it.each([
       ["two", ["Z"], "a\nX\nY\nZ"],
       ["three", ["Z", "V"], "a\nX\nY\nZ\nV"],
-    ])("merges a change made after %s reads taken during the save against the last of them", async (_name, more, text) => {
+    ])("takes over the core's text after the answer when %s reads were delivered during the save", async (_name, more, text) => {
       const { core, answer } = await saveRunning();
       await appendWhileRunning(core, "a\nX\nY", more);
-      expect(shownText()).toBe(text);
+      expect(shownText()).toBe("a\nX");
       answer();
-      await settled();
-      await frames();
-      expect(shownText()).toBe(text);
+      await expect.poll(shownText).toBe(text);
       await core.changeDescription("t1", `${text}\nW`);
       await expect.poll(shownText).toBe(`${text}\nW`);
       await settled();
@@ -1056,14 +1095,12 @@ describe("reads of the core while a save runs", () => {
       ["one", ["Y"]],
       ["two", ["Y", "Z"]],
       ["three", ["Y", "Z", "V"]],
-    ])("merges a later change against the last of %s reads taken before the answer", async (_name, lines) => {
+    ])("takes over the core's text after the answer when its own change and %s more were read before it", async (_name, lines) => {
       const { core, answer } = await saveRunningAfterOwnRead();
       const text = await append(core, lines);
-      expect(shownText()).toBe(text);
+      expect(shownText()).toBe("a\nX");
       answer();
-      await settled();
-      await frames();
-      expect(shownText()).toBe(text);
+      await expect.poll(shownText).toBe(text);
       await core.changeDescription("t1", `${text}\nW`);
       await expect.poll(shownText).toBe(`${text}\nW`);
       await settled();
@@ -1074,7 +1111,8 @@ describe("reads of the core while a save runs", () => {
   });
 
   describe("a save that fails after reads of the core were taken", () => {
-    it("keeps the typed text and the other writer's changes, and sends both when tried again", async () => {
+    /** Starts a save of "a" plus the line X that the core will refuse, held before it is answered. */
+    async function refusedSave() {
       const core = await openEditing("a");
       const applied = gate();
       core.state.commandGates.set("set_description", applied.held);
@@ -1082,25 +1120,178 @@ describe("reads of the core while a save runs", () => {
       await typeAtEnd("{Enter}X");
       blur();
       await expect.poll(() => described(core)).toHaveLength(1);
-      for (const text of ["a\nY", "a\nY\nZ"]) {
-        const before = core.queriesOf("get_item").length;
-        await core.changeDescription("t1", text);
-        await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
-        await settled();
-        await frames();
-      }
-      expect(shownText()).toBe("a\nX\nY\nZ");
-      core.state.commandGates.delete("set_description");
-      applied.release();
-      await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+      return {
+        core,
+        async fail() {
+          core.state.commandGates.delete("set_description");
+          applied.release();
+          await expect.element(page.getByText("storage: disk is full")).toBeVisible();
+          await settled();
+          await frames();
+        },
+      };
+    }
+
+    it("keeps the typed text over changes by others, and the retry sends it whole", async () => {
+      const { core, fail } = await refusedSave();
+      for (const text of ["a\nY", "a\nY\nZ"]) await otherWrites(core, text);
+      expect(shownText()).toBe("a\nX");
+      await fail();
+      await otherWrites(core, "a\nY\nZ\nV");
+      expect(shownText()).toBe("a\nX");
+      expect(core.state.descriptions.get("t1")).toBe("a\nY\nZ\nV");
+      await page.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(() => sentTexts(core)).toEqual(["a\nX", "a\nX"]);
       await settled();
       await frames();
-      expect(shownText()).toBe("a\nX\nY\nZ");
-      expect(core.state.descriptions.get("t1")).toBe("a\nY\nZ");
-      await page.getByRole("button", { name: "Try again" }).click();
-      await expect.poll(() => described(core)).toHaveLength(2);
-      expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "a\nX\nY\nZ" });
+      expect(shownText()).toBe("a\nX");
+      expect(core.state.descriptions.get("t1")).toBe("a\nX");
     });
+
+    it("takes over what was written during the save once the typing is taken back", async () => {
+      const { core, fail } = await refusedSave();
+      await otherWrites(core, "remote");
+      await fail();
+      await userEvent.click(editor());
+      await userEvent.keyboard("{Control>}{End}{/Control}{Backspace}{Backspace}");
+      expect(shownText()).toBe("a");
+      blur();
+      await expect.poll(shownText).toBe("remote");
+      await settled();
+      expect(described(core)).toHaveLength(1);
+    });
+
+    it("takes the core's text over at once when the typing was taken back before the save failed", async () => {
+      const core = await openEditing("abc");
+      await userEvent.click(editor());
+      await otherWrites(core, "remote");
+      const applied = gate();
+      core.state.commandGates.set("set_description", applied.held);
+      core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });
+      await typeAtEnd("x");
+      blur();
+      await expect.poll(() => described(core)).toHaveLength(1);
+      await typeAtEnd("{Backspace}");
+      blur();
+      expect(shownText()).toBe("abc");
+      core.state.commandGates.delete("set_description");
+      applied.release();
+      await expect.poll(shownText).toBe("remote");
+      await settled();
+      expect(described(core)).toHaveLength(1);
+    });
+  });
+});
+
+describe("an editor that is not being edited", () => {
+  it("takes the core's text over and sends the saved text no second time", async () => {
+    const core = await openEditing("abc", 150);
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    const before = core.queriesOf("get_item").length;
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await readAfter(core, before);
+    await otherWrites(core, "remote");
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await expect.poll(shownText).toBe("remote");
+    await pause(500);
+    await settled();
+    expect(sentTexts(core)).toEqual(["abcx"]);
+    expect(core.state.descriptions.get("t1")).toBe("remote");
+    expect(shownText()).toBe("remote");
+  });
+
+  /** Replaces the whole text of the editor with `text` and leaves it. */
+  async function replaceAll(text: string) {
+    await userEvent.click(editor());
+    await userEvent.keyboard("{Control>}a{/Control}");
+    await userEvent.keyboard(text.replaceAll("\n", "{Enter}"));
+    blur();
+  }
+
+  it.each([
+    ["a", "a\nX", ["a\nY"]],
+    ["Title\nBody", "Heading\nBody", ["Title\nBody more", "Body"]],
+    ["one two\ntext", "one two more", ["text"]],
+    ["one\ntwo\nthree", "three", ["one\nnew\ntwo\nthree"]],
+  ])("ends at the core's text: %j saved as %j, then written as %j", async (text, saved, others) => {
+    const core = await openEditing(text, 150);
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    await replaceAll(saved);
+    await expect.poll(() => core.state.descriptions.get("t1")).toBe(saved);
+    for (const other of others) await otherWrites(core, other);
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    const end = others.at(-1)!;
+    await expect.poll(shownText).toBe(end);
+    await pause(500);
+    await settled();
+    expect(shownText()).toBe(end);
+    expect(core.state.descriptions.get("t1")).toBe(end);
+    expect(sentTexts(core)).toEqual([saved]);
+  });
+
+  it("doubles no line when the save's text is built on only after the answer", async () => {
+    const core = await openEditing("b0", 150);
+    const applied = gate();
+    const ack = gate();
+    core.state.commandGates.set("set_description", applied.held);
+    core.state.ackGates.set("set_description", ack.held);
+    await replaceAll("s2\ns1");
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await otherWrites(core, "r1");
+    core.state.suppressEvents = true;
+    core.state.commandGates.delete("set_description");
+    applied.release();
+    await expect.poll(() => core.state.descriptions.get("t1")).toBe("s2\ns1");
+    await core.changeDescription("t1", "s2\ns1\nq");
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await expect.poll(shownText).toBe("s2\ns1\nq");
+    await pause(500);
+    await settled();
+    expect(shownText()).toBe("s2\ns1\nq");
+    expect(core.state.descriptions.get("t1")).toBe("s2\ns1\nq");
+    expect(sentTexts(core)).toEqual(["s2\ns1"]);
+  });
+
+  it("keeps the sent text while the save runs, and overwrites a write that lands before its commit", async () => {
+    const core = await openEditing("abc", 150);
+    const applied = gate();
+    core.state.commandGates.set("set_description", applied.held);
+    await typeAtEnd("x");
+    blur();
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await otherWrites(core, "remote");
+    expect(shownText()).toBe("abcx");
+    core.state.commandGates.delete("set_description");
+    applied.release();
+    await expect.poll(() => core.state.descriptions.get("t1")).toBe("abcx");
+    await pause(500);
+    await settled();
+    expect(shownText()).toBe("abcx");
+    expect(sentTexts(core)).toEqual(["abcx"]);
+  });
+
+  it("sends nothing more when the panel is closed while a save is out", async () => {
+    const core = await openEditing("abc", 150);
+    const ack = gate();
+    core.state.ackGates.set("set_description", ack.held);
+    await typeAtEnd("x");
+    await expect.poll(() => described(core)).toHaveLength(1);
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await core.changeDescription("t1", "remote");
+    core.state.ackGates.delete("set_description");
+    ack.release();
+    await pause(500);
+    await settled();
+    expect(sentTexts(core)).toEqual(["abcx"]);
+    expect(core.state.descriptions.get("t1")).toBe("remote");
   });
 });
 
@@ -1159,7 +1350,7 @@ describe("a save while a read of the core is out", () => {
     await userEvent.keyboard("{Control>}{End}{/Control}{Backspace}B");
   }
 
-  it("sends the text merged with a change of the core whose read is still out", async () => {
+  it("waits for the read of a change that is still out, and sends the editor's text", async () => {
     const core = await openEditing("a\nb");
     const reads = holdReads(core);
     const before = core.queriesOf("get_item").length;
@@ -1171,11 +1362,11 @@ describe("a save while a read of the core is out", () => {
     await settled();
     expect(described(core)).toEqual([]);
     reads.release();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
-    await expect.poll(shownText).toBe("A\nB");
+    await expect.poll(() => sentTexts(core)).toEqual(["a\nB"]);
     await settled();
-    expect(core.state.descriptions.get("t1")).toBe("A\nB");
+    await frames();
+    expect(shownText()).toBe("a\nB");
+    expect(core.state.descriptions.get("t1")).toBe("a\nB");
   });
 
   it("holds the save of a typing pause as well as the one of a blur", async () => {
@@ -1185,12 +1376,12 @@ describe("a save while a read of the core is out", () => {
     await core.changeDescription("t1", "A\nb");
     await readAsked(core, before);
     await typeBAtEnd();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await pause(300);
     await settled();
     expect(described(core)).toEqual([]);
     reads.release();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+    await expect.poll(() => sentTexts(core)).toEqual(["a\nB"]);
+    expect(shownText()).toBe("a\nB");
   });
 
   it("holds the second save of a queue until the read that follows the first one has been taken", async () => {
@@ -1216,7 +1407,7 @@ describe("a save while a read of the core is out", () => {
     expect(described(core).map((command) => (command as { text: string }).text)).toEqual(["Start1", "Start12"]);
   });
 
-  it("merges a change that a read shows and is not used, before the second save of a queue", async () => {
+  it("sends the editor's text in the second save of a queue over a change made while the first ran", async () => {
     const core = await openEditing("a\nb\nc");
     const ack = gate();
     core.state.ackGates.set("set_description", ack.held);
@@ -1235,9 +1426,10 @@ describe("a save while a read of the core is out", () => {
     await settled();
     expect(described(core)).toHaveLength(1);
     reads.release();
-    await expect.poll(() => described(core)).toHaveLength(2);
-    expect(described(core)[1]).toEqual({ type: "set_description", id: "t1", text: "A\nb\ncxy" });
-    await expect.poll(shownText).toBe("A\nb\ncxy");
+    await expect.poll(() => sentTexts(core)).toEqual(["a\nb\ncx", "a\nb\ncxy"]);
+    await settled();
+    await frames();
+    expect(shownText()).toBe("a\nb\ncxy");
   });
 
   it("sends the text when the read shows what the saver already believes", async () => {
@@ -1255,7 +1447,7 @@ describe("a save while a read of the core is out", () => {
     expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "abcx" }]);
   });
 
-  it("sends the text merged with the change after the panel closed while the read was out", async () => {
+  it("sends the editor's text after the panel closed while the read was out", async () => {
     const core = await openEditing("a\nb");
     const reads = holdReads(core);
     const before = core.queriesOf("get_item").length;
@@ -1268,7 +1460,7 @@ describe("a save while a read of the core is out", () => {
     expect(described(core)).toEqual([]);
     reads.release();
     await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nB" }]);
   });
 
   it("offers the text and sends nothing when the read is answered after the workspace was switched", async () => {
@@ -1316,9 +1508,9 @@ describe("a save while a read of the core is out", () => {
     retryDescription()?.click();
     await expect.poll(() => described(core)).toHaveLength(1);
     expect(core.queriesOf("get_item").length).toBeGreaterThan(before);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB" }]);
-    await expect.poll(shownText).toBe("A\nB");
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nB" }]);
     await expect.element(page.getByText(READ_FAILURE)).not.toBeInTheDocument();
+    expect(shownText()).toBe("a\nB");
   });
 
   it("reads again before it sends the text that was typed after the read failed", async () => {
@@ -1336,7 +1528,7 @@ describe("a save while a read of the core is out", () => {
     await userEvent.keyboard("!");
     blur();
     await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nB!" }]);
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nB!" }]);
   });
 
   it("reads again before it sends text typed after a read failed that no save waited for", async () => {
@@ -1353,9 +1545,11 @@ describe("a save while a read of the core is out", () => {
     await typeAtEnd("!");
     blur();
     await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "A\nb!" }]);
-    await expect.poll(shownText).toBe("A\nb!");
-    expect(core.state.descriptions.get("t1")).toBe("A\nb!");
+    expect(described(core)).toEqual([{ type: "set_description", id: "t1", text: "a\nb!" }]);
+    await settled();
+    await frames();
+    expect(shownText()).toBe("a\nb!");
+    expect(core.state.descriptions.get("t1")).toBe("a\nb!");
   });
 
   it("offers the text in a toast and sends nothing when the read finds no item", async () => {
@@ -1499,14 +1693,26 @@ describe("line endings", () => {
 
   it("takes a change of the core over into a CRLF text with CRLF", async () => {
     const core = await openEditing("one\r\ntwo\r\nthree\r\n");
+    await otherWrites(core, "ONE\r\nnew\r\nTWO\r\nthree\r\n");
+    await expect.poll(shownText).toBe("ONE\nnew\nTWO\nthree\n");
     await typeAtEnd("!");
-    await core.changeDescription("t1", "ONE\r\ntwo\r\nthree\r\n");
-    await expect.poll(shownText).toBe("ONE\ntwo\nthree\n!");
     blur();
-    await expect.poll(() => described(core)).toHaveLength(1);
-    expect(described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "ONE\r\ntwo\r\nthree\r\n!" },
-    ]);
+    await expect.poll(() => sentTexts(core)).toEqual(["ONE\r\nnew\r\nTWO\r\nthree\r\n!"]);
+  });
+
+  it.each([
+    ["a CRLF text written with LF", "one\r\ntwo", "one\ntwo", "one\r\ntwo!"],
+    ["an LF text written with CRLF", "one\ntwo", "one\r\ntwo", "one\ntwo!"],
+  ])("neither takes over nor sends %s", async (_name, text, other, typed) => {
+    const core = await openEditing(text, 100);
+    await otherWrites(core, other);
+    await pause(400);
+    await settled();
+    expect(shownText()).toBe("one\ntwo");
+    expect(described(core)).toEqual([]);
+    await typeAtEnd("!");
+    blur();
+    await expect.poll(() => sentTexts(core)).toEqual([typed]);
   });
 
   it("reads every break of pasted text as CRLF in a CRLF text", async () => {

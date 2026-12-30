@@ -74,9 +74,10 @@ function LoadingDescription() {
 /**
  * The description of an item, edited as Markdown source and saved while it is typed (see
  * `DescriptionSaver`). `initial` is the description the item had when the section was shown; the
- * saver reads the item again when it changes and merges what it finds into the editor, without
- * touching what is typed. In a read-only workspace the text is shown and selectable, cannot be
- * typed into and is not sent.
+ * saver reads the item again when it changes. An editor that is being edited (it has focus, or
+ * holds typed text that is not saved) keeps its text, and that text is saved; otherwise it takes
+ * the text of the core over whole. In a read-only workspace the text is shown and selectable,
+ * cannot be typed into and is not sent.
  */
 export function DescriptionSection({
   itemId,

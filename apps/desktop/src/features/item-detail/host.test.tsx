@@ -265,7 +265,7 @@ describe("the description section in the detail panel of the app", () => {
     ]);
   });
 
-  it("holds a save asked for right after the panel opened until the item was read, and merges the read first", async () => {
+  it("holds a save asked for right after the panel opened until the item was read, and then sends the editor's text", async () => {
     const { core, router } = await closedOnOld();
     await core.changeDescription("t1", "Old\nsomeone else");
     let release = () => {};
@@ -286,14 +286,12 @@ describe("the description section in the detail panel of the app", () => {
     expect(described(core)).toEqual([]);
     core.state.lateGates.delete("get_item");
     release();
-    await expect.poll(() => described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
-    ]);
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old!" }]);
     await expect.element(page.getByText("Old!")).toBeVisible();
-    await expect.element(page.getByText("someone else")).toBeVisible();
+    await expect.element(page.getByText("someone else")).not.toBeInTheDocument();
   });
 
-  it("saves the merged text when the panel is closed before the first read came back", async () => {
+  it("saves the typed text when the panel is closed before the first read came back", async () => {
     const { core, router } = await closedOnOld();
     await core.changeDescription("t1", "Old\nsomeone else");
     let release = () => {};
@@ -312,9 +310,7 @@ describe("the description section in the detail panel of the app", () => {
     expect(described(core)).toEqual([]);
     core.state.lateGates.delete("get_item");
     release();
-    await expect.poll(() => described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
-    ]);
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old!" }]);
   });
 
   it("keeps the typed text and offers a retry when the item cannot be read before it is saved", async () => {
@@ -336,9 +332,7 @@ describe("the description section in the detail panel of the app", () => {
     expect(described(core)).toEqual([]);
     expect(page.getByRole("textbox", { name: "Description" }).element().textContent).toContain("Old!");
     await page.getByRole("button", { name: "Try again" }).click();
-    await expect.poll(() => described(core)).toEqual([
-      { type: "set_description", id: "t1", text: "Old!\nsomeone else" },
-    ]);
+    await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old!" }]);
   });
 
   it("shows the text an app undo restores although the clock stepped back since it was deleted", async () => {
