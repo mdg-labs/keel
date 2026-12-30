@@ -60,11 +60,12 @@ takes in the same repairs after other processes' changes. It keeps the workspace
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
 every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
 version while an older Keel has it open for writing: it is not migrated then. A workspace whose
-newest snapshot is damaged while an older one loads is opened from the older one and can be read
-and not changed; every answer then carries a note that names the damaged file and says that
-changes made after the older snapshot may be missing.
+newest snapshot is damaged, or belongs to another workspace, while an older one loads is opened
+from the older one and can be read and not changed; every answer then carries a note that names
+the file and says that changes made after the older snapshot may be missing.
 A workspace that cannot be chosen or opened ends the server with a message on standard error that
-says which workspaces there are.";
+says which workspaces there are, and which of them are read-only for such a snapshot; when a name
+matches none while there is such a workspace, name it by its ID.";
 
 /// `keel-mcp`: reads and changes a Keel workspace over the Model Context Protocol, on stdio.
 #[derive(Debug, Parser)]

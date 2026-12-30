@@ -22,7 +22,7 @@ mod persist {
     };
     use keel_store::{
         CURRENT_SCHEMA_VERSION, CreateStage, LogPosition, LogStats, OpenReport, PeerIdSource,
-        PeerPolicy, SkipKind, Source, Store, StoreError, Version, WorkspaceDoc,
+        PeerPolicy, SkipKind, Source, Store, StoreError, Version, WorkspaceDoc, peek_workspace,
     };
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -1457,20 +1457,16 @@ mod persist {
     fn compaction_keeps_a_newer_snapshot_it_did_not_load() {
         let tmp = TempDir::new();
         let dir = create(&tmp);
-        let (mut store, _) = open(&dir, 1);
+        let (mut store, report) = open(&dir, 1);
+        assert_eq!(report.snapshot, 1);
         add(&mut store, 0);
-        drop(store);
-        // A newer snapshot of another workspace, which this open cannot use.
+        // A newer snapshot of another workspace that turns up after this store loaded.
         let foreign = tmp.path("foreign");
         create_in(&foreign, 2);
         let newer = dir.join("doc").join("snapshot-2.bin");
         fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newer).unwrap();
         let foreign_bytes = fs::read(&newer).unwrap();
 
-        let (mut store, report) = open(&dir, 1);
-        assert_eq!(report.snapshot, 1);
-        assert!(!store.is_read_only(), "a foreign snapshot is no fallback");
-        assert_eq!(store.damaged_snapshot_notice(), None);
         let done = store.compact().unwrap();
         assert_eq!(done.snapshot, 3);
         drop(store);
@@ -1479,6 +1475,62 @@ mod persist {
         let (store, report) = open(&dir, 1);
         assert_eq!(report.snapshot, 3);
         assert!(has(&store, 0));
+    }
+
+    #[test]
+    fn an_open_past_a_newer_snapshot_of_another_workspace_is_read_only() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let (mut store, _) = open(&dir, 1);
+        add(&mut store, 0);
+        drop(store);
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        let newer = dir.join("doc").join("snapshot-2.bin");
+        fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newer).unwrap();
+        let before = folder_bytes(&dir);
+
+        let (mut store, report) = open(&dir, 1);
+
+        assert_eq!(report.snapshot, 1);
+        assert!(report.read_only && store.is_read_only());
+        assert!(has(&store, 0));
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("doc/snapshot-2.bin belongs to another workspace")
+                && notice.contains("opened from the older doc/snapshot-1.bin"),
+            "{notice}"
+        );
+        let refused = store.compact();
+        assert!(
+            matches!(&refused, Err(StoreError::DamagedSnapshot { message, .. }) if *message == notice),
+            "{refused:?}"
+        );
+        drop(store);
+        assert_eq!(folder_bytes(&dir), before);
+        let listed = peek_workspace(&dir).unwrap();
+        assert!(listed.read_only);
+        assert_eq!(listed.damaged_snapshot, Some(notice));
+    }
+
+    #[test]
+    fn a_damaged_snapshot_is_told_before_one_of_another_workspace_above_it() {
+        let tmp = TempDir::new();
+        let dir = create(&tmp);
+        let foreign = tmp.path("foreign");
+        create_in(&foreign, 2);
+        fs::write(dir.join("doc").join("snapshot-2.bin"), b"junk").unwrap();
+        fs::copy(
+            foreign.join("doc").join("snapshot-1.bin"),
+            dir.join("doc").join("snapshot-3.bin"),
+        )
+        .unwrap();
+
+        let (store, _) = open(&dir, 1);
+
+        let notice = store.damaged_snapshot_notice().expect("a notice");
+        assert!(notice.contains("doc/snapshot-2.bin is damaged"), "{notice}");
+        assert_eq!(peek_workspace(&dir).unwrap().damaged_snapshot, Some(notice));
     }
 
     #[test]

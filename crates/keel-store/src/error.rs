@@ -103,8 +103,9 @@ pub enum StoreError {
         doc_version: u32,
         supported: u32,
     },
-    /// The newest snapshot is damaged and the store was opened from an older one, so changes may
-    /// be missing and the store is read-only. The message names the files.
+    /// The newest snapshot is damaged or of another workspace and the store was opened from an
+    /// older one, so changes may be missing and the store is read-only. The message names the
+    /// files.
     #[error("{message}")]
     DamagedSnapshot {
         message: String,

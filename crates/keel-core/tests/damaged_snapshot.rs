@@ -11,14 +11,16 @@ mod damaged_snapshot {
 
     use keel_core::{
         AgentIdentity, BackupOptions, Client, Core, KeelError, PersonKind, Query, QueryResult,
-        RestoreOptions, WorkspaceSummary, restore,
+        RestoreOptions, ValidationError, WorkspaceSummary, choose_workspace, list_workspaces,
+        restore,
     };
     use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
     use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store};
     use serde_json::json;
 
     use crate::common::{
-        TempDir, author, config, create, create_person, create_project, people, person, projects,
+        TempDir, author, config, create, create_person, create_project, first_person, people,
+        person, projects,
     };
 
     /// The files of a workspace whose newest snapshot is damaged.
@@ -185,6 +187,7 @@ mod damaged_snapshot {
             dir: dir.clone(),
             name: Some("Home".to_owned()),
             read_only: false,
+            damaged_snapshot: None,
             problem: None,
         };
 
@@ -317,6 +320,100 @@ mod damaged_snapshot {
             Err(KeelError::DamagedSnapshot { .. })
         ));
         assert_eq!(fs::read(&newest).unwrap(), b"damaged");
+    }
+
+    #[test]
+    fn the_listing_marks_the_workspace_and_a_name_it_cannot_tell_fails_with_the_reason() {
+        let tmp = TempDir::new();
+        let data = tmp.path("data");
+        let dir = data.join("workspaces").join("home");
+        drop(create(&dir));
+        add_project(&dir, "Shed", "SHED", 200);
+        let damaged = damage(&dir);
+        let before = files(&dir);
+
+        let listed = list_workspaces(&data).unwrap();
+
+        assert!(listed[0].read_only);
+        assert_eq!(listed[0].problem, None);
+        let notice = listed[0].damaged_snapshot.clone().expect("a notice");
+        damaged.assert_told(&notice);
+        assert_eq!(
+            Core::open(&dir, config(1, 400))
+                .unwrap()
+                .damaged_snapshot_notice(),
+            Some(notice.clone())
+        );
+        // The older state's name chooses it; any other name may be the newer one.
+        let name = listed[0].name.clone().expect("the older name");
+        assert_eq!(choose_workspace(&data, Some(&name)).unwrap(), listed[0]);
+        let refused = choose_workspace(&data, Some("Renamed since")).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                KeelError::Validation(ValidationError::WorkspaceNameUnknown { .. })
+            ),
+            "{refused:?}"
+        );
+        let told = refused.to_string();
+        assert!(
+            told.contains("\"Renamed since\"") && told.contains(&format!("read-only: {notice}")),
+            "{told}"
+        );
+        // The open and the lookups took and changed nothing of the folder.
+        assert_eq!(files(&dir), before);
+    }
+
+    #[test]
+    fn a_newest_snapshot_of_another_workspace_is_told_like_a_damaged_one() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("data").join("workspaces").join("home");
+        drop(create(&dir));
+        add_project(&dir, "Shed", "SHED", 200);
+        let foreign = tmp.path("foreign");
+        drop(Core::create(&foreign, "Elsewhere", &first_person(), config(1, 900)).unwrap());
+        fs::copy(
+            foreign.join("doc").join("snapshot-1.bin"),
+            dir.join("doc").join("snapshot-9.bin"),
+        )
+        .unwrap();
+        let before = files(&dir);
+
+        let mut core = Core::open(&dir, config(1, 400)).unwrap();
+
+        assert!(core.is_read_only());
+        assert_eq!(names(&core), ["Shed"]);
+        let notice = core.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("the newest snapshot doc/snapshot-9.bin belongs to another workspace"),
+            "{notice}"
+        );
+        let refused = create_grace(&mut core).unwrap_err();
+        assert!(
+            matches!(&refused, KeelError::DamagedSnapshot { message, .. } if *message == notice),
+            "{refused:?}"
+        );
+        drop(core);
+        let data = tmp.path("data");
+        let listed = list_workspaces(&data).unwrap();
+        assert!(listed[0].read_only);
+        assert_eq!(listed[0].damaged_snapshot, Some(notice));
+        assert_eq!(files(&dir), before);
+
+        // A backup holds the state that was loaded, and restoring it is the way back.
+        let backup = tmp.path("home.keelbackup");
+        Core::open(&dir, config(1, 450))
+            .unwrap()
+            .backup(&backup, BackupOptions::default())
+            .unwrap();
+        let options = RestoreOptions {
+            set_aside_existing: true,
+        };
+        let restored = restore(&data, &backup, options).unwrap();
+        let mut core = Core::open(&restored.dir, config(1, 500)).unwrap();
+        assert_eq!(core.damaged_snapshot_notice(), None);
+        assert_eq!(names(&core), ["Shed"]);
+        create_grace(&mut core).unwrap();
     }
 
     #[test]

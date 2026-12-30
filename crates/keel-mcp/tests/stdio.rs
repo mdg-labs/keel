@@ -902,6 +902,42 @@ fn run_to_end(data: &TempDir, args: &[&str], envs: &[(&str, &str)]) -> (i32, Str
 }
 
 #[test]
+fn the_workspaces_the_server_lists_say_which_is_behind_a_snapshot_it_passed_over() {
+    let data = TempDir::new();
+    drop(create(&data, "Older name"));
+    let workspace = folder(&data, "Older name");
+    let (damaged, _) = damage_newest_snapshot(&workspace);
+    drop(create(&data, "Work"));
+    let reason = format!("read-only: the newest snapshot doc/{damaged} is damaged");
+
+    // No choice: the server says which workspaces there are.
+    let (code, stdout, stderr) = run_to_end(&data, &[], &[]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(stderr.contains(&reason), "{stderr}");
+
+    // A name none of them has may be the damaged one's, so the answer says that, not that
+    // nothing matches.
+    let (code, stdout, stderr) = run_to_end(&data, &["--workspace", "Renamed since"], &[]);
+    assert_eq!((code, stdout.as_str()), (1, ""), "{stderr}");
+    assert!(
+        stderr.contains(&reason)
+            && stderr.contains("name it by its ID")
+            && !stderr.contains("no workspace matches"),
+        "{stderr}"
+    );
+
+    // The name the older state holds still chooses it.
+    let mut mcp = Mcp::spawn(&data, &["--workspace", "Older name"], &[]);
+    mcp.initialize();
+    let answer = mcp.call("list_projects", &json!({}));
+    assert!(
+        notes(&answer).iter().any(|note| note.contains(&damaged)),
+        "{answer}"
+    );
+    assert_eq!(mcp.close(), 0, "{}", mcp.stderr());
+}
+
+#[test]
 fn a_workspace_that_cannot_be_chosen_ends_the_server_and_says_what_there_is() {
     let data = TempDir::new();
     let (code, stdout, stderr) = run_to_end(&data, &[], &[]);

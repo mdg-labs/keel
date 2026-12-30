@@ -101,7 +101,10 @@ folder. Close the Claude Code sessions that use `keel-mcp` before you reinstall.
 | Agent name | `--agent` | `KEEL_AGENT` | `Claude` |
 
 `keel workspace list` prints the workspaces with their IDs. An option wins over the variable, and
-an empty variable counts as not set.
+an empty variable counts as not set. A workspace that is read from an older snapshot is marked
+read-only there with the reason (`damaged_snapshot` with `--json`); its name is the older state's
+and can be missing. While there is such a workspace, a name that no workspace has is refused with a
+message that says so and lists the IDs, not as no match: choose that workspace by its ID.
 
 The agent's name makes its identity: a person of kind `agent` called "<name> via CLI" for `keel`
 and "<name> via MCP" for `keel-mcp`. The two are different people. The same name in the same
@@ -253,7 +256,8 @@ Behaviour of the server worth knowing:
 - A line that starts with `note:` after an answer's JSON tells what could make the answer
   incomplete: a repair that normalization made, damage in another process's log, a workspace that a
   newer Keel made read-only, that is read-only because an older Keel had it open when it was to
-  be upgraded, or whose newest snapshot is damaged, so that it was opened from an older one and
+  be upgraded, or whose newest snapshot is damaged or of another workspace, so that it was opened
+  from an older one and
   changes made after that one may be missing (each of these three refuses every change; restoring a
   backup is the way back from the last).
 
@@ -519,8 +523,9 @@ it. Keel never deletes it; remove it yourself once you no longer need it. If a p
 workspace open, the restore is refused and nothing is moved. A restore does not merge: what was
 changed after the backup was made is only in the folder that was set aside.
 
-**When the newest snapshot of a workspace is damaged**, `keel` and `keel-mcp` read it from the
-older one, read-only, and say so in a note. The app shows such a workspace read-only too, unless
+**When the newest snapshot of a workspace is damaged, or belongs to another workspace**, `keel`
+and `keel-mcp` read it from the older one, read-only, and say so in a note; the listings mark it
+with the same reason. The app shows such a workspace read-only too, unless
 the older snapshot holds no person (it is the one the creation of the workspace wrote): then the
 app does not open it, and its start fails with the reason. Restore a backup with
 `--set-aside-existing`, as above, or with "Restore from a backup…" in the app, which its start
@@ -612,7 +617,8 @@ the server's list above describes: `recovered` carries `"changed": true` and the
 written, `outcome_unknown` says to read the workspace before running the command again; the text
 of each says so. An unknown or ambiguous name lists the candidates, with their IDs. A note that is
 not an error (a workspace of a newer Keel, one an older Keel had open when it was to be
-upgraded, or one whose newest snapshot is damaged, opened read-only; a repair the open made)
+upgraded, or one whose newest snapshot is damaged or of another workspace, opened read-only; a
+repair the open made)
 comes first, as
 `keel: note: …` or, with `--json`, a `{"kind": "note", …}` object per line; with `--json` the error,
 if there is one, is the last line and its kind is never `note`.

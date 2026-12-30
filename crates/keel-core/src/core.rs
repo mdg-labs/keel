@@ -232,13 +232,13 @@
 //! older process has let go migrates, also while this core is still open. The `keel-store`
 //! persistence docs say how such a process is told and how one that is still opening is kept out.
 //!
-//! # A damaged snapshot
+//! # A snapshot that is passed over
 //!
-//! An open that passed over a damaged snapshot for an older one, because a compaction that wrote
-//! it removed the logs it holds, may lack changes that were acknowledged. The workspace then
-//! opens read-only, neither migrated nor indexed, queries answer from the document, and
-//! [`Core::execute`] returns [`KeelError::DamagedSnapshot`], whose message names the damaged file
-//! ([`Core::damaged_snapshot_notice`]). This holds for every open: [`Core::open`],
+//! An open that passed over a damaged snapshot, or one of another workspace, for an older one may
+//! lack changes that were acknowledged: a compaction that wrote a snapshot removed the logs it
+//! holds. The workspace then opens read-only, neither migrated nor indexed, queries answer from
+//! the document, and [`Core::execute`] returns [`KeelError::DamagedSnapshot`], whose message names
+//! the file ([`Core::damaged_snapshot_notice`]). This holds for every open: [`Core::open`],
 //! [`Core::open_as_agent`] and the reopen after a failed write. The `keel-store` persistence docs
 //! have what such an open leaves as it is.
 //!
@@ -618,8 +618,8 @@ impl Core {
         Ok(core)
     }
 
-    /// Opens the workspace folder `dir`. A workspace whose newest snapshot is damaged while an
-    /// older one loads is opened from the older one, read-only: every command returns
+    /// Opens the workspace folder `dir`. A workspace whose newest snapshot is damaged or of
+    /// another workspace while an older one loads is opened from the older one, read-only: every command returns
     /// [`KeelError::DamagedSnapshot`], and
     /// [`damaged_snapshot_notice`](Self::damaged_snapshot_notice) has what to tell the user.
     /// A workspace written by a newer Keel opens read-only:
@@ -851,8 +851,8 @@ impl Core {
 
     /// Whether nothing can be written to the workspace: it was written by a newer Keel, an
     /// older build had it open for writing when it was opened with migrations pending
-    /// ([`older_writer_notice`](Self::older_writer_notice)), or it was opened past a damaged
-    /// snapshot ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice)).
+    /// ([`older_writer_notice`](Self::older_writer_notice)), or it was opened past a snapshot
+    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice)).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.store.as_ref().is_some_and(Store::is_read_only)
@@ -875,12 +875,24 @@ impl Core {
     }
 
     /// What to tell a user whose workspace is read-only because its newest snapshot is damaged
-    /// and it was opened from an older one: the files, and that changes made after the older one
+    /// or of another workspace and it was opened from an older one: the files, and that changes made after the older one
     /// may be missing. It is also the message of [`KeelError::DamagedSnapshot`]. `None` for any
     /// other core.
     #[must_use]
     pub fn damaged_snapshot_notice(&self) -> Option<String> {
         self.store.as_ref().and_then(Store::damaged_snapshot_notice)
+    }
+
+    /// Whether a newer Keel wrote the document, so that this build can only read it, and a copy
+    /// of it too. `false` for a core that is closed.
+    #[must_use]
+    pub fn is_newer_document(&self) -> bool {
+        self.store.as_ref().is_some_and(|store| {
+            store
+                .doc()
+                .schema_version()
+                .is_ok_and(|version| version > CURRENT_SCHEMA_VERSION)
+        })
     }
 
     /// The peer ID this process writes as.
@@ -1012,7 +1024,7 @@ impl Core {
     /// person is deleted,
     /// [`KeelError::ReadOnly`] for a workspace written by a newer Keel,
     /// [`KeelError::OlderWriter`] for one an older build holds back from being migrated,
-    /// [`KeelError::DamagedSnapshot`] for one opened past a damaged snapshot,
+    /// [`KeelError::DamagedSnapshot`] for one opened past a snapshot,
     /// [`KeelError::Storage`] when writing fails and the workspace, opened again from what is
     /// on disk, holds nothing of the command (it failed before its commit, or the reopened
     /// document shows that the commit did not reach the log),
@@ -1430,7 +1442,7 @@ impl Core {
     /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
     /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
     /// workspace ([`KeelError::OlderWriter`] when an older build holds it back from being
-    /// migrated, [`KeelError::DamagedSnapshot`] when it was opened past a damaged snapshot)
+    /// migrated, [`KeelError::DamagedSnapshot`] when it was opened past a snapshot)
     /// and for a blob that would raise the schema version past what this Keel
     /// understands, [`KeelError::Storage`] when writing fails; the workspace is then opened
     /// again.

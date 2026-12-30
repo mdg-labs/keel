@@ -77,6 +77,16 @@ afterEach(async () => {
 });
 
 describe("the workspaces the error of a failed start offers", () => {
+  it("says why a workspace is read from an older snapshot, and lets it be chosen", async () => {
+    seedFailedStart([
+      summary("w2", null, { read_only: true, damaged_snapshot: "the newest snapshot is damaged" }),
+    ]);
+    await renderApp();
+
+    const behind = row("w2 Read-only the newest snapshot is damaged");
+    await expect.element(behind).toBeEnabled();
+  });
+
   it("lists the workspaces of the data folder next to Try again, badges a read-only one and disables one that cannot be read, with the problem", async () => {
     const shell = seedFailedStart([
       summary("w2", "Second"),

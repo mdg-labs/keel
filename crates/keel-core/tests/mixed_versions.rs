@@ -223,6 +223,7 @@ mod mixed_versions {
             dir: dir.to_path_buf(),
             name: None,
             read_only: false,
+            damaged_snapshot: None,
             problem: None,
         }
     }

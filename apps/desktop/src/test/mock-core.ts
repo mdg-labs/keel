@@ -1317,6 +1317,12 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
   const openWorkspace = () =>
     state.workspaces.find((workspace) => workspace.id === state.openWorkspaceId) as WorkspaceSummary_Serialize;
 
+  /** A workspace as the shell lists one: `damagedSnapshot` is the notice of the first one, `w1`. */
+  const listed = (workspace: WorkspaceSummary_Serialize): WorkspaceSummary_Serialize =>
+    options.damagedSnapshot && workspace.id === "w1"
+      ? { ...workspace, read_only: true, damaged_snapshot: options.damagedSnapshot }
+      : workspace;
+
   /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
   const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
 
@@ -1776,14 +1782,15 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
           id: state.openWorkspaceId,
           name: open.name ?? "",
         });
-        return options.damagedSnapshot ? { ...info, damaged_snapshot: options.damagedSnapshot } : info;
+        const notice = listed(open).damaged_snapshot;
+        return notice ? { ...info, damaged_snapshot: notice } : info;
       }
       case "workspaces_list":
-        return state.workspaces;
+        return state.workspaces.map(listed);
       case "workspace_current":
         // As in the shell, no workspace is open while starting has failed.
         if (state.startupError) throw state.startupError;
-        return openWorkspace();
+        return listed(openWorkspace());
       case "data_dir_hazard":
         return state.dataDirHazard;
       case "plugin:dialog|save":

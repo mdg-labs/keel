@@ -56,6 +56,8 @@ function WorkspaceRow({
   onChoose: () => void;
 }) {
   const unusable = workspace.id == null || workspace.problem != null;
+  // Why it cannot be read, or why it is read from an older snapshot and cannot be written.
+  const why = workspace.problem ?? workspace.damaged_snapshot;
   return (
     <MenuItem closeOnClick={false} disabled={disabled || unusable} onClick={onChoose}>
       {opening ? <Spinner aria-label="Opening the workspace" /> : <BriefcaseIcon />}
@@ -68,8 +70,8 @@ function WorkspaceRow({
             </Badge>
           ) : null}
         </span>
-        {workspace.problem != null ? (
-          <span className="whitespace-normal text-muted-foreground text-xs">{workspace.problem}</span>
+        {why != null ? (
+          <span className="whitespace-normal text-muted-foreground text-xs">{why}</span>
         ) : null}
       </span>
     </MenuItem>
@@ -80,7 +82,8 @@ function WorkspaceRow({
  * The header of the sidebar: the name of the open workspace, which opens a menu with the other
  * workspaces of the data folder, "New workspace…", "Rename workspace…" and "Restore from a
  * backup…". The list is read when the menu opens. A workspace that cannot be read is listed and
- * cannot be chosen; one that is read-only is badged. Choosing one opens it and shows it from the
+ * cannot be chosen; one that is read-only is badged, and one that is read from an older snapshot
+ * says why. Choosing one opens it and shows it from the
  * start page; when that fails the menu stays open with the error, and the workspace that was open
  * is still the one shown.
  */

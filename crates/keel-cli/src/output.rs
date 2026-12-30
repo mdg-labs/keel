@@ -505,7 +505,9 @@ fn workspaces_text(workspaces: &[WorkspaceSummary]) -> String {
         .iter()
         .map(|workspace| {
             let mut notes = Vec::new();
-            if workspace.read_only {
+            if let Some(notice) = &workspace.damaged_snapshot {
+                notes.push(format!("read-only: {}", clean(notice)));
+            } else if workspace.read_only {
                 notes.push("read-only (written by a newer Keel)".to_owned());
             }
             if let Some(problem) = &workspace.problem {

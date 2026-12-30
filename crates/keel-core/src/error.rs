@@ -70,6 +70,16 @@ pub enum ValidationError {
     /// The data folder holds several workspaces and no text named one.
     #[error("the data folder holds several workspaces; name one by its ID or its name{candidates}")]
     WorkspaceNotChosen { candidates: Candidates },
+    /// A text names no workspace while a workspace is read from an older snapshot, so it may be
+    /// that one's name, given in what the older state lacks. `candidates` are the workspaces of
+    /// the data folder, those first, each with what was passed over.
+    #[error(
+        "no workspace can be told to be {text:?}: a workspace that is read from an older snapshot may have been given that name in what is missing; name it by its ID{candidates}"
+    )]
+    WorkspaceNameUnknown {
+        text: String,
+        candidates: Candidates,
+    },
     /// The folders hold one workspace more than once (a workspace folder that was copied), so
     /// none of them is chosen, whether by the workspace's ID, by a name or without a text.
     #[error(
@@ -318,9 +328,9 @@ pub enum KeelError {
         doc_version: u32,
         supported: u32,
     },
-    /// The newest snapshot is damaged and the workspace was opened from an older one, so changes
-    /// may be missing: it can be read, and nothing is written. The message names the files. A
-    /// client receives it as `read_only`.
+    /// The newest snapshot is damaged or of another workspace and the workspace was opened from an
+    /// older one, so changes may be missing: it can be read, and nothing is written. The message
+    /// names the files. A client receives it as `read_only`.
     #[error("{message}")]
     DamagedSnapshot {
         message: String,
@@ -441,8 +451,8 @@ enum KeelErrorWire {
         message: String,
     },
     /// The workspace was written by a newer Keel, an older one has it open while it is still to
-    /// be migrated, or its newest snapshot is damaged: it can be read and not changed. The
-    /// message says which.
+    /// be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+    /// not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,

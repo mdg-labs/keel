@@ -282,3 +282,49 @@ pub fn damage_newest_snapshot(dir: &Path) -> (String, String) {
     let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
     (name(&newest), name(&older))
 }
+
+/// Leaves the workspace folder `dir`, which was just created and which nothing has open, as a
+/// damaged first compaction does: `snapshot-2.bin`, the only file that holds the workspace's
+/// name and person, is damaged, its log segments are gone, and `snapshot-1.bin`, the one the
+/// creation wrote, is still there.
+pub fn damage_first_compaction(dir: &Path) {
+    let older = dir.join("doc").join("snapshot-1.bin");
+    let older_bytes = std::fs::read(&older).unwrap();
+    let compacting = CoreConfig::new(human()).with_compaction(CompactionPolicy {
+        max_records: 1,
+        max_bytes: u64::MAX,
+    });
+    let mut core = Core::open(dir, compacting).unwrap();
+    project(&mut core, "Newer", "NEW");
+    drop(core);
+    assert!(!older.exists(), "the compaction removes the older one");
+    std::fs::write(&older, older_bytes).unwrap();
+    let newest = dir.join("doc").join("snapshot-2.bin");
+    let mut bytes = std::fs::read(&newest).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&newest, bytes).unwrap();
+}
+
+/// Puts a snapshot of another workspace above every snapshot of the workspace folder `dir`, as
+/// `snapshot-9.bin`.
+pub fn add_foreign_snapshot(data: &TempDir, dir: &Path) {
+    let foreign = data.path("foreign");
+    drop(
+        Core::create(
+            &foreign,
+            "Elsewhere",
+            &NewPerson {
+                display_name: "Eve".to_owned(),
+                email: None,
+            },
+            config(900),
+        )
+        .unwrap(),
+    );
+    std::fs::copy(
+        foreign.join("doc").join("snapshot-1.bin"),
+        dir.join("doc").join("snapshot-9.bin"),
+    )
+    .unwrap();
+}

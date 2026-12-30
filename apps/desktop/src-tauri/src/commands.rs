@@ -38,8 +38,8 @@ pub enum CommandError {
         message: String,
     },
     /// The workspace was written by a newer Keel, an older one has it open while it is still to
-    /// be migrated, or its newest snapshot is damaged: it can be read and not changed. The
-    /// message says which.
+    /// be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+    /// not changed. The message says which.
     ReadOnly {
         doc_version: u32,
         supported: u32,
@@ -107,16 +107,16 @@ pub struct WorkspaceInfo {
     /// open workspace was closed by a failure), and restoring the person makes it live again.
     pub person: Person,
     /// Whether every change is refused: the workspace was written by a newer Keel, an older one
-    /// has it open (see `older_writer`), or its newest snapshot is damaged (see
-    /// `damaged_snapshot`).
+    /// has it open (see `older_writer`), or its newest snapshot is damaged or of another
+    /// workspace (see `damaged_snapshot`).
     pub read_only: bool,
     /// The client of the older Keel that had the workspace open when it was opened and keeps it
     /// read-only; absent for any other workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub older_writer: Option<Client>,
-    /// What to tell the person when the newest snapshot is damaged and the workspace was opened
-    /// from an older one: the files, and that changes may be missing. Absent for any other
-    /// workspace.
+    /// What to tell the person when the newest snapshot is damaged or of another workspace and
+    /// the workspace was opened from an older one: the files, and that changes may be missing.
+    /// Absent for any other workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub damaged_snapshot: Option<String>,
 }
@@ -1191,6 +1191,116 @@ mod tests {
         let info = block_on(workspace_info(fixture.state(), false)).unwrap();
         assert!(!info.read_only);
         assert_eq!(info.person.id, person);
+    }
+
+    /// Brings the running app of `fixture`, whose workspace in `folder` was just created, onto the
+    /// older of two snapshots, which holds no workspace row and no person: an interrupted first
+    /// compaction left both, the newer one is damaged while the app runs, a write fails and the
+    /// core reads the folder again. Returns the damaged file, its bytes and the flipped one's
+    /// place.
+    fn read_back_behind_a_damaged_compaction(
+        fixture: &Fixture,
+        folder: &std::path::Path,
+    ) -> (std::path::PathBuf, Vec<u8>, usize) {
+        let person = fixture.state().session().unwrap().info().unwrap().person.id;
+        fixture.state().close();
+        let created = folder.join("doc").join("snapshot-1.bin");
+        let created_bytes = std::fs::read(&created).unwrap();
+        let author = AuthorContext::new(person, Client::App);
+        let mut core = Core::open(
+            folder,
+            CoreConfig::new(author).with_compaction(CompactionPolicy {
+                max_records: 1,
+                max_bytes: u64::MAX,
+            }),
+        )
+        .unwrap();
+        core.execute(
+            &author,
+            Command::CreateProject {
+                name: "Alpha".to_owned(),
+                key_prefix: "ALPHA".to_owned(),
+                workflow: None,
+            },
+        )
+        .unwrap();
+        drop(core);
+        // A compaction that died before it removed the older snapshot: the app starts normally.
+        std::fs::write(&created, created_bytes).unwrap();
+        fixture.state().retry();
+        assert!(
+            !block_on(workspace_info(fixture.state(), false))
+                .unwrap()
+                .read_only
+        );
+
+        let newest = folder.join("doc").join("snapshot-2.bin");
+        let mut damaged = std::fs::read(&newest).unwrap();
+        let middle = damaged.len() / 2;
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let session = fixture.state().session().unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        session
+            .execute(Command::CreateProject {
+                name: "Lost".to_owned(),
+                key_prefix: "LOST".to_owned(),
+                workflow: None,
+            })
+            .unwrap_err();
+        assert!(session.with_core(|core| core.damaged_snapshot_notice().is_some()));
+        (newest, damaged, middle)
+    }
+
+    #[test]
+    fn a_running_app_that_reads_back_an_empty_older_state_answers_with_the_damaged_snapshot() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let person = session.info().unwrap().person.id;
+        let id = session.workspace_id();
+        drop(session);
+        let (newest, mut damaged, middle) =
+            read_back_behind_a_damaged_compaction(&fixture, &folder);
+
+        let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+        let told = |failed: &CommandError| {
+            assert!(
+                matches!(failed, CommandError::Startup { message } if message.contains(reason)),
+                "{failed:?}"
+            );
+        };
+        told(&block_on(workspace_info(fixture.state(), false)).unwrap_err());
+        told(&fixture.state().session().unwrap().summary().unwrap_err());
+        // Choosing the workspace again reads it anew, which ends as a failed start does.
+        told(&fixture.state().open_workspace(id).unwrap_err());
+        assert!(fixture.state().session().is_err());
+        // "Try again" opens it anew as well: with the snapshot whole again, it shows.
+        told(&block_on(workspace_info(fixture.state(), true)).unwrap_err());
+        assert_eq!(std::fs::read(&newest).unwrap(), damaged);
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert!(!info.read_only);
+        assert_eq!(info.person.id, person);
+    }
+
+    #[test]
+    fn a_retry_alone_opens_a_workspace_the_running_app_cannot_show() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        drop(session);
+        let (newest, mut damaged, middle) =
+            read_back_behind_a_damaged_compaction(&fixture, &folder);
+
+        // The session is still there and answers, with the reason; nothing but the retry asks
+        // for the folder to be read again.
+        assert!(fixture.state().session().is_ok());
+        damaged[middle] ^= 0xff;
+        std::fs::write(&newest, &damaged).unwrap();
+        let info = block_on(workspace_info(fixture.state(), true)).unwrap();
+        assert!(!info.read_only);
     }
 
     #[test]

@@ -5,7 +5,8 @@
   process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
   persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
   creation and the bounded lock waits implemented and verified against it; an open past a damaged
-  snapshot is read-only (#277); dropping history is open for remote peers)
+  snapshot is read-only (#277), as is one past a snapshot of another workspace (#295); dropping
+  history is open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -106,9 +107,11 @@ history grows, and updates remain discrete units that a future relay can carry
      back and compares its version with the document's. Only then does it delete the segments
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
      ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
-     the failed compaction, and one of another workspace survives a successful one
-     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`). No compaction removes a
-     damaged snapshot, so also not one that was damaged after a store loaded it
+     the failed compaction
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`), and one of another
+     workspace survives a successful one of a store that was open before it appeared
+     (`compaction_keeps_a_newer_snapshot_it_did_not_load`); an open that finds it newest is
+     read-only (point 7). No compaction removes a damaged snapshot, so also not one that was damaged after a store loaded it
      (`a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards`).
    - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
      anything but a clean end or an interrupted append with no record inside.
@@ -152,10 +155,14 @@ history grows, and updates remain discrete units that a future relay can carry
      changes (`an_unreadable_newest_snapshot_fails_the_open_and_loses_nothing`). When no snapshot
      loads, the open fails with `StoreError::NoSnapshot` instead of starting from an empty
      document.
-   - **After a damaged snapshot the workspace opens read-only (#277).** The compaction that wrote
-     the damaged file removed the segments it holds, so the older snapshot with the logs can lack
-     acknowledged changes. The open names the damaged file and the one it started from and says
-     that changes made after the older one may be missing: the app shows it as its notice (or as
+   - **After a passed-over snapshot the workspace opens read-only (#277, #295).** The compaction
+     that wrote a damaged file removed the segments it holds, so the older snapshot with the logs
+     can lack acknowledged changes. The same holds for a newer snapshot of another workspace: the
+     newest state on disk is not the one loaded, and such a file may lie where a snapshot of this
+     workspace was, which nothing in the folder can tell; a write on the older state would bury
+     that. The open names the file that was passed over (the newest damaged one, and without one
+     the newest of another workspace) and the one it started from and says that changes made after
+     the older one may be missing: the app shows it as its notice (or as
      the reason it does not open the workspace, below), `keel` and `keel-mcp` print it as a note,
      and a command is refused with it
      (`KeelError::DamagedSnapshot`, kind `read_only`). The open writes nothing, like that of a
@@ -178,15 +185,28 @@ history grows, and updates remain discrete units that a future relay can carry
        document holds, so for a peer whose later operations are only in the damaged file the new
        changes would get the IDs of lost ones ("A log is never cut", below), and the two could not
        be brought together again if the file were recovered. Reading and exporting work.
-     - **The damaged file is never deleted or overwritten.** A read-only open writes nothing, a
+     - **The damaged file is never deleted or overwritten**, nor is one of another workspace by
+       such an open. A read-only open writes nothing, a
        new snapshot takes a number above every file, a compaction fails on a newer snapshot that
        is damaged, and no compaction removes a damaged one: a store that loaded a snapshot before
        it was damaged holds its content, writes the next snapshot from it and keeps the file
        (point 4).
      - **The way back** is the restore of a backup (point 12), which sets the folder aside with
-       the damaged file in it. A backup of the fallen-back workspace fails (point 10).
-     - A snapshot of another workspace does not make the open read-only: nothing says it held
-       changes of this one.
+       the passed-over file in it. A backup of a workspace that fell back past a damaged snapshot
+       fails (point 10). One past a snapshot of another workspace succeeds and holds the state
+       that was loaded, so restoring it with the folder set aside gives a writable workspace of
+       that state (`a_newest_snapshot_of_another_workspace_is_told_like_a_damaged_one`).
+     - **The listing of workspaces says it too.** The look at a folder that opens nothing
+       (`peek_workspace`) passes over the same snapshots by the same rule, so `keel workspace
+       list`, the workspaces `keel` and `keel-mcp` name when one cannot be chosen, and the app's
+       list mark the workspace read-only and carry the same text. Its name is the older state's
+       and is missing after a damaged first compaction. So while such a workspace is listed, a
+       name that no workspace has is refused with `ValidationError::WorkspaceNameUnknown`, not as
+       no match: the name may be among what is missing, and the ID chooses the workspace. An app
+       that is already running and reads the folder again, onto an older state without the
+       workspace or the person it acts as, answers with the reason as a failed start does, and a
+       retry opens the workspace again
+       (`a_running_app_that_reads_back_an_empty_older_state_answers_with_the_damaged_snapshot`).
    - **A newer schema opens read-only and writes nothing.** The schema version in the document
      (the highest of the `meta.schema_version` register and the `meta.schema_versions` set, see
      ADR-0005) decides what the rest of the open does: a document newer than this client understands is
@@ -231,7 +251,7 @@ history grows, and updates remain discrete units that a future relay can carry
        open is read-only as above; otherwise it fails with `StoreError::Io` naming
        `workspace.lock`, and nothing is written. That process may be an older build that has not
        taken its slot, or a process that keeps its share while it is read-only: a build without
-       the next rule, or an open past a damaged snapshot.
+       the next rule, or an open past a passed-over snapshot.
    - **A process that cannot write the document for its schema version stands aside: it keeps no
      share of `workspace.lock` (#274, #294).** That is a process an older build holds back, and
      one whose document is newer than its build understands, whether it opened the workspace that
@@ -246,7 +266,7 @@ history grows, and updates remain discrete units that a future relay can carry
      copied, so that no compaction removes a segment meanwhile, and fails with
      `StoreError::WorkspaceLocked` after the wait. What another process migrated, wrote and
      compacted is taken in like any other change; the process never writes. A process that is
-     read-only only because it was opened past a damaged snapshot keeps its share.
+     read-only only because it was opened past a passed-over snapshot keeps its share.
      - A restore must still not move the folder under it, so it holds `held-back.lock` shared for
        as long as it is open, taken before it lets go of `workspace.lock`. A restore tries that
        lock exclusively while it holds `workspace.lock` and is refused when it cannot. No open and

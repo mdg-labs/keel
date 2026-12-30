@@ -356,8 +356,8 @@ export type CommandError =
 { kind: "not_found"; entity: string; id: string; message: string } | 
 /**
  *  The workspace was written by a newer Keel, an older one has it open while it is still to
- *  be migrated, or its newest snapshot is damaged: it can be read and not changed. The
- *  message says which.
+ *  be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+ *  not changed. The message says which.
  */
 { kind: "read_only"; doc_version: number; supported: number; message: string } | 
 /**  The command no longer fits the document. */
@@ -3312,8 +3312,8 @@ export type WorkspaceInfo_Deserialize = {
 	person: Person_Deserialize,
 	/**
 	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
-	 *  has it open (see `older_writer`), or its newest snapshot is damaged (see
-	 *  `damaged_snapshot`).
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged or of another
+	 *  workspace (see `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3322,9 +3322,9 @@ export type WorkspaceInfo_Deserialize = {
 	 */
 	older_writer?: Client | null,
 	/**
-	 *  What to tell the person when the newest snapshot is damaged and the workspace was opened
-	 *  from an older one: the files, and that changes may be missing. Absent for any other
-	 *  workspace.
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace and
+	 *  the workspace was opened from an older one: the files, and that changes may be missing.
+	 *  Absent for any other workspace.
 	 */
 	damaged_snapshot?: string | null,
 };
@@ -3342,8 +3342,8 @@ export type WorkspaceInfo_Serialize = {
 	person: Person_Serialize,
 	/**
 	 *  Whether every change is refused: the workspace was written by a newer Keel, an older one
-	 *  has it open (see `older_writer`), or its newest snapshot is damaged (see
-	 *  `damaged_snapshot`).
+	 *  has it open (see `older_writer`), or its newest snapshot is damaged or of another
+	 *  workspace (see `damaged_snapshot`).
 	 */
 	read_only: boolean,
 	/**
@@ -3352,9 +3352,9 @@ export type WorkspaceInfo_Serialize = {
 	 */
 	older_writer?: Client,
 	/**
-	 *  What to tell the person when the newest snapshot is damaged and the workspace was opened
-	 *  from an older one: the files, and that changes may be missing. Absent for any other
-	 *  workspace.
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace and
+	 *  the workspace was opened from an older one: the files, and that changes may be missing.
+	 *  Absent for any other workspace.
 	 */
 	damaged_snapshot?: string,
 };
@@ -3406,10 +3406,17 @@ export type WorkspaceSummary_Deserialize = {
 	 */
 	name?: string | null,
 	/**
-	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
-	 *  it read-only.
+	 *  Whether [`Core::open`](crate::Core::open) opens it read-only: a newer Keel wrote the
+	 *  document, or `damaged_snapshot` has a reason.
 	 */
 	read_only: boolean,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace, so
+	 *  that the workspace is read from an older one: the files, and that changes may be missing
+	 *  ([`Core::damaged_snapshot_notice`](crate::Core::damaged_snapshot_notice)). Absent for
+	 *  any other workspace.
+	 */
+	damaged_snapshot?: string | null,
 	/**
 	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
 	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.
@@ -3432,10 +3439,17 @@ export type WorkspaceSummary_Serialize = {
 	 */
 	name: string | null,
 	/**
-	 *  Whether a newer Keel wrote the document, so that [`Core::open`](crate::Core::open) opens
-	 *  it read-only.
+	 *  Whether [`Core::open`](crate::Core::open) opens it read-only: a newer Keel wrote the
+	 *  document, or `damaged_snapshot` has a reason.
 	 */
 	read_only: boolean,
+	/**
+	 *  What to tell the person when the newest snapshot is damaged or of another workspace, so
+	 *  that the workspace is read from an older one: the files, and that changes may be missing
+	 *  ([`Core::damaged_snapshot_notice`](crate::Core::damaged_snapshot_notice)). Absent for
+	 *  any other workspace.
+	 */
+	damaged_snapshot?: string,
 	/**
 	 *  Why the folder cannot be read as a workspace, in words to show a person; `None` for a
 	 *  workspace that can be opened. A workspace with a problem has no name, and it may not open.

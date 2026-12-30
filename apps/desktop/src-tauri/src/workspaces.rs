@@ -623,6 +623,42 @@ mod tests {
         assert_eq!(info.person.email, None);
     }
 
+    /// A snapshot of another workspace above the newest of the folder `dir`.
+    fn put_a_foreign_snapshot_into(dir: &Path) {
+        let other = Dir::new();
+        let app = App::on(other.path());
+        let foreign = current(&app).dir.join("doc").join("snapshot-1.bin");
+        fs::copy(foreign, dir.join("doc").join("snapshot-9.bin")).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_behind_a_passed_over_snapshot_is_listed_opened_and_backed_up_as_that() {
+        let data = Dir::new();
+        let files = Dir::new();
+        let app = App::on(data.path());
+        let first = current(&app);
+        let second = create(&app, "Second").unwrap();
+        put_a_foreign_snapshot_into(&second.dir);
+
+        let listed = list(&app);
+
+        let marked = listed.iter().find(|one| one.id == second.id).unwrap();
+        assert!(marked.read_only);
+        assert_eq!(marked.problem, None);
+        let notice = marked.damaged_snapshot.clone().expect("a notice");
+        assert!(notice.contains("doc/snapshot-9.bin belongs to another workspace"));
+        let healthy = listed.iter().find(|one| one.id == first.id).unwrap();
+        assert_eq!(healthy.damaged_snapshot, None);
+
+        let info = open(&app, id_of(&second)).unwrap();
+        assert!(info.read_only);
+        assert_eq!(info.damaged_snapshot.as_ref(), Some(&notice));
+        assert_eq!(current(&app).damaged_snapshot, Some(notice));
+        // What a restore of this backup makes is not read-only because of a newer Keel.
+        let backup = back_up(&app, &files.path().join("second.keelbackup")).unwrap();
+        assert!(!backup.restores_read_only);
+    }
+
     fn back_up(app: &App, file: &Path) -> Result<WorkspaceBackup, CommandError> {
         let workspace = app.state().session().unwrap().workspace_id();
         block_on(workspace_backup(app.state(), workspace, file.to_path_buf()))

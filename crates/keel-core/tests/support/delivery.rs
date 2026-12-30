@@ -317,6 +317,7 @@ fn open_replica(
         dir: dir.to_path_buf(),
         name: None,
         read_only: false,
+        damaged_snapshot: None,
         problem: None,
     };
     let identity = AgentIdentity::new("Claude", client_of(at))?;

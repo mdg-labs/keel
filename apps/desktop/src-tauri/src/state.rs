@@ -144,6 +144,33 @@ impl Session {
         })
     }
 
+    /// Why the app cannot show the workspace, when it is read from an older snapshot, past one
+    /// that was passed over, and that older state lacks the workspace or the person the app acts
+    /// as: a core that reads its folder again after a failed write ends up there. `None` when the
+    /// workspace can be shown.
+    fn cannot_show(&self, core: &Core) -> Option<CommandError> {
+        let notice = core.damaged_snapshot_notice()?;
+        let workspace = matches!(
+            core.query(&Query::Workspace),
+            Ok(QueryResult::Workspace(Some(_)))
+        );
+        let person = matches!(
+            core.query(&Query::ListPeople { include_deleted: true }),
+            Ok(QueryResult::People(people))
+                if people.iter().any(|person| person.id == self.author.person)
+        );
+        (!(workspace && person)).then(|| damaged_snapshot_error(&self.dir, &notice))
+    }
+
+    /// Whether opening the workspace again could not change what it shows: it can answer, and
+    /// what it answers is a workspace the app can show.
+    fn is_working(&self) -> bool {
+        self.is_usable()
+            && self
+                .core()
+                .is_ok_and(|core| self.cannot_show(&core).is_none())
+    }
+
     /// Whether the core can still answer: false once a failed write the core could not recover
     /// from has closed it, or a command panicked while holding it.
     fn is_usable(&self) -> bool {
@@ -278,13 +305,16 @@ impl Session {
                 document_only: false,
             },
         )?;
-        let newer = core.is_read_only() && core.older_writer().is_none();
+        let newer = core.is_newer_document();
         Ok((report, newer))
     }
 
     /// The workspace, the person the app acts as and whether commands are refused.
     pub fn info(&self) -> Result<WorkspaceInfo, CommandError> {
         let core = self.core()?;
+        if let Some(why) = self.cannot_show(&core) {
+            return Err(why);
+        }
         let workspace = workspace_of(&core)?;
         let QueryResult::People(people) = core.query(&Query::ListPeople {
             include_deleted: true,
@@ -312,12 +342,16 @@ impl Session {
     /// read-only.
     pub fn summary(&self) -> Result<WorkspaceSummary, CommandError> {
         let core = self.core()?;
+        if let Some(why) = self.cannot_show(&core) {
+            return Err(why);
+        }
         let workspace = workspace_of(&core)?;
         Ok(WorkspaceSummary {
             id: Some(workspace.id),
             dir: self.dir.clone(),
             name: Some(workspace.name),
             read_only: core.is_read_only(),
+            damaged_snapshot: core.damaged_snapshot_notice(),
             problem: None,
         })
     }
@@ -608,9 +642,10 @@ impl AppState {
         Ok(session)
     }
 
-    /// Runs the start again when it has failed, or when the open workspace is closed: a failed
+    /// Runs the start again when it has failed, when the open workspace is closed (a failed
     /// write the core could not recover from leaves it answering every call with an error, and
-    /// only opening the workspace anew helps. The command that failed is not run again. Does
+    /// only opening the workspace anew helps), or when the app cannot show it (see
+    /// `Session::cannot_show`). The command that failed is not run again. Does
     /// nothing in any other state, so a workspace that works stays open, and of several retries
     /// at once one runs and the others find it done (and then wait for it in
     /// [`session`](Self::session)).
@@ -630,7 +665,7 @@ impl AppState {
         };
         // Asked without the phase lock held: a command that is running holds the core, and
         // everyone who wants the session would wait behind it.
-        if seen.as_ref().is_some_and(|session| session.is_usable()) {
+        if seen.as_ref().is_some_and(|session| session.is_working()) {
             return;
         }
         let replaced = {
@@ -690,14 +725,14 @@ impl AppState {
     /// fails, the open workspace stays open and usable. When starting had failed, there is none
     /// to keep and a successful open makes `id` the open workspace.
     ///
-    /// Asking for the open workspace changes nothing, unless a failure closed it: it is then
-    /// opened again, as [`retry`](Self::retry) does.
+    /// Asking for the open workspace changes nothing, unless a failure closed it or left the app
+    /// unable to show it: it is then opened again, as [`retry`](Self::retry) does.
     pub fn open_workspace(&self, id: WorkspaceId) -> Result<WorkspaceInfo, CommandError> {
         let _one_change = self.changing();
         let current = self.open_session();
         let reopen = match &current {
             Some(open) if open.workspace_id() == id => {
-                if open.is_usable() {
+                if open.is_working() {
                     return open.info();
                 }
                 true

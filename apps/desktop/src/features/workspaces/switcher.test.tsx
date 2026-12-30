@@ -109,6 +109,24 @@ describe("the workspaces the menu lists", () => {
     expect(shell.callsOf("workspace_open")).toEqual([]);
   });
 
+  it("says why a workspace is read from an older snapshot, and opens it", async () => {
+    const shell = seed([
+      summary("w2", null, { read_only: true, damaged_snapshot: "the newest snapshot is damaged" }),
+    ]);
+    await renderApp();
+    await openMenu();
+
+    const behind = page.getByRole("menuitem", {
+      name: "w2 Read-only the newest snapshot is damaged",
+      exact: true,
+    });
+    await expect.element(behind).not.toHaveAttribute("aria-disabled", "true");
+    await behind.click();
+    await vi.waitFor(() =>
+      expect(shell.callsOf("workspace_open").map((call) => call.payload)).toEqual([{ id: "w2" }]),
+    );
+  });
+
   it("shows a loading state while the list is read", async () => {
     const shell = seed([summary("w2", "Second")]);
     const release = hold(shell, "workspaces_list");
