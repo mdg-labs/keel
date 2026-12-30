@@ -239,9 +239,11 @@ mod convergence {
     /// batches that created an item and then deleted or restored one, item creations to the first
     /// place among the siblings and, counted apart from them, item moves to it, and, from 64
     /// cases on, one that ended with a marker.
-    /// The bounds scale with the case count and sit far below what a run of 128 cases reaches
-    /// (see the tallies it prints), so that a run is not failed by chance. A run of fewer than 16
-    /// cases (one that replays a saved failure, say) is not held to them.
+    /// The bounds scale with the case count, and are far enough below what the generator reaches
+    /// that a correct run of 128 cases misses any of them less than once in 10,000 runs. A change
+    /// to the weights of the kinds, to the races of a round or to a bound has to keep that, which
+    /// the counts of single cases show: a rare miss does not show in a few runs. A run of fewer
+    /// than 16 cases (one that replays a saved failure, say) is not held to them.
     fn minimums(stats: &Stats, cases: u64) -> Result<(), String> {
         if cases < 16 {
             return Ok(());
@@ -395,10 +397,8 @@ mod convergence {
             stats.first_creates,
             cases / 8,
         );
-        // Moves are drawn a third as often as creations, and a move to the first place the item
-        // holds already changes nothing: about one case in fourteen accepts one, some 13 in a run
-        // of 128. At least one per 128 cases keeps a correct run from failing by chance (a bound
-        // of 4 failed about one run in 130).
+        // Moves are drawn less often than creations, and a move to the first place the item holds
+        // already changes nothing: about one case in ten accepts one, some 20 in a run of 128.
         need(
             "item moves to the first place among the siblings were accepted",
             stats.first_moves,
@@ -421,9 +421,9 @@ mod convergence {
 
     /// A case that always ends with a dependency on a cycle: the first two replicas add the two
     /// opposite dependencies between the same two items of the seed project in one round. The
-    /// random cases reach a cycle in about one case in sixteen, which would leave a run of 128
-    /// cases without one now and then; this one is part of every run of `replicas_converge`, and
-    /// is held to all the properties as the others are.
+    /// random cases reach a cycle in about one case in eleven; this one makes sure of one whatever
+    /// they draw. It is part of every run of `replicas_converge`, and is held to all the
+    /// properties as the others are.
     fn cycle_case() -> Case {
         let race = |from, to| vec![[collide::RACING_DEPENDENCY, from, to, 1]];
         Case {

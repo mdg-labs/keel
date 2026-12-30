@@ -34,7 +34,7 @@ pub const KINDS: [(&str, u32); 52] = [
     ("set_description", 3),
     ("set_status", 6),
     ("set_assignees", 3),
-    ("move_item", 10),
+    ("move_item", 18),
     ("reorder_item", 10),
     ("delete_item", 8),
     ("restore_item", 5),
@@ -315,17 +315,17 @@ pub fn case() -> impl Strategy<Value = Case> {
         1 => proptest::array::uniform4(commands_of_a_replica()),
         1 => commands_of_a_replica().prop_map(|ops| [ops.clone(), ops.clone(), ops.clone(), ops]),
     ];
-    // Now and then every replica also edits the same view in the round, or one replica
-    // restores a view while the others rename it: views are few and a chance meeting of two
-    // replicas on one of them is rare, while each view command costs a commit that every later
-    // index rebuild derives the history of.
+    // More rounds than not add one of these races, since chance seldom brings their situations
+    // about: views are few and a meeting of two replicas on one of them is rare, while each view
+    // command costs a commit that every later index rebuild derives the history of. The weights
+    // are what keep the minimums of the suite out of reach of a correct run.
     let extra = prop_oneof![
-        11 => Just([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
+        8 => Just([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
         1 => shared_view_op().prop_map(|op| [vec![op], vec![op], vec![op], vec![op]]),
-        1 => view_restore_race(),
-        2 => prefix_race(),
-        2 => dependency_race(),
-        2 => attachment_race(),
+        2 => view_restore_race(),
+        3 => prefix_race(),
+        3 => dependency_race(),
+        4 => attachment_race(),
     ];
     let round = (round, extra).prop_map(
         |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
