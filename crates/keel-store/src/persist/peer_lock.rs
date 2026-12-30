@@ -47,8 +47,8 @@
 //!   process's creation, compaction or migration, which is short.
 //! * Exclusive (a migrating open): as long as the shared one, since the shares it waits for are
 //!   those of opens that are reading the document or have found the migration pending.
-//! * A call of a store an older build holds back, which keeps no share between calls: a backup
-//!   waits [`SHARED_WAIT`] for one, taking in changes does not wait.
+//! * A call of a store that stands aside and keeps no share between calls: a backup waits
+//!   [`SHARED_WAIT`] for one, taking in changes does not wait.
 //! * The turn to migrate (`migration.lock`): [`MIGRATION_WAIT`], because what holds it is a
 //!   whole migration, its wait for the workspace included.
 //! * Exclusive (a compaction, a creation): [`EXCLUSIVE_WAIT`], much shorter, because the
@@ -118,7 +118,7 @@ const POLL: Duration = Duration::from_millis(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockWaits {
     /// An open takes the lock shared, and a migrating one takes it exclusively; the backup of a
-    /// store an older build holds back takes it shared.
+    /// store that stands aside takes it shared.
     pub shared: Duration,
     /// A compaction and a creation take it exclusively.
     pub exclusive: Duration,
@@ -198,8 +198,8 @@ fn lock_for(
 
 /// Takes the lock at `path` shared, waiting up to `wait` for it. For the workspace lock: every
 /// open process holds it, so a process that holds it exclusively knows that no other one has the
-/// workspace open, but for one an older build holds back, which writes nothing and holds it only
-/// while it reads.
+/// workspace open, but for one that stands aside (see the `persist` module docs), which writes
+/// nothing and holds it only while it reads.
 pub(crate) fn lock_shared(path: &Path, wait: Duration) -> Result<File> {
     lock_shared_within(path, wait)?.ok_or(StoreError::WorkspaceLocked)
 }

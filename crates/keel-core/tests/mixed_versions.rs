@@ -1,7 +1,9 @@
 //! Builds of different versions on one workspace: a build with a newer document schema that
 //! opens a workspace an older build has open for writing migrates nothing and leaves that build's
 //! index file alone, and the next open after the older build let go migrates. A build that is still
-//! opening, with no peer slot yet, is not migrated under either.
+//! opening, with no peer slot yet, is not migrated under either. A build that is open read-only,
+//! because an older one held it back or because the document is newer than it, stays open beside a
+//! later migration.
 //!
 //! The older build is stood in for by what it holds: the workspace lock, the lock of its peer
 //! slot and, for a build that records its schema version, the lock of that record. Every test
@@ -20,8 +22,8 @@ mod mixed_versions {
         index_file_name,
     };
     use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
-    use keel_store::test_support::on_lock_busy;
-    use keel_store::{CURRENT_SCHEMA_VERSION, Store};
+    use keel_store::test_support::{Migration, Registry, on_lock_busy};
+    use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store};
 
     use crate::common::{TempDir, author, config, create, create_person, person};
 
@@ -381,6 +383,114 @@ mod mixed_versions {
             );
         }
         assert_eq!(files(&dir), written, "a held-back core wrote");
+    }
+
+    #[test]
+    fn a_core_migrates_beside_a_build_that_reads_a_document_newer_than_itself() {
+        for as_agent in [false, true] {
+            let tmp = TempDir::new();
+            let dir = tmp.path("ws");
+            workspace_at_v4(&dir);
+            // The build of schema version 3, to which the document is newer.
+            let oldest = Registry::new(&Registry::shipped().migrations()[..2], OLDER - 1);
+            let clock = FixedClock::new(Timestamp::from_millis(1_770_000_000_000));
+            let (mut reader, report) =
+                Store::open_with_registry(&dir, &PeerPolicy::new(author(3)), &oldest, &clock)
+                    .unwrap();
+            assert!(report.read_only);
+
+            let core = if as_agent {
+                let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+                Core::open_as_agent(&summary(&dir), &identity)
+            } else {
+                Core::open(&dir, config(1, 11))
+            }
+            .unwrap();
+
+            assert!(!core.is_read_only());
+            assert_eq!(schema_version(&core), CURRENT_SCHEMA_VERSION);
+            reader.take_in_local_changes().unwrap();
+            assert_eq!(
+                reader.doc().schema_version().unwrap(),
+                CURRENT_SCHEMA_VERSION
+            );
+        }
+    }
+
+    /// Steps past this build's schema version that change nothing else.
+    const AHEAD: [Migration; 2] = [
+        Migration {
+            from: CURRENT_SCHEMA_VERSION,
+            to: CURRENT_SCHEMA_VERSION + 1,
+            name: "test-next-schema",
+            apply: |_, _| Ok(()),
+        },
+        Migration {
+            from: CURRENT_SCHEMA_VERSION + 1,
+            to: CURRENT_SCHEMA_VERSION + 2,
+            name: "test-schema-after-next",
+            apply: |_, _| Ok(()),
+        },
+    ];
+
+    /// A build `ahead` schema versions after this one opens the workspace, which migrates it, and
+    /// ends.
+    fn migrate_ahead(dir: &Path, ahead: u32) {
+        let mut steps = Registry::shipped().migrations().to_vec();
+        steps.extend_from_slice(&AHEAD[..ahead as usize]);
+        // A test registry lives as long as the process.
+        let registry = Registry::new(
+            Box::leak(steps.into_boxed_slice()),
+            CURRENT_SCHEMA_VERSION + ahead,
+        );
+        let clock = FixedClock::new(Timestamp::from_millis(1_770_000_000_000));
+        Store::open_with_registry(dir, &PeerPolicy::new(author(3)), &registry, &clock).unwrap();
+    }
+
+    #[test]
+    fn a_core_that_is_read_only_on_a_newer_document_keeps_no_share_and_follows_it() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        workspace_at_v4(&dir);
+        migrate_ahead(&dir, 1);
+        let identity = AgentIdentity::new("Claude", Client::Mcp).unwrap();
+        let mut agent = Core::open_as_agent(&summary(&dir), &identity).unwrap();
+        let mut app = Core::open(&dir, config(2, 12)).unwrap();
+
+        // What a migrating open needs can be had while both stay open.
+        let workspace = lock_file(&dir.join("workspace.lock"));
+        workspace
+            .try_lock()
+            .expect("a read-only core keeps a share");
+        drop(workspace);
+        migrate_ahead(&dir, 2);
+        let written = files(&dir);
+
+        for held in [&mut agent, &mut app] {
+            assert!(held.is_read_only());
+            assert_eq!(held.older_writer(), None);
+            // While a migration has the workspace to itself nothing is read.
+            let exclusive = lock_file(&dir.join("workspace.lock"));
+            exclusive.lock().unwrap();
+            assert!(!held.take_in_local_changes().unwrap().changed);
+            assert_eq!(schema_version(held), CURRENT_SCHEMA_VERSION + 1);
+            drop(exclusive);
+
+            assert!(held.take_in_local_changes().unwrap().changed);
+            assert_eq!(schema_version(held), CURRENT_SCHEMA_VERSION + 2);
+            let author = held.author();
+            let refused = held
+                .execute(&author, create_person(PersonKind::Human, "Hopper"))
+                .unwrap_err();
+            assert_eq!(
+                refused,
+                KeelError::ReadOnly {
+                    doc_version: CURRENT_SCHEMA_VERSION + 2,
+                    supported: CURRENT_SCHEMA_VERSION,
+                }
+            );
+        }
+        assert_eq!(files(&dir), written, "a read-only core wrote");
     }
 
     #[test]

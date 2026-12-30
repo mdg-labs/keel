@@ -442,14 +442,18 @@ Nor can an older build start writing while a migration runs. Every build takes `
 shared before it reads the document, so an open with a migration pending holds it exclusively from
 before it reads the document it migrates until the last step is flushed; `migration.lock` lets one
 such open go at a time. A build that opens meanwhile waits and then finds the document migrated,
-which is read-only for it, or is refused. A process that keeps the workspace open and holds no
+which is read-only for it, or is refused. A process that keeps its share of the lock and holds no
 older writer's slot makes the migrating open fail, having written nothing, until it has let go.
 Every other open takes the lock shared.
 
-A process that an older build holds back therefore keeps no share of `workspace.lock`: it takes
-one only while it reads the folder (taking in changes, a backup). What keeps a restore from moving
-the folder under it is a share of `held-back.lock`, which it holds while it is open and which only
-a restore tries, exclusively (ADR-0014, point 7).
+A process that cannot write the document for its schema version therefore stands aside: it keeps
+no share of `workspace.lock` and takes one only while it reads the folder (taking in changes, a
+backup), so a later build can migrate the workspace while it stays open. That is a process an
+older build holds back, and one whose document is newer than its build, whether it opened the
+workspace that way or met the newer schema while it was open. What keeps a restore from moving the
+folder under it is a share of `held-back.lock`, which it holds while it is open and which only a
+restore tries, exclusively (ADR-0014, point 7). A process that is read-only only because of a
+damaged snapshot keeps its share.
 
 Before the first pending migration of a writing open runs, the store writes a backup of the
 document as it was, so that a person can go back to the previous Keel version with a writable
@@ -668,8 +672,8 @@ How to install the two programs, register the server in Claude Code and use them
     migrated, or one whose newest snapshot is damaged, section 4), which changes none of this. A
     workspace another process has open is read; an open waits up to 2 s for a compaction,
     creation or migration in another process and then fails with a storage error. An open that has
-    a migration to run fails with one too while another process keeps the workspace open
-    (section 4).
+    a migration to run fails with one too while another process keeps its share of the workspace
+    lock (section 4).
   - *Query and exec:* `keel query` and `keel exec` read one core `Query` or `Command` as JSON from
     an argument, from `--file <path>` or from standard input (`-`; a UTF-8 byte order mark in
     front is ignored) and print the core's `QueryResult` or `Executed` as one JSON value, with or
@@ -732,7 +736,8 @@ How to install the two programs, register the server in Claude Code and use them
     older build holds back from being migrated, or of one whose newest snapshot is damaged
     (section 4), does none of this. Only the repairs are
     reported. A compaction needs the workspace
-    lock exclusively, which fails while another process has the workspace open. Every call can
+    lock exclusively, which fails while another process has the workspace open (unless that one
+    stands aside, section 4). Every call can
     make the attempt, a read too: the core checks whether the log is due after every command and
     after taking in other processes' changes, and counts the records it took in. An attempt waits
     up to 250 ms for the lock inside that call, and a refused one is repeated after the log has
@@ -863,7 +868,7 @@ is killed leaves no half workspace. One that fails clears what it wrote and leav
 only `workspace.lock`, which is not a workspace; the lock file stays because a process that waits
 for it has it open already. A workspace that is there already is refused; on request
 (`--set-aside-existing`) its folder is moved to `replaced/` of the data directory first, only while
-no process has it open: neither `workspace.lock` nor, for a process an older build holds back,
+no process has it open: neither `workspace.lock` nor, for a process that stands aside (section 4),
 `held-back.lock`, and no peer slot. No workspace folder is deleted (ADR-0014, point 12).
 
 ## 9. Quality: tests and CI

@@ -1,7 +1,8 @@
 //! A migrating open and the processes that open the workspace meanwhile: an older build, which
 //! knows of no lock but the ones it always took, another build that migrates, and an open with
-//! nothing to migrate. Then a store an older build held back that stays open after it ended:
-//! what it does not stop, what it reads and what still sees it.
+//! nothing to migrate. Then the stores that cannot write for the schema version and stay open, one
+//! an older build held back and one whose document is newer than its build: what they do not stop,
+//! what they read and what still sees them.
 //!
 //! The older build is the build of schema version 4: it takes the same locks a released one does,
 //! `workspace.lock` shared first, then its peer slot. Every test works in temporary directories
@@ -35,6 +36,8 @@ mod migration_exclusion {
 
     /// The schema version of the older build, and of the document before the migration.
     const OLDER: u32 = 4;
+    /// The schema version of a build the document of [`OLDER`] is newer than.
+    const OLDEST: u32 = OLDER - 1;
     /// How long a thread of a test is waited for; generous, to hold on a loaded runner.
     const WAIT: Duration = Duration::from_secs(60);
     const SHORT: Duration = Duration::from_millis(150);
@@ -53,19 +56,30 @@ mod migration_exclusion {
         ))
     }
 
-    fn older_registry() -> Registry {
+    /// The registry of the build whose schema version is `version`.
+    fn registry_of(version: u32) -> Registry {
         Registry::new(
-            &Registry::shipped().migrations()[..OLDER as usize - 1],
-            OLDER,
+            &Registry::shipped().migrations()[..version as usize - 1],
+            version,
         )
+    }
+
+    fn older_registry() -> Registry {
+        registry_of(OLDER)
     }
 
     /// A workspace folder whose document is the committed fixture of schema version 4.
     fn older_workspace(tmp: &TempDir) -> PathBuf {
+        workspace_at(tmp, OLDER)
+    }
+
+    /// A workspace folder whose document is the committed fixture of schema version `version`.
+    fn workspace_at(tmp: &TempDir, version: u32) -> PathBuf {
         let dir = tmp.path("workspaces").join("ws");
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
         Store::create(&dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/schema-v4.bin");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/schema-v{version}.bin"));
         fs::write(
             dir.join("doc").join("snapshot-1.bin"),
             fs::read(fixture).unwrap(),
@@ -173,6 +187,35 @@ mod migration_exclusion {
         assert!(store.older_writer().is_some());
         drop(older);
         store
+    }
+
+    /// A store of the oldest build, open on the version 4 document of `dir`, which is newer than
+    /// it understands.
+    fn reader_of_a_newer_document(dir: &Path) -> Store {
+        let (store, report) =
+            Store::open_with_registry(dir, &policy(3), &registry_of(OLDEST), &clock()).unwrap();
+        assert!(report.read_only && report.migrated.is_empty(), "{report:?}");
+        assert_eq!(store.older_writer(), None);
+        store
+    }
+
+    /// Asserts that `store`, of the oldest build, refuses every write because the document is at
+    /// `doc_version`.
+    fn assert_refused_as_newer(store: &mut Store, doc_version: u32) {
+        let expected = StoreError::ReadOnly {
+            doc_version,
+            supported: OLDEST,
+        };
+        let refused = [
+            store
+                .command(&meta(3), |doc| doc.put_person(&person(0x14, "Noether")))
+                .map(drop),
+            store.compact().map(drop),
+            store.import_updates(b"anything").map(drop),
+        ];
+        for refused in refused {
+            assert_eq!(refused, Err(expected.clone()));
+        }
     }
 
     /// An open on another thread: `None` when it first has to wait for a lock, then what it
@@ -562,22 +605,17 @@ mod migration_exclusion {
         drop(held);
     }
 
-    #[test]
-    fn a_restore_is_refused_while_a_held_back_store_is_open() {
-        let tmp = TempDir::new();
-        let dir = older_workspace(&tmp);
-        let data_dir = dir.parent().unwrap().parent().unwrap().to_path_buf();
-        let mut held = held_back(&dir);
-        let file = tmp.path("copy.keelbackup");
-        held.write_backup(&file, clock().now(), BackupOptions::default())
-            .unwrap();
+    /// Asserts that restoring over the workspace `dir` with the backup `file` is refused while
+    /// `open` is, moving and writing nothing, and works once it is closed.
+    fn assert_restore_waits_for(dir: &Path, file: &Path, open: Store) {
+        let data_dir = dir.parent().unwrap().parent().unwrap();
         let restore = || {
             let options = RestoreOptions {
                 set_aside_existing: true,
             };
-            restore_workspace(&data_dir, &file, options, clock().now(), &|_| {})
+            restore_workspace(data_dir, file, options, clock().now(), &|_| {})
         };
-        let before = files(&dir);
+        let before = files(dir);
 
         let refused = restore().unwrap_err();
 
@@ -585,10 +623,140 @@ mod migration_exclusion {
             matches!(refused, StoreError::WorkspaceInUse { .. }),
             "{refused:?}"
         );
-        assert_eq!(files(&dir), before, "something was moved or written");
-        drop(held);
+        assert_eq!(files(dir), before, "something was moved or written");
+        drop(open);
         assert_eq!(restore().unwrap().set_aside.len(), 1);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_restore_is_refused_while_a_store_without_a_share_is_open() {
+        for store_of in [held_back, reader_of_a_newer_document] {
+            let tmp = TempDir::new();
+            let dir = older_workspace(&tmp);
+            let mut open = store_of(&dir);
+            assert!(can_lock_exclusively(&dir), "it keeps a share");
+            let file = tmp.path("copy.keelbackup");
+            open.write_backup(&file, clock().now(), BackupOptions::default())
+                .unwrap();
+
+            assert_restore_waits_for(&dir, &file, open);
+        }
+    }
+
+    #[test]
+    fn a_store_read_only_on_a_newer_document_does_not_stop_a_newer_build_from_migrating() {
+        let tmp = TempDir::new();
+        let dir = older_workspace(&tmp);
+        let mut reader = reader_of_a_newer_document(&dir);
+        assert_refused_as_newer(&mut reader, OLDER);
+
+        let (mut store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_migrated(&store, &report);
+        store
+            .command(&meta(2), |doc| doc.put_person(&person(0x13, "Hopper")))
+            .unwrap();
+        // The segments are removed too: what they held is in the new snapshot only.
+        store.compact().unwrap();
+        drop(store);
+        let written = files(&dir);
+
+        assert!(reader.take_in_local_changes().unwrap().changed);
+        assert_eq!(
+            reader.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+        assert!(reader.doc().get_person(id(0x13)).unwrap().is_some());
+        assert_refused_as_newer(&mut reader, CURRENT_SCHEMA_VERSION);
+        assert_eq!(files(&dir), written, "the read-only store wrote");
+        assert!(can_lock_exclusively(&dir), "it kept the share of a look");
+    }
+
+    #[test]
+    fn a_store_read_only_on_a_newer_document_reads_nothing_while_the_workspace_is_held() {
+        let tmp = TempDir::new();
+        let dir = older_workspace(&tmp);
+        let mut reader = reader_of_a_newer_document(&dir);
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+        assert_migrated(&store, &report);
+        drop(store);
+
+        let exclusive = lock_file(&dir.join("workspace.lock"));
+        exclusive.lock().unwrap();
+        assert_eq!(reader.take_in_local_changes().unwrap(), TakenIn::default());
+        assert_eq!(reader.doc().schema_version().unwrap(), OLDER);
+        let dest = tmp.path("copy.keelbackup");
+        let backup = reader.write_backup(&dest, clock().now(), BackupOptions::default());
+        assert!(
+            matches!(backup, Err(StoreError::WorkspaceLocked)),
+            "{backup:?}"
+        );
+        assert!(!dest.exists());
+        drop(exclusive);
+
+        assert!(reader.take_in_local_changes().unwrap().changed);
+        assert_eq!(
+            reader.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
+    }
+
+    /// How a store that is writing meets records of a newer schema.
+    #[derive(Debug, Clone, Copy)]
+    enum Meets {
+        TakingIn,
+        Compacting,
+    }
+
+    #[test]
+    fn a_store_that_turns_read_only_while_open_does_not_stop_a_newer_build_from_migrating() {
+        for meets in [Meets::TakingIn, Meets::Compacting] {
+            let tmp = TempDir::new();
+            let dir = workspace_at(&tmp, OLDEST);
+            let (mut open, report) =
+                Store::open_with_registry(&dir, &policy(3), &registry_of(OLDEST), &clock())
+                    .unwrap();
+            assert!(!report.read_only);
+            // A build that migrates under it, which this registry stands for.
+            let (ahead, report) =
+                Store::open_with_registry(&dir, &policy(2), &older_registry(), &clock()).unwrap();
+            assert_eq!(report.migrated.len(), 1);
+            drop(ahead);
+            match meets {
+                Meets::TakingIn => assert!(open.take_in_local_changes().unwrap().changed),
+                Meets::Compacting => assert_eq!(
+                    open.compact().unwrap_err(),
+                    StoreError::ReadOnly {
+                        doc_version: OLDER,
+                        supported: OLDEST,
+                    }
+                ),
+            }
+            assert!(open.is_read_only(), "{meets:?}");
+
+            let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+
+            assert_migrated(&store, &report);
+            drop(store);
+            assert!(open.take_in_local_changes().unwrap().changed, "{meets:?}");
+            assert_refused_as_newer(&mut open, CURRENT_SCHEMA_VERSION);
+            let file = tmp.path("copy.keelbackup");
+            open.write_backup(&file, clock().now(), BackupOptions::default())
+                .unwrap();
+            assert_restore_waits_for(&dir, &file, open);
+        }
+    }
+
+    #[test]
+    fn a_store_opened_past_a_damaged_snapshot_keeps_its_share() {
+        let tmp = TempDir::new();
+        let dir = older_workspace(&tmp);
+        fs::write(dir.join("doc").join("snapshot-2.bin"), b"damaged").unwrap();
+
+        let (store, report) = Store::open(&dir, &policy(1)).unwrap();
+
+        assert!(report.read_only && store.damaged_snapshot_notice().is_some());
+        assert!(!can_lock_exclusively(&dir));
     }
 
     /// Dies as a migrating process that is killed does, inside the window.

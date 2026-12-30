@@ -14,13 +14,13 @@
 //! 2. The folders of `workspaces/` that hold the workspace are looked for: every one whose
 //!    `workspace.json` names its ID, and one named by the ID, or as a restore names it, that
 //!    cannot be read as a workspace and is not an unfinished creation (a damaged one). With one
-//!    of them there and no request to set it aside, the restore is refused with [`StoreError::WorkspaceExists`]. With the
-//!    request, each has to be free of processes: its `workspace.lock` is taken exclusively,
-//!    which every open process holds shared, and held until the folder is moved; its
-//!    `held-back.lock`, which a process an older build holds back keeps instead, can be taken
-//!    exclusively too; and no peer slot of it is held. A lock that is held, or that cannot be
-//!    asked about, refuses the restore with [`StoreError::WorkspaceInUse`], before anything of
-//!    the backup is written.
+//!    of them there and no request to set it aside, the restore is refused with
+//!    [`StoreError::WorkspaceExists`]. With the request, each has to be free of processes: its
+//!    `workspace.lock` is taken exclusively, which every open process holds shared, and held
+//!    until the folder is moved; its `held-back.lock`, which a process that stands aside (see
+//!    the `persist` module docs) keeps instead, can be taken exclusively too; and no peer slot
+//!    of it is held. A lock that is held, or that cannot be asked about, refuses the restore
+//!    with [`StoreError::WorkspaceInUse`], before anything of the backup is written.
 //! 3. The new folder is made by the creation sequence (the `create` module): its lock is held,
 //!    `workspace.creating` holds the backup's `workspace.json`, `workspace.restoring` says that
 //!    `attachments/` will hold copies, and the snapshot and the attachments are written and
@@ -413,9 +413,9 @@ fn hold(dir: &Path) -> Result<File> {
     let lock = peer_lock::lock_exclusive(&layout.workspace_lock(), peer_lock::EXCLUSIVE_WAIT)
         .map_err(unknown)?
         .ok_or_else(open)?;
-    // A process an older build holds back keeps no share of that lock between its calls and
-    // holds this one instead. No other one can take it while the workspace lock is held, so it
-    // is let go at once. Only a file that is there is tried: the folder gets none from here.
+    // A process that stands aside keeps no share of that lock between its calls and holds this
+    // one instead. No other one can take it while the workspace lock is held, so it is let go
+    // at once. Only a file that is there is tried: the folder gets none from here.
     let held_back = layout.root().join(HELD_BACK_LOCK);
     if held_back
         .try_exists()

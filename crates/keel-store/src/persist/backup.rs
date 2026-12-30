@@ -212,9 +212,9 @@ impl Store {
     /// [`StoreError::Unusable`], [`StoreError::Io`] when a file of the workspace cannot be read
     /// or is not a plain file, when a snapshot newer than the one the document is based on is
     /// damaged, or when the backup cannot be written. [`StoreError::WorkspaceLocked`] for a store
-    /// an older build holds back, while another process has the workspace to itself past the
-    /// wait. Nothing is at `dest` then that was not there before, except when the flush after the
-    /// move fails: the error is returned and the whole backup is at `dest`.
+    /// that stands aside (see the `persist` module docs), while another process has the workspace
+    /// to itself past the wait. Nothing is at `dest` then that was not there before, except when
+    /// the flush after the move fails: the error is returned and the whole backup is at `dest`.
     pub fn write_backup(
         &mut self,
         dest: &Path,
@@ -356,7 +356,7 @@ impl Store {
     /// A copy of the document in memory with what is on disk read into it: every snapshot
     /// newer than the one the document is based on, then every log. A share of the workspace
     /// lock keeps a compaction from removing a segment meanwhile: the one this store holds, or,
-    /// for a store that keeps none (an older build held it back), one taken for the copy.
+    /// for a store that stands aside and keeps none, one taken for the copy.
     fn copy_with_local_changes(&mut self) -> Result<Copied> {
         let _for_the_copy = if self.shared.is_none() {
             let path = self.layout.workspace_lock();
