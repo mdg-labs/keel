@@ -132,20 +132,23 @@
 //! 8 MiB (ADR-0014, point 4), and a compaction that cannot run or fails never fails the command
 //! (its result is not part of the command's). What it costs here: a compaction needs the
 //! workspace lock exclusively, which fails while any other process has the workspace open (the
-//! usual case, with the app running). Every call can make the attempt, a read too: the core
-//! checks whether the log is due after every command and after taking in other processes'
-//! changes, and the records it took in count towards the threshold, so with the app writing more
-//! calls pay than the server's own writes would bring. An attempt waits up to 250 ms for the
-//! lock, so that call and the calls behind it answer that much later; a compaction that loses the
-//! lock in the gap between its work and taking its share back can wait up to 5 s for it. A
-//! refused attempt is repeated after the log has grown by a quarter of the record threshold. A
-//! process that opens the workspace while a compaction runs waits for it (up to 2 s). With the
-//! server alone on the workspace the attempt succeeds and the log stays short. The `keel`
-//! command, which runs once and ends, never compacts, since it would pay the wait on every call.
+//! usual case, with the app running), but for one that stands aside: a process held back by an
+//! older writer, or read-only on a newer document, holds no share of `workspace.lock` between
+//! calls and holds `held-back.lock` (ADR-0014, point 7). Every call can make the attempt, a read
+//! too: the core checks whether the log is due after every command and after taking in other
+//! processes' changes, and the records it took in count towards the threshold, so with the app
+//! writing more calls pay than the server's own writes would bring. An attempt waits up to
+//! 250 ms for the lock, so that call and the calls behind it answer that much later; a compaction
+//! that loses the lock in the gap between its work and taking its share back can wait up to 5 s
+//! for it. A refused attempt is repeated after the log has grown by a quarter of the record
+//! threshold. A process that opens the workspace while a compaction runs waits for it (up to
+//! 2 s). With the server alone on the workspace the attempt succeeds and the log stays short. The
+//! `keel` command, which runs once and ends, never compacts, since it would pay the wait on
+//! every call.
 //!
 //! A long-lived process that holds the workspace open keeps the app's own compaction waiting
-//! too; the app tries again later. That comes with holding the workspace open and is the same
-//! whatever this server's policy.
+//! too, unless it stands aside; the app tries again later. That comes with holding the workspace
+//! open and is the same whatever this server's policy.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};

@@ -711,6 +711,21 @@ time and share nothing but its files. The running app takes in what another proc
 a moment (it looks every 100 ms), and the server looks before every call. Two things to know:
 
 - While the app and a server both have the workspace open, none of them compacts the update log,
-  so it grows until one of them is alone. Nothing is lost.
+  so it grows until one of them is alone. Nothing is lost. A program that is read-only because of
+  the workspace's version (held back by an older Keel, or a workspace a newer Keel wrote) does not
+  count: it lets go of the workspace lock between calls, so it keeps neither a compaction nor a
+  later migration waiting.
 - Ctrl+Z in the app puts back the value that was there before your own change, also when an agent
   changed the same thing since.
+
+Opening a workspace can fail because of another program:
+
+- **The workspace needs a migration and another process holds on to it.** The first open by a newer
+  Keel migrates the document, which needs the workspace to itself. An older Keel that is writing it
+  is recognised, and the open is then read-only. While another process keeps the workspace open
+  without being recognised like that (an older Keel that is still opening it, or a Keel that opened
+  it from an older snapshot, for example), the open fails, changes nothing and says that `another
+  process has the workspace open, so it cannot be migrated`. Close that process, or wait for it to
+  end, and open the workspace again: run the command again, or restart the server or the app.
+- **Another process has the workspace to itself,** to compact, migrate or restore it. An open waits
+  up to 2 s for it and then fails, saying so. Wait for it to finish and try again.

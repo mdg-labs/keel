@@ -59,10 +59,13 @@ merge left low and repairs the states a merge left (commits of the system author
 takes in the same repairs after other processes' changes. It keeps the workspace open until its
 standard input is closed and takes in the changes other processes (the app, `keel`) make before
 every call. A workspace of a newer Keel can be read and not changed, and so can one of an older
-version while an older Keel has it open for writing: it is not migrated then. A workspace whose
-newest snapshot is damaged, or belongs to another workspace, while an older one loads is opened
-from the older one and can be read and not changed; every answer then carries a note that names
-the file and says that changes made after the older snapshot may be missing.
+version while an older Keel has it open for writing: it is not migrated then. If another process
+holds on to a workspace that is still to be migrated without being recognised like that (an older
+Keel that is still opening it, for example), the open fails instead and changes nothing: close that
+process, or wait for it, and start the server again. A workspace whose newest snapshot is damaged,
+or belongs to another workspace, while an older one loads is opened from the older one and can be
+read and not changed; every answer then carries a note that names the file and says that changes
+made after the older snapshot may be missing.
 A workspace that cannot be chosen or opened ends the server with a message on standard error that
 says which workspaces there are, and which of them are read-only for such a snapshot; when a name
 matches none while there is such a workspace, name it by its ID.";

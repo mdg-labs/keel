@@ -69,8 +69,9 @@ pub enum StoreError {
     /// The folder was written by a newer Keel. It is refused before anything in it is touched.
     #[error("the workspace folder has format version {found}; this Keel reads up to {supported}")]
     NewerFormat { found: u32, supported: u32 },
-    /// A compaction holds the workspace exclusively; opening works again once it is done.
-    #[error("the workspace is locked by a compaction in another process")]
+    /// Another process holds the workspace exclusively to create, compact, migrate or restore
+    /// it, and still did after the wait; opening works again once it is done.
+    #[error("another process has the workspace to itself; wait for it to finish, then try again")]
     WorkspaceLocked,
     /// Other processes have the workspace open, so it cannot be compacted now.
     #[error("other processes have the workspace open; compaction needs it to itself")]
