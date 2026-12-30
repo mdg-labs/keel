@@ -231,9 +231,12 @@ pub use keel_domain::{Handling, Marker, NamedEntity, Violation, fallback_status_
 
 /// Whether the file `dest` is in the workspace folder `workspace`, where a client writes no
 /// file: it could replace one of the workspace's own. [`Core::backup`] refuses its destination by
-/// this rule. `..`, a relative path, another case on Windows, a folder that does not exist yet and
-/// a link or junction that leads into the folder are all recognised; a name of the folder that its
-/// canonical path does not lead back from, a network share of it for one, is not.
+/// this rule. The folder is told by what it is on disk and not by how the path is spelled, so
+/// `..`, a relative path, another case on Windows, a folder that does not exist yet and a link or
+/// junction that leads into the folder are all recognised, as is a network share or mapped drive
+/// whose server reports the disk's own volume and file numbers, as Windows does for a share of a
+/// local drive. A share or mount that reports numbers of its own is not recognised, nor is one
+/// that starts at a folder below the workspace folder and so has no way up to it.
 ///
 /// # Errors
 ///

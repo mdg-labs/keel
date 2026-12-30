@@ -480,6 +480,49 @@ fn every_way_into_the_workspace_folder_is_refused() {
     assert!(beside.is_file());
 }
 
+#[test]
+fn a_network_share_of_the_workspace_folder_is_the_workspace_folder() {
+    let data = TempDir::new();
+    let _home = home(&data);
+    let workspace = folder(&data, "Home");
+    let manifest = workspace.join("workspace.json");
+    let real = fs::canonicalize(&manifest).unwrap();
+    // The administrative share of the drive: Windows only, and not on every machine.
+    let Some(shared) = real
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .and_then(|text| text.split_once(r":\"))
+        .map(|(drive, rest)| PathBuf::from(format!(r"\\localhost\{drive}$\{rest}")))
+        .filter(|shared| fs::metadata(shared).is_ok())
+    else {
+        eprintln!("skipped: no administrative share of this drive can be read here");
+        return;
+    };
+    let source = data.path("spec.txt");
+    fs::write(&source, b"abc").unwrap();
+    ok(
+        &data,
+        &["task", "attach", "KEEL-1", source.to_str().unwrap()],
+    );
+    let before = fs::read(&manifest).unwrap();
+
+    refused(&data, &data.path(""), &shared);
+
+    let target = shared.to_str().unwrap();
+    for args in [
+        &["task", "attachment", "KEEL-1", "spec.txt", "-o", target][..],
+        &["workspace", "backup", target, "--force"][..],
+    ] {
+        let out = run_keel(&data, args);
+        assert_eq!(out.code, 1, "{args:?}: {out:?}");
+        assert!(
+            out.stderr.contains("inside the workspace folder"),
+            "{args:?}: {out:?}"
+        );
+    }
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_file_of_the_workspace_is_refused_and_stays_a_link() {

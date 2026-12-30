@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use keel_core::{BackupOptions, KeelError, ValidationError, lies_in_workspace};
 
@@ -33,6 +33,52 @@ fn link_folder(at: &Path, to: &Path) {
 
 fn unlink_folder(at: &Path) {
     fs::remove_dir(at).or_else(|_| fs::remove_file(at)).unwrap();
+}
+
+/// `path`, which exists, as the administrative share of its drive names it: a second path to it
+/// that no canonical local path is the start of. `None` where this machine does not serve that
+/// share to this user, and everywhere but on Windows.
+fn through_a_share(path: &Path) -> Option<PathBuf> {
+    let real = fs::canonicalize(path).unwrap();
+    let (drive, rest) = real.to_str()?.strip_prefix(r"\\?\")?.split_once(r":\")?;
+    let shared = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+    fs::metadata(&shared).is_ok().then_some(shared)
+}
+
+#[test]
+fn a_second_path_to_the_workspace_folder_is_the_workspace_folder() {
+    let tmp = TempDir::new();
+    let dir = tmp.path("ws");
+    let mut core = create(&dir);
+    let beside = tmp.path("ws-beside");
+    fs::create_dir_all(&beside).unwrap();
+    let Some(shared) = through_a_share(&dir) else {
+        eprintln!("skipped: no administrative share of this drive can be read here");
+        return;
+    };
+    let manifest = fs::read(dir.join("workspace.json")).unwrap();
+
+    for dest in [
+        shared.join("workspace.json"),
+        shared.join("doc").join("new.json"),
+        shared.join("not there").join("new.json"),
+    ] {
+        assert!(lies_in_workspace(&dir, &dest).unwrap(), "{dest:?}");
+    }
+    // The workspace folder itself named through the share is the same folder too.
+    assert!(lies_in_workspace(&shared, &dir.join("new.json")).unwrap());
+    let outside = through_a_share(&beside).unwrap().join("new.json");
+    assert!(!lies_in_workspace(&dir, &outside).unwrap(), "{outside:?}");
+
+    let refused = core.backup(&shared.join("workspace.json"), FORCE);
+    assert!(
+        matches!(
+            refused,
+            Err(KeelError::Validation(ValidationError::BackupDestination(_)))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fs::read(dir.join("workspace.json")).unwrap(), manifest);
 }
 
 #[test]

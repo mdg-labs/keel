@@ -290,9 +290,14 @@ keel export csv --project GRD -o garden.csv
 
 A `-o` inside the folder of the workspace being read is refused and the file there stays as it is,
 as a [backup](#backup)'s destination is: it could be one of the workspace's own files. The exit code
-is 1 and the kind `validation`. This holds for every way into the folder that `keel` can follow back
-to it, such as through `..`, a relative path, another case on Windows or a link or junction; a
-network share of the folder is not recognised.
+is 1 and the kind `validation`. `keel` tells the folder by the volume and file numbers it has on disk
+and not by how the path is spelled, so this holds for `..`, a relative path, another case on Windows
+and a link or junction. It holds for a network share, or a drive mapped to one, only where the server
+reports the disk's own numbers, as Windows does for a share of a local drive. Not recognised are a
+share or mount that reports numbers of its own, as some network file servers do, and one that starts
+at a folder *inside* the workspace folder, such as its `attachments` folder, from which there is no
+way up to the workspace folder. When a folder above the destination is there and cannot be looked at,
+nothing is written.
 
 In Windows PowerShell, use `-o` and not `>`, which writes another encoding.
 

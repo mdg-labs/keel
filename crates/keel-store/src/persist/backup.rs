@@ -55,6 +55,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -172,19 +174,22 @@ impl Store {
     /// Whether the file `dest` is in the workspace folder `workspace`: the one rule for where
     /// Keel does not write a file it is given a path for, a backup or an export.
     ///
-    /// The folder `dest` is in, or as much of it as exists, is compared with the workspace
-    /// folder by their canonical paths, so `..`, a relative path, another case on Windows and a
-    /// link or junction on the way make no difference. A `dest` that is itself a link into the
-    /// folder counts as in it. A name of the folder that its canonical path does not lead back
-    /// from, a network share of it for one, is not recognised.
+    /// The folder `dest` is in, or as much of it as exists, and every folder on the way up from
+    /// it are compared with the workspace folder by what they are on disk (the volume and the
+    /// file's number on it), not by how they are spelled. So `..`, a relative path, another case
+    /// on Windows and a link or junction on the way make no difference, and neither does a network
+    /// share or mapped drive whose server reports the disk's own numbers, as Windows does for a
+    /// share of a local drive. A `dest` that is itself a link into the folder counts as in it.
+    /// Not recognised are a share or mount that reports numbers of its own, and one that starts at
+    /// a folder below the workspace folder and so has no way up to it.
     ///
     /// # Errors
     ///
     /// When the workspace folder, `dest` or a folder above it cannot be looked at: what cannot
     /// be told is not to be taken as outside.
     pub fn lies_in_workspace(workspace: &Path, dest: &Path) -> io::Result<bool> {
-        let workspace = fs::canonicalize(workspace)?;
-        if existing_folder(dest)?.starts_with(&workspace) {
+        let workspace = Identity::of(workspace)?;
+        if workspace.holds(&existing_folder(dest)?)? {
             return Ok(true);
         }
         let linked = match fs::symlink_metadata(dest) {
@@ -196,7 +201,7 @@ impl Store {
             return Ok(false);
         }
         match fs::canonicalize(dest) {
-            Ok(target) => Ok(target.starts_with(&workspace)),
+            Ok(target) => workspace.holds(&target),
             Err(err) if nothing_there(&err) => Ok(false),
             Err(err) => Err(err),
         }
@@ -409,6 +414,59 @@ fn destination_folder(layout: &Layout, dest: &Path) -> Result<PathBuf> {
     }
     fs::canonicalize(&folder).map_err(|err| io_err(&folder, &err))?;
     Ok(folder)
+}
+
+/// Which folder or file a path leads to, whichever path that is.
+struct Identity {
+    volume: u64,
+    index: u64,
+    /// Windows gives these numbers to compare between files that are open.
+    #[cfg(windows)]
+    _open: File,
+}
+
+impl Identity {
+    #[cfg(unix)]
+    fn of(path: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            volume: metadata.dev(),
+            index: metadata.ino(),
+        })
+    }
+
+    #[cfg(windows)]
+    fn of(path: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // Without it no folder is opened.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        // No access to the content is asked for, so a folder that may not be listed is told
+        // apart as well.
+        let open = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let information = winapi_util::file::information(&open)?;
+        Ok(Self {
+            volume: information.volume_serial_number(),
+            index: information.file_index(),
+            _open: open,
+        })
+    }
+
+    /// Whether `path`, or a folder on the way up from it, leads here.
+    fn holds(&self, path: &Path) -> io::Result<bool> {
+        for step in path.ancestors() {
+            let found = Self::of(step)?;
+            if (found.volume, found.index) == (self.volume, self.index) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The canonical path of the folder the file `dest` is in or, when that is not there, of the
@@ -966,6 +1024,26 @@ mod tests {
                 .schema_version,
             5
         );
+    }
+
+    /// The comparison [`Store::lies_in_workspace`] makes, on a path whose text does not start
+    /// with the folder's.
+    #[test]
+    fn a_folder_is_known_by_what_it_is_and_not_by_how_the_way_to_it_is_spelled() {
+        let scratch = ScratchDir::new("backup-identity");
+        let (dir, beside) = (scratch.path().join("ws"), scratch.path().join("ws-beside"));
+        fs::create_dir_all(dir.join("doc")).unwrap();
+        fs::create_dir_all(&beside).unwrap();
+        let workspace = Identity::of(&dir).unwrap();
+        let around = beside.join("..").join("ws").join("doc");
+        assert!(!around.starts_with(&dir));
+
+        assert!(workspace.holds(&around).unwrap());
+        assert!(workspace.holds(&dir).unwrap());
+        assert!(!workspace.holds(&beside).unwrap());
+        assert!(!workspace.holds(scratch.path()).unwrap());
+        // A step that cannot be looked at is an error, not another folder.
+        workspace.holds(&beside.join("not there")).unwrap_err();
     }
 
     /// A file that takes the name between the check and the move is not replaced.
