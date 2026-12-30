@@ -110,6 +110,28 @@ export const commands = {
 	/** Drops the plan that was kept, for a dialog that is closed without an import. */
 	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
 	/**
+	 * Stores the file at `path` and attaches it to `node`. Content the node already holds changes
+	 * nothing, which the answer says with an empty `change`.
+	 */
+	attachmentAdd: (workspace: WorkspaceId, node: NodeId, path: string, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("attachment_add", { workspace, node, path }, options)),
+	/**
+	 * Opens a copy of the attachment `sha256` of `node`, under its file name, with the system's
+	 * default program. Each call makes a new copy, so a program that still holds an earlier one
+	 * does not stand in the way.
+	 */
+	attachmentOpen: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("attachment_open", { workspace, node, sha256 }, options)),
+	/**
+	 * Writes the content of the attachment `sha256` of `node` to `path`, replacing a file that is
+	 * there: the save dialog that names `path` asks about that before it answers. A `path` in the
+	 * workspace folder is refused.
+	 */
+	attachmentSave: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, path: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("attachment_save", { workspace, node, sha256, path }, options)),
+	/**
+	 * Which of `sha256s` the attachment store does not hold, so that the UI can say so before
+	 * anyone opens or saves them.
+	 */
+	attachmentMissing: (workspace: WorkspaceId, sha256s: Sha256Hex[], options?: InvokeOptions) => typedError<Sha256Hex[], CommandError>(__TAURI_INVOKE("attachment_missing", { workspace, sha256s }, options)),
+	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */

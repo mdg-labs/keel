@@ -40,11 +40,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use keel_core::{
-    AuthorContext, BackupOptions, BackupReport, Client, Command, Core, CoreConfig,
-    CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export, ExportScope,
-    IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId, PersonKind,
-    Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Subscription, SystemIdSource,
-    Workspace, WorkspaceId, WorkspaceSummary, list_workspaces, restore,
+    AttachmentContent, AuthorContext, BackupOptions, BackupReport, Client, Command, Core,
+    CoreConfig, CsvImportOptions, CsvImportPlan, CsvImported, EntityId, Executed, Export,
+    ExportScope, IdSource, IdSourceExt, KeelError, LogDamage, NewPerson, NodeId, Person, PersonId,
+    PersonKind, Query, QueryResult, RestoreOptions, RestoreReport, SYSTEM_PERSON, Sha256Hex,
+    Subscription, SystemIdSource, Workspace, WorkspaceId, WorkspaceSummary, list_workspaces,
+    restore,
 };
 use uuid::Uuid;
 
@@ -201,6 +202,27 @@ impl Session {
     /// Answers `query`.
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         self.core()?.query(query)
+    }
+
+    /// Stores the file at `path` and attaches it to `node` as the app's author. The core is held
+    /// for both writes, so no other call of the app comes between them.
+    pub fn attach(&self, node: NodeId, path: &Path) -> Result<Executed, KeelError> {
+        let mut core = self.core()?;
+        let blob = core.store_blob(path)?;
+        core.execute(
+            &self.author,
+            Command::AddAttachment {
+                node,
+                sha256: blob.sha256,
+                file_name: blob.file_name,
+                media_type: blob.media_type,
+            },
+        )
+    }
+
+    /// What `Core::open_attachment` gives.
+    pub fn open_attachment(&self, sha256: &Sha256Hex) -> Result<AttachmentContent, KeelError> {
+        self.core()?.open_attachment(sha256)
     }
 
     /// The place of the previewed CSV import. A plan that runs holds it until it is kept.

@@ -14,7 +14,7 @@
 //! open one is refused before anything is read or written.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use keel_core::{
@@ -98,15 +98,15 @@ async fn export(
             });
         }
         let text = read(&session)?;
-        replace_file(&path, &text).map_err(unwritable)
+        replace_file(&path, text.as_bytes()).map_err(unwritable)
     })
     .await
 }
 
-/// Puts `text` in the file at `path`, replacing one that is there. It is written and flushed to a
+/// Puts `content` in the file at `path`, replacing one that is there. It is written and flushed to a
 /// new file next to it, which is then moved over it, so a failure leaves what was there as it
 /// was.
-fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn replace_file(path: &Path, mut content: impl io::Read) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -118,9 +118,7 @@ fn replace_file(path: &Path, text: &str) -> io::Result<()> {
         SystemIdSource::new().next_v7()
     ));
     let mut file = File::create_new(&temporary)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let written = io::copy(&mut content, &mut file).and_then(|_| file.sync_all());
     drop(file);
     let moved = written.and_then(|()| fs::rename(&temporary, path));
     if moved.is_err() {

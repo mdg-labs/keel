@@ -17,18 +17,21 @@ import { useDetailLookups } from "./use-detail-lookups";
 import { useItemEdits } from "./use-item-edits";
 
 /** The sections later items fill, in the order the panel shows them. */
-export const ITEM_DETAIL_SLOTS = ["hierarchy", "dependencies", "customFields", "description", "history"] as const;
+export const ITEM_DETAIL_SLOTS = ["hierarchy", "dependencies", "customFields", "description", "attachments", "history"] as const;
 export type ItemDetailSlot = (typeof ITEM_DETAIL_SLOTS)[number];
 type SlotFunction = (detail: ItemDetail_Serialize) => ReactNode;
 /**
  * A section is its content, or a function of the item when the content depends on it. The
  * hierarchy's function may also say how the path in the header bar opens the nodes it names
- * (`pathActions`); without it the path is plain text.
+ * (`pathActions`); without it the path is plain text. The attachments' function may also give what
+ * takes the files dropped on the panel (`dropTarget`), which is drawn in the panel itself, so
+ * that it is there on every tab.
  */
 export type ItemDetailSlots = Partial<
-  Record<Exclude<ItemDetailSlot, "hierarchy">, ReactNode | SlotFunction>
+  Record<Exclude<ItemDetailSlot, "hierarchy" | "attachments">, ReactNode | SlotFunction>
 > & {
   hierarchy?: ReactNode | (SlotFunction & { pathActions?: PathActions });
+  attachments?: ReactNode | (SlotFunction & { dropTarget?: SlotFunction });
 };
 
 /** The tabs of the panel are compact controls: 28 px high, in UI size (docs/design.md sections 3 and 4). */
@@ -101,6 +104,8 @@ function ItemBody({
 
   const hierarchySlot = slots.hierarchy;
   const pathActions = typeof hierarchySlot === "function" ? hierarchySlot.pathActions : undefined;
+  const attachmentsSlot = slots.attachments;
+  const dropTarget = typeof attachmentsSlot === "function" ? attachmentsSlot.dropTarget : undefined;
   const section = (slot: ItemDetailSlot) => {
     const given = slots[slot];
     const content = typeof given === "function" ? given(detail) : given;
@@ -175,6 +180,7 @@ function ItemBody({
   // at its left; narrower they sit between the title and the content.
   return (
     <>
+      {dropTarget?.(detail)}
       <ItemHeaderBar
         badges={<MarkerBadges markers={markers} />}
         detail={detail}

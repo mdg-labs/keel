@@ -38,7 +38,9 @@ kinds opens its page. It also holds dependencies between items, written by the c
 `AddDependency` and `RemoveDependency` and read through `ListDependencies`; the detail panel of an
 item lists and edits its dependencies (`features/item-detail/dependencies/`) and the Gantt chart
 draws them as links. Files can be attached to projects and items (commands `AddAttachment` and
-`RemoveAttachment`, section 4); the app does not show them yet. The `keel` CLI
+`RemoveAttachment`, section 4); the detail panel of an item lists, adds, opens, saves and removes
+its attachments (`features/item-detail/attachments/`), and the app does not show the attachments of
+projects. The `keel` CLI
 (`crates/keel-cli`) reads: workspaces, projects, tasks, search, workflows, fields, people, views
 and history, creates and changes projects and tasks, and runs any other query or command of the
 core given as JSON (`keel query`, `keel exec`), as text or as JSON (section 6). The `keel-mcp`

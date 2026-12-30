@@ -109,6 +109,11 @@ describe("commandLabel", () => {
     expect(commandLabel("add_dependency")).toBe("Added a dependency");
     expect(commandLabel("remove_dependency")).toBe("Removed a dependency");
   });
+
+  it("names the attachment commands, not by their raw names", () => {
+    expect(commandLabel("add_attachment")).toBe("Added an attachment");
+    expect(commandLabel("remove_attachment")).toBe("Removed an attachment");
+  });
 });
 
 describe("time", () => {

@@ -1,5 +1,5 @@
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
   ChangedEntity,
   ColumnKey,
@@ -546,7 +546,9 @@ const COMMAND_FIELDS: {
     | "delete_view"
     | "restore_view"
     | "add_dependency"
-    | "remove_dependency"]: Variant<Command_Serialize, T>;
+    | "remove_dependency"
+    | "add_attachment"
+    | "remove_attachment"]: Variant<Command_Serialize, T>;
 } = {
   rename_workspace: { type: true, name: true },
   create_project: { type: true, name: true, key_prefix: true, workflow: true },
@@ -636,6 +638,8 @@ const COMMAND_FIELDS: {
   restore_view: { type: true, id: true },
   add_dependency: { type: true, from: true, to: true },
   remove_dependency: { type: true, from: true, to: true },
+  add_attachment: { type: true, node: true, sha256: true, file_name: true, media_type: true },
+  remove_attachment: { type: true, node: true, sha256: true },
 };
 
 /** The queries the mock reads; a variant that is not here is one it does not answer. */
@@ -740,6 +744,8 @@ const REQUIRED: Record<"command" | "query", Record<string, string[]>> = {
     restore_view: ["id"],
     add_dependency: ["from", "to"],
     remove_dependency: ["from", "to"],
+    add_attachment: ["node", "sha256", "file_name", "media_type"],
+    remove_attachment: ["node", "sha256"],
   },
   query: {
     list_projects: [],
@@ -1108,8 +1114,27 @@ function executed(
   };
 }
 
-/** The commands that write a file of the workspace the call names. */
-const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
+/** The file commands of the shell, which have to name the workspace they are meant for. */
+const NAMES_WORKSPACE = new Set([
+  "export_json",
+  "export_csv",
+  "workspace_backup",
+  "attachment_add",
+  "attachment_open",
+  "attachment_save",
+  "attachment_missing",
+]);
+
+/** The largest file the core attaches (`MAX_ATTACHMENT_BYTES`). */
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+
+/** A stand-in for the SHA-256 of a file's content: 64 hex digits that differ with `text`. */
+export function contentHash(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  return Array.from({ length: 32 }, (_, at) =>
+    bytes.reduce((sum, byte, index) => (sum * 31 + byte + at + index) % 256, at).toString(16).padStart(2, "0"),
+  ).join("");
+}
 
 /**
  * Installs `mockIPC` with an in-memory stand-in for the shell: `core_query` and `core_execute`
@@ -1122,6 +1147,8 @@ const WRITES_FILE = new Set(["export_json", "export_csv", "workspace_backup"]);
  */
 export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?: string } = {}) {
   resetWorkspaceReadOnly();
+  // The detail panel listens for dropped files, which the webview API reads its own label for.
+  mockWindows("main");
   const calls: Call[] = [];
   let version = 0;
   const state = {
@@ -1205,14 +1232,24 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
         problem: null,
       },
     ] as WorkspaceSummary_Serialize[],
+    /**
+     * The files `attachment_add` reads, by path. A path that is not listed is a file of 1,200 bytes
+     * whose content is its name.
+     */
+    files: new Map<string, { size: number; content: string }>(),
+    /** The hashes of contents the attachment store no longer holds. */
+    missingContent: new Set<string>(),
     /** The ID of the workspace that is open: `workspace_info` and `workspace_current` answer for it. */
     openWorkspaceId: "w1",
     /** The synced folder `data_dir_hazard` reports, or `null` for none. */
     dataDirHazard: null as SyncedFolder | null,
     /** The file the save dialog answers with, or `null` for a dialog that is closed without one. */
     savePath: "D:\\Backups\\home.keelbackup" as string | null,
-    /** The file the open dialog answers with, or `null` for a dialog that is closed without one. */
-    openPath: "D:\\Backups\\home.keelbackup" as string | null,
+    /**
+     * The file the open dialog answers with, the files for a dialog that takes several, or `null`
+     * for a dialog that is closed without one.
+     */
+    openPath: "D:\\Backups\\home.keelbackup" as string | string[] | null,
     /** The folder `backups_folder` answers with, or `null` while Keel has written no backup. */
     backupsFolder: null as string | null,
     /** What `workspace_backup` reports beside the path, where it is not a plain backup. */
@@ -1634,10 +1671,10 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
     // the workspace that is open then: a call for one that is no longer open is refused and runs
     // nothing. A core call that names none (the app has not been told which one is open) runs on
     // the open one; an export or a backup has to name one.
-    const writesFile = WRITES_FILE.has(command);
-    if (tagged || writesFile) {
+    const namesWorkspace = NAMES_WORKSPACE.has(command);
+    if (tagged || namesWorkspace) {
       const { workspace } = payload as { workspace?: string | null };
-      if (writesFile && typeof workspace !== "string") {
+      if (namesWorkspace && typeof workspace !== "string") {
         throw `invalid args \`workspace\` for command \`${command}\`: missing`;
       }
       if (workspace != null && workspace !== state.openWorkspaceId) {
@@ -1663,7 +1700,7 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
         message: "the workspace was closed after a failed write and could not be opened again",
       } satisfies CommandError;
     }
-    if (command === "core_execute" && isReadOnly(judged)) {
+    if ((command === "core_execute" || command === "attachment_add") && isReadOnly(judged)) {
       throw {
         kind: "read_only",
         doc_version: 9,
@@ -1673,6 +1710,53 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
       } satisfies CommandError;
     }
     switch (key) {
+      case "attachment_add":
+        return await attachFile(payload as { node: string; path: string });
+      case "attachment_open":
+        attachedContent(payload as { node: string; sha256: string });
+        return null;
+      case "attachment_save": {
+        const asked = payload as { node: string; sha256: string; path: string };
+        const spelled = (file: string) => file.toLowerCase().replaceAll("/", "\\");
+        if (spelled(asked.path).startsWith(`${spelled(judged.dir)}\\`)) {
+          throw refusal(`invalid: an attachment cannot be saved into the workspace folder: ${asked.path}`);
+        }
+        attachedContent(asked);
+        return null;
+      }
+      case "attachment_missing": {
+        const { sha256s } = payload as { sha256s: string[] };
+        return sha256s.filter((sha256) => state.missingContent.has(sha256));
+      }
+      case "core_execute:add_attachment": {
+        // As the core runs it for an undo: the content has to be in the store.
+        const { node: id, sha256, file_name, media_type } = tagged as unknown as {
+          node: string;
+          sha256: string;
+          file_name: string;
+          media_type: string;
+        };
+        const target = liveNode(id);
+        if (state.missingContent.has(sha256)) {
+          throw refusal(`invalid: the attachment store holds no content ${sha256}`);
+        }
+        const size = [...state.files.values()].find((file) => contentHash(file.content) === sha256)?.size ?? 1200;
+        return await addReference(target, { sha256, file_name, media_type, size });
+      }
+      case "core_execute:remove_attachment": {
+        const { node: id, sha256 } = tagged as unknown as { node: string; sha256: string };
+        const target = liveNode(id);
+        const held = target.attachments.find((one) => one.sha256 === sha256);
+        if (!held) {
+          version += 1;
+          return executed(version, []);
+        }
+        target.attachments = target.attachments.filter((one) => one !== held);
+        const inverse: Command_Serialize | null = state.missingContent.has(sha256)
+          ? null
+          : { type: "add_attachment", node: id, sha256, file_name: held.file_name, media_type: held.media_type };
+        return await sendChange([changedNode(id)], inverse);
+      }
       case "app_info":
         return { name: "Keel", version: "0.0.0" };
       case "workspace_info": {
@@ -2908,6 +2992,57 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
   }
 
   /** Sends `core-changed` for a change the core made, and answers what `core_execute` answers. */
+  /** The project or item a command writes, refused as the core refuses a missing or deleted one. */
+  function liveNode(id: string): Node_Serialize {
+    const found = state.items.find((item) => item.id === id) ?? state.projects.find((project) => project.id === id);
+    if (!found) throw notFound("node", id);
+    if (found.tombstone) throw refusal(`invalid: item ${id} is deleted`);
+    return found;
+  }
+
+  const changedNode = (id: string): ChangedEntity =>
+    state.projects.some((project) => project.id === id) ? { type: "project", id } : { type: "item", id };
+
+  /** Writes the reference of `AddAttachment`; content the node holds changes nothing. */
+  async function addReference(
+    target: Node_Serialize,
+    added: { sha256: string; file_name: string; media_type: string; size: number },
+  ): Promise<Executed_Serialize> {
+    if (target.attachments.some((held) => held.sha256 === added.sha256)) {
+      version += 1;
+      return executed(version, []);
+    }
+    target.attachments = [...target.attachments, { ...added, added_by: PERSON, added_at: Date.now() }];
+    return await sendChange([changedNode(target.id)], {
+      type: "remove_attachment",
+      node: target.id,
+      sha256: added.sha256,
+    });
+  }
+
+  /** As the shell's `attachment_add`: `Core::store_blob` with its limit, then `AddAttachment`. */
+  async function attachFile({ node: id, path }: { node: string; path: string }) {
+    const file_name = path.split(/[\\/]/).pop() ?? path;
+    const file = state.files.get(path) ?? { size: 1200, content: file_name };
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      throw refusal(`invalid: the file is larger than the ${MAX_ATTACHMENT_BYTES} bytes an attachment can have`);
+    }
+    const sha256 = contentHash(file.content);
+    state.missingContent.delete(sha256);
+    return await addReference(liveNode(id), {
+      sha256,
+      file_name,
+      media_type: "application/octet-stream",
+      size: file.size,
+    });
+  }
+
+  /** As the shell finds the content `attachment_open` and `attachment_save` read. */
+  function attachedContent({ node: id, sha256 }: { node: string; sha256: string }) {
+    if (!liveNode(id).attachments.some((held) => held.sha256 === sha256)) throw notFound("attachment", sha256);
+    if (state.missingContent.has(sha256)) throw notFound("attachment content", sha256);
+  }
+
   async function sendChange(
     entities: ChangedEntity[],
     inverse: Command_Serialize | null = null,

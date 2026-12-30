@@ -15,6 +15,8 @@ const COMMAND_LABELS: Record<string, string> = {
   restore_item: "Restored the item",
   add_dependency: "Added a dependency",
   remove_dependency: "Removed a dependency",
+  add_attachment: "Added an attachment",
+  remove_attachment: "Removed an attachment",
   normalize_keys: "Repaired the item key",
   normalize_ranks: "Repaired the order of items",
   unknown: "Unknown command",

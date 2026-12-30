@@ -307,6 +307,24 @@ people, fields, workflows and deleted things are rows.
   text and the section's add action.
 - History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
   hover), Small and muted except for the names and values.
+- **Attachments** are a section of the content, under the description: the section header with
+  the name, the count and the add action ("Add attachment", which opens the system's file dialog
+  for one or more files), then one row for each file, separated by hairlines.
+  - A row is a file icon (14 px, muted), the file name in UI size, which truncates and is full in
+    its tooltip, and under it one line in Small, muted: the size, who added it and when (relative
+    within a week, the exact time on hover). The row is as tall as its two lines need.
+  - Its actions are ghost icon buttons, 28 px, at the right, which appear on hover and on keyboard
+    focus: "Open", "Save as…" and "Remove". Open opens a copy of the file with the system's default
+    program. Remove runs at once and offers Undo in a toast; the focus moves to the next row.
+  - Files dropped anywhere on the panel are attached. While files are over the panel it is outlined
+    with `--brand-ring` and says "Drop files to attach".
+  - A file the workspace no longer holds keeps its row, says "File missing from the workspace" in
+    `--warning-foreground` in place of the size, and has Open and Save as… disabled.
+  - A file that cannot be attached, opened or saved is a toast with the file's name and the core's
+    reason.
+  - **States (6.9).** Empty: one line, "No attachments". Loading: after 200 ms, skeletons in the
+    shape of rows. Error: "The attachments could not be loaded", the message and "Try again". In a
+    read-only workspace the add action and Remove are disabled and files cannot be dropped.
 
 ### 6.6 Settings
 
