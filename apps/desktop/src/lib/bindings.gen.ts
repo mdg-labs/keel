@@ -2378,8 +2378,9 @@ export type Query_Deserialize =
 /**  The peers that wrote to the workspace, and the person and client behind each. */
 ({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
- *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
- *  (an assignee that was deleted is resolved through it).
+ *  The people of the workspace, in ID order; deleted ones only with `include_deleted` (an
+ *  assignee that was deleted is resolved through it). ID order is not creation order: the
+ *  person of an agent identity has a derived ID, which sorts before every generated one.
  */
 ({ type: "list_people"; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
@@ -2405,11 +2406,11 @@ export type Query_Deserialize =
 ({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
- *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
- *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
- *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
- *  whose stored value the core does not read for the field's current type.
+ *  nowhere (below a deleted project), is absent unless `include_deleted`; a project is
+ *  never an item. `parent` is the node the item is shown under: its parent in the tree, or
+ *  the nearest live ancestor when that parent is deleted; with `include_deleted` it is the
+ *  parent in the tree. `unreadable_fields` names the fields whose stored value the core does
+ *  not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted?: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2545,12 +2546,11 @@ export type Query_Deserialize =
  *    whose ends are in two projects (an item was moved after it was written) belongs to
  *    neither.
  *  - A deleted dependency is left out unless `include_deleted`.
- *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
- *    subtask whose task is deleted) or not an item (a project, or a node the document does
- *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
- *    restoring the item brings the dependency back with no write. With `include_deleted`
- *    the end that is not an item has no node on its row, and the state is
- *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project) or
+ *    not an item (a project, or a node the document does not hold) is left out unless
+ *    `include_deleted`: it is hidden and not removed, so restoring the item brings the
+ *    dependency back with no write. With `include_deleted` the end that is not an item has
+ *    no node on its row, and the state is [`Unscheduled`](DependencyState::Unscheduled).
  *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.
@@ -2585,8 +2585,9 @@ export type Query_Serialize =
 /**  The peers that wrote to the workspace, and the person and client behind each. */
 ({ type: "peers" }) & { entity?: never; id?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
- *  The people of the workspace, in creation order; deleted ones only with `include_deleted`
- *  (an assignee that was deleted is resolved through it).
+ *  The people of the workspace, in ID order; deleted ones only with `include_deleted` (an
+ *  assignee that was deleted is resolved through it). ID order is not creation order: the
+ *  person of an agent identity has a derived ID, which sorts before every generated one.
  */
 ({ type: "list_people"; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**  The projects, in list order; deleted ones only with `include_deleted`. */
@@ -2612,11 +2613,11 @@ export type Query_Serialize =
 ({ type: "get_project"; id: NodeId }) & { entity?: never; include_deleted?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
  *  One epic, task or subtask with its description. A deleted item, and one that is shown
- *  nowhere (below a deleted project, or a subtask whose task is deleted), is absent unless
- *  `include_deleted`; a project is never an item. `parent` is the node the item is shown
- *  under: its parent in the tree, or the nearest live ancestor when that parent is deleted;
- *  with `include_deleted` it is the parent in the tree. `unreadable_fields` names the fields
- *  whose stored value the core does not read for the field's current type.
+ *  nowhere (below a deleted project), is absent unless `include_deleted`; a project is
+ *  never an item. `parent` is the node the item is shown under: its parent in the tree, or
+ *  the nearest live ancestor when that parent is deleted; with `include_deleted` it is the
+ *  parent in the tree. `unreadable_fields` names the fields whose stored value the core does
+ *  not read for the field's current type.
  */
 ({ type: "get_item"; id: NodeId; include_deleted: boolean }) & { entity?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; scope?: never; since?: never } | 
 /**
@@ -2752,12 +2753,11 @@ export type Query_Serialize =
  *    whose ends are in two projects (an item was moved after it was written) belongs to
  *    neither.
  *  - A deleted dependency is left out unless `include_deleted`.
- *  - A dependency with an end that is deleted, shown nowhere (below a deleted project, or a
- *    subtask whose task is deleted) or not an item (a project, or a node the document does
- *    not hold) is left out unless `include_deleted`: it is hidden and not removed, so
- *    restoring the item brings the dependency back with no write. With `include_deleted`
- *    the end that is not an item has no node on its row, and the state is
- *    [`Unscheduled`](DependencyState::Unscheduled).
+ *  - A dependency with an end that is deleted, shown nowhere (below a deleted project) or
+ *    not an item (a project, or a node the document does not hold) is left out unless
+ *    `include_deleted`: it is hidden and not removed, so restoring the item brings the
+ *    dependency back with no write. With `include_deleted` the end that is not an item has
+ *    no node on its row, and the state is [`Unscheduled`](DependencyState::Unscheduled).
  *  - Of two live rows for one pair of ends (two replicas added the dependency concurrently),
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.

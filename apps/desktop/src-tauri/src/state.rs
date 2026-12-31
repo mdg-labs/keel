@@ -1158,14 +1158,14 @@ fn unfinished_creation(workspaces: &Path) -> Result<Option<PathBuf>, CommandErro
 /// system identity, which owns migrations and merge normalization anyway and runs no command, to
 /// read the people, and then again as the person the app acts as.
 ///
-/// The person is the first live human, in the order the core lists people (creation order). A
-/// workspace whose humans are all deleted still opens: the app then acts as the deleted human
-/// [`most_recently_deleted_human`] picks, so that the person can be restored, and the core does
-/// not refuse the commands of a deleted author. A workspace with no human at all, live or
-/// deleted, does not open. That is also the case after an open that fell back past a damaged
-/// snapshot to an older one that holds no person yet (the one a creation writes holds neither a
-/// person nor the workspace row, which one commit adds): the error then has the core's notice of
-/// the damaged file and how to restore a backup.
+/// The person is the first live human in the order the core lists people (ID order), that is, the
+/// live human with the lowest ID. A workspace whose humans are all deleted still opens: the app
+/// then acts as the deleted human [`most_recently_deleted_human`] picks, so that the person can
+/// be restored, and the core does not refuse the commands of a deleted author. A workspace with
+/// no human at all, live or deleted, does not open. That is also the case after an open that fell
+/// back past a damaged snapshot to an older one that holds no person yet (the one a creation
+/// writes holds neither a person nor the workspace row, which one commit adds): the error then
+/// has the core's notice of the damaged file and how to restore a backup.
 fn open_existing(dir: &Path) -> Result<(Session, Subscription), CommandError> {
     let person = {
         let reader = Core::open(
