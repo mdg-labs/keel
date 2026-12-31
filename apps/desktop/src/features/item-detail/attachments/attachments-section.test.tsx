@@ -348,6 +348,23 @@ describe("opening and saving", () => {
     await expect.element(openButton("plan.pdf")).toBeDisabled();
   });
 
+  it("says that a file the system may run is only for Save as…", async () => {
+    const shell = seed([attachment("invoice.pdf.exe")]);
+    shell.state.savePath = "D:\\out\\invoice.pdf.exe";
+    await open();
+    await openButton("invoice.pdf.exe").click();
+    await expect.poll(toasts).toEqual(["Could not open invoice.pdf.exe"]);
+    await expect
+      .element(
+        page.getByText(
+          "invalid: Keel does not open .exe files, which may run a program. Use Save as… to keep a copy",
+        ),
+      )
+      .toBeInTheDocument();
+    await saveButton("invoice.pdf.exe").click();
+    await expect.poll(() => argsOf(shell, "attachment_save").length).toBe(1);
+  });
+
   it("saves to the file chosen in the save dialog", async () => {
     const shell = seed([attachment("plan.pdf")]);
     shell.state.savePath = "D:\\out\\copy.pdf";

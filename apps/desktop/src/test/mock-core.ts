@@ -1125,6 +1125,15 @@ const NAMES_WORKSPACE = new Set([
   "attachment_missing",
 ]);
 
+/** The endings `attachment_open` hands to the system (design guide 6.5). */
+const OPENED_TYPES = new Set(
+  (
+    "csv docx json log md odp ods odt pdf pptx rtf tsv txt xlsx " +
+    "bmp gif heic jpeg jpg png tif tiff webp " +
+    "flac m4a mp3 ogg wav avi m4v mkv mov mp4 webm 7z zip"
+  ).split(" "),
+);
+
 /** The largest file the core attaches (`MAX_ATTACHMENT_BYTES`). */
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 
@@ -1718,9 +1727,12 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
     switch (key) {
       case "attachment_add":
         return await attachFile(payload as { node: string; path: string });
-      case "attachment_open":
-        attachedContent(payload as { node: string; sha256: string });
+      case "attachment_open": {
+        const asked = payload as { node: string; sha256: string };
+        openedType(asked);
+        attachedContent(asked);
         return null;
+      }
       case "attachment_save": {
         const asked = payload as { node: string; sha256: string; path: string };
         const spelled = (file: string) => file.toLowerCase().replaceAll("/", "\\");
@@ -3042,6 +3054,16 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
       media_type: "application/octet-stream",
       size: file.size,
     });
+  }
+
+  /** As the shell refuses to open what the system may run. */
+  function openedType({ node: id, sha256 }: { node: string; sha256: string }) {
+    const name = liveNode(id).attachments.find((held) => held.sha256 === sha256)?.file_name;
+    if (name === undefined) return;
+    const ending = /\.([^.]*)$/.exec(name.replace(/[. ]+$/, ""))?.[1];
+    if (ending !== undefined && OPENED_TYPES.has(ending.toLowerCase())) return;
+    const refused = ending === undefined ? "a file without a type" : `.${ending} files`;
+    throw refusal(`invalid: Keel does not open ${refused}, which may run a program. Use Save as… to keep a copy`);
   }
 
   /** As the shell finds the content `attachment_open` and `attachment_save` read. */

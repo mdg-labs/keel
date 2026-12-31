@@ -117,7 +117,9 @@ export const commands = {
 	/**
 	 * Opens a copy of the attachment `sha256` of `node`, under its file name, with the system's
 	 * default program. Each call makes a new copy, so a program that still holds an earlier one
-	 * does not stand in the way.
+	 * does not stand in the way. A file name that does not end in one of the types of documents,
+	 * pictures, audio, video and archives Keel opens is refused (`validation`), and nothing is
+	 * copied or started: the system may run it.
 	 */
 	attachmentOpen: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("attachment_open", { workspace, node, sha256 }, options)),
 	/**

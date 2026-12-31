@@ -314,8 +314,23 @@ people, fields, workflows and deleted things are rows.
     its tooltip, and under it one line in Small, muted: the size, who added it and when (relative
     within a week, the exact time on hover). The row is as tall as its two lines need.
   - Its actions are ghost icon buttons, 28 px, at the right, which appear on hover and on keyboard
-    focus: "Open", "Save as…" and "Remove". Open opens a copy of the file with the system's default
-    program. Remove runs at once and offers Undo in a toast; the focus moves to the next row.
+    focus: "Open", "Save as…" and "Remove". Remove runs at once and offers Undo in a toast; the
+    focus moves to the next row.
+  - Open opens a copy of the file with the system's default program, and only for a file that
+    program shows or plays, judged by the last ending of the name, in any case:
+    - documents: `.csv`, `.docx`, `.json`, `.log`, `.md`, `.odp`, `.ods`, `.odt`, `.pdf`,
+      `.pptx`, `.rtf`, `.tsv`, `.txt`, `.xlsx`, but no HTML, SVG or Microsoft Office format that can
+      hold a macro;
+    - pictures: `.bmp`, `.gif`, `.heic`, `.jpeg`, `.jpg`, `.png`, `.tif`, `.tiff`, `.webp`;
+    - audio and video: `.avi`, `.flac`, `.m4a`, `.m4v`, `.mkv`, `.mov`, `.mp3`, `.mp4`, `.ogg`,
+      `.wav`, `.webm`;
+    - archives: `.7z`, `.zip`.
+
+    Every other file is for "Save as…" only, one without an ending included: the system may run
+    it. Open then starts nothing, and a toast names the file and the type and points to "Save
+    as…". The rule holds for every attachment, whoever added it and wherever, and the shell
+    enforces it on the name the copy would have, so `invoice.pdf.exe` and `setup.exe. ` are both
+    `.exe` files.
   - Files dropped anywhere on the panel are attached. While files are over the panel it is outlined
     with `--brand-ring` and says "Drop files to attach".
   - A file the workspace no longer holds keeps its row, says "File missing from the workspace" in

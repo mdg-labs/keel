@@ -7,6 +7,11 @@
 //! hands that copy to the system's default program. The path is passed to the program as it is; no
 //! shell command is built from the file name.
 //!
+//! The name and the content of an attachment are whoever's added it, so opening is only for the
+//! endings in [`OPENED_TYPES`]; any other name is refused before a copy is made, since the system
+//! may run it. This holds for every attachment: the document does not say which device a
+//! reference came from.
+//!
 //! Each command names the workspace it is meant for: the UI reads it before a file dialog, and a
 //! switch can finish while that dialog is open.
 
@@ -29,6 +34,18 @@ use crate::workspaces::run;
 /// The folder under the system's temporary directory that holds the opened copies.
 const COPIES_DIR: &str = "keel-attachments";
 
+/// The endings Open hands to the system's default program: documents, pictures, audio, video and
+/// archives. What the system runs is not in it, and neither are HTML, SVG and the Microsoft Office
+/// formats that can hold a macro (`.docm`, `.xls` and their like).
+const OPENED_TYPES: &[&str] = &[
+    "csv", "docx", "json", "log", "md", "odp", "ods", "odt", "pdf", "pptx", "rtf", "tsv", "txt",
+    "xlsx", // documents
+    "bmp", "gif", "heic", "jpeg", "jpg", "png", "tif", "tiff", "webp", // pictures
+    "flac", "m4a", "mp3", "ogg", "wav", // audio
+    "avi", "m4v", "mkv", "mov", "mp4", "webm", // video
+    "7z", "zip", // archives
+];
+
 /// Stores the file at `path` and attaches it to `node`. Content the node already holds changes
 /// nothing, which the answer says with an empty `change`.
 #[tauri::command]
@@ -50,7 +67,9 @@ pub async fn attachment_add(
 
 /// Opens a copy of the attachment `sha256` of `node`, under its file name, with the system's
 /// default program. Each call makes a new copy, so a program that still holds an earlier one
-/// does not stand in the way.
+/// does not stand in the way. A file name that does not end in one of the types of documents,
+/// pictures, audio, video and archives Keel opens is refused (`validation`), and nothing is
+/// copied or started: the system may run it.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` and `AppHandle` by value only.
 pub async fn attachment_open<R: Runtime>(
@@ -199,8 +218,32 @@ fn content_of(session: &Session, held: &AttachmentRef) -> Result<File, CommandEr
     }
 }
 
+/// Refuses a name the system may run. `name` is the copy's, so that what is judged is what the
+/// system sees: its last ending, with the dots and spaces Windows drops already gone.
+fn require_opened_type(name: &str) -> Result<(), CommandError> {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    if ending.is_some_and(|ending| {
+        OPENED_TYPES
+            .iter()
+            .any(|opened| ending.eq_ignore_ascii_case(opened))
+    }) {
+        return Ok(());
+    }
+    let refused = ending.map_or_else(
+        || "a file without a type".to_owned(),
+        |ending| format!(".{ending} files"),
+    );
+    Err(CommandError::Validation {
+        message: format!(
+            "invalid: Keel does not open {refused}, which may run a program. Use Save as… to \
+             keep a copy"
+        ),
+    })
+}
+
 /// Copies the attachment into a folder of its own under `root` and hands the copy to `launch`.
-/// A copy that could not be made or launched is removed again.
+/// A name that may be run is refused first. A copy that could not be made or launched is removed
+/// again.
 fn open_with(
     session: &Session,
     node: NodeId,
@@ -209,9 +252,11 @@ fn open_with(
     launch: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), CommandError> {
     let held = held_by(session, node, sha256)?;
+    let name = safe_file_name(&held.file_name);
+    require_opened_type(&name)?;
     let mut content = content_of(session, &held)?;
     let folder = root.join(SystemIdSource::new().next_v7().to_string());
-    let copy = folder.join(safe_file_name(&held.file_name));
+    let copy = folder.join(name);
     let failed = |reason: String| CommandError::Storage {
         message: format!("cannot open {}: {reason}", held.file_name),
     };
@@ -400,6 +445,25 @@ mod tests {
                 Ok(())
             })?;
             Ok(launched.expect("the copy was launched"))
+        }
+
+        /// Gives the reference to `sha256` another file name, one that need not be a name a file
+        /// of this system can have, as a reference from elsewhere can.
+        fn rename(&self, sha256: &Sha256Hex, file_name: &str) {
+            self.session()
+                .execute(Command::RemoveAttachment {
+                    node: self.task,
+                    sha256: sha256.clone(),
+                })
+                .unwrap();
+            self.session()
+                .execute(Command::AddAttachment {
+                    node: self.task,
+                    sha256: sha256.clone(),
+                    file_name: file_name.to_owned(),
+                    media_type: "text/plain".to_owned(),
+                })
+                .unwrap();
         }
 
         fn save(&self, sha256: &Sha256Hex, path: PathBuf) -> Result<(), CommandError> {
@@ -685,24 +749,81 @@ mod tests {
     fn an_attachment_with_a_name_that_leaves_the_folder_is_copied_inside_it() {
         let app = App::new();
         let sha256 = app.attached("notes.txt", b"hello");
-        app.session()
-            .execute(Command::RemoveAttachment {
-                node: app.task,
-                sha256: sha256.clone(),
-            })
-            .unwrap();
-        app.session()
-            .execute(Command::AddAttachment {
-                node: app.task,
-                sha256: sha256.clone(),
-                file_name: "..".to_owned(),
-                media_type: "text/plain".to_owned(),
-            })
-            .unwrap();
+        app.rename(&sha256, "C:notes.txt");
         let root = app.out.path().join("opened");
 
         let copy = app.open(&sha256, &root).unwrap();
+        assert_eq!(copy.file_name().unwrap(), "C_notes.txt");
         assert_eq!(copy.parent().unwrap().parent().unwrap(), root);
         assert_eq!(fs::read(copy).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn a_file_the_system_may_run_is_neither_copied_nor_launched() {
+        let app = App::new();
+        let sha256 = app.attached("notes.txt", b"hello");
+        let root = app.out.path().join("opened");
+
+        for (name, refused) in [
+            ("setup.exe", ".exe files"),
+            ("run.BAT", ".BAT files"),
+            ("tool.cmd", ".cmd files"),
+            ("shortcut.lnk", ".lnk files"),
+            ("install.msi", ".msi files"),
+            ("script.ps1", ".ps1 files"),
+            ("macros.xlsm", ".xlsm files"),
+            ("page.html", ".html files"),
+            (".exe", ".exe files"),
+            // Two endings: the last one is the type.
+            ("invoice.pdf.exe", ".exe files"),
+            // Windows drops the dots and spaces at the end.
+            ("setup.exe.", ".exe files"),
+            ("setup.exe . . ", ".exe files"),
+            ("invoice.txt.scr...", ".scr files"),
+            ("setup.exe\u{a0}", ".exe\u{a0} files"),
+            ("README", "a file without a type"),
+            ("..", "a file without a type"),
+        ] {
+            app.rename(&sha256, name);
+            let expected = CommandError::Validation {
+                message: format!(
+                    "invalid: Keel does not open {refused}, which may run a program. Use Save \
+                     as… to keep a copy"
+                ),
+            };
+
+            let error = app.open(&sha256, &root).unwrap_err();
+            assert_eq!(error, expected, "{name:?}");
+            assert!(!root.exists(), "{name:?}");
+            // The command itself, which the UI calls, refuses it before it starts any program.
+            let error = block_on(attachment_open(
+                app.tauri.handle().clone(),
+                app.state(),
+                app.workspace(),
+                app.task,
+                sha256.clone(),
+            ))
+            .unwrap_err();
+            assert_eq!(error, expected, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_document_is_opened_whatever_its_name_holds_before_the_last_ending() {
+        let app = App::new();
+        let sha256 = app.attached("notes.txt", b"hello");
+        let root = app.out.path().join("opened");
+
+        for (name, copied) in [
+            ("report.final.PDF", "report.final.PDF"),
+            ("tool.exe.pdf", "tool.exe.pdf"),
+            ("photo.jpg . ", "photo.jpg"),
+            ("sheet.xlsx", "sheet.xlsx"),
+            ("backup.zip", "backup.zip"),
+        ] {
+            app.rename(&sha256, name);
+            let copy = app.open(&sha256, &root).unwrap();
+            assert_eq!(copy.file_name().unwrap(), copied, "{name:?}");
+        }
     }
 }
