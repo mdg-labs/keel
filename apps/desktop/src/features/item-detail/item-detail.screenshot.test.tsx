@@ -55,8 +55,10 @@ describe("the item detail panel screenshots", () => {
       await expect.element(page.getByRole("button", { name: "Assignees: Ada Lovelace, Grace Hopper" })).toBeInTheDocument();
       await expect.element(page.getByText("Docs", { exact: true })).toBeInTheDocument();
       await expect.element(page.getByText("Collect the shortcut list", { exact: true }).first()).toBeInTheDocument();
-      // The description is Markdown source in an editor that is loaded on demand.
-      await expect.poll(() => document.querySelector(".cm-content")?.textContent ?? "").toContain("Show the **backup** step");
+      // The description is drawn formatted once the editor, which is loaded on demand, is there.
+      await expect
+        .poll(() => document.querySelector("[data-slot=description-view] strong")?.textContent)
+        .toBe("backup");
       await settle(client);
       expect(document.querySelector("[data-slot=drawer-popup]")).not.toBeNull();
       await expectScreenshot("item-detail", theme);

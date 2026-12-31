@@ -335,6 +335,36 @@ people, fields, workflows and deleted things are rows.
   - "Sub-items" says in its header how many of the items are done ("1 of 4 done") once there is at
     least one.
   - "Dependencies" shows its "Depends on" and "Blocks" groups only when they hold something.
+- **Description** has two states: rendered, and being edited as Markdown source.
+  - Rendered, the Markdown is formatted, in Body size, with none of its marks: headings (weight
+    600), emphasis, strikethrough, lists, numbered and task lists (their boxes only show), quotes,
+    code, tables and rules. Raw HTML is shown as text. No image is loaded: a picture is named, and
+    linked where its address can be opened.
+  - A link opens in the system's browser, and is a link only for an `http://` or `https://`
+    address the app may hand to it; any other address is written out after the link's words. A link
+    whose words are not its destination, with or without the scheme, has the destination after them,
+    muted, and it is the link's tooltip. The destination is written as the browser reads it, in
+    ASCII: a host in punycode, other such characters percent-encoded, no user name. A link inside
+    the words of a link is words only, so one click or Enter opens one address.
+  - The rendered text holds none of the characters that set a text direction (the Unicode
+    bidirectional controls), whether written as they are or as references, and a paragraph or line
+    separator is a space. Blocks run left to right, and letters of a right-to-left script read right
+    to left within them. A link's words and the destination written after them are one piece, laid
+    out left to right, words first, also in a right-to-left sentence; nothing else is drawn inside
+    it, and a line break in the words of a link is a space. A piece that does not fit on what is
+    left of a line moves to the next one, and one longer than a line has its lines to itself.
+  - A description that would cost too much to format shows its source: more than 15,000 characters
+    (about 2,500 words), too many table cells, elements or levels of nesting, or too much emphasis
+    or quoting without a blank line.
+  - A click on the text or Enter on it opens the editor with the source, with the caret where the
+    click was when that can be told, and so does "Edit description", the section header's action.
+    Leaving the editor or Esc in it brings the rendered text back; after Esc the focus is on it,
+    and the next Esc closes the panel. The editor stays in place of the rendered text while it
+    holds text that will not be saved as things are: its save failed, or the workspace turned
+    read-only before it was sent.
+  - An empty description reads "Add a description. Markdown is supported." in muted text and
+    opens the editor the same way: the one section that says it is empty. In a read-only workspace
+    the rendered text does not open, and an empty description is the header alone.
 - **Fields** holds the custom fields and, after them, one line that says who created and who last
   updated the item. A field is a property row: label in Small, muted, 96 px wide; value as a ghost
   button 28 px high that opens its editor, or a field typed in place. An empty value reads "None"

@@ -78,13 +78,16 @@ describe("the layout of the detail panel of the app", () => {
       const fields = ["text", "number", "date", "url", "checkbox", "person"] as const;
       core.state.fields.push(...fields.map((type, at) => field(`f${at}`, `Field ${type}`, type)));
       core.state.projects[0]!.enabled_fields = fields.map((_, at) => `f${at}`);
-      core.state.descriptions.set("t1", "First line\nSecond line\nThird line");
+      // Three paragraphs, so that the rendered view draws three lines.
+      core.state.descriptions.set("t1", "First line\n\nSecond line\n\nThird line");
       const { router } = await renderApp(`/projects/p1/${view}`);
       await page.getByRole("button", { name: "Write the docs", exact: true }).click();
       await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
       expect(router.state.location.search).toMatchObject({ item: "t1" });
       await expect.element(page.getByRole("textbox", { name: "Field text", exact: true })).toBeInTheDocument();
-      await expect.element(page.getByText("Third line", { exact: true })).toBeInTheDocument();
+      await expect
+        .element(page.getByRole("group", { name: "Description" }).getByText("Third line", { exact: true }))
+        .toBeInTheDocument();
 
       expect(document.querySelector("[data-slot=drawer-popup] aside")).toBeNull();
       const sections = () =>
@@ -103,7 +106,7 @@ describe("the layout of the detail panel of the app", () => {
       expect(new Set(sections().map((section) => `${section.left}:${section.width}`)).size).toBe(1);
 
       // Without scrolling, the lines of the description are what is at their place on the screen.
-      const lines = [...document.querySelectorAll<HTMLElement>(".cm-line")].slice(0, 3);
+      const lines = [...document.querySelectorAll<HTMLElement>("[data-slot=description-view] p")];
       expect(lines).toHaveLength(3);
       // The panel slides in, so each line is measured where it is by then.
       const onScreen = (line: HTMLElement) => {
@@ -190,9 +193,21 @@ describe("the history tab in the detail panel of the app", () => {
 
 describe("the description section in the detail panel of the app", () => {
   const editor = () => page.getByRole("textbox", { name: "Description" });
+  const rendered = () => page.getByRole("group", { name: "Description" });
+  /** The text the rendered view draws. */
+  const drawn = () => document.querySelector("[data-slot=description-view]")?.textContent;
+  /** The source the editor holds, on show or not. */
+  const source = () =>
+    Array.from(document.querySelectorAll("[data-slot=description-editor] .cm-line"), (line) => line.textContent).join(
+      "\n",
+    );
+  const openEditor = async () => {
+    await page.getByRole("button", { name: "Edit description" }).click();
+    await expect.element(editor()).toHaveFocus();
+  };
   const described = (core: ReturnType<typeof seed>) => core.commandsOf("set_description");
   const typeAtEnd = async (text: string) => {
-    await userEvent.click(editor());
+    await openEditor();
     await userEvent.keyboard("{Control>}{End}{/Control}");
     await userEvent.keyboard(text);
   };
@@ -203,9 +218,13 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "# Plan\n");
     await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
-    await expect.element(page.getByText("# Plan", { exact: true })).toBeVisible();
-    await typeAtEnd("More");
+    await expect.element(rendered()).toBeVisible();
+    expect(rendered().element().querySelector("h4")?.textContent).toBe("Plan");
+    await rendered().getByText("Plan").click();
+    await expect.element(editor()).toHaveFocus();
+    expect(source()).toBe("# Plan\n");
+    await userEvent.keyboard("{Control>}{End}{/Control}");
+    await userEvent.keyboard("More");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toEqual([
       { type: "set_description", id: "t1", text: "# Plan\nMore" },
@@ -217,53 +236,57 @@ describe("the description section in the detail panel of the app", () => {
   it("sends the pending text of an item when the History tab is opened", async () => {
     const core = seed();
     await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd("typed");
     await page.getByRole("tab", { name: "History" }).click();
     await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "typed" }]);
     await page.getByRole("tab", { name: "Details" }).click();
-    await expect.element(page.getByText("typed", { exact: true })).toBeVisible();
+    await expect.element(rendered()).toHaveTextContent("typed");
   });
 
   it("sends the pending text to the item it was typed for when another item opens", async () => {
     const core = seed();
     core.state.descriptions.set("t2", "Second");
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd("for t1");
     await openItem(router, "t2");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Second task");
-    await expect.element(page.getByText("Second", { exact: true })).toBeVisible();
+    await expect.poll(drawn).toBe("Second");
     await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "for t1" }]);
     // The description of the new item is not sent anywhere, and the old one's was not lost.
     expect(core.state.descriptions.get("t1")).toBe("for t1");
     expect(core.state.descriptions.get("t2")).toBe("Second");
   });
 
-  it("sends the pending text when Escape closes the panel", async () => {
+  it("closes the editor on the first Escape and the panel on the second, and sends the pending text", async () => {
     const core = seed();
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd("before escape");
     await userEvent.keyboard("{Escape}");
-    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    await expect.element(rendered()).toHaveFocus();
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(router.state.location.search).toHaveProperty("item", "t1");
     await expect.poll(() => described(core)).toEqual([
       { type: "set_description", id: "t1", text: "before escape" },
     ]);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => router.state.location.search).not.toHaveProperty("item", "t1");
+    expect(described(core)).toHaveLength(1);
   });
 
   it("shows the old text again when the app undoes the saved description", async () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old");
     await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd(" new");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toHaveLength(1);
-    await expect.element(page.getByText("Old new", { exact: true })).toBeVisible();
+    await expect.element(rendered()).toHaveTextContent("Old new");
     await userEvent.keyboard("{Control>}z{/Control}");
-    await expect.element(page.getByText("Old new", { exact: true })).not.toBeInTheDocument();
-    await expect.element(page.getByText("Old", { exact: true })).toBeVisible();
+    await expect.poll(drawn).toBe("Old");
     expect(described(core)).toEqual([
       { type: "set_description", id: "t1", text: "Old new" },
       { type: "set_description", id: "t1", text: "Old" },
@@ -284,7 +307,7 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old");
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await settled();
     await frames();
     await closePanel(router);
@@ -295,8 +318,8 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old\nParagraph P");
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
-    await userEvent.click(editor());
+    await expect.element(rendered()).toBeVisible();
+    await openEditor();
     await userEvent.keyboard("{Control>}{End}{/Control}{Shift>}{Home}{/Shift}{Backspace}{Backspace}");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old" }]);
@@ -304,7 +327,7 @@ describe("the description section in the detail panel of the app", () => {
     await userEvent.keyboard("{Control>}z{/Control}");
     await expect.poll(() => core.state.descriptions.get("t1")).toBe("Old\nParagraph P");
     await openItem(router, "t1");
-    await expect.element(page.getByText("Paragraph P")).toBeVisible();
+    await expect.poll(drawn).toContain("Paragraph P");
     await typeAtEnd("!");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toHaveLength(3);
@@ -316,7 +339,7 @@ describe("the description section in the detail panel of the app", () => {
     const { core, router } = await closedOnOld();
     await core.changeDescription("t1", "Old\nsomeone else");
     await openItem(router, "t1");
-    await expect.element(page.getByText("someone else")).toBeVisible();
+    await expect.poll(drawn).toContain("someone else");
     await typeAtEnd("!");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toEqual([
@@ -328,12 +351,12 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old");
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await openItem(router, "t2");
     await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Second task");
     await core.changeDescription("t1", "Old\nmade meanwhile");
     await openItem(router, "t1");
-    await expect.element(page.getByText("made meanwhile")).toBeVisible();
+    await expect.poll(drawn).toContain("made meanwhile");
     await typeAtEnd("!");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toEqual([
@@ -353,8 +376,8 @@ describe("the description section in the detail panel of the app", () => {
     );
     await openItem(router, "t1");
     // The panel shows the answer it had cached, "Old", while the reads are out.
-    await expect.element(editor()).toBeVisible();
-    await expect.element(page.getByText("someone else")).not.toBeInTheDocument();
+    await expect.element(rendered()).toBeVisible();
+    expect(drawn()).toBe("Old");
     await typeAtEnd("!");
     (document.activeElement as HTMLElement).blur();
     await settled();
@@ -363,8 +386,7 @@ describe("the description section in the detail panel of the app", () => {
     core.state.lateGates.delete("get_item");
     release();
     await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old!" }]);
-    await expect.element(page.getByText("Old!")).toBeVisible();
-    await expect.element(page.getByText("someone else")).not.toBeInTheDocument();
+    await expect.poll(drawn).toBe("Old!");
   });
 
   it("saves the typed text when the panel is closed before the first read came back", async () => {
@@ -378,7 +400,7 @@ describe("the description section in the detail panel of the app", () => {
       }),
     );
     await openItem(router, "t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd("!");
     await closePanel(router);
     await settled();
@@ -396,7 +418,7 @@ describe("the description section in the detail panel of the app", () => {
     // The read made when the section is shown fails: nothing is said while nothing is to be saved.
     core.state.failNextQuery.set("get_item:t1", failure);
     await openItem(router, "t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await settled();
     await frames();
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
@@ -415,16 +437,16 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old\nParagraph P");
     await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
-    await userEvent.click(editor());
+    await expect.element(rendered()).toBeVisible();
+    await openEditor();
     await userEvent.keyboard("{Control>}{End}{/Control}{Shift>}{Home}{/Shift}{Backspace}{Backspace}");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toEqual([{ type: "set_description", id: "t1", text: "Old" }]);
-    await expect.element(page.getByText("Paragraph P")).not.toBeInTheDocument();
+    await expect.poll(drawn).toBe("Old");
     // The clock steps back; the undo writes the paragraph again, with an earlier updated_at than the deletion has.
     core.state.updatedAt = 995;
     await userEvent.keyboard("{Control>}z{/Control}");
-    await expect.element(page.getByText("Paragraph P")).toBeVisible();
+    await expect.poll(drawn).toContain("Paragraph P");
     expect(core.state.descriptions.get("t1")).toBe("Old\nParagraph P");
     await typeAtEnd("!");
     (document.activeElement as HTMLElement).blur();
@@ -437,21 +459,21 @@ describe("the description section in the detail panel of the app", () => {
     const core = seed();
     core.state.descriptions.set("t1", "Old");
     await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd(" new");
     (document.activeElement as HTMLElement).blur();
     await expect.poll(() => described(core)).toHaveLength(1);
-    await userEvent.click(editor());
+    await openEditor();
     await userEvent.keyboard("{Control>}z{/Control}");
     // The editor undid its own typing; the app did not run its undo of the saved command.
-    await expect.element(page.getByText("Old", { exact: true })).toBeVisible();
+    await expect.poll(source).toBe("Old");
     expect(described(core)).toHaveLength(1);
   });
 
   it("offers the text in a toast when it cannot be saved as the panel closes", async () => {
     const core = seed();
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     core.state.refuseNext.set("set_description", { kind: "validation", message: "invalid: item t1 is deleted" });
     await typeAtEnd("lost?");
     await page.getByRole("button", { name: "Close" }).click();
@@ -467,7 +489,7 @@ describe("the description section in the detail panel of the app", () => {
   it("does not send a text to a workspace that is open now, and offers it in a toast", async () => {
     const core = seed();
     const { router } = await renderApp("/projects/p1/list?item=t1");
-    await expect.element(editor()).toBeVisible();
+    await expect.element(rendered()).toBeVisible();
     await typeAtEnd("typed before the switch");
     await openWorkspace("w2");
     await page.getByRole("button", { name: "Close" }).click();

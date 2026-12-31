@@ -4,8 +4,8 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { useEffect, useRef } from "react";
-import { isCrlfOnly, normalizeBreaks } from "./text";
+import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { isCrlfOnly, normalizeBreaks, PLACEHOLDER } from "./text";
 import type { EditorHost, EditorPort } from "./use-save";
 
 // Every colour is a theme token, so toggling `.dark` on <html> restyles the editor without a remount.
@@ -41,11 +41,16 @@ const writability = (readOnly: boolean) =>
     ? [EditorState.readOnly.of(true), EditorView.contentAttributes.of({ "aria-readonly": "true" })]
     : [];
 
-const PLACEHOLDER = "Add a description. Markdown is supported.";
+/** What the section asks of the editor it shows. */
+export type EditorHandle = {
+  /** Focuses the editor, with the caret at `caret` of the text when that is given. */
+  focus(caret?: number): void;
+};
 
 /**
  * The Markdown source of an item's description in CodeMirror 6: the text is shown as it is stored,
  * with syntax highlighting, and nothing is rendered, so nothing in it is ever executed or followed.
+ * The section keeps it mounted and hidden while the description is not being edited.
  *
  * The line breaks of the text are kept: a text whose every break is `\r\n` is edited with that
  * separator and read back with `sliceDoc`, so untouched lines keep their breaks, and pasted or
@@ -59,7 +64,9 @@ export function DescriptionEditor({
   host,
   invalid,
   readOnly = false,
+  handle,
 }: {
+  handle?: Ref<EditorHandle>;
   /** The text the editor starts with; later changes of the core go through `host`. */
   initial: string;
   host: EditorHost;
@@ -73,6 +80,21 @@ export function DescriptionEditor({
   const validity = useRef(new Compartment());
   const writing = useRef(new Compartment());
   const start = useRef({ initial, invalid, readOnly });
+
+  useImperativeHandle(
+    handle,
+    () => ({
+      focus(caret) {
+        const editor = view.current;
+        if (!editor) return;
+        if (caret !== undefined) {
+          editor.dispatch({ selection: { anchor: Math.min(caret, editor.state.doc.length) }, scrollIntoView: true });
+        }
+        editor.focus();
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     const element = parent.current;
