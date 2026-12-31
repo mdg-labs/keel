@@ -38,9 +38,10 @@ export const commands = {
 	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
 	/**
 	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
-	 * the one the app acts as in the open workspace, copied by name and email; when starting failed
-	 * and none is open, or the app cannot show the open one, it is "Me", as a first start creates.
-	 * The open workspace, if any, stays open; `workspace_open` opens the new one.
+	 * the one the app acts as in the open workspace, copied by name and email. It is "Me", as a
+	 * first start creates, when there is no such person to read: starting failed and none is open,
+	 * a failure closed the open one, or the app cannot show it. The open workspace, if any, is left
+	 * as it is; `workspace_open` opens the new one.
 	 */
 	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
 	/**

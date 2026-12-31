@@ -162,12 +162,6 @@ impl Session {
         (!(workspace && person)).then(|| damaged_snapshot_error(&self.dir, &notice))
     }
 
-    /// Whether the app cannot show the workspace as it is now (see `cannot_show`).
-    fn cannot_be_shown(&self) -> bool {
-        self.core()
-            .is_ok_and(|core| self.cannot_show(&core).is_some())
-    }
-
     /// Whether opening the workspace again could not change what it shows: it can answer, and
     /// what it answers is a workspace the app can show.
     fn is_working(&self) -> bool {
@@ -780,12 +774,12 @@ impl AppState {
 
     /// Creates a workspace named `name` in a new folder of the data directory and gives its
     /// summary. Its first person is made from the app person of the open workspace. When starting
-    /// failed and none is open, or the app cannot show the open one (see `Session::cannot_show`),
-    /// there is no such person to take over, and it is the one a first start creates ("Me",
-    /// without an email). The open workspace, if any, stays open.
+    /// failed and none is open, a failure closed the open one, or the app cannot show it (see
+    /// `Session::cannot_show`), there is no such person to take over, and it is the one a first
+    /// start creates ("Me", without an email). The open workspace, if any, is left as it is.
     pub fn create_workspace(&self, name: &str) -> Result<WorkspaceSummary, CommandError> {
         match self.session() {
-            Ok(session) if !session.cannot_be_shown() => {
+            Ok(session) if session.is_working() => {
                 self.create_workspace_for(session.info()?.person, name)
             }
             _ => self.create_workspace_with(&default_first_person(), name),

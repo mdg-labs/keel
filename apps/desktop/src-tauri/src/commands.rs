@@ -1345,6 +1345,71 @@ mod tests {
         );
     }
 
+    /// The content of every file below `dir`, by its path.
+    fn every_file(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(every_file(&path));
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                files.insert(path, content);
+            }
+        }
+        files
+    }
+
+    /// `files` without the SQLite index, which is derived from the document.
+    fn without_index(
+        mut files: BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        files.retain(|path, _| {
+            !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("index-"))
+        });
+        files
+    }
+
+    #[test]
+    fn a_new_workspace_is_created_and_opened_while_a_failed_write_has_closed_the_open_one() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        // A write fails, and opening the workspace again to recover from it fails too.
+        std::fs::write(folder.join("workspace.json"), b"not a workspace").unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        drop(session);
+        let failed = execute(
+            &fixture,
+            Command::RenameProject {
+                id: project,
+                name: "Lost".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(failed, CommandError::WorkspaceClosed { .. }),
+            "{failed:?}"
+        );
+        let before = every_file(&folder);
+
+        let created = block_on(workspace_create(fixture.state(), "Second".to_owned())).unwrap();
+        assert_eq!(every_file(&folder), before);
+        let second = created.id.unwrap();
+        let info = block_on(workspace_open(fixture.state(), second)).unwrap();
+
+        assert_eq!(info.workspace.name, "Second");
+        assert_eq!(info.person.display_name, "Me");
+        assert_eq!(info.person.email, None);
+        assert_eq!(open_id(&fixture), Some(second));
+        // Letting go of the closed session closes its index, which folds the index's own log
+        // into the index file.
+        assert_eq!(without_index(every_file(&folder)), without_index(before));
+    }
+
     #[test]
     fn a_failed_start_answers_every_command_with_its_error_until_it_is_retried() {
         let fixture = Fixture::unstarted();

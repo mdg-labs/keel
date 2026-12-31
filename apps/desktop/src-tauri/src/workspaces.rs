@@ -38,9 +38,10 @@ pub async fn workspaces_list(
 }
 
 /// Creates a workspace named `name` in a new folder of the data directory. Its first person is
-/// the one the app acts as in the open workspace, copied by name and email; when starting failed
-/// and none is open, or the app cannot show the open one, it is "Me", as a first start creates.
-/// The open workspace, if any, stays open; `workspace_open` opens the new one.
+/// the one the app acts as in the open workspace, copied by name and email. It is "Me", as a
+/// first start creates, when there is no such person to read: starting failed and none is open,
+/// a failure closed the open one, or the app cannot show it. The open workspace, if any, is left
+/// as it is; `workspace_open` opens the new one.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value only.
 pub async fn workspace_create(
