@@ -28,6 +28,7 @@ export function PropertyRow({
   error,
   hint,
   children,
+  className,
   ...props
 }: {
   label: string;
@@ -38,7 +39,11 @@ export function PropertyRow({
   children: ReactNode;
 } & Omit<ComponentProps<"div">, "children">) {
   return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-2" data-slot="property-row" {...props}>
+    <div
+      className={cn("grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-2", className)}
+      data-slot="property-row"
+      {...props}
+    >
       <dt className="flex min-h-7 flex-col justify-center text-muted-foreground text-xs leading-4">
         {label}
         {note ? <span>{note}</span> : null}
@@ -80,13 +85,14 @@ export function NoValue() {
 }
 
 /**
- * The look of a field typed in place (the `className` of an `Input`): no border until it is
- * hovered or focused, 28 px high at the sizes the app runs at, so it sits in a row like a
- * `ValueButton`. The refused look is `has-aria-invalid:`, which matches `aria-invalid="true"` only;
- * an attribute selector would also match the `aria-invalid="false"` that a valid editor carries.
+ * The look of a field typed in place (the `className` of an `Input`): no border until it has the
+ * focus or is marked invalid, 28 px high at the sizes the app runs at, and its text starting where
+ * a `ValueButton`'s does, so it sits in a row like one. The refused look is `has-aria-invalid:`,
+ * which matches `aria-invalid="true"` only; an attribute selector would also match the
+ * `aria-invalid="false"` that a valid editor carries.
  */
 export const GHOST_FIELD =
-  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-aria-invalid:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:placeholder:text-muted-foreground";
+  "border-transparent bg-transparent text-ui shadow-none before:hidden hover:bg-accent has-focus-visible:border-ring has-focus-visible:bg-background has-aria-invalid:border-destructive/36 sm:text-ui dark:bg-transparent dark:has-focus-visible:bg-background [&_input]:ps-2 [&_input]:placeholder:text-muted-foreground";
 
 /** An icon-only button's name, shown on hover and focus. */
 export function WithTooltip({

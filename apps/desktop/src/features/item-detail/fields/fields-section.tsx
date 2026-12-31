@@ -81,7 +81,12 @@ function FieldEditor({
           label={field.name}
           onChange={(next) => void onSet(next)}
           trigger={
-            <ValueButton aria-label={field.name} disabled={disabled}>
+            <ValueButton
+              aria-invalid={invalid}
+              aria-label={field.name}
+              className="aria-invalid:border-destructive/36"
+              disabled={disabled}
+            >
               {date === null ? <NoValue /> : <time dateTime={date}>{formatLocalDate(date)}</time>}
             </ValueButton>
           }
@@ -159,6 +164,8 @@ export function ItemFields({
         const key = `field:${field.id}` as const;
         return (
           <PropertyRow
+            // An address needs the width: in a list of two columns its row takes both.
+            className={field.field_type === "url" ? "@lg:col-span-2" : undefined}
             data-field={field.id}
             error={errors[key]}
             hint={held.kind === "unreadable" ? UNREADABLE_HINT : undefined}

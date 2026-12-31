@@ -339,6 +339,27 @@ people, fields, workflows and deleted things are rows.
   updated the item. A field is a property row: label in Small, muted, 96 px wide; value as a ghost
   button 28 px high that opens its editor, or a field typed in place. An empty value reads "None"
   in muted text. The rows are in two columns where the section is 512 px wide or more.
+  - A field's value is one quiet control. All values start at one left edge, the text of a ghost
+    button's; a chip or a checkbox starts there too. A refusal of the core is one line under the
+    row, and the control is marked invalid. In a read-only workspace the controls are disabled, and
+    a text field is read-only.
+  - **Text**: a field typed in place. Enter or leaving it sends, Esc puts the held text back.
+  - **Number** and **URL**: a ghost value that becomes a field on activation. Enter or leaving it
+    sends, Esc sends nothing; Enter and Esc give the focus back to the value. A number has no
+    stepper buttons; the arrow keys step it.
+  - A URL is shown without `https://` (another scheme is shown), and its row takes both columns.
+    One that does not fit is cut in the middle: the path gives way before the host, and the end
+    stays. A host that does not fit either is cut at its start, never at its end, which says whose
+    site it is. The tooltip has the whole address. A ghost icon button beside the value opens an
+    `http` or `https` address in the browser; while an edit of the address is saved it opens
+    nothing and can still be focused.
+  - **Date**: the calendar. **Single select**: the list of options, "None" first.
+  - **Multi select**: the chosen options as chips (5.3), which wrap. It opens a list of the
+    options with a check on each chosen one; the row itself does not list them.
+  - **Person**: a field typed in place that lists the people, without a chevron; its clear button
+    shows on hover and focus.
+  - **Checkbox**: one checkbox, with "None" beside it while it is not set. While it is set, the
+    row's "…" button (on hover and focus) has "Clear value", which makes it not set again.
 - **Loading** (6.9): skeletons of the title, the chip row and the description.
 - History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
   hover), Small and muted except for the names and values. The Activity page draws the same
