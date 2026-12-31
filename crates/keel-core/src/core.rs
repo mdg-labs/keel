@@ -330,6 +330,18 @@ pub struct Executed {
     pub inverse: Option<Command>,
 }
 
+/// A stored entity that is left out of every read because it cannot be read
+/// ([`Core::unreadable_rows`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableRow {
+    /// `workspace`, `person`, `peer`, `workflow`, `field`, `view`, `dependency` or `node`.
+    pub entity: &'static str,
+    /// The key the entity is stored under; for a node its ID, or its place in the tree
+    /// (`peer@counter`) when it has no readable ID.
+    pub id: String,
+    pub reason: String,
+}
+
 /// What [`Core::import_updates`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
@@ -944,6 +956,28 @@ impl Core {
         Ok(self.store()?.doc().canonical_export())
     }
 
+    /// The stored entities that are left out of every read because they are not of the shape
+    /// Keel writes, or sit where no read can place them (ARCHITECTURE.md section 4.1); empty for
+    /// a workspace only Keel has written.
+    /// The same document gives the same list on every replica.
+    ///
+    /// # Errors
+    ///
+    /// [`KeelError::Storage`] when the core is closed.
+    pub fn unreadable_rows(&self) -> Result<Vec<UnreadableRow>, KeelError> {
+        Ok(self
+            .store()?
+            .doc()
+            .unreadable()
+            .into_iter()
+            .map(|row| UnreadableRow {
+                entity: row.entity,
+                id: row.id,
+                reason: row.reason,
+            })
+            .collect())
+    }
+
     /// What normalization did at the last [`open`](Self::open) or import that took in changes.
     #[must_use]
     pub const fn normalization(&self) -> &Normalized {
@@ -964,7 +998,8 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`KeelError::Storage`] when the core is closed or the stored data is malformed.
+    /// [`KeelError::Storage`] when the core is closed, or a row the query asks for by its ID
+    /// cannot be read. A list leaves such a row out (ARCHITECTURE.md section 4.1).
     pub fn query(&self, query: &Query) -> Result<QueryResult, KeelError> {
         let reader = if self.is_read_only() {
             None
@@ -1199,7 +1234,12 @@ impl Core {
         let Some(seat) = &self.agent else {
             return Ok(None);
         };
-        Ok(match self.store()?.doc().get_person(seat.person)? {
+        let held = match self.store()?.doc().get_person(seat.person) {
+            // A row that cannot be read is not written over: the command runs without it.
+            Err(StoreError::Malformed { .. }) => return Ok(None),
+            held => held?,
+        };
+        Ok(match held {
             Some(person) if person.is_live() => None,
             Some(person) => {
                 return Err(ValidationError::AgentPersonDeleted {
@@ -1251,7 +1291,7 @@ impl Core {
         let committed = store.command(&meta, |doc| {
             let done = commands::apply(doc, plan, at, author.person, fail_after)?;
             // The peer is recorded by the first commit it makes.
-            if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
+            if !done.entities.is_empty() && !doc.has_peer(peer.peer) {
                 doc.put_peer(&peer)?;
             }
             applied = Some(done);
@@ -1446,9 +1486,13 @@ impl Core {
     }
 
     /// Takes in changes another replica exported, and makes them durable before returning.
-    /// Importing is idempotent. A blob has to apply whole: one that depends on changes this
-    /// document lacks is refused, and `export_updates_since` of this document's version always
-    /// applies. A change event without a command ID is sent when the document changed, and another
+    /// An update that nests containers or values deeper than Keel writes, or leaves the workspace
+    /// ID or the schema version unreadable, is refused before anything is taken in. Any other
+    /// shape is taken in, and what cannot be read is left out of every read and listed by
+    /// [`unreadable_rows`](Self::unreadable_rows) (ARCHITECTURE.md section 4.1). Importing is
+    /// idempotent. A blob has to apply whole: one that depends on changes this document lacks is
+    /// refused, and `export_updates_since` of this document's version always applies. A change
+    /// event without a command ID is sent when the document changed, and another
     /// after the events of the repairs when a failed repair made the core read the workspace again
     /// and it holds a version the subscribers were not told of. An import
     /// that took in nothing normalizes the document again when the last normalization did not
@@ -1459,8 +1503,9 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`KeelError::Validation`] for a blob that is damaged, is not an update or belongs to
-    /// another workspace (the document is unchanged), [`KeelError::ReadOnly`] for a read-only
+    /// [`KeelError::Validation`] for a blob that is damaged, is not an update, belongs to
+    /// another workspace or is one of the refused above (the document is unchanged),
+    /// [`KeelError::ReadOnly`] for a read-only
     /// workspace ([`KeelError::OlderWriter`] when an older build holds it back from being
     /// migrated, [`KeelError::DamagedSnapshot`] when it was opened past a snapshot)
     /// and for a blob that would raise the schema version past what this Keel
@@ -1471,6 +1516,10 @@ impl Core {
             .store
             .as_mut()
             .ok_or_else(|| closed(self.closed_by.as_deref()))?;
+        // A read-only store says so itself.
+        if !store.is_read_only() {
+            store.doc().check_update(bytes)?;
+        }
         let report = match store.import_updates(bytes) {
             Ok(report) => report,
             Err(err) => {

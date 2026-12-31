@@ -294,7 +294,7 @@ fn commit(
     let mut applied = None;
     let change = store.command(&meta, |doc| {
         let done = commands::apply(doc, plan, at, SYSTEM_PERSON, fail_after)?;
-        if !done.entities.is_empty() && doc.get_peer(peer.peer)?.is_none() {
+        if !done.entities.is_empty() && !doc.has_peer(peer.peer) {
             doc.put_peer(&peer)?;
         }
         applied = Some(done);

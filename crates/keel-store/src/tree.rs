@@ -15,6 +15,15 @@
 //! it is restored by neither alone. The tombstone [`WorkspaceDoc::get_node`] returns is the
 //! node's own, or else one built from the marking node's (`cascaded_from` names it).
 //!
+//! A node whose row is not of this shape is left out of every read, with what hangs below it,
+//! and reported by [`WorkspaceDoc::unreadable`]. So is a node no read can place: an item at the
+//! top of the tree, a project below another node, and a node more than [`MAX_NODE_LEVEL`] levels
+//! below its project. Of several nodes carrying one `id`, which Keel's ID sources cannot
+//! produce, the reads answer with the one with the lowest tree ID (peer, then counter) among
+//! those of the right shape and kind for their place, and leave the others out in the same way.
+//! These rules depend on the document alone, so every replica applies them alike
+//! (ARCHITECTURE.md section 4.1).
+//!
 //! The metadata map of a node:
 //!
 //! | Key | Value |
@@ -33,14 +42,27 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use keel_domain::{
-    AttachmentRef, Node, NodeId, NodeKey, Priority, Rank, Sha256Hex, Tombstone, TreeView,
-    would_create_cycle,
+    AttachmentRef, MAX_HISTORY_VALUE_DEPTH, Node, NodeId, NodeKey, NodeKind, Priority, Rank,
+    Sha256Hex, Tombstone, TreeView, would_create_cycle,
 };
-use loro::{LoroValue, TreeID};
+use loro::{Container, LoroValue, TreeID, TreeParentId, ValueOrContainer};
 
 use crate::codec::{Reader, Result, Writer, enum_name};
 use crate::doc::WorkspaceDoc;
+use crate::entities::UnreadableRow;
 use crate::error::StoreError;
+
+/// The most levels a node that is read lies below its project. Keel writes three (an epic, its
+/// task and that task's subtask); the rest is room for a newer client.
+pub const MAX_NODE_LEVEL: usize = 64;
+
+/// The nodes the reads answer with, and the ones they leave out.
+pub(crate) struct Readable {
+    /// The tree node of every node that is read.
+    pub(crate) by_id: HashMap<NodeId, TreeID>,
+    /// The nodes that are left out although the node above them is read, in outline order.
+    pub(crate) skipped: Vec<UnreadableRow>,
+}
 
 /// Where a node goes among its new siblings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +117,18 @@ fn json_to_loro(value: &serde_json::Value) -> std::result::Result<LoroValue, Str
     })
 }
 
+/// `value` as JSON, for a value nested no deeper than [`MAX_HISTORY_VALUE_DEPTH`] levels (the
+/// value itself is one), so that the conversion recurses a bounded number of times.
 pub(crate) fn loro_to_json(value: &LoroValue) -> std::result::Result<serde_json::Value, String> {
+    bounded_json(value, 1)
+}
+
+fn bounded_json(value: &LoroValue, depth: usize) -> std::result::Result<serde_json::Value, String> {
+    if depth > MAX_HISTORY_VALUE_DEPTH {
+        return Err(format!(
+            "a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels"
+        ));
+    }
     Ok(match value {
         LoroValue::Null => serde_json::Value::Null,
         LoroValue::Bool(flag) => serde_json::Value::Bool(*flag),
@@ -107,14 +140,14 @@ pub(crate) fn loro_to_json(value: &LoroValue) -> std::result::Result<serde_json:
         LoroValue::List(items) => serde_json::Value::Array(
             items
                 .iter()
-                .map(loro_to_json)
+                .map(|item| bounded_json(item, depth + 1))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         ),
         LoroValue::Map(entries) => {
             let sorted: BTreeMap<&String, &LoroValue> = entries.iter().collect();
             let mut object = serde_json::Map::new();
             for (key, entry) in sorted {
-                object.insert(key.clone(), loro_to_json(entry)?);
+                object.insert(key.clone(), bounded_json(entry, depth + 1)?);
             }
             serde_json::Value::Object(object)
         }
@@ -239,11 +272,109 @@ fn read_attachment(reader: &Reader, index: usize, value: &LoroValue) -> Result<A
 }
 
 impl WorkspaceDoc {
-    fn tree_id(&self, node: NodeId) -> Result<TreeID> {
-        self.by_id
-            .get(&node)
+    pub(crate) fn readable(&self) -> &Readable {
+        self.readable.get_or_init(|| self.scan_nodes())
+    }
+
+    /// The tree node the reads answer `node` with.
+    pub(crate) fn lookup(&self, node: NodeId) -> Option<TreeID> {
+        self.readable().by_id.get(&node).copied()
+    }
+
+    pub(crate) fn tree_id(&self, node: NodeId) -> Result<TreeID> {
+        self.lookup(node).ok_or(StoreError::UnknownNode(node))
+    }
+
+    /// The ID of `tree_id`, when the reads answer that ID with this tree node.
+    fn visible(&self, tree_id: TreeID) -> Option<NodeId> {
+        self.by_tree
+            .get(&tree_id)
             .copied()
-            .ok_or(StoreError::UnknownNode(node))
+            .filter(|node| self.lookup(*node) == Some(tree_id))
+    }
+
+    /// The children of `parent` that are read, in their resolved order.
+    pub(crate) fn visible_children(&self, parent: TreeParentId) -> Vec<TreeID> {
+        self.tree
+            .children(parent)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|child| self.visible(*child).is_some())
+            .collect()
+    }
+
+    /// Reads every row once to tell which nodes the reads answer with.
+    fn scan_nodes(&self) -> Readable {
+        let rows: HashMap<TreeID, Result<NodeId>> = self
+            .tree
+            .get_nodes(false)
+            .into_iter()
+            .map(|node| {
+                let at_top = node.parent == TreeParentId::Root;
+                let read = self.parse_node(node.id).and_then(|(read, _)| {
+                    if at_top == (read.kind == NodeKind::Project) {
+                        return Ok(read.id);
+                    }
+                    let place = if at_top {
+                        "an item that is under no project"
+                    } else {
+                        "a project below another node"
+                    };
+                    Err(StoreError::malformed("node", read.id, place))
+                });
+                (node.id, read)
+            })
+            .collect();
+        let mut first: HashMap<NodeId, TreeID> = HashMap::new();
+        for (tree_id, read) in &rows {
+            if let Ok(id) = read {
+                let held = first.entry(*id).or_insert(*tree_id);
+                if (tree_id.peer, tree_id.counter) < (held.peer, held.counter) {
+                    *held = *tree_id;
+                }
+            }
+        }
+        let mut found = Readable {
+            by_id: HashMap::new(),
+            skipped: Vec::new(),
+        };
+        // Pre-order, with an explicit stack: a node left out is not descended into.
+        let children = |parent, level: usize| {
+            let below = self.tree.children(parent).unwrap_or_default();
+            below.into_iter().rev().map(move |child| (child, level))
+        };
+        let mut stack: Vec<(TreeID, usize)> = children(TreeParentId::Root, 0).collect();
+        while let Some((tree_id, level)) = stack.pop() {
+            let (id, reason) = match rows.get(&tree_id) {
+                Some(Ok(id)) if level > MAX_NODE_LEVEL => (
+                    id.to_string(),
+                    format!("it lies more than {MAX_NODE_LEVEL} levels below its project"),
+                ),
+                Some(Ok(id)) if first.get(id) == Some(&tree_id) => {
+                    found.by_id.insert(*id, tree_id);
+                    stack.extend(children(TreeParentId::Node(tree_id), level + 1));
+                    continue;
+                }
+                Some(Ok(id)) => (
+                    id.to_string(),
+                    "another node with this ID comes first in tree order".to_owned(),
+                ),
+                Some(Err(err)) => {
+                    let id = self.by_tree.get(&tree_id).map_or_else(
+                        || format!("{}@{}", tree_id.peer, tree_id.counter),
+                        ToString::to_string,
+                    );
+                    (id, err.to_string())
+                }
+                None => continue,
+            };
+            found.skipped.push(UnreadableRow {
+                entity: "node",
+                id,
+                reason,
+            });
+        }
+        found
     }
 
     /// The index at which a node goes among the children of `parent` for `position`, counted
@@ -263,13 +394,10 @@ impl WorkspaceDoc {
             .collect();
         let anchor = |anchor: NodeId| {
             let bad = StoreError::BadAnchor { anchor };
-            let tree_id = self
-                .by_id
-                .get(&anchor)
-                .ok_or(StoreError::UnknownNode(anchor))?;
+            let tree_id = self.tree_id(anchor)?;
             siblings
                 .iter()
-                .position(|sibling| sibling == tree_id)
+                .position(|sibling| *sibling == tree_id)
                 .ok_or(bad)
         };
         match position {
@@ -295,7 +423,7 @@ impl WorkspaceDoc {
         parent: Option<NodeId>,
         position: Position,
     ) -> Result<()> {
-        if self.by_id.contains_key(&node.id) {
+        if self.lookup(node.id).is_some() {
             return Err(StoreError::NodeExists(node.id));
         }
         let parent_tree = parent.map(|parent| self.tree_id(parent)).transpose()?;
@@ -308,8 +436,10 @@ impl WorkspaceDoc {
         let meta = self.tree.get_meta(created).map_err(StoreError::crdt)?;
         write_row(&meta, node, &row)?;
         Writer::new(&meta).tombstone(node.tombstone.as_ref())?;
-        self.by_id.insert(node.id, created);
         self.by_tree.insert(created, node.id);
+        if let Some(readable) = self.readable.get_mut() {
+            readable.by_id.insert(node.id, created);
+        }
         Ok(())
     }
 
@@ -326,7 +456,7 @@ impl WorkspaceDoc {
             .children(Self::parent_param(parent_tree))
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|child| self.by_tree.get(&child).copied())
+            .filter_map(|child| self.visible(child))
             .collect())
     }
 
@@ -356,27 +486,45 @@ impl WorkspaceDoc {
         Ok(siblings.iter().position(|sibling| *sibling == tree_id) == Some(index))
     }
 
-    /// The node with this ID, live or deleted.
+    /// The node with this ID, live or deleted, or `None` when the reads answer none with it.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Malformed`] when the stored row is not a node.
+    /// [`StoreError::Malformed`] when the row has stopped being a node since the load or import
+    /// that found it one.
     pub fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
-        let Some(tree_id) = self.by_id.get(&id).copied() else {
+        let Some(tree_id) = self.lookup(id) else {
             return Ok(None);
         };
         self.read_node(tree_id).map(Some)
     }
 
     pub(crate) fn read_node(&self, tree_id: TreeID) -> Result<Node> {
+        let (mut node, marked_by) = self.parse_node(tree_id)?;
+        if node.tombstone.is_none() {
+            node.tombstone = marked_by.map(|root| self.marked(root));
+        }
+        Ok(node)
+    }
+
+    /// The node a tree node's row holds, with its own tombstone only, and the node whose
+    /// deletion marked it. It reads that row and nothing else.
+    fn parse_node(&self, tree_id: TreeID) -> Result<(Node, Option<NodeId>)> {
         let describe = format!("{}@{}", tree_id.peer, tree_id.counter);
         let meta = self
             .tree
             .get_meta(tree_id)
             .map_err(|err| StoreError::malformed("node", &describe, err))?;
+        let description = meta.get("description");
         let row = Reader::new(meta, "node", &describe);
         let id: NodeId = row.parse("id")?;
         let row = row.with_id(id);
+        if !matches!(
+            description,
+            None | Some(ValueOrContainer::Container(Container::Text(_)))
+        ) {
+            return Err(row.bad("description", "not a text container"));
+        }
         let custom = match row.child_map("fields")? {
             Some(map) => {
                 let mut values = BTreeMap::new();
@@ -408,7 +556,7 @@ impl WorkspaceDoc {
             }
             None => Vec::new(),
         };
-        let enabled_fields = match row.value("field_ids") {
+        let enabled_fields = match row.value("field_ids", "not a list")? {
             None | Some(LoroValue::Null) => Vec::new(),
             Some(LoroValue::List(ids)) => ids
                 .iter()
@@ -436,7 +584,8 @@ impl WorkspaceDoc {
         for person in parse_members("assignee_ids")? {
             assignees.insert(person.parse().map_err(|err| row.bad("assignee_ids", err))?);
         }
-        Ok(Node {
+        let marked_by = row.opt_parse("deleted_with")?;
+        let node = Node {
             id,
             kind: row.named("kind")?,
             title: row.str("title")?,
@@ -454,33 +603,25 @@ impl WorkspaceDoc {
             field_values: custom,
             attachments,
             audit: row.audit()?,
-            tombstone: self.tombstone_of(&row)?,
-        })
+            tombstone: row.tombstone()?,
+        };
+        Ok((node, marked_by))
     }
 
-    /// The tombstone a node row stands for: its own, or else the one its mark stands for. A mark
-    /// names the node whose deletion made it; that node's tombstone gives the time and the
-    /// person, and a mark whose node has none (it was restored without clearing the mark) reads
-    /// as a deletion at time 0 by the system person.
-    fn tombstone_of(&self, row: &Reader) -> Result<Option<Tombstone>> {
-        if let Some(own) = row.tombstone()? {
-            return Ok(Some(own));
-        }
-        let Some(root) = row.opt_parse::<NodeId>("deleted_with")? else {
-            return Ok(None);
-        };
-        let marking = match self.by_id.get(&root) {
-            Some(tree_id) => {
-                let meta = self.tree.get_meta(*tree_id).map_err(StoreError::crdt)?;
-                Reader::new(meta, "node", root).tombstone()?
-            }
-            None => None,
-        };
-        Ok(Some(Tombstone::cascaded(
+    /// The tombstone a mark stands for. A mark names the node whose deletion made it; that
+    /// node's tombstone gives the time and the person, and a mark whose node has none (it was
+    /// restored without clearing the mark) or is not read reads as a deletion at time 0 by the
+    /// system person.
+    fn marked(&self, root: NodeId) -> Tombstone {
+        let marking = self.lookup(root).and_then(|tree_id| {
+            let meta = self.tree.get_meta(tree_id).ok()?;
+            Reader::new(meta, "node", root).tombstone().ok()?
+        });
+        Tombstone::cascaded(
             marking.map_or(keel_domain::Timestamp::from_millis(0), |t| t.deleted_at),
             marking.map_or(keel_domain::SYSTEM_PERSON, |t| t.deleted_by),
             root,
-        )))
+        )
     }
 
     /// The node whose deletion marked `node`, when one did. This is the stored mark, which a
@@ -488,8 +629,8 @@ impl WorkspaceDoc {
     ///
     /// # Errors
     ///
-    /// [`StoreError::UnknownNode`] when the node does not exist, [`StoreError::Malformed`] when
-    /// the mark is not an ID.
+    /// [`StoreError::UnknownNode`] when the node does not exist or is not read, which is so for
+    /// one whose mark is not an ID.
     pub fn mark_of(&self, node: NodeId) -> Result<Option<NodeId>> {
         let tree_id = self.tree_id(node)?;
         let meta = self.tree.get_meta(tree_id).map_err(StoreError::crdt)?;
@@ -670,9 +811,8 @@ fn write_attachments(
 
 impl TreeView for WorkspaceDoc {
     fn parent(&self, node: NodeId) -> Option<NodeId> {
-        let tree_id = self.by_id.get(&node)?;
-        match self.tree.parent(*tree_id)? {
-            loro::TreeParentId::Node(parent) => self.by_tree.get(&parent).copied(),
+        match self.tree.parent(self.lookup(node)?)? {
+            TreeParentId::Node(parent) => self.visible(parent),
             _ => None,
         }
     }

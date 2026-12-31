@@ -766,6 +766,14 @@ pub fn invariants(cores: &[&Core]) -> Result<(), String> {
                 ));
             }
         }
+        let skipped = core
+            .unreadable_rows()
+            .map_err(|e| format!("[invariants] replica {at}: {e:?}"))?;
+        if !skipped.is_empty() {
+            return Err(format!(
+                "[invariants] replica {at} leaves out what Keel's own commands wrote: {skipped:?}"
+            ));
+        }
         let found = core
             .check_invariants()
             .map_err(|e| format!("[invariants] replica {at}: {e:?}"))?;

@@ -1111,7 +1111,7 @@ mod doc {
     }
 
     #[test]
-    fn a_malformed_row_is_a_read_error_never_a_skipped_row() {
+    fn a_malformed_row_is_left_out_of_listings_reported_and_an_error_when_asked_for() {
         let raw = loro::LoroDoc::new();
         let meta = raw.get_map("meta");
         meta.insert("schema_version", 1_i64).unwrap();
@@ -1136,9 +1136,21 @@ mod doc {
         let snapshot = raw.export(loro::ExportMode::Snapshot).unwrap();
 
         let doc = WorkspaceDoc::from_snapshot(&snapshot).unwrap();
-        assert!(doc.people().is_err());
+        assert_eq!(doc.people().unwrap(), []);
         assert!(doc.get_person(id(5)).is_err());
-        assert!(doc.nodes().is_err());
+        assert_eq!(doc.nodes().unwrap(), []);
+        let reported: Vec<(&str, String)> = doc
+            .unreadable()
+            .into_iter()
+            .map(|row| (row.entity, row.id))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                ("person", id::<PersonId>(5).to_string()),
+                ("node", format!("{}@{}", untitled.peer, untitled.counter)),
+            ]
+        );
         // Rows that are not there are not errors.
         assert_eq!(doc.get_person(id(6)).unwrap(), None);
         assert_eq!(doc.peers().unwrap(), []);

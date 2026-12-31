@@ -1403,7 +1403,10 @@ export type DependencyList = DependencyList_Serialize | DependencyList_Deseriali
 export type DependencyList_Deserialize = {
 	/**  The dependencies asked for, by creation time, then ID. */
 	dependencies: DependencyRow_Deserialize[],
-	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	/**
+	 *  The dependencies stored under a dependency ID that could not be read, by ID, whatever
+	 *  was asked for.
+	 */
 	unreadable: UnreadableDependency[],
 };
 
@@ -1411,7 +1414,10 @@ export type DependencyList_Deserialize = {
 export type DependencyList_Serialize = {
 	/**  The dependencies asked for, by creation time, then ID. */
 	dependencies: DependencyRow_Serialize[],
-	/**  The dependencies of the document that could not be read, by ID, whatever was asked for. */
+	/**
+	 *  The dependencies stored under a dependency ID that could not be read, by ID, whatever
+	 *  was asked for.
+	 */
 	unreadable: UnreadableDependency[],
 };
 
@@ -2524,10 +2530,11 @@ export type Query_Deserialize =
  *  (the workspace's views are not among them, and neither is a view of another project). The
  *  project is not looked up: a project that does not exist, or was deleted, has the views
  *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
- *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
- *  read from the document and returned as stored: a view whose filter, sort, grouping or
- *  columns name a deleted or missing field, status, person or project is listed unchanged,
- *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ *  answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+ *  under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+ *  views are read from the document and returned as stored: a view whose filter, sort,
+ *  grouping or columns name a deleted or missing field, status, person or project is listed
+ *  unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
  */
 ({ type: "list_views"; scope?: NodeId | null; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
@@ -2555,7 +2562,8 @@ export type Query_Deserialize =
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.
  *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
- *    answer, whatever the project and `include_deleted` (its ends are not known).
+ *    answer, whatever the project and `include_deleted` (its ends are not known); one stored
+ *    under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
  */
 ({ type: "list_dependencies"; project: NodeId; include_deleted?: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
@@ -2731,10 +2739,11 @@ export type Query_Serialize =
  *  (the workspace's views are not among them, and neither is a view of another project). The
  *  project is not looked up: a project that does not exist, or was deleted, has the views
  *  that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
- *  answer, whatever the scope and `include_deleted` (its scope is not known). The views are
- *  read from the document and returned as stored: a view whose filter, sort, grouping or
- *  columns name a deleted or missing field, status, person or project is listed unchanged,
- *  and a read writes nothing. The answer is [`QueryResult::Views`].
+ *  answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+ *  under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+ *  views are read from the document and returned as stored: a view whose filter, sort,
+ *  grouping or columns name a deleted or missing field, status, person or project is listed
+ *  unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
  */
 ({ type: "list_views"; scope: NodeId | null; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; project?: never; since?: never } | 
 /**
@@ -2762,7 +2771,8 @@ export type Query_Serialize =
  *    the earlier by `(created_at, id)` is listed and the other is not, whatever
  *    `include_deleted` says. A deleted row for the pair does not hide a live one.
  *  - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
- *    answer, whatever the project and `include_deleted` (its ends are not known).
+ *    answer, whatever the project and `include_deleted` (its ends are not known); one stored
+ *    under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
  */
 ({ type: "list_dependencies"; project: NodeId; include_deleted: boolean }) & { entity?: never; id?: never; key?: never; nodes?: never; page?: never; parent?: never; scope?: never; since?: never } | 
 /**
@@ -3209,7 +3219,7 @@ export type ViewList = ViewList_Serialize | ViewList_Deserialize;
 export type ViewList_Deserialize = {
 	/**  The views asked for, by `rank`, then ID. */
 	views: SavedView_Deserialize[],
-	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	/**  The views stored under a view ID that could not be read, by ID, whatever was asked for. */
 	unreadable: UnreadableView[],
 };
 
@@ -3217,7 +3227,7 @@ export type ViewList_Deserialize = {
 export type ViewList_Serialize = {
 	/**  The views asked for, by `rank`, then ID. */
 	views: SavedView_Serialize[],
-	/**  The views of the document that could not be read, by ID, whatever was asked for. */
+	/**  The views stored under a view ID that could not be read, by ID, whatever was asked for. */
 	unreadable: UnreadableView[],
 };
 

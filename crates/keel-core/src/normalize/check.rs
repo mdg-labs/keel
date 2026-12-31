@@ -20,11 +20,10 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    /// Reads the nodes, workflows, fields and readable dependencies. A row that cannot be read as
-    /// a dependency is left out, as `Query::ListDependencies` reports it beside the others, and a
-    /// `dependencies` map that cannot be read at all leaves out every dependency (the queries and
-    /// commands that need them report it): what normalization repairs does not depend on them, so
-    /// a damaged map does not keep it from repairing keys and ranks.
+    /// Reads the nodes, workflows, fields and readable dependencies. A row that cannot be read is
+    /// left out (ARCHITECTURE.md section 4.1). What normalization repairs does not depend on the
+    /// dependencies, so a failure to read them leaves them out and does not keep it from
+    /// repairing keys and ranks.
     pub(crate) fn read(doc: &WorkspaceDoc) -> Result<Self, KeelError> {
         Ok(Self {
             nodes: WorkspaceRead::nodes(doc)?,

@@ -106,7 +106,7 @@ use keel_domain::{
     check_required, check_transition, fallback_status_among, initial_status, placement, read_value,
     respace_ties, validate_raw, would_create_cycle,
 };
-use keel_store::WorkspaceDoc;
+use keel_store::{MAX_NODE_LEVEL, WorkspaceDoc};
 
 use super::{Command, Draft, Env, Inverse, Patch, Place, Step};
 use crate::error::{KeelError, ValidationError};
@@ -238,6 +238,39 @@ fn visible_parent(draft: &Draft, id: NodeId) -> Result<Node, KeelError> {
     Ok(parent)
 }
 
+/// How many levels below its project `node` lies.
+fn level(draft: &Draft, node: NodeId) -> usize {
+    std::iter::successors(draft.parent(node), |at| draft.parent(*at)).count()
+}
+
+/// How many levels of nodes are below `node`.
+fn height(draft: &Draft, node: NodeId) -> Result<usize, KeelError> {
+    let mut row = draft.children(node)?;
+    let mut levels = 0;
+    while !row.is_empty() {
+        levels += 1;
+        let mut below = Vec::new();
+        for node in row {
+            below.extend(draft.children(node)?);
+        }
+        row = below;
+    }
+    Ok(levels)
+}
+
+/// Refuses a command that writes at level `deepest` below a project when that is the last level
+/// that is read ([`MAX_NODE_LEVEL`]) or below it: it could change which nodes are read. Keel's
+/// own hierarchy is far shallower, so this meets only what another client built.
+fn check_level(node: NodeId, deepest: usize) -> Result<(), KeelError> {
+    if deepest < MAX_NODE_LEVEL {
+        return Ok(());
+    }
+    Err(KeelError::Conflict(format!(
+        "{node} reaches level {deepest} below its project, and nodes are read down to level \
+         {MAX_NODE_LEVEL}"
+    )))
+}
+
 /// The project the node is in: the root above it.
 pub(super) fn project_of(draft: &Draft, id: NodeId) -> Result<NodeId, KeelError> {
     let mut seen = HashSet::from([id]);
@@ -287,6 +320,7 @@ pub(super) fn create(
         }));
     }
     visible_parent(draft, new.parent)?;
+    check_level(new.parent, level(draft, new.parent) + 1)?;
     if let Some(anchor) = new.place.anchor()
         && draft.parent(anchor) != Some(new.parent)
     {
@@ -387,8 +421,14 @@ fn field_values(
         return Err(invalid(ValidationError::FieldNotEnabled(*field)));
     }
     let mut stored = BTreeMap::new();
+    // An enabled field that cannot be read is not among these, and asks nothing of a new item.
+    let mut definitions: BTreeMap<_, _> = draft
+        .fields()?
+        .into_iter()
+        .map(|definition| (definition.id, definition))
+        .collect();
     for field in &project.enabled_fields {
-        let definition = draft.field(*field)?;
+        let definition = definitions.remove(field);
         match (given.get(field), definition) {
             (Some(raw), Some(definition)) => {
                 let value = validate_raw(&definition, raw, draft).map_err(invalid)?;
@@ -596,6 +636,8 @@ pub(super) fn move_item(
             other: new_parent,
         }));
     }
+    let deepest = level(draft, id).max(level(draft, new_parent) + 1) + height(draft, id)?;
+    check_level(id, deepest)?;
     if let Some(anchor) = place.anchor()
         && (anchor == id || draft.parent(anchor) != Some(new_parent))
     {

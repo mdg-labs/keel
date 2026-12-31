@@ -189,10 +189,11 @@ pub enum Query {
     /// (the workspace's views are not among them, and neither is a view of another project). The
     /// project is not looked up: a project that does not exist, or was deleted, has the views
     /// that name it. A view that cannot be read is not in `views` but in `unreadable`, in every
-    /// answer, whatever the scope and `include_deleted` (its scope is not known). The views are
-    /// read from the document and returned as stored: a view whose filter, sort, grouping or
-    /// columns name a deleted or missing field, status, person or project is listed unchanged,
-    /// and a read writes nothing. The answer is [`QueryResult::Views`].
+    /// answer, whatever the scope and `include_deleted` (its scope is not known); one stored
+    /// under a key that is not a view ID is in neither, only in `Core::unreadable_rows`. The
+    /// views are read from the document and returned as stored: a view whose filter, sort,
+    /// grouping or columns name a deleted or missing field, status, person or project is listed
+    /// unchanged, and a read writes nothing. The answer is [`QueryResult::Views`].
     ListViews {
         #[serde(default)]
         scope: Option<NodeId>,
@@ -221,7 +222,8 @@ pub enum Query {
     ///   the earlier by `(created_at, id)` is listed and the other is not, whatever
     ///   `include_deleted` says. A deleted row for the pair does not hide a live one.
     /// - A row that cannot be read is not in `dependencies` but in `unreadable`, in every
-    ///   answer, whatever the project and `include_deleted` (its ends are not known).
+    ///   answer, whatever the project and `include_deleted` (its ends are not known); one stored
+    ///   under a key that is not a dependency ID is in neither, only in `Core::unreadable_rows`.
     ListDependencies {
         project: NodeId,
         #[serde(default)]
@@ -429,7 +431,7 @@ pub struct ItemPage {
 pub struct ViewList {
     /// The views asked for, by `rank`, then ID.
     pub views: Vec<SavedView>,
-    /// The views of the document that could not be read, by ID, whatever was asked for.
+    /// The views stored under a view ID that could not be read, by ID, whatever was asked for.
     pub unreadable: Vec<UnreadableView>,
 }
 
@@ -454,7 +456,8 @@ pub struct DependencyRow {
 pub struct DependencyList {
     /// The dependencies asked for, by creation time, then ID.
     pub dependencies: Vec<DependencyRow>,
-    /// The dependencies of the document that could not be read, by ID, whatever was asked for.
+    /// The dependencies stored under a dependency ID that could not be read, by ID, whatever
+    /// was asked for.
     pub unreadable: Vec<UnreadableDependency>,
 }
 

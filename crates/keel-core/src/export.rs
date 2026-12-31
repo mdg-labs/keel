@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::core::Core;
 use crate::error::{KeelError, ValidationError};
-use crate::query::{Query, QueryResult};
+use crate::query::{ItemRow, Query, QueryResult};
 
 /// The `format` every export names.
 const FORMAT: &str = "keel-export";
@@ -181,7 +181,8 @@ struct ExportView {
     deleted: Option<Tombstone>,
 }
 
-/// A view or a dependency the document holds that this build cannot read.
+/// An entity the document holds that this build cannot read: a saved view or a dependency, or
+/// any other entity left out of the reads (`Core::unreadable_rows`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 struct ExportUnreadable {
     entity: &'static str,
@@ -225,6 +226,18 @@ impl Core {
         let mut unreadable = Vec::new();
         let views = views_in(self, scope, &projects, &mut unreadable)?;
         let dependencies = dependencies_in(self, include_deleted, &projects, &mut unreadable)?;
+        for row in self.unreadable_rows()? {
+            if !unreadable
+                .iter()
+                .any(|listed| listed.entity == row.entity && listed.id == row.id)
+            {
+                unreadable.push(ExportUnreadable {
+                    entity: row.entity,
+                    id: row.id,
+                    reason: row.reason,
+                });
+            }
+        }
 
         let mut fields: Vec<ExportField> = definitions
             .into_iter()
@@ -340,17 +353,54 @@ fn project_of(
         enabled_fields,
         audit: project.audit,
         deleted: project.tombstone,
-        items: items_under(core, project.id, include_deleted, fields)?,
+        items: items_under(core, project.id, include_deleted, fields, 0)?,
     })
 }
 
-/// What [`Query::ListChildren`] lists under `parent`, each with what is under it.
+/// How many levels of items nest inside one another in an export. The hierarchy rules allow
+/// three; another client can write a chain far deeper than the call stack takes, so what lies
+/// below this level is listed beside its parent, in outline order.
+const MAX_ITEM_NESTING: usize = 32;
+
+/// What [`Query::ListChildren`] lists under `parent`, which is `depth` levels below its project,
+/// each with what is under it.
 fn items_under(
     core: &Core,
     parent: NodeId,
     include_deleted: bool,
     fields: &BTreeMap<FieldId, FieldDef>,
+    depth: usize,
 ) -> Result<Vec<ExportItem>, KeelError> {
+    let rows = rows_under(core, parent, include_deleted)?;
+    if depth < MAX_ITEM_NESTING {
+        return rows
+            .into_iter()
+            .map(|row| {
+                let id = row.node.id;
+                let mut item = item_of(core, row, include_deleted, fields)?;
+                item.items = items_under(core, id, include_deleted, fields, depth + 1)?;
+                Ok(item)
+            })
+            .collect();
+    }
+    // The rest of the subtree as one list, with an explicit stack.
+    let mut stack = rows;
+    stack.reverse();
+    let mut found = Vec::new();
+    while let Some(row) = stack.pop() {
+        let mut below = rows_under(core, row.node.id, include_deleted)?;
+        below.reverse();
+        stack.extend(below);
+        found.push(item_of(core, row, include_deleted, fields)?);
+    }
+    Ok(found)
+}
+
+fn rows_under(
+    core: &Core,
+    parent: NodeId,
+    include_deleted: bool,
+) -> Result<Vec<ItemRow>, KeelError> {
     let answer = core.query(&Query::ListChildren {
         parent,
         include_deleted,
@@ -358,39 +408,44 @@ fn items_under(
     let QueryResult::Items(page) = answer else {
         return Err(unexpected(&answer));
     };
-    page.rows
-        .into_iter()
-        .map(|row| {
-            let id = row.node.id;
-            let answer = core.query(&Query::GetItem {
-                id,
-                include_deleted,
-            })?;
-            let QueryResult::Item(Some(detail)) = answer else {
-                return Err(KeelError::Storage(format!(
-                    "item {id} is listed and cannot be read"
-                )));
-            };
-            let node = row.node;
-            Ok(ExportItem {
-                id,
-                key: node.key.to_string(),
-                title: node.title,
-                kind: node.kind,
-                status: row.shown_status,
-                priority: node.priority,
-                assignees: node.assignees,
-                start_date: node.start_date,
-                due_date: node.due_date,
-                field_values: values_of(&node.field_values, fields),
-                description: detail.description,
-                attachments: node.attachments,
-                audit: node.audit,
-                deleted: node.tombstone,
-                items: items_under(core, id, include_deleted, fields)?,
-            })
-        })
-        .collect()
+    Ok(page.rows)
+}
+
+/// The listed item as the export has it, without what is under it.
+fn item_of(
+    core: &Core,
+    row: ItemRow,
+    include_deleted: bool,
+    fields: &BTreeMap<FieldId, FieldDef>,
+) -> Result<ExportItem, KeelError> {
+    let id = row.node.id;
+    let answer = core.query(&Query::GetItem {
+        id,
+        include_deleted,
+    })?;
+    let QueryResult::Item(Some(detail)) = answer else {
+        return Err(KeelError::Storage(format!(
+            "item {id} is listed and cannot be read"
+        )));
+    };
+    let node = row.node;
+    Ok(ExportItem {
+        id,
+        key: node.key.to_string(),
+        title: node.title,
+        kind: node.kind,
+        status: row.shown_status,
+        priority: node.priority,
+        assignees: node.assignees,
+        start_date: node.start_date,
+        due_date: node.due_date,
+        field_values: values_of(&node.field_values, fields),
+        description: detail.description,
+        attachments: node.attachments,
+        audit: node.audit,
+        deleted: node.tombstone,
+        items: Vec::new(),
+    })
 }
 
 /// The stored values that read as a value of their field as it is now, for the fields the export

@@ -144,7 +144,7 @@ mod dependencies {
     }
 
     #[test]
-    fn an_entry_that_is_not_a_row_or_has_no_dependency_id_is_a_read_error() {
+    fn an_entry_that_is_not_a_row_or_has_no_dependency_id_is_left_out_and_reported() {
         let mut doc = new_doc(1);
         let target = dependency(1, 7, 8);
         put(&mut doc, &target, 1);
@@ -161,26 +161,25 @@ mod dependencies {
                 ..
             })
         ));
-        assert!(matches!(
-            not_a_row.dependencies(),
-            Err(StoreError::Malformed {
-                entity: "dependency",
-                ..
-            })
-        ));
+        let stored = not_a_row.dependencies().unwrap();
+        assert_eq!(stored.dependencies, []);
+        assert_eq!(stored.unreadable.len(), 1);
+        assert_eq!(stored.unreadable[0].id, target.id);
 
         let bad_key = tampered(&mut doc, |raw| {
             raw.get_map("dependencies")
                 .insert_container("not-an-id", loro::LoroMap::new())
                 .unwrap();
         });
-        assert!(matches!(
-            bad_key.dependencies(),
-            Err(StoreError::Malformed {
-                entity: "dependency",
-                ..
-            })
-        ));
+        let stored = bad_key.dependencies().unwrap();
+        assert_eq!(stored.dependencies.len(), 1, "the other row is read");
+        assert_eq!(stored.unreadable, [], "there is no ID to report it by");
+        let reported: Vec<(&str, String)> = bad_key
+            .unreadable()
+            .into_iter()
+            .map(|row| (row.entity, row.id))
+            .collect();
+        assert_eq!(reported, [("dependency", "not-an-id".to_owned())]);
     }
 
     #[test]

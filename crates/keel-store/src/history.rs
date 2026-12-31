@@ -57,8 +57,10 @@
 //! a structure nested deeper (it deletes the key that holds a deep subtree): it acts only on the
 //! shallow container, so it is diffed like any other commit, and the library's diff of it costs
 //! time and memory that grow faster than linearly with the nesting, on the import and again on
-//! every later rebuild, up to running out of memory. Keel never writes such a structure; this
-//! is a known limit for updates that other clients write. Every other commit costs the library
+//! every later rebuild, up to running out of memory. Keel never writes such a structure, and
+//! [`WorkspaceDoc::check_update`], which `keel-core` calls before an import, refuses an update
+//! that holds one; it is a limit for a log that holds one already. Every other commit costs the
+//! library
 //! calls below, each of which works on the commit's own operations; the whole derivation of one
 //! commit of each wide shape was measured to grow in proportion to it (4 times the size, 4 to
 //! 5.5 times the time):
@@ -572,6 +574,64 @@ pub enum ForeignEdit {
     UnknownRootMaps(usize),
     /// Maps nested this many deep under `meta`.
     DeepContainers(usize),
+    /// Maps nested this many deep under `meta` and removed again in the same commit.
+    RemovedDeepContainers(usize),
+    /// `value` under the last key of `path`, in the maps the keys before it name (made when
+    /// absent) below `place`. With an empty `path`, `value` takes the place of the row itself.
+    Put {
+        place: ForeignPlace,
+        path: &'static [&'static str],
+        value: ForeignValue,
+    },
+    /// The key removed from the row at `place`.
+    Remove {
+        place: ForeignPlace,
+        key: &'static str,
+    },
+    /// A tree node without any key, below the node named or at the top of the tree.
+    BareNode(Option<NodeId>),
+    /// A second tree node holding every plain value of the node's meta map, its `id` included.
+    CopyNode(NodeId),
+    /// The copy [`CopyNode`](Self::CopyNode) makes, below the node named or at the top of the
+    /// tree instead of beside the original.
+    CopyNodeUnder {
+        node: NodeId,
+        parent: Option<NodeId>,
+    },
+    /// The node moved below the node named.
+    MoveNodeUnder { node: NodeId, parent: NodeId },
+    /// `length` tree nodes, each below the one before it and the first below the node named,
+    /// each holding the node's plain values under an `id` of its own.
+    NodeChain { below: NodeId, length: usize },
+}
+
+/// Where a [`ForeignEdit`] writes. Part of the test support, not of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum ForeignPlace {
+    /// The metadata map of a node.
+    Node(NodeId),
+    /// The row of the root map named under the key named.
+    Row(&'static str, &'static str),
+    Person(PersonId),
+    Workflow(keel_domain::WorkflowId),
+    Field(keel_domain::FieldId),
+    Peer(PeerId),
+    Meta,
+}
+
+/// What a [`ForeignEdit`] writes. Part of the test support, not of the API.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub enum ForeignValue {
+    Text(&'static str),
+    Number(i64),
+    /// An empty map container.
+    Map,
+    /// An empty list container.
+    List,
+    /// A plain list nested this many levels deep.
+    DeepList(usize),
 }
 
 /// The update a peer `peer` that is not part of the workspace would send after reading `full`
@@ -681,12 +741,8 @@ pub fn foreign_update(
                 .map_err(StoreError::crdt)?;
         }
         ForeignEdit::DeepValue(depth) => {
-            let mut value = loro::LoroValue::from(1);
-            for _ in 0..depth {
-                value = loro::LoroValue::List(loro::LoroListValue::from(vec![value]));
-            }
             doc.get_map("meta")
-                .insert("deep", value)
+                .insert("deep", deep_list(depth))
                 .map_err(StoreError::crdt)?;
         }
         ForeignEdit::UnknownRootMaps(count) => {
@@ -703,6 +759,68 @@ pub fn foreign_update(
             return doc
                 .export(ExportMode::updates(&before))
                 .map_err(StoreError::crdt);
+        }
+        ForeignEdit::RemovedDeepContainers(depth) => {
+            let text = deep_containers_update(peer, depth, message)?;
+            doc.import_json_updates(text.as_str())
+                .map_err(StoreError::crdt)?;
+            doc.get_map("meta").delete("k").map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::Put { place, path, value } => foreign_put(&doc, place, path, value)?,
+        ForeignEdit::Remove { place, key } => {
+            foreign_row(&doc, place)?
+                .delete(key)
+                .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::BareNode(parent) => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let parent = match parent {
+                Some(parent) => loro::TreeParentId::Node(tree_node(&doc, parent)?),
+                None => loro::TreeParentId::Root,
+            };
+            tree.create(parent).map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::NodeChain { below, length } => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let mut parent = tree_node(&doc, below)?;
+            let meta = tree.get_meta(parent).map_err(StoreError::crdt)?;
+            for at in 0..length {
+                parent = tree
+                    .create(loro::TreeParentId::Node(parent))
+                    .map_err(StoreError::crdt)?;
+                let copy = tree.get_meta(parent).map_err(StoreError::crdt)?;
+                for key in meta.keys() {
+                    if let Some(ValueOrContainer::Value(value)) = meta.get(&key) {
+                        copy.insert(&key, value).map_err(StoreError::crdt)?;
+                    }
+                }
+                copy.insert("id", format!("01890000-0000-7000-9000-{at:012x}"))
+                    .map_err(StoreError::crdt)?;
+            }
+        }
+        ForeignEdit::CopyNode(node) => {
+            let found = tree_node(&doc, node)?;
+            let parent = doc
+                .get_tree(TREE)
+                .parent(found)
+                .ok_or(StoreError::UnknownNode(node))?;
+            foreign_copy(&doc, found, parent)?;
+        }
+        ForeignEdit::CopyNodeUnder { node, parent } => {
+            let parent = match parent {
+                Some(parent) => loro::TreeParentId::Node(tree_node(&doc, parent)?),
+                None => loro::TreeParentId::Root,
+            };
+            foreign_copy(&doc, tree_node(&doc, node)?, parent)?;
+        }
+        ForeignEdit::MoveNodeUnder { node, parent } => {
+            let tree = doc.get_tree(TREE);
+            tree.enable_fractional_index(0);
+            let parent = loro::TreeParentId::Node(tree_node(&doc, parent)?);
+            tree.mov(tree_node(&doc, node)?, parent)
+                .map_err(StoreError::crdt)?;
         }
         ForeignEdit::LongString { character, count } => {
             doc.get_map("meta")
@@ -725,6 +843,96 @@ pub fn foreign_update(
     doc.try_commit_with(options).map_err(StoreError::crdt)?;
     doc.export(ExportMode::updates(&before))
         .map_err(StoreError::crdt)
+}
+
+/// A new tree node under `parent` holding every plain value of the node `found`.
+fn foreign_copy(
+    doc: &loro::LoroDoc,
+    found: loro::TreeID,
+    parent: loro::TreeParentId,
+) -> Result<()> {
+    let tree = doc.get_tree(TREE);
+    tree.enable_fractional_index(0);
+    let meta = tree.get_meta(found).map_err(StoreError::crdt)?;
+    let copy = tree.create(parent).map_err(StoreError::crdt)?;
+    let copy = tree.get_meta(copy).map_err(StoreError::crdt)?;
+    for key in meta.keys() {
+        if let Some(ValueOrContainer::Value(value)) = meta.get(&key) {
+            copy.insert(&key, value).map_err(StoreError::crdt)?;
+        }
+    }
+    Ok(())
+}
+
+/// The root map and key a row of `place` sits under, or `None` for a place that is not a row.
+fn foreign_slot(place: ForeignPlace) -> Option<(&'static str, String)> {
+    match place {
+        ForeignPlace::Node(_) | ForeignPlace::Meta => None,
+        ForeignPlace::Row(root, key) => Some((root, key.to_owned())),
+        ForeignPlace::Person(id) => Some(("people", id.to_string())),
+        ForeignPlace::Workflow(id) => Some(("workflows", id.to_string())),
+        ForeignPlace::Field(id) => Some(("fields", id.to_string())),
+        ForeignPlace::Peer(id) => Some(("peers", id.to_string())),
+    }
+}
+
+/// The map `place` names.
+fn foreign_row(doc: &loro::LoroDoc, place: ForeignPlace) -> Result<loro::LoroMap> {
+    match place {
+        ForeignPlace::Node(node) => doc
+            .get_tree(TREE)
+            .get_meta(tree_node(doc, node)?)
+            .map_err(StoreError::crdt),
+        ForeignPlace::Meta => Ok(doc.get_map("meta")),
+        _ => {
+            let (root, key) = foreign_slot(place).ok_or_else(|| StoreError::crdt("not a row"))?;
+            child_of(&doc.get_map(root), &key)
+        }
+    }
+}
+
+/// The map under `key`, inserted when the key holds none.
+fn child_of(map: &loro::LoroMap, key: &str) -> Result<loro::LoroMap> {
+    match map.get(key) {
+        Some(ValueOrContainer::Container(loro::Container::Map(child))) => Ok(child),
+        _ => map
+            .insert_container(key, loro::LoroMap::new())
+            .map_err(StoreError::crdt),
+    }
+}
+
+fn deep_list(depth: usize) -> loro::LoroValue {
+    let mut value = loro::LoroValue::from(1);
+    for _ in 0..depth {
+        value = loro::LoroValue::List(loro::LoroListValue::from(vec![value]));
+    }
+    value
+}
+
+fn foreign_put(
+    doc: &loro::LoroDoc,
+    place: ForeignPlace,
+    path: &[&str],
+    value: ForeignValue,
+) -> Result<()> {
+    let (map, key) = if let Some((key, above)) = path.split_last() {
+        let mut map = foreign_row(doc, place)?;
+        for step in above {
+            map = child_of(&map, step)?;
+        }
+        (map, (*key).to_owned())
+    } else {
+        let (root, key) = foreign_slot(place).ok_or_else(|| StoreError::crdt("not a row"))?;
+        (doc.get_map(root), key)
+    };
+    match value {
+        ForeignValue::Text(text) => map.insert(&key, text),
+        ForeignValue::Number(number) => map.insert(&key, number),
+        ForeignValue::DeepList(depth) => map.insert(&key, deep_list(depth)),
+        ForeignValue::Map => map.insert_container(&key, loro::LoroMap::new()).map(drop),
+        ForeignValue::List => map.insert_container(&key, loro::LoroList::new()).map(drop),
+    }
+    .map_err(StoreError::crdt)
 }
 
 /// The tree node of `doc` that holds the ID `node`.
@@ -1403,7 +1611,7 @@ fn history_json(value: &LoroValue, depth: usize, budget: &mut usize) -> Placed<s
 
 /// The containers an operation creates, which are inside the container it is on: a container put
 /// in a map or a list, or the metadata map of a tree node.
-fn created_by(content: &JsonOpContent) -> Vec<ContainerID> {
+pub(crate) fn created_by(content: &JsonOpContent) -> Vec<ContainerID> {
     let container = |value: &LoroValue| match value {
         LoroValue::Container(id) => Some(id.clone()),
         _ => None,

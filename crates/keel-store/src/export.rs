@@ -7,10 +7,15 @@
 //! JSON cannot hold is rendered as `{"$unsupported": <why>}` where it sits. Object keys are
 //! sorted; the tree is a nested outline in the order the document resolves siblings to, each node
 //! as `{"meta": <its metadata map, description included>, "children": [...]}`.
+//!
+//! What another client wrote can be nested deeper than the call stack takes, so the export
+//! follows containers, values and the outline [`MAX_DEPTH`] levels: a container or value below
+//! that is `{"$unsupported": "nested too deep"}`, and the nodes below that level are listed after
+//! their parent instead of inside it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use loro::{LoroMap, LoroValue, TreeID, TreeParentId};
+use loro::{Container, LoroValue, TreeID, TreeParentId, ValueOrContainer};
 
 use crate::doc::{DEPENDENCIES, FIELDS, META, PEERS, PEOPLE, TREE, VIEWS, WORKFLOWS, WorkspaceDoc};
 
@@ -21,10 +26,18 @@ fn unsupported(why: &str) -> serde_json::Value {
     serde_json::json!({ UNSUPPORTED: why })
 }
 
-/// `value` as JSON. A leaf that has no JSON form (a number that is not finite, binary data, a
+/// How deep the export follows what it renders; Keel nests a fraction of this.
+const MAX_DEPTH: usize = 64;
+
+const TOO_DEEP: &str = "nested too deep";
+
+/// `value`, `depth` levels down, as JSON. A leaf that has no JSON form (a number that is not finite, binary data, a
 /// container reference) becomes `{"$unsupported": <why>}` and the rest of the value is kept, so
 /// one such leaf does not hide its neighbours.
-fn plain(value: &LoroValue) -> serde_json::Value {
+fn plain(value: &LoroValue, depth: usize) -> serde_json::Value {
+    if depth > MAX_DEPTH {
+        return unsupported(TOO_DEEP);
+    }
     match value {
         LoroValue::Null => serde_json::Value::Null,
         LoroValue::Bool(flag) => serde_json::Value::Bool(*flag),
@@ -34,18 +47,59 @@ fn plain(value: &LoroValue) -> serde_json::Value {
             serde_json::Value::Number,
         ),
         LoroValue::String(text) => serde_json::Value::String(text.to_string()),
-        LoroValue::List(items) => serde_json::Value::Array(items.iter().map(plain).collect()),
+        LoroValue::List(items) => {
+            serde_json::Value::Array(items.iter().map(|item| plain(item, depth + 1)).collect())
+        }
         LoroValue::Map(entries) => {
             let sorted: BTreeMap<&String, &LoroValue> = entries.iter().collect();
             serde_json::Value::Object(
                 sorted
                     .into_iter()
-                    .map(|(key, entry)| (key.clone(), plain(entry)))
+                    .map(|(key, entry)| (key.clone(), plain(entry, depth + 1)))
                     .collect(),
             )
         }
         LoroValue::Binary(_) => unsupported("binary"),
         LoroValue::Container(_) => unsupported("container"),
+    }
+}
+
+/// What `container`, `depth` levels down, holds as JSON.
+fn held(container: &Container, depth: usize) -> serde_json::Value {
+    if depth > MAX_DEPTH {
+        return unsupported(TOO_DEEP);
+    }
+    let entry = |entry: ValueOrContainer| match entry {
+        ValueOrContainer::Value(value) => plain(&value, depth + 1),
+        ValueOrContainer::Container(child) => held(&child, depth + 1),
+    };
+    match container {
+        Container::Map(map) => {
+            let keys: BTreeSet<String> = map.keys().map(|key| key.to_string()).collect();
+            serde_json::Value::Object(
+                keys.into_iter()
+                    .filter_map(|key| {
+                        let value = entry(map.get(&key)?);
+                        Some((key, value))
+                    })
+                    .collect(),
+            )
+        }
+        Container::List(list) => serde_json::Value::Array(
+            (0..list.len())
+                .filter_map(|at| list.get(at))
+                .map(entry)
+                .collect(),
+        ),
+        Container::MovableList(list) => serde_json::Value::Array(
+            (0..list.len())
+                .filter_map(|at| list.get(at))
+                .map(entry)
+                .collect(),
+        ),
+        Container::Text(text) => serde_json::Value::String(text.to_string()),
+        Container::Tree(tree) => plain(&tree.get_value(), depth),
+        _ => unsupported("container"),
     }
 }
 
@@ -55,7 +109,7 @@ impl WorkspaceDoc {
     /// and which are always present, and any other root, such as one a newer client wrote.
     #[must_use]
     pub fn canonical_export(&self) -> serde_json::Value {
-        let stored = match self.doc.get_deep_value() {
+        let stored = match self.doc.get_value() {
             LoroValue::Map(stored) => stored,
             _ => loro::LoroMapValue::default(),
         };
@@ -77,9 +131,16 @@ impl WorkspaceDoc {
             let value = match name {
                 TREE => self.export_children(TreeParentId::Root),
                 DEPENDENCIES | FIELDS | META | PEERS | PEOPLE | VIEWS | WORKFLOWS => {
-                    plain(&self.doc.get_map(name).get_deep_value())
+                    held(&Container::Map(self.doc.get_map(name)), 1)
                 }
-                _ => stored.get(name).map_or(serde_json::Value::Null, plain),
+                _ => match stored.get(name) {
+                    Some(LoroValue::Container(id)) => self
+                        .doc
+                        .get_container(id.clone())
+                        .map_or(serde_json::Value::Null, |root| held(&root, 1)),
+                    Some(value) => plain(value, 1),
+                    None => serde_json::Value::Null,
+                },
             };
             export.insert(name.to_owned(), value);
         }
@@ -108,8 +169,8 @@ impl WorkspaceDoc {
                     let meta = self
                         .tree
                         .get_meta(node)
-                        .map_or(serde_json::Value::Null, |meta: LoroMap| {
-                            plain(&meta.get_deep_value())
+                        .map_or(serde_json::Value::Null, |meta| {
+                            held(&Container::Map(meta), 1)
                         });
                     open_meta.push(meta);
                     outline.push(Vec::new());
@@ -123,8 +184,15 @@ impl WorkspaceDoc {
                 Step::Close => {
                     let children = outline.pop().unwrap_or_default();
                     let meta = open_meta.pop().unwrap_or(serde_json::Value::Null);
+                    let deep = outline.len() > MAX_DEPTH;
                     if let Some(siblings) = outline.last_mut() {
-                        siblings.push(serde_json::json!({ "meta": meta, "children": children }));
+                        if deep {
+                            siblings.push(serde_json::json!({ "meta": meta, "children": [] }));
+                            siblings.extend(children);
+                        } else {
+                            siblings
+                                .push(serde_json::json!({ "meta": meta, "children": children }));
+                        }
                     }
                 }
             }
@@ -136,6 +204,7 @@ impl WorkspaceDoc {
 #[cfg(test)]
 mod tests {
     use keel_domain::{FixedClock, IdSourceExt, SeededIdSource, Timestamp};
+    use loro::LoroMap;
     use serde_json::json;
 
     use super::*;

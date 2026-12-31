@@ -992,9 +992,9 @@ mod convergence {
 
     #[test]
     fn the_invariants_check_fails_for_a_state_no_rule_covers_and_for_unequal_tolerations() {
-        use keel_core::{NodeKind, SeededIdSource};
+        use keel_core::SeededIdSource;
         use keel_domain::IdSourceExt;
-        use keel_store::{PeerPolicy, Position, Store};
+        use keel_store::{PeerPolicy, Store};
 
         let tmp = TempDir::new();
         let dir = tmp.path("replica-0");
@@ -1002,12 +1002,9 @@ mod convergence {
         let project = seed(&mut base);
         drop(base);
         let core = Core::open(&dir, crate::common::config(1, 5)).unwrap();
-        let mut orphan = crate::common::item(&core, crate::common::child_ids(&core, project)[0]);
-        assert_eq!(orphan.kind, NodeKind::Epic);
-        orphan.id = SeededIdSource::new(77).next_id();
         assert_eq!(checks::invariants(&[&core]), Ok(()));
         drop(core);
-        // An epic at the root of the tree, under no project, written below the commands.
+        // A project that names no workflow, written below the commands.
         let (mut store, _) = Store::open(&dir, &PeerPolicy::new(author(1))).unwrap();
         let meta = keel_domain::CommitMeta::new(
             SeededIdSource::new(900).next_id(),
@@ -1016,7 +1013,11 @@ mod convergence {
             keel_core::Timestamp::from_millis(5),
         );
         store
-            .command(&meta, |doc| doc.create_node(&orphan, None, Position::Last))
+            .command(&meta, |doc| {
+                let mut node = doc.get_node(project)?.unwrap();
+                node.workflow = None;
+                doc.put_node_fields(&node)
+            })
             .unwrap();
         drop(store);
         let core = Core::open(&dir, crate::common::config(1, 6)).unwrap();

@@ -172,7 +172,7 @@ pub use commands::{
 pub use config::{CompactionPolicy, CoreConfig, PeerIdSource, PeerPolicy, SeededPeerIds};
 pub use core::{
     AttachmentContent, BackupEntry, BackupOptions, BackupReport, Core, Executed, Imported,
-    LocalChanges, LogDamage,
+    LocalChanges, LogDamage, UnreadableRow,
 };
 pub use error::{Candidate, Candidates, KeelError, MAX_CANDIDATES, ResolveKind, ValidationError};
 pub use event::{

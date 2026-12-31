@@ -370,14 +370,14 @@ erDiagram
 | `workflows` | map `WorkflowId → { name, statuses, transitions?, created_at/by, updated_at/by, deleted_at/by? }`; `statuses` is a map `StatusId → { name, category: todo \| in_progress \| done, color, rank, deleted_at/by? }`, read in `rank` order with ties broken by status ID; `transitions` is the optional allow-list, a list of `[from, to]` status ID pairs, absent when every move is allowed |
 | `fields` | map `FieldId → { name, type, options, required, created_at/by, updated_at/by, deleted_at/by? }`; `options` is a map `OptionId → { name, rank, deleted_at/by? }`, read in `rank` order with ties broken by option ID |
 | `tree` | movable tree of **nodes** (projects at the root, then epics, tasks, subtasks) |
-| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter, sort, group_by?, columns, rank, created_at/by, updated_at/by, deleted_at/by? }`; every property is a key of the row, so replicas that change different properties both keep their change; `scope`, `filter`, `sort`, `group_by` and `columns` are each one JSON text value: `scope` is `{"type":"workspace"}` or `{"type":"project","project":NodeId}`, `filter` the filter AST, `sort` a list of `{key, direction}`, `group_by` a tagged key (status, assignee, priority, kind, parent, custom field), absent for none, `columns` a list of tagged keys; two replicas that change the same one keep the later write whole. Read in `rank` order with ties broken by view ID; a row that cannot be read is reported beside the views, not dropped. Added by the migration from version 2 (`add-views`), which writes nothing but the version: a root map exists without being created |
-| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, created_at, created_by, deleted_at/by? }`; `from` is the predecessor and `to` the successor, both node IDs, and `kind` is stored so that a later kind is an addition; every property is a key of the row. A command writes a dependency only between two items (epic, task or subtask, never a project) of one project, and never an item to itself (`keel_domain::check_ends`); a row read from the document is returned as stored even when it breaks that. `keel_domain::DependencyState` is computed from the two items' dates and never stored: `violated` when the successor's `start_date` is on or before the predecessor's `due_date`, `kept` when both are set and the start is after, `unscheduled` when either date is missing. The query `ListDependencies { project, include_deleted }` reads the document (not the index) and lists a project's dependencies by `(created_at, id)`, each with its two items and its state; a dependency belongs to the project its ends are in (one whose ends are in two projects belongs to neither); one that is deleted, or has an end that is deleted, shown nowhere (below a deleted project) or not an item the document holds, is left out unless `include_deleted`, and restoring the item brings it back without a write; of two live rows for one `(from, to)` pair (two replicas added it concurrently) the earlier by `(created_at, id)` is listed and the other is not; a row that cannot be read is reported beside the readable ones, in every answer. `AddDependency { from, to }` writes one new row and is refused for an end that is missing, deleted, shown nowhere or a project, for ends in two projects, for one item on itself, for a pair that has a live row, and for a dependency that would close a cycle among the live dependencies between shown items; `RemoveDependency { from, to }` writes the tombstone of every live row of the pair in one commit (two rows after a concurrent add) and makes no commit for a pair with no live row. Each is the other's inverse, so undo needs no restore command and a removed row stays in the document; a removal has no inverse when adding the pair back would be refused in the state it leaves (an end deleted since, or a cycle). Added by the migration from version 4 (`add-dependencies`), which writes nothing but the version: a root map exists without being created, so two replicas that migrate concurrently share one map |
+| `views` | map `ViewId → { name, kind: list \| board \| gantt \| calendar, scope, filter, sort, group_by?, columns, rank, created_at/by, updated_at/by, deleted_at/by? }`; every property is a key of the row, so replicas that change different properties both keep their change; `scope`, `filter`, `sort`, `group_by` and `columns` are each one JSON text value: `scope` is `{"type":"workspace"}` or `{"type":"project","project":NodeId}`, `filter` the filter AST, `sort` a list of `{key, direction}`, `group_by` a tagged key (status, assignee, priority, kind, parent, custom field), absent for none, `columns` a list of tagged keys; two replicas that change the same one keep the later write whole. Read in `rank` order with ties broken by view ID; a row that cannot be read is reported beside the views, not dropped (one under a key that is not a view ID has no ID to report it by there, and is only in `Core::unreadable_rows`, section 4.1). Added by the migration from version 2 (`add-views`), which writes nothing but the version: a root map exists without being created |
+| `dependencies` | map `DependencyId → { from, to, kind: finish_to_start, created_at, created_by, deleted_at/by? }`; `from` is the predecessor and `to` the successor, both node IDs, and `kind` is stored so that a later kind is an addition; every property is a key of the row. A command writes a dependency only between two items (epic, task or subtask, never a project) of one project, and never an item to itself (`keel_domain::check_ends`); a row read from the document is returned as stored even when it breaks that. `keel_domain::DependencyState` is computed from the two items' dates and never stored: `violated` when the successor's `start_date` is on or before the predecessor's `due_date`, `kept` when both are set and the start is after, `unscheduled` when either date is missing. The query `ListDependencies { project, include_deleted }` reads the document (not the index) and lists a project's dependencies by `(created_at, id)`, each with its two items and its state; a dependency belongs to the project its ends are in (one whose ends are in two projects belongs to neither); one that is deleted, or has an end that is deleted, shown nowhere (below a deleted project) or not an item the document holds, is left out unless `include_deleted`, and restoring the item brings it back without a write; of two live rows for one `(from, to)` pair (two replicas added it concurrently) the earlier by `(created_at, id)` is listed and the other is not; a row that cannot be read is reported beside the readable ones, in every answer (one under a key that is not a dependency ID only by `Core::unreadable_rows`, section 4.1). `AddDependency { from, to }` writes one new row and is refused for an end that is missing, deleted, shown nowhere or a project, for ends in two projects, for one item on itself, for a pair that has a live row, and for a dependency that would close a cycle among the live dependencies between shown items; `RemoveDependency { from, to }` writes the tombstone of every live row of the pair in one commit (two rows after a concurrent add) and makes no commit for a pair with no live row. Each is the other's inverse, so undo needs no restore command and a removed row stays in the document; a removal has no inverse when adding the pair back would be refused in the state it leaves (an end deleted since, or a cycle). Added by the migration from version 4 (`add-dependencies`), which writes nothing but the version: a root map exists without being created, so two replicas that migrate concurrently share one map |
 
 **Node (tree item)** — stored as the tree node's metadata map:
 
 | Field | Notes |
 |---|---|
-| `id` | UUIDv7; Loro's tree node IDs are not Keel IDs, so the store keeps a runtime map from this `id` to the tree node, rebuilt by scanning the tree after a load or an import |
+| `id` | UUIDv7; Loro's tree node IDs are not Keel IDs, so the store keeps a runtime map from this `id` to the tree node, rebuilt by scanning the tree after a load or an import (several nodes with one `id`: section 4.1) |
 | `kind` | `project \| epic \| task \| subtask` |
 | `title` | plain text |
 | `description` | Markdown in a plain CRDT text container (task, epic, project); created on the first edit, absent while the description is empty; see Q9 |
@@ -506,8 +506,8 @@ index materializes it in its `history` table for the entity and activity views
   size, a commit that acts on a container nested deeper than it reads) is listed under an
   `Unplaced` record, not left out and not an error. A commit that removes or overwrites a very
   deeply nested structure written by another client can make the derivation cost time and memory
-  that grow faster than the commit; Keel never writes such a structure. Keeping the core working
-  after an import of a malformed update, which covers this cost, is #56.
+  that grow faster than the commit; Keel never writes such a structure, and an import refuses an
+  update that holds one (section 4.1).
 
 **Index schema** (`crates/keel-index/src/schema.rs`, index schema version 6):
 
@@ -589,9 +589,9 @@ idempotent when two replicas both apply them).
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
 | Node whose `deleted_with` names a node that is no longer above it (it was moved out of the subtree concurrently with the deletion) or that is not deleted now (it was restored concurrently) | The node is deleted, as its mark says, wherever it is; reported as a stale deletion mark; restoring the marking node, if it is deleted, or the node itself clears the mark; no write |
 
-A state no sequence of Keel commands produces on any number of replicas (a node outside every
-project, a project without a usable workflow, ...) is unhandled: `check_invariants` and
-`Normalized::unhandled` report it and nothing writes it away.
+A state no sequence of Keel commands produces on any number of replicas (a project without a
+usable workflow, ...) is unhandled: `check_invariants` and `Normalized::unhandled` report it and
+nothing writes it away.
 
 `Query::Markers` returns the markers of the tolerated states above that a client shows: misplaced,
 duplicate prefix, duplicate name, missing category, incomplete and dependency cycle. They are read from the
@@ -599,6 +599,61 @@ document, not the index. Asked for named nodes, it reads those nodes, their ance
 project and, when a project is named, the project roots, rather than the whole workspace; the
 markers on statuses, fields, workflows and dependencies (which belong to no node) are only in the answer
 without a list of nodes.
+
+**Shapes Keel does not write.** The table above is about states Keel's commands can produce. An
+update written by another client can also hold containers and values of any shape, and it stays in
+the log for good. Two rules cover them. Both depend only on the updates, so every replica applies
+them alike and two replicas that hold the same updates show the same state.
+
+*Refused at import.* `Core::import_updates` refuses, with a validation error and before anything is
+logged, an update that acts on or creates a container more than 16 levels down (a root is level 1;
+Keel writes four), or that writes a value of lists and maps nested more than 16 levels deep
+(`MAX_HISTORY_VALUE_DEPTH`; the value itself is one level), also when the same update removes the
+structure again. The library diffs nested containers in time and memory that grow faster than
+their depth, on every derivation of the history, so this cost cannot be left to the readers. A
+container's depth is fixed when it is created, so the check does not depend on what else the
+replica holds. An update that changes `meta.workspace_id`, or leaves it or the schema version
+unreadable, is refused too.
+
+*Everything else is taken in, and read by these rules:*
+
+- **A row or node that is not of the shape above is left out of every read, as a whole, and
+  reported.** That is an entry of a root map that is not a map or whose key is not its ID in
+  canonical form, a property that is missing or of another type, a container where a value belongs
+  or a value where a container belongs, and a tree node without the keys a node has. A workflow
+  includes its statuses and a field its options. No property of such a row is read as absent: a
+  container under `transitions` does not allow every transition, and one under `field_ids` does
+  not leave a project without fields.
+- **A node is read only where a read can place it.** A project is at the top of the tree, every
+  other node is below another node, and no node lies more than 64 levels below its project
+  (`MAX_NODE_LEVEL`; Keel writes three). An item at the top of the tree, a project below another
+  node and a node deeper than that are left out like a row of the wrong shape. A command that
+  would create a node at level 64, or move a node whose subtree reaches that level before or
+  after the move, is refused, so no command changes which nodes are read.
+- **A node that is left out takes what hangs below it with it** (a project its items), also from
+  the index. A dependency with such an end is hidden as for a deleted end.
+- **Of several nodes with one `id`** (Keel's ID sources cannot produce them), the reads and the
+  index answer with the one with the lowest tree ID, peer then counter, among those that are of
+  the shape above and are a project at the top of the tree or an item below another node; the
+  others are left out like any other node, and so are all of them when that one hangs below a
+  node that is left out or lies too deep. The history of all of them is listed under the `id`.
+- **The workspace row cannot be left out.** A property of it that is not of its shape reads as
+  empty: the name as `""`, a time as 0, a person as the system person. Renaming the workspace
+  writes it again.
+- **Reported:** `Core::unreadable_rows` lists every row and node that is left out (not what hangs
+  below a node), and the JSON export lists them in `unreadable`.
+- **Nothing is repaired or written over by reading.** A later change that restores the shape
+  brings the row back. A command that names or needs a row that is left out fails (an item is not
+  found; a row is an error): a new item in a project whose workflow is left out is such a command.
+  A field that is left out asks nothing of a new item. Commands on everything else work. The
+  commands of an agent identity whose own person row cannot be read run without writing it, and a
+  process does not replace a `peers` row it cannot read.
+
+A log or a backup can hold structure that an import would refuse (it was written by a build
+without the check, or restored). No reader follows it further than it needs: values are read to 16
+levels and nodes to 64 levels below their project, the JSON export nests items to 32 levels and
+the canonical export containers, values and nodes to 64, and lists what lies below beside its
+parent or as unsupported. Only the library's history diff keeps its cost.
 
 ## 5. Sync readiness
 

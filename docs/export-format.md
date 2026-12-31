@@ -28,9 +28,9 @@ the JSON export and the [CSV table](#csv) alike.
 The export is not a backup: Keel does not import it, and it does not hold the history. A backup of
 the workspace is what restores one.
 
-`keel-core` also has `Core::canonical_export`. It renders the stored containers as they are, in the
-shape of the storage layout, which can change with the storage: it is for tests and diagnostics.
-A tool reads the export described here.
+`keel-core` also has `Core::canonical_export`. It renders the stored containers as they are, to a
+depth of 64 levels, in the shape of the storage layout, which can change with the storage: it is for
+tests and diagnostics. A tool reads the export described here.
 
 `keel export csv` and the app also write something else for spreadsheets: a [CSV table](#csv) of
 one project's items, which `Core::export_csv` builds.
@@ -78,6 +78,8 @@ An ID can name something the export has no entry for:
   value, `created_by`), an option of a field (a field value), or anything a saved view names;
 - the system person, `00000000-0000-7000-8000-000000000001`, which migrations and repairs write
   as and which has no entry in `people`;
+- what [could not be read](#unreadable), such as a project's `workflow`, a person, or an item at
+  one end of a dependency;
 - in an export of one project, another project or a status of another workflow that a saved view
   names.
 
@@ -94,7 +96,7 @@ An ID can name something the export has no entry for:
 | `projects` | [Projects](#projects) with their items, in the order of the project list. |
 | `dependencies` | [Dependencies](#dependencies), oldest first. |
 | `views` | [Saved views](#views): those of the workspace, then those of each project in the order of `projects`, each group in the order the app lists them. |
-| `unreadable` | [Views and dependencies that could not be read](#unreadable). |
+| `unreadable` | [What the workspace holds and could not be read](#unreadable). |
 
 ### One project
 
@@ -182,6 +184,11 @@ workspace can produce that when their changes are merged) is where the app shows
 `--include-deleted` under the deleted item, without it under the nearest item or project above
 that is not deleted, after that one's own items.
 
+Items nest as in the outline down to 32 levels below their project. Everything under an item of the
+32nd level is in that item's `items`, one after the other in outline order, each with empty
+`items`. Keel's commands do not nest that deep; only another client can write such a chain. An
+item more than 64 levels below its project is [not read](#unreadable).
+
 | Key | Content |
 |-----|---------|
 | `id` | ID. |
@@ -241,8 +248,9 @@ A dependency makes one item wait for another of the same project.
 | `created_at`, `created_by` | Time and person ID. |
 | `deleted` | See [`deleted`](#deleted). |
 
-They are the dependencies the app lists: without `--include-deleted`, none whose items are deleted
-or in a deleted project; and of two for the same pair of items only the earlier one.
+They are the dependencies the app lists: without `--include-deleted`, none whose items are deleted,
+in a deleted project or [unreadable](#unreadable); and of two for the same pair of items only the
+earlier one.
 
 ## Views
 
@@ -316,15 +324,28 @@ A field condition is one of:
 
 ## Unreadable
 
-A view or a dependency that the workspace holds and this version of Keel cannot read, for example
-one of a kind a newer Keel added, is not in `views` or `dependencies`. It is listed here, whatever
-project was asked for (a dependency in every export that has a project in it).
+What the workspace holds and this version of Keel cannot read, for example a view of a kind a newer
+Keel added, or an item another client wrote in a shape Keel does not write, is left out of the rest
+of the export and listed here, whatever project was asked for.
 
 | Key | Content |
 |-----|---------|
-| `entity` | `"view"` or `"dependency"`. |
-| `id` | ID. |
+| `entity` | `"workspace"`, `"person"`, `"peer"`, `"workflow"`, `"field"`, `"view"`, `"dependency"` or `"node"` (a project or an item). |
+| `id` | Text: the ID of what was left out, or the key it is stored under when that is not an ID. `"meta"` for the workspace; a number for a peer (a process that wrote to the workspace; peers are not otherwise exported); for a node without a readable ID, its place in the tree, as `12345@6`. |
 | `reason` | What could not be read, in words. |
+
+- **A node takes what is below it.** Nothing under a project or item that is left out is exported,
+  and it has no entry of its own.
+- **A node in a place Keel does not write** is left out too: an item that is under no project, a
+  project below another node, and an item more than 64 levels below its project.
+- **A field** listed here is also left out of the projects' `enabled_fields` and the items'
+  `field_values`.
+- **Two nodes with one ID**, which Keel does not create: at most one is exported, and the other is
+  listed here under the same ID unless it hangs below a node that is left out.
+- **The workspace is the exception:** `workspace` is still there, and a value of it that could not
+  be read is empty (`""` for the name, `0` for a time, the system person for a person).
+
+The rules are those of [ARCHITECTURE.md](../ARCHITECTURE.md), section 4.1.
 
 ## CSV
 
@@ -340,7 +361,8 @@ keel export csv --project GRD --no-bom         # without the byte order mark
 
 The first row is the header. Then comes one row per epic, task and subtask, in the order of the
 outline: an item before the items under it, and the items under one parent in their order. A
-project without items is the header row alone.
+project without items is the header row alone. An item that [cannot be read](#unreadable), and what
+is under it, is not in the table, and only the JSON export says so.
 
 ### The file
 

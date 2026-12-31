@@ -1158,7 +1158,6 @@ mod history {
             ForeignEdit::UnknownRootMap,
             ForeignEdit::MapInListUnderMeta,
             ForeignEdit::NonFiniteValue,
-            ForeignEdit::DeepValue,
             ForeignEdit::DeepContainers,
             ForeignEdit::UnknownKey,
         ] {
@@ -1191,11 +1190,9 @@ mod history {
                     ForeignEdit::NonFiniteValue => {
                         keel_store::test_support::ForeignEdit::NonFiniteValue(task)
                     }
-                    ForeignEdit::DeepValue => {
-                        keel_store::test_support::ForeignEdit::DeepValue(100_000)
-                    }
+                    // Deeper than history reads, within what an import accepts.
                     ForeignEdit::DeepContainers => {
-                        keel_store::test_support::ForeignEdit::DeepContainers(100_000)
+                        keel_store::test_support::ForeignEdit::DeepContainers(12)
                     }
                     ForeignEdit::UnknownKey => {
                         keel_store::test_support::ForeignEdit::UnknownKey(task)
@@ -1299,7 +1296,6 @@ mod history {
         UnknownRootMap,
         MapInListUnderMeta,
         NonFiniteValue,
-        DeepValue,
         DeepContainers,
         UnknownKey,
     }

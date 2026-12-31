@@ -26,6 +26,7 @@ mod entities;
 mod error;
 mod export;
 mod history;
+mod limits;
 mod migrate;
 mod persist;
 mod read;
@@ -33,7 +34,7 @@ mod text;
 mod tree;
 
 pub use doc::{CURRENT_SCHEMA_VERSION, ChangeId, ImportReport, Version, WorkspaceDoc};
-pub use entities::{StoredDependencies, StoredViews};
+pub use entities::{StoredDependencies, StoredViews, UnreadableRow};
 pub use error::{
     StoreError, migration_backup_message, older_writer_message, workspace_exists_message,
 };
@@ -45,13 +46,13 @@ pub use persist::{
     PeerPolicy, RestoreOptions, RestoreOutcome, RestoreStage, SkipKind, Skipped, Source, Store,
     TakenIn, WorkspacePeek, peek_workspace, restore_workspace,
 };
-pub use tree::Position;
+pub use tree::{MAX_NODE_LEVEL, Position};
 
 /// What a test needs to run a migration the shipped registry does not hold. Not part of the
 /// API: nothing outside tests should open a workspace with another registry.
 #[doc(hidden)]
 pub mod test_support {
-    pub use crate::history::{ForeignEdit, foreign_update};
+    pub use crate::history::{ForeignEdit, ForeignPlace, ForeignValue, foreign_update};
     pub use crate::migrate::{Migration, MigrationContext, Registry};
     pub use crate::persist::{BusyHook, LockWaits, on_lock_busy};
 }
