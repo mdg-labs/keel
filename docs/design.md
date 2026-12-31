@@ -298,7 +298,21 @@ people, fields, workflows and deleted things are rows.
 - A side panel 720 px wide; from a window width of 1280 px it has two columns: the content on the
   left and a 256 px **properties rail** on the right. Narrower, the properties sit above the
   content.
-- Its header bar: project and key as a breadcrumb (the key copies on click), then actions and close.
+- Its header bar: the path to the item as a breadcrumb (the project, the items above, then the key),
+  then actions and close. Each crumb opens what it names, and the key copies on click; the key never
+  wraps or truncates.
+- A path too long for the bar keeps the project and the direct parent and collapses the crumbs
+  between them into one "…" crumb whose menu lists them. What still does not fit truncates, and is
+  full in its tooltip.
+- **The breadcrumb is where the parent is shown and changed**; the content has no parent field.
+  - A chevron next to the direct parent's crumb opens a menu: "Change parent…", which opens the
+    parent picker in a popover at the breadcrumb, and for an item under another item "Move to the
+    top of <project>", disabled with its reason where the hierarchy does not allow that. The item
+    actions menu offers "Move to…", with the same picker.
+  - A moved item goes to the end of its new parent's children. A refusal of the core is shown in
+    one line under the header bar, and the path stays the one the item has.
+  - In a read-only workspace the crumbs still open what they name and the moving entries are
+    disabled.
 - The title is a borderless field in Item title size.
 - A property is a row: label in Small, muted, 96 px wide; value as a ghost button 28 px high that
   opens its editor. An empty value reads "None" in muted text. Custom fields are properties like

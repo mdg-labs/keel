@@ -60,6 +60,27 @@ describe("the hierarchy section in the detail panel of the app", () => {
   });
 });
 
+describe("the parent in the breadcrumb of the detail panel of the app", () => {
+  for (const view of ["list", "board", "calendar", "gantt"]) {
+    it(`moves an item that is open on the ${view} page`, async () => {
+      const core = seed();
+      const { router } = await renderApp(`/projects/p1/${view}?item=t1`);
+      await page.getByRole("button", { name: "Parent options", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Change parent…" }).click();
+      await page.getByRole("combobox", { name: "Parent", exact: true }).click();
+      await page.getByRole("option", { name: "KEEL-2 Other epic", exact: true }).click();
+      await expect
+        .poll(() => core.commandsOf("move_item"))
+        .toEqual([{ type: "move_item", id: "t1", new_parent: "e2", place: { type: "last" } }]);
+      await expect.element(crumb("Other epic")).toBeInTheDocument();
+      expect(router.state.location.pathname).toBe(`/projects/p1/${view}`);
+    });
+  }
+
+  const crumb = (name: string) =>
+    page.getByRole("navigation", { name: "Item path" }).getByRole("button", { name, exact: true });
+});
+
 describe("the custom fields section in the detail panel of the app", () => {
   it("shows the fields enabled for the project and sets a value through SetFieldValue", async () => {
     const core = seed();
