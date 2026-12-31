@@ -255,6 +255,7 @@ mod tests {
     use super::*;
     use crate::bindings;
     use crate::state::testdir::Dir;
+    use crate::workspaces::{workspace_create, workspace_open, workspaces_list};
 
     /// A mock app with a workspace of its own in a temporary folder, wired the way `run` wires
     /// the real one: events mounted, state managed, changes forwarded.
@@ -1301,6 +1302,47 @@ mod tests {
         std::fs::write(&newest, &damaged).unwrap();
         let info = block_on(workspace_info(fixture.state(), true)).unwrap();
         assert!(!info.read_only);
+    }
+
+    #[test]
+    fn a_new_workspace_is_created_and_opened_while_the_running_app_cannot_show_the_open_one() {
+        let fixture = Fixture::new();
+        let session = fixture.state().session().unwrap();
+        let folder = session.folder().to_path_buf();
+        let id = session.workspace_id();
+        drop(session);
+        let (newest, damaged, _) = read_back_behind_a_damaged_compaction(&fixture, &folder);
+        block_on(workspace_info(fixture.state(), false)).unwrap_err();
+        let files = |dir: &std::path::Path| -> BTreeMap<_, _> {
+            std::fs::read_dir(dir.join("doc"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect()
+        };
+        let before = files(&folder);
+        assert_eq!(before[&newest], damaged);
+
+        let created = block_on(workspace_create(fixture.state(), "Second".to_owned())).unwrap();
+        let second = created.id.unwrap();
+        let info = block_on(workspace_open(fixture.state(), second)).unwrap();
+
+        assert_eq!(info.workspace.name, "Second");
+        assert_eq!(info.person.display_name, "Me");
+        assert_eq!(info.person.email, None);
+        assert_eq!(open_id(&fixture), Some(second));
+        assert_eq!(files(&folder), before);
+        let listed = block_on(workspaces_list(fixture.state())).unwrap();
+        let left = listed.iter().find(|one| one.dir == folder).unwrap();
+        assert_eq!(left.id, Some(id));
+        let reason = "the newest snapshot doc/snapshot-2.bin is damaged";
+        assert!(
+            left.damaged_snapshot
+                .as_ref()
+                .is_some_and(|notice| notice.contains(reason)),
+            "{left:?}"
+        );
     }
 
     #[test]
