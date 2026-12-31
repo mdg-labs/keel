@@ -1,27 +1,42 @@
 import {
+  CircleDotIcon,
   MoveIcon,
   type LucideIcon,
+  PaperclipIcon,
   PencilIcon,
   PlusIcon,
   Trash2Icon,
   Undo2Icon,
+  UsersIcon,
+  WaypointsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import type { HistoryEntry_Serialize } from "@/lib/bindings.gen";
-import { commandLabel, describeChange } from "./change-formatters";
+import type { FieldChange_Serialize, HistoryEntry_Serialize } from "@/lib/bindings.gen";
+import {
+  DESCRIPTION_EDITED,
+  describeChange,
+  descriptionSize,
+  entryContent,
+  type EntryKind,
+  entryKind,
+} from "./change-formatters";
 import { formatRelative, formatTimestamp } from "./format-time";
 import type { HistoryNames } from "./use-history-names";
 import { useNow } from "./use-now";
 
-/** The icon of an entry says what kind of change it is; every command that is none of these edits. */
-const COMMAND_ICONS: Record<string, LucideIcon> = {
-  create_item: PlusIcon,
-  move_item: MoveIcon,
-  reorder_item: MoveIcon,
-  delete_item: Trash2Icon,
-  restore_item: Undo2Icon,
+/** The icon of an entry says what kind of change it is. */
+const KIND_ICONS: Record<EntryKind, LucideIcon> = {
+  created: PlusIcon,
+  edited: PencilIcon,
+  moved: MoveIcon,
+  status: CircleDotIcon,
+  people: UsersIcon,
+  attachment: PaperclipIcon,
+  dependency: WaypointsIcon,
+  deleted: Trash2Icon,
+  restored: Undo2Icon,
 };
 
 /** Who made the change: the person's name, or what is known when the author was not established. */
@@ -31,25 +46,39 @@ export function authorName(entry: HistoryEntry_Serialize, names: HistoryNames): 
   return names.person(entry.author);
 }
 
-/** A change as the formatters word it, `Label: value`, with the label muted and the value not. */
-function ChangeLine({ text }: { text: string }) {
+/**
+ * A change as the formatters word it: `Label: value` with the label muted and the value not, and an
+ * edit of the description with its size muted.
+ */
+function ChangeText({ change, names }: { change: FieldChange_Serialize; names: HistoryNames }) {
+  if (change.field === "description") {
+    const size = descriptionSize(change);
+    return (
+      <span className="text-foreground">
+        {DESCRIPTION_EDITED}
+        {size === null ? null : <span className="text-muted-foreground"> ({size})</span>}
+      </span>
+    );
+  }
+  const text = describeChange(change, names);
   const at = text.indexOf(": ");
-  if (at < 0) return <>{text}</>;
+  if (at < 0) return <span className="text-foreground">{text}</span>;
   return (
-    <>
+    <span className="text-foreground">
       <span className="text-muted-foreground">{text.slice(0, at + 2)}</span>
       {text.slice(at + 2)}
-    </>
+    </span>
   );
 }
 
 /**
  * One entry of a history, a line of a timeline: an icon for the kind of change on a hairline, then
  * who (the name, and "agent" when an agent made it), when (relative; the exact time and the client
- * in a tooltip, in visually hidden text and the exact time in `datetime`), which command and the
- * field changes it made. The relative time follows the clock while the entry is on screen. The
- * item's History tab and the workspace activity feed show entries through this component; the feed
- * names what the entry is about in `subject`, which the History tab, being about one item, leaves out.
+ * in a tooltip, in visually hidden text and the exact time in `datetime`) and what happened, said
+ * once (`entryContent`): a single change that needs no summary takes the summary's line. The
+ * relative time follows the clock while the entry is on screen. The item's History tab and the
+ * workspace activity feed show entries through this component; the feed names what the entry is
+ * about in `subject`, which the History tab, being about one item, leaves out.
  */
 export function HistoryEntryView({
   entry,
@@ -60,8 +89,16 @@ export function HistoryEntryView({
   names: HistoryNames;
   subject?: ReactNode;
 }) {
-  const Icon = COMMAND_ICONS[entry.command] ?? PencilIcon;
+  const Icon = KIND_ICONS[entryKind(entry)];
   const now = useNow();
+  const { summary, changes } = entryContent(entry);
+  const single = summary === null && changes.length === 1 ? changes[0] : undefined;
+  const listed = single ? [] : changes;
+  // What the command did leads; a change that stands for it follows what it is about.
+  const head =
+    summary === null
+      ? [subject, single ? <ChangeText change={single} names={names} /> : null]
+      : [summary, subject];
   return (
     <li className="group/entry flex gap-2.5" data-slot="history-entry">
       <div className="flex w-3.5 shrink-0 flex-col items-center pt-1">
@@ -95,15 +132,18 @@ export function HistoryEntryView({
             {formatTimestamp(entry.ts)}, written by the {entry.client} client
           </span>
         </div>
-        <p className="text-muted-foreground text-xs leading-4">
-          {commandLabel(entry.command)}
-          {subject ? <> &middot; {subject}</> : null}
-        </p>
-        {entry.changes.length > 0 ? (
+        {head[0] || head[1] ? (
+          <p className="text-muted-foreground text-xs leading-4">
+            {head[0]}
+            {head[0] && head[1] ? <> &middot; </> : null}
+            {head[1]}
+          </p>
+        ) : null}
+        {listed.length > 0 ? (
           <ul className="flex flex-col gap-0.5 text-foreground text-xs leading-4">
-            {entry.changes.map((change, index) => (
+            {listed.map((change, index) => (
               <li key={`${change.field}:${index}`}>
-                <ChangeLine text={describeChange(change, names)} />
+                <ChangeText change={change} names={names} />
               </li>
             ))}
           </ul>

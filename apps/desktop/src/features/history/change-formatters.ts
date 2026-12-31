@@ -1,4 +1,9 @@
-import type { FieldChange_Serialize, FieldDef_Serialize, JsonValue } from "@/lib/bindings.gen";
+import type {
+  FieldChange_Serialize,
+  FieldDef_Serialize,
+  HistoryEntry_Serialize,
+  JsonValue,
+} from "@/lib/bindings.gen";
 import { formatLocalDate } from "./format-time";
 import { type HistoryNames, NAME_PLACEHOLDER } from "./use-history-names";
 
@@ -25,6 +30,149 @@ const COMMAND_LABELS: Record<string, string> = {
 /** What a command did, in words; a command this version does not know is shown by its name. */
 export function commandLabel(command: string): string {
   return COMMAND_LABELS[command] ?? command;
+}
+
+/** What kind of change an entry tells of; the timeline draws an icon for each. */
+export type EntryKind =
+  | "created"
+  | "edited"
+  | "moved"
+  | "status"
+  | "people"
+  | "attachment"
+  | "dependency"
+  | "deleted"
+  | "restored";
+
+/** The kind of the commands that do not edit. */
+const COMMAND_KINDS: Record<string, EntryKind> = {
+  create_item: "created",
+  create_project: "created",
+  create_person: "created",
+  create_workflow: "created",
+  create_field: "created",
+  create_view: "created",
+  move_item: "moved",
+  reorder_item: "moved",
+  reorder_view: "moved",
+  normalize_ranks: "moved",
+  set_status: "status",
+  set_assignees: "people",
+  add_attachment: "attachment",
+  remove_attachment: "attachment",
+  add_dependency: "dependency",
+  remove_dependency: "dependency",
+  delete_item: "deleted",
+  delete_project: "deleted",
+  delete_person: "deleted",
+  delete_field: "deleted",
+  delete_view: "deleted",
+  restore_item: "restored",
+  restore_project: "restored",
+  restore_person: "restored",
+  restore_field: "restored",
+  restore_view: "restored",
+};
+
+/**
+ * The command an entry reads as. The name of a batch (a CSV import, a card dropped in another
+ * column) says nothing about one entity, so a creation and a dependency are told from the changes.
+ */
+function entryCommand(entry: HistoryEntry_Serialize): string {
+  if (entry.command !== "batch") return entry.command;
+  const changed = (field: string) => entry.changes.find((change) => change.field === field);
+  if (entry.entity.type === "dependency") {
+    if (changed("from")) return "add_dependency";
+    return changed("deleted")?.new === true ? "remove_dependency" : entry.command;
+  }
+  const kind = changed("kind");
+  const createdItem = entry.entity.type === "node" && kind?.old === null && kind.new !== "project";
+  return createdItem ? "create_item" : entry.command;
+}
+
+/**
+ * The commands whose name does not say what happened to an entity they wrote: a batch, and the two
+ * that also move items to another status.
+ */
+const KINDS_FROM_CHANGES = new Set(["batch", "delete_status", "set_project_workflow"]);
+
+function changesKind(changes: FieldChange_Serialize[]): EntryKind {
+  const has = (...fields: string[]) => changes.some((change) => fields.includes(change.field));
+  const deleted = changes.find((change) => change.field === "deleted");
+  if (deleted) return deleted.new === true ? "deleted" : "restored";
+  if (changes.some((change) => change.field === "kind" && change.old === null)) return "created";
+  const mark = changes.find((change) => change.field === "deleted_with");
+  if (mark) return mark.new === null ? "restored" : "deleted";
+  if (has("status_id")) return "status";
+  if (changes.some((change) => change.field.startsWith("assignee_ids."))) return "people";
+  if (has("attachments")) return "attachment";
+  return has("parent", "position", "rank") ? "moved" : "edited";
+}
+
+export function entryKind(entry: HistoryEntry_Serialize): EntryKind {
+  const command = entryCommand(entry);
+  if (KINDS_FROM_CHANGES.has(command)) return changesKind(entry.changes);
+  return COMMAND_KINDS[command] ?? "edited";
+}
+
+/** What a new item holds that nobody set: its identity and its place. */
+const CREATION_BOOKKEEPING = new Set(["id", "kind", "key", "rank", "parent", "position"]);
+
+/** The properties of a dependency's row that the names of its two items stand for. */
+const DEPENDENCY_ENDS = new Set(["from", "to", "kind"]);
+
+/** Whether the command's name, or the names of a dependency's items, already say `change`. */
+function isImplied(command: string, entry: HistoryEntry_Serialize, change: FieldChange_Serialize) {
+  const { field } = change;
+  if (entry.entity.type === "dependency" && DEPENDENCY_ENDS.has(field)) return true;
+  switch (command) {
+    case "create_item":
+      return CREATION_BOOKKEEPING.has(field);
+    case "delete_item":
+      return field === "deleted" && change.new === true;
+    case "restore_item":
+      return (
+        (field === "deleted" && change.new === false) ||
+        (field === "deleted_with" && change.new === null)
+      );
+    case "reorder_item":
+    case "normalize_ranks":
+      return field === "rank";
+    case "add_attachment":
+    case "remove_attachment":
+      return field === "attachments";
+    case "add_dependency":
+    case "remove_dependency":
+      return field === "deleted";
+    default:
+      return false;
+  }
+}
+
+/** The commands whose name says no more than the changes they make. */
+const RESTATED_BY_CHANGES = new Set([
+  "batch",
+  "update_item",
+  "set_status",
+  "set_assignees",
+  "set_field_value",
+  "set_description",
+  "move_item",
+  "delete_item",
+]);
+
+/**
+ * What an entry says, each thing once: the changes that tell something the command's name does not,
+ * and that name (`summary`) only where it tells something the listed changes do not.
+ */
+export function entryContent(entry: HistoryEntry_Serialize): {
+  summary: string | null;
+  changes: FieldChange_Serialize[];
+} {
+  const command = entryCommand(entry);
+  const changes = entry.changes.filter((change) => !isImplied(command, entry, change));
+  const restated = changes.length > 0 && RESTATED_BY_CHANGES.has(command);
+  return { summary: restated ? null : commandLabel(command), changes };
 }
 
 /** A stored value as plain text: text as it is, lists joined, anything else as JSON. */
@@ -129,14 +277,16 @@ function characters(count: number): string {
   return `${count} character${count === 1 ? "" : "s"}`;
 }
 
-/** The size of an edit of the description, never its text. */
-function describeDescription(change: FieldChange_Serialize): string {
+export const DESCRIPTION_EDITED = "Edited the description";
+
+/** The size of an edit of the description, never its text; `null` when the history holds none. */
+export function descriptionSize(change: FieldChange_Serialize): string | null {
   const delta = change.delta;
-  if (!delta) return "Edited the description";
+  if (!delta) return null;
   const net = delta.added - delta.removed;
   const size =
     net === 0 ? "same length" : `${characters(Math.abs(net))} ${net > 0 ? "longer" : "shorter"}`;
-  return `Edited the description (${size}: ${delta.added} added, ${delta.removed} removed)`;
+  return `${size}: ${delta.added} added, ${delta.removed} removed`;
 }
 
 const SIZED_LABELS: Record<string, string> = {
@@ -155,7 +305,10 @@ function text(show: (value: string) => string) {
  */
 export function describeChange(change: FieldChange_Serialize, names: HistoryNames): string {
   const { field } = change;
-  if (field === "description") return describeDescription(change);
+  if (field === "description") {
+    const size = descriptionSize(change);
+    return size === null ? DESCRIPTION_EDITED : `${DESCRIPTION_EDITED} (${size})`;
+  }
   if (field === "…") return plain(change.new);
   if (field.startsWith("fields.")) return describeFieldValue(change, field.slice("fields.".length), names);
   if (field.startsWith("assignee_ids.")) {

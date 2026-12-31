@@ -1,7 +1,7 @@
 // The page lays out under the app's stylesheet, as it does in the window.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { change, entry, fields, GONE, people, workflows } from "@/features/history/test-fixtures";
 import { HISTORY_PAGE_SIZE } from "@/features/history/use-history-pages";
@@ -209,6 +209,21 @@ describe("what an entry is about", () => {
   });
 });
 
+describe("an entry of an item", () => {
+  it("says a change of one property in one line, after the item it is about", async () => {
+    const core = seed();
+    core.state.activity.push(
+      entry("update_item", [change("priority", "urgent", "high")], { ts: new Date(2026, 2, 11, 9, 0).getTime() }, "i1"),
+    );
+    await renderApp("/activity");
+    await expect.element(page.getByRole("link", { name: "KEEL-1 Write the docs" })).toBeInTheDocument();
+    expect(document.querySelector("[data-slot=history-entry] > div > p")?.textContent).toBe(
+      "KEEL-1 Write the docs \u00b7 Priority: urgent \u2192 high",
+    );
+    expect(document.querySelectorAll("[data-slot=history-entry] ul")).toHaveLength(0);
+  });
+});
+
 describe("a dependency entry", () => {
   const added = (at: Date, dependency = "d1") =>
     entry(
@@ -227,10 +242,12 @@ describe("a dependency entry", () => {
     });
   const lines = () =>
     [...document.querySelectorAll("[data-slot=history-entry] > div > p")].map((line) => line.textContent);
+  const link = (name: string) => page.getByRole("link", { name, exact: true });
+  const second = () => node("i2", "task", "KEEL-2", "Second");
 
-  it("is named by the keys of its two items, for the entry that added it and the one that removed it", async () => {
+  it("names both items by key and title, for the entry that added it and the one that removed it", async () => {
     const core = seed();
-    const gone = node("i2", "task", "KEEL-2", "Second");
+    const gone = second();
     gone.tombstone = { deleted_at: 0, deleted_by: "u1" };
     core.state.items.push(gone);
     core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)), removed(new Date(2026, 2, 11, 10, 0)));
@@ -238,26 +255,64 @@ describe("a dependency entry", () => {
     await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
     await expect
       .poll(() => lines())
-      .toEqual(["Removed a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2", "Added a dependency \u00b7 dependency KEEL-1 \u2192 KEEL-2"]);
+      .toEqual([
+        "Removed a dependency \u00b7 KEEL-1 Write the docs \u2192 KEEL-2 Second (deleted)",
+        "Added a dependency \u00b7 KEEL-1 Write the docs \u2192 KEEL-2 Second (deleted)",
+      ]);
     // The raw changes, which hold the IDs of the two items, are not shown.
     const shown = document.body.textContent ?? "";
     expect(shown).not.toContain("From:");
     expect(shown).not.toContain("finish_to_start");
-    expect(document.querySelectorAll("[data-slot=history-entry] a")).toHaveLength(0);
+    // A deleted item cannot be opened, so only the live end of each entry is a link.
+    expect(
+      [...document.querySelectorAll("[data-slot=history-entry] a")].map((anchor) => anchor.textContent),
+    ).toEqual(["KEEL-1 Write the docs", "KEEL-1 Write the docs"]);
   });
 
-  it("is named neutrally when the entry that added it is not loaded", async () => {
+  it("opens each of its two items by keyboard, and gets the focus back when the panel closes", async () => {
+    const core = seed();
+    core.state.items.push(second());
+    core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)));
+    const { router } = await renderApp("/activity");
+    const ends = [
+      ["KEEL-1 Write the docs", "i1", "Write the docs"],
+      ["KEEL-2 Second", "i2", "Second"],
+    ] as const;
+    await expect.element(link("KEEL-2 Second")).toBeInTheDocument();
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    // Tab goes from the period filter to the predecessor and on to the successor.
+    for (let steps = 0; steps < 5 && document.activeElement !== link(ends[0][0]).element(); steps += 1) {
+      await userEvent.tab();
+    }
+    for (const [name, id, title] of ends) {
+      if (id === "i2") await userEvent.tab();
+      await expect.element(link(name)).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue(title);
+      expect(router.state.location.pathname).toBe("/activity");
+      expect(router.state.location.search).toMatchObject({ item: id });
+      const panel = document.querySelector("[data-slot=drawer-popup]")!;
+      await expect.poll(() => panel.contains(document.activeElement)).toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+      await expect.element(link(name)).toHaveFocus();
+    }
+  });
+
+  it("is told by its command alone when the entry that added it is not loaded", async () => {
     const core = seed();
     core.state.activity.push(removed(new Date(2026, 2, 11, 10, 0), "d9"));
     await renderApp("/activity");
-    await expect.poll(() => lines()).toEqual(["Removed a dependency \u00b7 a dependency"]);
+    await expect.poll(() => lines()).toEqual(["Removed a dependency"]);
   });
 
   it("says an end is unknown when no item has its ID", async () => {
     const core = seed();
     core.state.activity.push(added(new Date(2026, 2, 11, 9, 0)));
     await renderApp("/activity");
-    await expect.poll(() => lines()).toEqual(["Added a dependency \u00b7 dependency KEEL-1 \u2192 unknown item"]);
+    await expect
+      .poll(() => lines())
+      .toEqual(["Added a dependency \u00b7 KEEL-1 Write the docs \u2192 unknown item"]);
   });
 });
 

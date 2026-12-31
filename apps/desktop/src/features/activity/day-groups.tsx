@@ -58,15 +58,6 @@ export function dayLabel(group: DayGroup, now: number, locale?: string): string 
 }
 
 /**
- * Whether the feed leaves the field changes of an entry out: the ones the history could not place
- * (their raw changes say nothing a reader can use), and a dependency's, which are the IDs of its
- * two items and are shown as their keys in the subject.
- */
-function hidesChanges(entry: HistoryEntry_Serialize): boolean {
-  return entry.entity.type === "unplaced" || entry.entity.type === "dependency";
-}
-
-/**
  * The entries of the feed under a heading for each local day. Each day is a timeline of its own,
  * and each entry says which entity it is about.
  */
@@ -90,10 +81,16 @@ export function DayGroups({
           <ol className="flex flex-col">
             {group.entries.map((entry) => (
               <HistoryEntryView
-                entry={hidesChanges(entry) ? { ...entry, changes: [] } : entry}
+                // The raw changes of what the history could not place say nothing a reader can use.
+                entry={entry.entity.type === "unplaced" ? { ...entry, changes: [] } : entry}
                 key={entryKey(entry)}
                 names={names}
-                subject={<EntitySubject ends={ends} entity={entry.entity} names={names} />}
+                subject={
+                  // A dependency whose items the loaded entries do not hold is told by its command.
+                  entry.entity.type === "dependency" && !ends.has(entry.entity.id) ? undefined : (
+                    <EntitySubject ends={ends} entity={entry.entity} names={names} />
+                  )
+                }
               />
             ))}
           </ol>

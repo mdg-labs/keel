@@ -52,7 +52,7 @@ function NodeSubject({ id }: { id: NodeId }) {
   const { node } = item.data;
   return (
     <Button
-      className="h-auto p-0 align-baseline text-xs"
+      className="h-auto whitespace-normal p-0 text-left align-baseline text-xs"
       render={<Link search={(previous) => ({ ...previous, item: id })} to="/activity" />}
       size="xs"
       variant="link"
@@ -90,30 +90,11 @@ export function dependencyEnds(entries: readonly HistoryEntry_Serialize[]): Depe
   return both;
 }
 
-/** An item of a dependency by its key, whether the item is live, deleted or hidden. */
-function ItemKey({ id }: { id: NodeId }) {
-  const item = useCoreQuery({ type: "get_item", id, include_deleted: true }, "item");
-  if (item.isPending) return <span className={MUTED}>{NAME_PLACEHOLDER}</span>;
-  if (item.isError || !item.data) return <Unknown what="item" />;
-  return <>{item.data.node.key}</>;
-}
-
-/** A dependency by the keys of its two items, predecessor first; one whose ends are not known is
- * named neutrally. */
-function DependencySubject({ id, ends }: { id: string; ends: DependencyEnds }) {
-  const found = ends.get(id);
-  if (!found) return <span className={MUTED}>a dependency</span>;
-  return (
-    <span>
-      dependency <ItemKey id={found.from} /> → <ItemKey id={found.to} />
-    </span>
-  );
-}
-
 /**
  * What an entry of the feed is about. An item is a link to its detail panel; a deleted or hidden
- * item, a project and the other entities are text; a dependency is named by the keys of its two
- * items. An entry the history could not place under an entity says so, in a neutral form.
+ * item, a project and the other entities are text; a dependency is its two items, predecessor
+ * first, each like any item, and nothing when the loaded entries do not hold them. An entry the
+ * history could not place under an entity says so, in a neutral form.
  */
 export function EntitySubject({
   entity,
@@ -141,8 +122,15 @@ export function EntitySubject({
     }
     case "view":
       return "a saved view";
-    case "dependency":
-      return <DependencySubject ends={ends} id={entity.id} />;
+    case "dependency": {
+      const found = ends.get(entity.id);
+      if (!found) return null;
+      return (
+        <>
+          <NodeSubject id={found.from} /> → <NodeSubject id={found.to} />
+        </>
+      );
+    }
     case "unplaced":
       return <span className={MUTED}>other changes</span>;
   }

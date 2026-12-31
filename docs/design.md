@@ -341,7 +341,19 @@ people, fields, workflows and deleted things are rows.
   in muted text. The rows are in two columns where the section is 512 px wide or more.
 - **Loading** (6.9): skeletons of the title, the chip row and the description.
 - History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
-  hover), Small and muted except for the names and values.
+  hover), Small and muted except for the names and values. The Activity page draws the same
+  entries, each with what it is about.
+  - The icon tells the kind of change: created, edited, moved, status, people, attachment,
+    dependency, deleted or restored.
+  - An entry says what happened once. A change of one property is one line ("Priority: urgent →
+    high"). What the command did ("Created the item", "Removed an attachment") is said only where
+    it adds something to the changes under it.
+  - A creation reads "Created the item" and lists the values a person set, not the item's ID, key,
+    kind or place.
+  - An edit of the description reads "Edited the description", with the size of the change muted.
+  - A dependency names both its items by key and title, predecessor first, each a link that opens
+    the item (a deleted or hidden one is text). Where the loaded history does not hold the two
+    items, the entry names none.
 - **Attachments** are a section of the content, under the dependencies: the section header with
   the name, the count and the add action ("Add attachment", which opens the system's file dialog
   for one or more files), then one row for each file, separated by hairlines.
