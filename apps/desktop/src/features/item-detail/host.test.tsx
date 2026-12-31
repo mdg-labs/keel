@@ -8,7 +8,8 @@ import { change, entry } from "@/features/history/test-fixtures";
 import { renderApp } from "@/features/shell/render-app";
 import { openWorkspace, query } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
-import { field } from "@/test/mock-core";
+import { field, PERSON } from "@/test/mock-core";
+import { setViewport } from "@/test/viewport";
 import { seed } from "./hierarchy/test-harness";
 
 beforeEach(() => {
@@ -58,6 +59,60 @@ describe("the hierarchy section in the detail panel of the app", () => {
     await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
     expect(router.state.location.search).not.toHaveProperty("item", "t1");
   });
+});
+
+describe("the layout of the detail panel of the app", () => {
+  afterEach(async () => {
+    await setViewport(640, 480);
+  });
+
+  for (const view of ["list", "board"]) {
+    it(`opens an item from the ${view} in one column, and at 1024 by 768 shows the description`, async () => {
+      await setViewport(1024, 768);
+      const core = seed();
+      const item = core.state.items.find((candidate) => candidate.id === "t1")!;
+      item.priority = "high";
+      item.start_date = "2026-03-10";
+      item.due_date = "2026-04-02";
+      item.assignees = [PERSON];
+      const fields = ["text", "number", "date", "url", "checkbox", "person"] as const;
+      core.state.fields.push(...fields.map((type, at) => field(`f${at}`, `Field ${type}`, type)));
+      core.state.projects[0]!.enabled_fields = fields.map((_, at) => `f${at}`);
+      core.state.descriptions.set("t1", "First line\nSecond line\nThird line");
+      const { router } = await renderApp(`/projects/p1/${view}`);
+      await page.getByRole("button", { name: "Write the docs", exact: true }).click();
+      await expect.element(page.getByRole("textbox", { name: "Title" })).toHaveValue("Write the docs");
+      expect(router.state.location.search).toMatchObject({ item: "t1" });
+      await expect.element(page.getByRole("textbox", { name: "Field text", exact: true })).toBeInTheDocument();
+      await expect.element(page.getByText("Third line", { exact: true })).toBeInTheDocument();
+
+      expect(document.querySelector("[data-slot=drawer-popup] aside")).toBeNull();
+      const sections = () =>
+        [...document.querySelectorAll<HTMLElement>("section[data-slot^=item-detail-]")].map((section) => ({
+          slot: section.dataset.slot,
+          left: section.getBoundingClientRect().left,
+          width: section.getBoundingClientRect().width,
+        }));
+      expect(sections().map((section) => section.slot)).toEqual([
+        "item-detail-description",
+        "item-detail-hierarchy",
+        "item-detail-dependencies",
+        "item-detail-attachments",
+        "item-detail-customFields",
+      ]);
+      expect(new Set(sections().map((section) => `${section.left}:${section.width}`)).size).toBe(1);
+
+      // Without scrolling, the lines of the description are what is at their place on the screen.
+      const lines = [...document.querySelectorAll<HTMLElement>(".cm-line")].slice(0, 3);
+      expect(lines).toHaveLength(3);
+      // The panel slides in, so each line is measured where it is by then.
+      const onScreen = (line: HTMLElement) => {
+        const box = line.getBoundingClientRect();
+        return box.bottom <= 768 && line.contains(document.elementFromPoint(box.left + 2, box.top + box.height / 2));
+      };
+      for (const line of lines) await expect.poll(() => onScreen(line)).toBe(true);
+    });
+  }
 });
 
 describe("the parent in the breadcrumb of the detail panel of the app", () => {

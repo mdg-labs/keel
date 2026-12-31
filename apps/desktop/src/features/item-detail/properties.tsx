@@ -1,5 +1,6 @@
-import { type ReactNode, useState } from "react";
-import { AvatarStack, PriorityMark, StatusMark } from "@/components/marks";
+import { CalendarCheckIcon, CalendarPlusIcon } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+import { AvatarStack, ChipButton, PriorityMark, StatusMark } from "@/components/marks";
 import { Popover, PopoverPopup, PopoverTrigger } from "@/components/ui/popover";
 import { AssigneesEditor, personName } from "@/features/items/editors/assignees";
 import { DateText } from "@/features/items/date-text";
@@ -17,8 +18,8 @@ import type {
   Workflow_Serialize,
 } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
-import { cn } from "@/lib/utils";
-import { NoValue, PropertyList, PropertyRow, ValueButton } from "./property-row";
+import { formatRelativeDate } from "@/lib/relative-date";
+import { PanelSection } from "./panel-section";
 import type { EditField } from "./use-item-edits";
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -30,13 +31,15 @@ const PRIORITIES: Record<Priority, string> = {
   urgent: "Urgent",
 };
 
-/** The mark is decorative where the value's name is shown beside it, so it is not read twice. */
-function Decorative({ children }: { children: ReactNode }) {
-  return (
-    <span aria-hidden className="inline-flex shrink-0">
-      {children}
-    </span>
-  );
+/** The properties that are chips, in the order of the row. */
+const CHIPS = ["status", "priority", "assignees", "start_date", "due_date"] as const satisfies readonly EditField[];
+type ChipField = (typeof CHIPS)[number];
+
+const CHIP_FIT = "min-w-0 max-w-56 aria-invalid:border-destructive/64";
+
+/** What a chip with no value reads: the property's name, muted. */
+function Unset({ property }: { property: string }) {
+  return <span className="min-w-0 truncate text-muted-foreground">{property}</span>;
 }
 
 function Stamp({
@@ -58,20 +61,6 @@ function Stamp({
   );
 }
 
-/** A date property's value: the day relative to `today`, in the overdue colour when a due date is past and not done. */
-function DateValue({
-  date,
-  today,
-  overdue = false,
-}: {
-  date: LocalDate | null;
-  today: LocalDate;
-  overdue?: boolean;
-}) {
-  if (date === null) return <NoValue />;
-  return <DateText className={cn(overdue && "text-overdue")} date={date} today={today} />;
-}
-
 /** Whether a due date is before `today` in a status that is not done: the due date of finished work is not late. */
 function isOverdue(
   due: LocalDate | null,
@@ -81,13 +70,18 @@ function isOverdue(
   return due !== null && category !== "done" && due < today;
 }
 
-function AssigneesValue({
+/** What marks a chip as invalid while the core's refusal of its last edit is on show. */
+type Invalid = { "aria-invalid"?: true; "aria-describedby"?: string };
+
+function AssigneesChip({
   assignees,
   people,
+  invalid,
   onChange,
 }: {
   assignees: readonly PersonId[];
   people: ReadonlyMap<PersonId, Person_Serialize>;
+  invalid: Invalid;
   onChange: (persons: PersonId[]) => void;
 }) {
   const readOnly = useReadOnly();
@@ -98,26 +92,30 @@ function AssigneesValue({
       <PopoverTrigger
         disabled={readOnly}
         render={
-          <ValueButton
+          <ChipButton
+            {...invalid}
             aria-label={`Assignees${names.length > 0 ? `: ${names.join(", ")}` : ""}`}
+            className={CHIP_FIT}
             disabled={readOnly}
+            icon={
+              <AvatarStack
+                people={assignees.map((id) => {
+                  const person = people.get(id);
+                  return {
+                    id,
+                    name: personName(person),
+                    initials: person && !person.tombstone ? undefined : "?",
+                  };
+                })}
+              />
+            }
           />
         }
       >
-        {assignees.length > 0 ? (
-          <AvatarStack
-            people={assignees.map((id) => {
-              const person = people.get(id);
-              return {
-                id,
-                name: personName(person),
-                initials: person && !person.tombstone ? undefined : "?",
-              };
-            })}
-            size="large"
-          />
+        {names.length > 0 ? (
+          <span className="min-w-0 truncate">{names.length > 1 ? `${names.length} people` : names[0]}</span>
         ) : (
-          <NoValue />
+          <Unset property="Assignees" />
         )}
       </PopoverTrigger>
       <PopoverPopup align="start">
@@ -137,18 +135,60 @@ function AssigneesValue({
   );
 }
 
+/** A date property as a chip that opens the calendar; its name carries the day it shows. */
+function DateChip({
+  property,
+  icon,
+  date,
+  today,
+  overdue,
+  invalid,
+  onChange,
+}: {
+  property: string;
+  icon: ReactNode;
+  date: LocalDate | null;
+  today: LocalDate;
+  overdue?: boolean;
+  invalid: Invalid;
+  onChange: (date: LocalDate | null) => void;
+}) {
+  return (
+    <DateEditor
+      label={property}
+      onChange={onChange}
+      trigger={
+        <ChipButton
+          {...invalid}
+          aria-label={date === null ? property : `${property}: ${formatRelativeDate(date, today)}`}
+          className={CHIP_FIT}
+          icon={icon}
+          overdue={overdue}
+        >
+          {date === null ? (
+            <Unset property={property} />
+          ) : (
+            <DateText className="truncate" date={date} today={today} />
+          )}
+        </ChipButton>
+      }
+      value={date}
+    />
+  );
+}
+
 /**
- * The properties of an item as one list of property rows: the built-in ones, then `fields` (the
- * custom fields, whose rows are the same), and who created and last changed the item at the end.
+ * The key properties of an item as one row of chips under its title, each opening its editor: the
+ * status, the priority, the assignees and both dates. An unset one reads as its name. The core's
+ * refusal of an edit is shown under the row and marks its chip.
  */
-export function ItemProperties({
+export function ItemChips({
   detail,
   workflow,
   statuses,
   people,
   errors,
   onEdit,
-  fields,
   today: reference,
 }: {
   detail: ItemDetail_Serialize;
@@ -163,7 +203,6 @@ export function ItemProperties({
     dueDate: (date: string | null) => void;
     assignees: (persons: PersonId[]) => void;
   };
-  fields?: ReactNode;
   /** The day dates are shown relative to and overdue is judged on; the current local day by default. */
   today?: LocalDate;
 }) {
@@ -171,93 +210,108 @@ export function ItemProperties({
   const today = reference ?? toLocalDate(new Date());
   const readOnly = useReadOnly();
   const status = statuses.find((candidate) => candidate.id === shown_status);
+  const id = useId();
+  const invalid = (field: ChipField): Invalid =>
+    errors[field] ? { "aria-invalid": true, "aria-describedby": `${id}-${field}` } : {};
   return (
-    <div className="flex flex-col gap-1">
-      <PropertyList>
-        <PropertyRow error={errors.status} label="Status">
-          <StatusEditor
-            onChange={onEdit.status}
-            statuses={statuses}
-            transitions={workflow?.transitions ?? null}
-            trigger={
-              <ValueButton aria-label="Status" disabled={readOnly}>
-                {status ? (
-                  <>
-                    <Decorative>
-                      <StatusMark
-                        category={status.category}
-                        className="opacity-100"
-                        color={status.color}
-                        label={status.name}
-                      />
-                    </Decorative>
-                    <span className="truncate">{status.name}</span>
-                  </>
-                ) : (
-                  <NoValue />
-                )}
-              </ValueButton>
-            }
-            value={shown_status}
-          />
-        </PropertyRow>
-        <PropertyRow error={errors.priority} label="Priority">
-          <PriorityEditor
-            onChange={onEdit.priority}
-            trigger={
-              <ValueButton aria-label="Priority" disabled={readOnly}>
-                {node.priority ? (
-                  <>
-                    <Decorative>
-                      <PriorityMark className="opacity-100" priority={node.priority} />
-                    </Decorative>
-                    <span className="truncate">{PRIORITIES[node.priority]}</span>
-                  </>
-                ) : (
-                  <NoValue />
-                )}
-              </ValueButton>
-            }
-            value={node.priority}
-          />
-        </PropertyRow>
-        <PropertyRow error={errors.start_date} label="Start date">
-          <DateEditor
-            label="Start date"
-            onChange={onEdit.startDate}
-            trigger={
-              <ValueButton aria-label="Start date">
-                <DateValue date={node.start_date} today={today} />
-              </ValueButton>
-            }
-            value={node.start_date}
-          />
-        </PropertyRow>
-        <PropertyRow error={errors.due_date} label="Due date">
-          <DateEditor
-            label="Due date"
-            onChange={onEdit.dueDate}
-            trigger={
-              <ValueButton aria-label="Due date">
-                <DateValue
-                  date={node.due_date}
-                  overdue={isOverdue(node.due_date, status?.category, today)}
-                  today={today}
-                />
-              </ValueButton>
-            }
-            value={node.due_date}
-          />
-        </PropertyRow>
-        <PropertyRow error={errors.assignees} label="Assignees">
-          <AssigneesValue assignees={node.assignees} onChange={onEdit.assignees} people={people} />
-        </PropertyRow>
-      </PropertyList>
-      {fields}
-      <div className="mt-2 flex flex-col gap-1">
-        <Stamp at={node.audit.created_at} by={node.audit.created_by} label="Created" people={people} />
-        <Stamp at={node.audit.updated_at} by={node.audit.updated_by} label="Updated" people={people} />
+    <div className="flex flex-col gap-1" data-slot="item-detail-properties">
+      <div aria-label="Properties" className="flex flex-wrap items-center gap-x-1.5 gap-y-2" role="group">
+        <StatusEditor
+          onChange={onEdit.status}
+          statuses={statuses}
+          transitions={workflow?.transitions ?? null}
+          trigger={
+            <ChipButton
+              {...invalid("status")}
+              aria-label="Status"
+              className={CHIP_FIT}
+              disabled={readOnly}
+              icon={
+                status ? (
+                  <StatusMark category={status.category} color={status.color} label={status.name} />
+                ) : undefined
+              }
+            >
+              {status ? <span className="min-w-0 truncate">{status.name}</span> : <Unset property="Status" />}
+            </ChipButton>
+          }
+          value={shown_status}
+        />
+        <PriorityEditor
+          onChange={onEdit.priority}
+          trigger={
+            <ChipButton
+              {...invalid("priority")}
+              aria-label="Priority"
+              className={CHIP_FIT}
+              disabled={readOnly}
+              icon={<PriorityMark priority={node.priority} />}
+            >
+              {node.priority ? (
+                <span className="min-w-0 truncate">{PRIORITIES[node.priority]}</span>
+              ) : (
+                <Unset property="Priority" />
+              )}
+            </ChipButton>
+          }
+          value={node.priority}
+        />
+        <AssigneesChip
+          assignees={node.assignees}
+          invalid={invalid("assignees")}
+          onChange={onEdit.assignees}
+          people={people}
+        />
+        <DateChip
+          date={node.start_date}
+          icon={<CalendarPlusIcon />}
+          invalid={invalid("start_date")}
+          onChange={onEdit.startDate}
+          property="Start date"
+          today={today}
+        />
+        <DateChip
+          date={node.due_date}
+          icon={<CalendarCheckIcon />}
+          invalid={invalid("due_date")}
+          onChange={onEdit.dueDate}
+          overdue={isOverdue(node.due_date, status?.category, today)}
+          property="Due date"
+          today={today}
+        />
       </div>
+      {CHIPS.map((field) =>
+        errors[field] ? (
+          <p className="text-destructive-foreground text-xs" id={`${id}-${field}`} key={field} role="alert">
+            {errors[field]}
+          </p>
+        ) : null,
+      )}
     </div>
+  );
+}
+
+/**
+ * The "Fields" section: `children` (the property rows of the custom fields), then who created and
+ * last changed the item, on one line where there is room for it.
+ */
+export function ItemFieldsSection({
+  detail,
+  people,
+  children,
+}: {
+  detail: ItemDetail_Serialize;
+  people: ReadonlyMap<PersonId, Person_Serialize>;
+  children: ReactNode;
+}) {
+  const { audit } = detail.node;
+  return (
+    <PanelSection title="Fields">
+      {children}
+      <div className="flex flex-wrap gap-x-4 pt-2" data-slot="item-detail-stamps">
+        <Stamp at={audit.created_at} by={audit.created_by} label="Created" people={people} />
+        <Stamp at={audit.updated_at} by={audit.updated_by} label="Updated" people={people} />
+      </div>
+    </PanelSection>
   );
 }

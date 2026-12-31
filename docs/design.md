@@ -143,7 +143,7 @@ A 4 px grid. The sizes that recur:
 | Default control (forms, dialogs) | 32 px high |
 | Chip | 22 px high |
 | Icon | 14 px in rows, cards, chips and toolbars; 16 px in the sidebar and in empty states' buttons |
-| Avatar | 20 px in rows and cards; 24 px in the detail panel |
+| Avatar | 20 px in rows, cards and chips, those of the detail panel included; no surface uses the 24 px large size |
 | Card padding | 12 px; gap between cards 6 px; gap between lanes 12 px |
 | Pane padding | 0 for lists and boards (they run edge to edge); 32 px for reading pages (settings) |
 | Radius | 6 px controls and chips, 8 px cards and inputs, 10 px popups and dialogs, 12 px lanes |
@@ -295,9 +295,10 @@ people, fields, workflows and deleted things are rows.
 
 ### 6.5 Detail panel
 
-- A side panel 720 px wide; from a window width of 1280 px it has two columns: the content on the
-  left and a 256 px **properties rail** on the right. Narrower, the properties sit above the
-  content.
+- A side panel 720 px wide, and the whole window when that is narrower, in **one column** at every
+  window width: there is no properties rail.
+- The view behind the panel stays readable: its backdrop dims it with 32% black and does not blur
+  it. Other drawers and dialogs keep their own backdrop.
 - Its header bar: the path to the item as a breadcrumb (the project, the items above, then the key),
   then actions and close. Each crumb opens what it names, and the key copies on click; the key never
   wraps or truncates.
@@ -314,14 +315,34 @@ people, fields, workflows and deleted things are rows.
   - In a read-only workspace the crumbs still open what they name and the moving entries are
     disabled.
 - The title is a borderless field in Item title size.
-- A property is a row: label in Small, muted, 96 px wide; value as a ghost button 28 px high that
-  opens its editor. An empty value reads "None" in muted text. Custom fields are properties like
-  the built-in ones.
-- Sections (Description, Sub-items, and others) start with a 28 px section header: Title-weight UI
-  text and the section's add action.
+- Under the title is one row of **chips** (5.3) for the key properties, in this order: status,
+  priority, assignees, start date, due date. Each is a button and a tab stop that opens the
+  property's editor, and the row wraps where it does not fit.
+  - An unset property reads as its name in muted text ("Priority", "Due date"), as in the "New
+    item" dialog (6.7).
+  - Status and priority carry their marks (5.1, 5.2). Assignees are the avatar stack, 20 px in the
+    chip, and the name, or how many there are. The dates have the dialog's two icons and are
+    written as in section 9; an overdue due date uses `--overdue`.
+  - A refusal of the core is one line under the row, and the chip it is about is marked invalid. In
+    a read-only workspace the chips are disabled.
+  - The alerts of the item's markers (section 5) follow the row.
+- The content is two tabs, "Details" and "History". Details holds the sections in this order:
+  Description, Sub-items, Dependencies, Attachments, Fields.
+- Sections start with a 28 px section header: Title-weight UI text, an optional count and the
+  section's add action.
+  - A section with nothing in it is its header line with its add action and nothing else: no line
+    that says it is empty, and no count of zero.
+  - "Sub-items" says in its header how many of the items are done ("1 of 4 done") once there is at
+    least one.
+  - "Dependencies" shows its "Depends on" and "Blocks" groups only when they hold something.
+- **Fields** holds the custom fields and, after them, one line that says who created and who last
+  updated the item. A field is a property row: label in Small, muted, 96 px wide; value as a ghost
+  button 28 px high that opens its editor, or a field typed in place. An empty value reads "None"
+  in muted text. The rows are in two columns where the section is 512 px wide or more.
+- **Loading** (6.9): skeletons of the title, the chip row and the description.
 - History is a timeline: a small icon per entry, who, what changed, when (relative, exact on
   hover), Small and muted except for the names and values.
-- **Attachments** are a section of the content, under the description: the section header with
+- **Attachments** are a section of the content, under the dependencies: the section header with
   the name, the count and the add action ("Add attachment", which opens the system's file dialog
   for one or more files), then one row for each file, separated by hairlines.
   - A row is a file icon (14 px, muted), the file name in UI size, which truncates and is full in
@@ -351,7 +372,7 @@ people, fields, workflows and deleted things are rows.
     `--warning-foreground` in place of the size, and has Open and Save as… disabled.
   - A file that cannot be attached, opened or saved is a toast with the file's name and the core's
     reason.
-  - **States (6.9).** Empty: one line, "No attachments". Loading: after 200 ms, skeletons in the
+  - **States (6.9).** Empty: the header alone. Loading: after 200 ms, skeletons in the
     shape of rows. Error: "The attachments could not be loaded", the message and "Try again". In a
     read-only workspace the add action and Remove are disabled and files cannot be dropped.
 

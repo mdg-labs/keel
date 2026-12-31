@@ -27,9 +27,11 @@ export type FieldsActions = {
 
 function LoadingFields() {
   return (
-    <div aria-label="Loading custom fields" className="flex flex-col gap-1" role="status">
-      <PropertyRowSkeleton />
-      <PropertyRowSkeleton />
+    <div aria-label="Loading custom fields" role="status">
+      <PropertyList>
+        <PropertyRowSkeleton />
+        <PropertyRowSkeleton />
+      </PropertyList>
     </div>
   );
 }
@@ -136,7 +138,7 @@ export function ItemFields({
   if (!fields.data || !people.data) return <LoadingFields />;
   if (fields.data.length === 0) {
     return (
-      <div className="mt-2 flex flex-col items-start gap-1 border-t pt-3">
+      <div className="flex flex-col items-start gap-1">
         <p className="font-medium text-ui">No custom fields enabled for this project</p>
         <p className="text-muted-foreground text-xs">
           Custom fields are enabled in the project's settings.

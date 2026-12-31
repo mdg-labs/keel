@@ -171,7 +171,7 @@ export function ItemAttachments({ detail }: { detail: ItemDetail_Serialize }) {
 
   let body: ReactNode;
   if (attachments.length === 0) {
-    body = <p className="px-2 py-1 text-muted-foreground text-ui">No attachments</p>;
+    body = null;
   } else if (missing.isError) {
     body = (
       <ErrorState
@@ -220,7 +220,7 @@ export function ItemAttachments({ detail }: { detail: ItemDetail_Serialize }) {
             onClick={() => add("dialog")}
           />
         }
-        count={attachments.length}
+        count={attachments.length > 0 ? attachments.length : undefined}
         title="Attachments"
       >
         {body}

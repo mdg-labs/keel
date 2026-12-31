@@ -1,5 +1,6 @@
 import { SearchXIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type MouseEvent, type ReactNode, useState } from "react";
+import { flushSync } from "react-dom";
 import { Drawer, DrawerPanel, DrawerPopup, DrawerTitle } from "@/components/ui/drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
@@ -11,13 +12,12 @@ import type { ItemDetail_Serialize, NodeId } from "@/lib/bindings.gen";
 import type { CoreError } from "@/lib/core";
 import { useCoreQuery } from "@/lib/use-core";
 import { ItemHeaderBar, ItemTitle, PanelBar, type PathActions } from "./header";
-import { ItemProperties } from "./properties";
-import { PropertyRowSkeleton } from "./property-row";
+import { ItemChips, ItemFieldsSection } from "./properties";
 import { useDetailLookups } from "./use-detail-lookups";
 import { useItemEdits } from "./use-item-edits";
 
 /** The sections later items fill, in the order the panel shows them. */
-export const ITEM_DETAIL_SLOTS = ["hierarchy", "dependencies", "customFields", "description", "attachments", "history"] as const;
+export const ITEM_DETAIL_SLOTS = ["description", "hierarchy", "dependencies", "attachments", "customFields", "history"] as const;
 export type ItemDetailSlot = (typeof ITEM_DETAIL_SLOTS)[number];
 type SlotFunction = (detail: ItemDetail_Serialize) => ReactNode;
 /**
@@ -37,16 +37,23 @@ export type ItemDetailSlots = Partial<
 /** The tabs of the panel are compact controls: 28 px high, in UI size (docs/design.md sections 3 and 4). */
 const TAB = "h-7 text-ui sm:h-7 sm:text-ui";
 
-/** What the panel shows while it loads: the shape of the title and of the property rows. */
+/** The widths of the chips a loading panel stands in for: status, priority, assignees and both dates. */
+const CHIP_SKELETONS = ["w-20", "w-20", "w-24", "w-24", "w-24"];
+
+/** What the panel shows while it loads: the shape of the title, of the chips and of the description. */
 function LoadingDetail() {
   return (
     <Delayed>
       <div aria-label="Loading item" className="flex flex-col gap-4" role="status">
         <Skeleton className="h-7 w-2/3" />
-        <div className="flex flex-col gap-1">
-          {[0, 1, 2, 3, 4].map((row) => (
-            <PropertyRowSkeleton key={row} />
+        <div className="flex flex-wrap gap-1.5">
+          {CHIP_SKELETONS.map((width, chip) => (
+            <Skeleton className={`h-5.5 rounded-control ${width}`} key={chip} />
           ))}
+        </div>
+        <div className="flex flex-col gap-2">
+          <Skeleton className="h-3 w-20" />
+          <Skeleton className="h-28 w-full" />
         </div>
       </div>
     </Delayed>
@@ -80,6 +87,13 @@ function ItemBody({
   const { node } = detail;
   const read = useItemMarkers([[node.id]]);
   const markers = read.byItem.get(node.id);
+  const [tab, setTab] = useState("details");
+
+  // A fix offered by a marker alert works on what the Details tab holds ("Fill in" focuses a
+  // custom field), and that content is not mounted while History is shown.
+  function showDetails(event: MouseEvent) {
+    if ((event.target as Element).closest("button")) flushSync(() => setTab("details"));
+  }
 
   // A failed refresh of what was loaded is shown beside the editors, which stay mounted with what
   // is typed in them; the full error replaces the panel only while there is nothing to show.
@@ -116,47 +130,22 @@ function ItemBody({
     ) : null;
   };
   const history = section("history");
-  const properties = (
-    <ItemProperties
-      detail={detail}
-      errors={errors}
-      fields={section("customFields")}
-      onEdit={{
-        status: (status) => void run("status", { type: "set_status", id: node.id, status }),
-        priority: (priority) =>
-          void run("priority", {
-            type: "update_item",
-            id: node.id,
-            priority: priority === null ? { type: "clear" } : { type: "set", value: priority },
-          }),
-        startDate: (date) =>
-          void run("start_date", {
-            type: "update_item",
-            id: node.id,
-            start_date: date === null ? { type: "clear" } : { type: "set", value: date },
-          }),
-        dueDate: (date) =>
-          void run("due_date", {
-            type: "update_item",
-            id: node.id,
-            due_date: date === null ? { type: "clear" } : { type: "set", value: date },
-          }),
-        assignees: (persons) =>
-          void run("assignees", { type: "set_assignees", id: node.id, persons }),
-      }}
-      people={lookups.people}
-      statuses={lookups.statuses}
-      workflow={lookups.workflow}
-    />
-  );
-  const sections = ITEM_DETAIL_SLOTS.filter(
-    (slot) => slot !== "history" && slot !== "customFields",
-  ).map(section);
+  const sections = ITEM_DETAIL_SLOTS.filter((slot) => slot !== "history").map((slot) => {
+    if (slot !== "customFields") return section(slot);
+    const given = slots.customFields;
+    return (
+      <section data-slot="item-detail-customFields" key={slot}>
+        <ItemFieldsSection detail={detail} people={lookups.people}>
+          {typeof given === "function" ? given(detail) : given}
+        </ItemFieldsSection>
+      </section>
+    );
+  });
 
   // The sections stay the default view; history is a second tab, whose content is not mounted
   // (and so asks the core for nothing) until it is opened.
   const content = history ? (
-    <Tabs defaultValue="details">
+    <Tabs onValueChange={(next) => setTab(next as string)} value={tab}>
       <TabsList size="sm" variant="underline">
         <TabsTab className={TAB} value="details">
           Details
@@ -176,8 +165,6 @@ function ItemBody({
     <div className="flex flex-col gap-6">{sections}</div>
   );
 
-  // From a window width of 1280 px the properties are a 256 px rail at the right with a hairline
-  // at its left; narrower they sit between the title and the content.
   return (
     <>
       {dropTarget?.(detail)}
@@ -188,8 +175,8 @@ function ItemBody({
         pathActions={pathActions}
       />
       <DrawerPanel className="min-h-0 flex-1 touch-auto overflow-y-auto p-0" scrollable={false}>
-        <div className="grid min-h-full grid-cols-1 xl:grid-cols-[minmax(0,1fr)_16rem] xl:grid-rows-[auto_1fr]">
-          <div className="px-4 pt-4 pb-2 xl:col-start-1 xl:row-start-1">
+        <div className="flex flex-col gap-3 p-4">
+          <div className="flex flex-col gap-2">
             {refresh ? (
               <ErrorState
                 error={refresh.error}
@@ -209,19 +196,42 @@ function ItemBody({
               node={node}
               onRename={(title) => run("title", { type: "update_item", id: node.id, title })}
             />
-            <ItemMarkerAlerts detail={detail} markers={markers} />
-            {read.error ? (
-              <ItemMarkersHint className="mt-1" error={read.error} onRetry={read.retry} />
-            ) : null}
+            <ItemChips
+              detail={detail}
+              errors={errors}
+              onEdit={{
+                status: (status) => void run("status", { type: "set_status", id: node.id, status }),
+                priority: (priority) =>
+                  void run("priority", {
+                    type: "update_item",
+                    id: node.id,
+                    priority: priority === null ? { type: "clear" } : { type: "set", value: priority },
+                  }),
+                startDate: (date) =>
+                  void run("start_date", {
+                    type: "update_item",
+                    id: node.id,
+                    start_date: date === null ? { type: "clear" } : { type: "set", value: date },
+                  }),
+                dueDate: (date) =>
+                  void run("due_date", {
+                    type: "update_item",
+                    id: node.id,
+                    due_date: date === null ? { type: "clear" } : { type: "set", value: date },
+                  }),
+                assignees: (persons) =>
+                  void run("assignees", { type: "set_assignees", id: node.id, persons }),
+              }}
+              people={lookups.people}
+              statuses={lookups.statuses}
+              workflow={lookups.workflow}
+            />
+            <div className="empty:hidden" onClickCapture={showDetails}>
+              <ItemMarkerAlerts detail={detail} markers={markers} />
+            </div>
+            {read.error ? <ItemMarkersHint error={read.error} onRetry={read.retry} /> : null}
           </div>
-          <aside
-            aria-label="Properties"
-            className="border-b px-4 py-3 xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:border-s xl:border-b-0 xl:px-3"
-            data-slot="item-detail-properties"
-          >
-            {properties}
-          </aside>
-          <div className="px-4 pt-2 pb-4 xl:col-start-1 xl:row-start-2">{content}</div>
+          {content}
         </div>
       </DrawerPanel>
     </>
@@ -280,9 +290,10 @@ function ItemContent({
 }
 
 /**
- * The side panel of an item, 720 px wide: open while `itemId` is set, closed by Esc, the close
- * button or a click outside (`onClose`). `slots` fill the sections other features own; the custom
- * fields join the properties, the others are the content.
+ * The side panel of an item, 720 px wide and one column: open while `itemId` is set, closed by
+ * Esc, the close button or a click outside (`onClose`). `slots` fill the sections other features
+ * own; the custom fields are the rows of the "Fields" section. The view behind is dimmed and not
+ * blurred, so that it can still be read.
  */
 export function ItemDetailPanel({
   itemId,
@@ -301,7 +312,7 @@ export function ItemDetailPanel({
       open={itemId !== undefined}
       position="right"
     >
-      <DrawerPopup className="w-full max-w-[720px]">
+      <DrawerPopup backdropProps={{ className: "backdrop-blur-none" }} className="w-full max-w-[720px]">
         <DrawerTitle className="sr-only">Item details</DrawerTitle>
         {itemId !== undefined ? (
           <ItemContent itemId={itemId} key={itemId} onClose={onClose} slots={slots} />

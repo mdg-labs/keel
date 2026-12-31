@@ -4,9 +4,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-/** The list of property rows of an item: the built-in properties, then the custom fields. */
+/** A list of property rows: in two columns where the place it is in is 512 px wide or more. */
 export function PropertyList({ className, ...props }: ComponentProps<"dl">) {
-  return <dl className={cn("flex flex-col gap-1", className)} data-slot="property-list" {...props} />;
+  return (
+    <div className="@container">
+      <dl
+        className={cn("grid grid-cols-1 gap-x-6 gap-y-1 @lg:grid-cols-2", className)}
+        data-slot="property-list"
+        {...props}
+      />
+    </div>
+  );
 }
 
 /**

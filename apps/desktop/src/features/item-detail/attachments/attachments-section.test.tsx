@@ -120,11 +120,12 @@ describe("the list", () => {
     await expect.element(page.getByText(formatTimestamp(added), { exact: true })).toBeVisible();
   });
 
-  it("says when there are no attachments, and asks the shell about none", async () => {
+  it("is its header and the add action alone without attachments, and asks the shell about none", async () => {
     const shell = seed();
     await open();
-    await expect.element(page.getByText("No attachments", { exact: true })).toBeVisible();
     await expect.element(addButton()).toBeEnabled();
+    expect(section().textContent).toBe("Attachments");
+    expect(section().querySelector("[data-slot=panel-section]")!.children).toHaveLength(1);
     expect(shell.callsOf("attachment_missing")).toHaveLength(0);
   });
 
@@ -147,7 +148,6 @@ describe("the list", () => {
     await open();
     await expect.element(page.getByText("The attachments could not be loaded")).toBeVisible();
     expect(section().textContent).toContain("the attachment folder cannot be read");
-    expect(section().textContent).not.toContain("No attachments");
     await page.getByRole("button", { name: "Try again" }).click();
     await expect.poll(names).toEqual(["plan.pdf"]);
   });
@@ -425,7 +425,7 @@ describe("removing", () => {
     await open();
     await removeButton("lost.txt").click();
     await expect.poll(toasts).toEqual(["Attachment removed"]);
-    await expect.element(page.getByText("No attachments", { exact: true })).toBeVisible();
+    await expect.poll(() => section().textContent).toBe("Attachments");
     await expect.element(page.getByRole("button", { name: "Undo" })).not.toBeInTheDocument();
     await expect.poll(() => document.activeElement?.getAttribute("aria-label")).toBe("Add attachment");
   });

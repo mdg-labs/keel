@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { GHOST_FIELD, WithTooltip } from "../property-row";
 import { type EditorProps, useDraft } from "./field-value";
 
-/** The steppers of a number field, narrow so that the number keeps its room in the rail. */
+/** The steppers of a number field, narrow so that the number keeps its room in a property row. */
 const STEP = "px-1.5 in-data-[size=sm]:px-1.5";
 
 /**
