@@ -239,8 +239,11 @@
 //! holds. The workspace then opens read-only, neither migrated nor indexed, queries answer from
 //! the document, and [`Core::execute`] returns [`KeelError::DamagedSnapshot`], whose message names
 //! the file ([`Core::damaged_snapshot_notice`]). This holds for every open: [`Core::open`],
-//! [`Core::open_as_agent`] and the reopen after a failed write. The `keel-store` persistence docs
-//! have what such an open leaves as it is.
+//! [`Core::open_as_agent`] and the reopen after a failed write or compaction. A compaction fails,
+//! writing no snapshot and removing nothing, on such a file numbered above the snapshot the
+//! core's document is based on; when that file is the newest, the reopen that follows is how a
+//! running core comes to say it. The `keel-store` persistence docs have what such an open leaves
+//! as it is.
 //!
 //! # Compaction
 //!

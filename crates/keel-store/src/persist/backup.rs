@@ -370,7 +370,12 @@ impl Store {
             None
         };
         let mut doc = WorkspaceDoc::from_snapshot(&self.doc.export_snapshot()?)?;
-        for (_, mut newer) in snapshot::load_newer(&self.layout, self.workspace, self.snapshot)? {
+        for (_, mut newer) in snapshot::load_newer(
+            &self.layout,
+            self.workspace,
+            self.snapshot,
+            snapshot::Foreign::PassOver,
+        )? {
             doc.import(&newer.export_snapshot()?)?;
         }
         #[cfg(test)]

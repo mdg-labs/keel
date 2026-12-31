@@ -10,9 +10,9 @@ mod damaged_snapshot {
     use std::path::{Path, PathBuf};
 
     use keel_core::{
-        AgentIdentity, BackupOptions, Client, Core, KeelError, PersonKind, Query, QueryResult,
-        RestoreOptions, ValidationError, WorkspaceSummary, choose_workspace, list_workspaces,
-        restore,
+        AgentIdentity, BackupOptions, Client, CompactionPolicy, Core, KeelError, PersonKind, Query,
+        QueryResult, RestoreOptions, ValidationError, WorkspaceSummary, choose_workspace,
+        list_workspaces, restore,
     };
     use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
     use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store};
@@ -414,6 +414,51 @@ mod damaged_snapshot {
         assert_eq!(core.damaged_snapshot_notice(), None);
         assert_eq!(names(&core), ["Shed"]);
         create_grace(&mut core).unwrap();
+    }
+
+    #[test]
+    fn a_command_whose_compaction_meets_another_workspaces_snapshot_leaves_it_and_tells() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        drop(create(&dir));
+        add_project(&dir, "Shed", "SHED", 200);
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let mut core = Core::open(&dir, config(1, 400).with_compaction(policy)).unwrap();
+        assert_eq!(core.damaged_snapshot_notice(), None);
+        let foreign = tmp.path("foreign");
+        drop(Core::create(&foreign, "Elsewhere", &first_person(), config(1, 900)).unwrap());
+        let newest = dir.join("doc").join("snapshot-9.bin");
+        fs::copy(foreign.join("doc").join("snapshot-1.bin"), &newest).unwrap();
+        let foreign_bytes = fs::read(&newest).unwrap();
+        let by = core.author();
+
+        // The command is acknowledged; the compaction it triggers is what fails.
+        core.execute(&by, create_project("Garden", "GRD")).unwrap();
+
+        assert_eq!(core.compaction_attempts(), 1);
+        assert!(core.is_read_only());
+        let notice = core.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("the newest snapshot doc/snapshot-9.bin belongs to another workspace"),
+            "{notice}"
+        );
+        assert_eq!(names(&core), ["Shed", "Garden"]);
+        let refused = create_grace(&mut core).unwrap_err();
+        assert!(
+            matches!(&refused, KeelError::DamagedSnapshot { message, .. } if *message == notice),
+            "{refused:?}"
+        );
+        drop(core);
+        assert_eq!(fs::read(&newest).unwrap(), foreign_bytes);
+        assert_eq!(
+            Core::open(&dir, config(1, 500))
+                .unwrap()
+                .damaged_snapshot_notice(),
+            Some(notice)
+        );
     }
 
     #[test]

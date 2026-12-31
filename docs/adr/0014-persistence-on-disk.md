@@ -5,8 +5,8 @@
   process-model spike; torn tails, damage, slot retirement and compaction settled by the M1
   persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
   creation and the bounded lock waits implemented and verified against it; an open past a damaged
-  snapshot is read-only (#277), as is one past a snapshot of another workspace (#295); dropping
-  history is open for remote peers)
+  snapshot is read-only (#277), as is one past a snapshot of another workspace (#295); no
+  compaction goes past or removes either (#316); dropping history is open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -102,17 +102,26 @@ history grows, and updates remain discrete units that a future relay can carry
      this process had let go of the lock), because a snapshot written without their changes would
      shadow them. A newer snapshot that cannot be read, or is damaged, fails the compaction,
      since it may hold changes this process lacks: another process's compaction wrote it and
-     removed the segments it holds. A newer snapshot of another workspace is passed over.
+     removed the segments it holds. A newer snapshot of another workspace fails it too (#316):
+     such a file may lie where one of those was, which nothing in the folder can tell. The failed
+     compaction has written no snapshot and removed nothing, so an open that finds the file
+     newest is read-only and says why (point 7)
+     (`a_newer_snapshot_of_another_workspace_fails_the_compaction_and_changes_nothing`).
+     `keel-core` does not fail the command whose acknowledgement triggered the compaction. It
+     opens the workspace again, and with the file newest that open is how its caller is told
+     (`a_command_whose_compaction_meets_another_workspaces_snapshot_leaves_it_and_tells` in
+     `crates/keel-core/tests/damaged_snapshot.rs`).
    - It writes the next snapshot (the number above every snapshot file in the folder), reads it
      back and compares its version with the document's. Only then does it delete the segments
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
-     ones it merged. It never deletes a newer snapshot it did not merge: a damaged one survives
-     the failed compaction
-     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`), and one of another
-     workspace survives a successful one of a store that was open before it appeared
-     (`compaction_keeps_a_newer_snapshot_it_did_not_load`); an open that finds it newest is
-     read-only (point 7). No compaction removes a damaged snapshot, so also not one that was damaged after a store loaded it
-     (`a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards`).
+     ones it merged. It never deletes a newer snapshot it did not merge
+     (`a_damaged_newer_snapshot_fails_the_compaction_and_changes_nothing`). No compaction removes
+     a snapshot that is damaged or of another workspace, so also not one that was damaged, or
+     replaced by another workspace's file, after a store loaded it
+     (`a_compaction_keeps_the_snapshot_it_loaded_that_was_damaged_afterwards`,
+     `a_compaction_keeps_the_snapshot_it_loaded_that_another_workspaces_file_replaced`). That
+     store holds what the snapshot held, writes the next one from it and tells nobody, and no
+     later open says anything of a file that lies below the snapshot it loads.
    - A segment stays when it holds an orphaned or unimportable record (point 7), or ends in
      anything but a clean end or an interrupted append with no record inside.
    - A crash at any point leaves either the previous snapshot with every segment, or the new
@@ -185,12 +194,11 @@ history grows, and updates remain discrete units that a future relay can carry
        document holds, so for a peer whose later operations are only in the damaged file the new
        changes would get the IDs of lost ones ("A log is never cut", below), and the two could not
        be brought together again if the file were recovered. Reading and exporting work.
-     - **The damaged file is never deleted or overwritten**, nor is one of another workspace by
-       such an open. A read-only open writes nothing, a
-       new snapshot takes a number above every file, a compaction fails on a newer snapshot that
-       is damaged, and no compaction removes a damaged one: a store that loaded a snapshot before
-       it was damaged holds its content, writes the next snapshot from it and keeps the file
-       (point 4).
+     - **The damaged file is never deleted or overwritten**, nor is one of another workspace. A
+       read-only open writes nothing, a new snapshot takes a number above every file, a
+       compaction fails on a newer snapshot that is damaged or of another workspace, and no
+       compaction removes either: a store that loaded a snapshot before the file became one holds
+       its content, writes the next snapshot from it and keeps the file (point 4).
      - **The way back** is the restore of a backup (point 12), which sets the folder aside with
        the passed-over file in it. A backup of a workspace that fell back past a damaged snapshot
        fails (point 10). One past a snapshot of another workspace succeeds and holds the state
@@ -395,7 +403,9 @@ history grows, and updates remain discrete units that a future relay can carry
       wrote since this one last looked. A snapshot newer than the one the document is based on
       that cannot be read or is damaged fails the backup, as it fails a compaction (point 4), also
       when the open passed it over for an older one: it may hold changes whose segments are gone
-      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). Where a log on disk cannot be read
+      (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). One of
+      another workspace is left out instead: a backup writes nothing in the folder, so it buries
+      nothing. Where a log on disk cannot be read
       (damage) or a record is orphaned (point 7), the report of the backup names it: what only that
       log holds from there on is not in the backup
       (`a_backup_says_what_of_a_damaged_log_it_does_not_hold`). The index, the lock files and the

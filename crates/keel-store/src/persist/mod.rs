@@ -92,6 +92,10 @@
 //!   workspace's value); it is [`SkipKind::WrongWorkspace`]. A snapshot of another workspace
 //!   above the one loaded also makes the store read-only, as above; a segment does not.
 //!
+//! [`Store::compact`] writes its snapshot above every file, so it fails, writing no snapshot and
+//! removing nothing, while a snapshot newer than the one the document is based on is damaged or
+//! belongs to another workspace, and it removes no snapshot that is either.
+//!
 //! # When a record of another peer may be imported
 //!
 //! A record is imported when it is complete and its checksum matches. That does **not** prove
@@ -1645,9 +1649,12 @@ impl Store {
             // or at the end of a creation of this store, or between the calls of one that stands
             // aside): the segments it removed are in its snapshot, and a segment of
             // the same name may be another file. Every log is read again.
-            for (_, mut newer) in
-                snapshot::load_newer(&self.layout, self.workspace, self.follow.snapshots_seen)?
-            {
+            for (_, mut newer) in snapshot::load_newer(
+                &self.layout,
+                self.workspace,
+                self.follow.snapshots_seen,
+                snapshot::Foreign::PassOver,
+            )? {
                 self.doc.import(&newer.export_snapshot()?)?;
             }
             self.follow.snapshots_seen = newest;
@@ -1827,7 +1834,9 @@ impl Store {
     /// creation),
     /// [`StoreError::SnapshotVerify`] when the new snapshot does not load back to the document
     /// (it is removed and nothing else is), [`StoreError::UncommittedWrites`],
-    /// [`StoreError::Unusable`], [`StoreError::Io`].
+    /// [`StoreError::Unusable`], [`StoreError::Io`], also for a snapshot newer than the one the
+    /// document is based on that is damaged or belongs to another workspace: no snapshot is
+    /// written and nothing is removed then, and an open that finds that file newest is read-only.
     pub fn compact(&mut self) -> Result<CompactReport> {
         if !self.usable {
             return Err(StoreError::Unusable);
@@ -1937,9 +1946,14 @@ impl Store {
     }
 
     fn import_from_disk(&mut self, merged: &mut Vec<u64>) -> Result<(LoadedLogs, u32)> {
-        for (number, mut newer) in
-            snapshot::load_newer(&self.layout, self.workspace, self.snapshot)?
-        {
+        // The compaction writes its snapshot above every file, so it must not go past one that
+        // an open would stop at, a damaged one or one of another workspace.
+        for (number, mut newer) in snapshot::load_newer(
+            &self.layout,
+            self.workspace,
+            self.snapshot,
+            snapshot::Foreign::Refuse,
+        )? {
             self.doc.import(&newer.export_snapshot()?)?;
             merged.push(number);
         }
@@ -2049,22 +2063,16 @@ impl Store {
     }
 
     /// The snapshots a verified new one makes redundant: those a compaction merged, and those up
-    /// to `loaded_from`, the one the document was based on, that still load. A damaged one stays:
-    /// it may have been damaged only after a store loaded it, and a damaged file is not deleted.
+    /// to `loaded_from`, the one the document was based on, that still load as this workspace's.
+    /// A damaged one and one of another workspace stay, also where a store had loaded the file
+    /// before it became one: neither is deleted.
     fn redundant_snapshots(&self, loaded_from: u64, merged: &[u64]) -> Result<Vec<u64>> {
-        let damaged = |number| {
-            matches!(
-                snapshot::load(&self.layout, number, self.workspace),
-                Err((SkipKind::Damaged | SkipKind::Unreadable, _))
-            )
-        };
+        let loads = |number| snapshot::load(&self.layout, number, self.workspace).is_ok();
         Ok(self
             .layout
             .snapshots()?
             .into_iter()
-            .filter(|&number| {
-                merged.contains(&number) || (number <= loaded_from && !damaged(number))
-            })
+            .filter(|&number| merged.contains(&number) || (number <= loaded_from && loads(number)))
             .collect())
     }
 
