@@ -18,7 +18,7 @@ export const commands = {
 	 * that of the new attempt. `retry` starts no attempt while a working workspace is open or one is
 	 * under way; the answer is then that of the open workspace or of the attempt under way.
 	 */
-	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_info", { retry }, options)),
+	workspaceInfo: (retry: boolean, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_info", { retry }, options)),
 	/**
 	 * Runs a core command as the app's author (the workspace's human person, client `app`) and
 	 * answers what the core answers: the commit it made and the entities it wrote, or its error.
@@ -28,14 +28,14 @@ export const commands = {
 	 * workspace. `workspace` is empty only before the app has been told which workspace is open,
 	 * and the command then runs on the open one.
 	 */
-	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
+	coreExecute: (workspace: WorkspaceId | null, command: Command_Deserialize, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError_Serialize>(__TAURI_INVOKE("core_execute", { workspace, command }, options)),
 	/** Answers a core query for `workspace`, as [`core_execute`] runs a command for it. */
-	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
+	coreQuery: (workspace: WorkspaceId | null, query: Query_Deserialize, options?: InvokeOptions) => typedError<QueryResult_Serialize, CommandError_Serialize>(__TAURI_INVOKE("core_query", { workspace, query }, options)),
 	/**
 	 * The workspaces of the data directory, with their names and states, without opening any of
 	 * them. A workspace that cannot be read is listed with its `problem`.
 	 */
-	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError>(__TAURI_INVOKE("workspaces_list", undefined, options)),
+	workspacesList: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("workspaces_list", undefined, options)),
 	/**
 	 * Creates a workspace named `name` in a new folder of the data directory. Its first person is
 	 * the one the app acts as in the open workspace, copied by name and email. It is "Me", as a
@@ -43,78 +43,78 @@ export const commands = {
 	 * a failure closed the open one, or the app cannot show it. The open workspace, if any, is left
 	 * as it is; `workspace_open` opens the new one.
 	 */
-	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_create", { name }, options)),
+	workspaceCreate: (name: string, options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_create", { name }, options)),
 	/**
 	 * Opens the workspace `id` and lets go of the open one, and remembers it as the one to open at
 	 * the next start. When it cannot be opened the open workspace stays open. Answers like
 	 * `workspace_info`, about the workspace that is open afterwards.
 	 */
-	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError>(__TAURI_INVOKE("workspace_open", { id }, options)),
+	workspaceOpen: (id: WorkspaceId, options?: InvokeOptions) => typedError<WorkspaceInfo_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_open", { id }, options)),
 	/**
 	 * The open workspace as `workspaces_list` lists it, once the workspace is open, or the error
 	 * that kept it from opening.
 	 */
-	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError>(__TAURI_INVOKE("workspace_current", undefined, options)),
+	workspaceCurrent: (options?: InvokeOptions) => typedError<WorkspaceSummary_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_current", undefined, options)),
 	/**
 	 * Closes the open workspace before an update replaces the app, once the calls running on it
 	 * have finished. Every later call fails until `workspace_info` is asked to retry, which opens the
 	 * same workspace again when the update was not installed.
 	 */
-	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("update_prepare", undefined, options)),
+	updatePrepare: (options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("update_prepare", undefined, options)),
 	/**
 	 * Writes the workspace `workspace`, with its history and attachments, to the backup file `path`,
 	 * replacing a file that is there (`Core::backup`). It works on a read-only workspace. The UI
 	 * reads `workspace` before the save dialog; when it is no longer the open one, the call is
 	 * refused (`workspace_changed`) and nothing is written.
 	 */
-	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
+	workspaceBackup: (workspace: WorkspaceId, path: string, options?: InvokeOptions) => typedError<WorkspaceBackup, CommandError_Serialize>(__TAURI_INVOKE("workspace_backup", { workspace, path }, options)),
 	/**
 	 * Makes a workspace of the data directory from the backup file `path` (`keel_core::restore`),
 	 * without opening it. A workspace that is there already is answered as `exists`, unless
 	 * `set_aside_existing` is set: its folder is then moved to `replaced/`, for which the app closes
 	 * its open workspace and opens it again, the restored one when that is the one it was.
 	 */
-	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
+	workspaceRestore: (path: string, setAsideExisting: boolean, options?: InvokeOptions) => typedError<WorkspaceRestore_Serialize, CommandError_Serialize>(__TAURI_INVOKE("workspace_restore", { path, setAsideExisting }, options)),
 	/**
 	 * The folder of the backups Keel writes on its own before a migration (ADR-0014, point 11), when
 	 * there is one: where the dialog that picks a backup to restore starts, since the data directory
 	 * is in a hidden folder.
 	 */
-	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError>(__TAURI_INVOKE("backups_folder", undefined, options)),
+	backupsFolder: (options?: InvokeOptions) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("backups_folder", undefined, options)),
 	/**
 	 * Writes the workspace `workspace`, or its project `project`, as JSON to `path`, replacing a
 	 * file that is there: the save dialog that names `path` asks about that before it answers. A
 	 * `path` in the workspace folder is refused, and so is a `workspace` that is no longer the open
 	 * one (`workspace_changed`). It works on a read-only workspace.
 	 */
-	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
+	exportJson: (workspace: WorkspaceId, path: string, project: NodeId | null, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("export_json", { workspace, path, project }, options)),
 	/**
 	 * Writes the items of the project `project` as CSV to `path`, as `export_json` writes its
 	 * file.
 	 */
-	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
+	exportCsv: (workspace: WorkspaceId, path: string, project: NodeId, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("export_csv", { workspace, path, project }, options)),
 	/**
 	 * Reads the file at `path` into a plan of the items it would create in `project`, keeps it for
 	 * `import_csv_apply` and answers what is shown of it. `mapping` names the columns that are not
 	 * to be read by their names; the delimiter is told from the header line. Nothing is written, so
 	 * it works on a read-only workspace.
 	 */
-	importCsvPlan: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportPreview_Serialize, CommandError>(__TAURI_INVOKE("import_csv_plan", { path, project, mapping }, options)),
+	importCsvPlan: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportPreview_Serialize, CommandError_Serialize>(__TAURI_INVOKE("import_csv_plan", { path, project, mapping }, options)),
 	/**
 	 * Creates the items of the plan `import_csv_plan` kept for the same `path`, `project` and
 	 * `mapping`, as one command of the app's author. With no such plan it is a `conflict` and nothing
 	 * is written; the plan is used once, however the apply ends. A write that fails after its commit
 	 * was made is answered as `CsvImportOutcome` says while the workspace stays open, and as
-	 * `workspace_closed`, with the core's message, when it does not.
+	 * `workspace_closed`, with the core's message and `outcome_unknown` set, when it does not.
 	 */
-	importCsvApply: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportOutcome_Serialize, CommandError>(__TAURI_INVOKE("import_csv_apply", { path, project, mapping }, options)),
+	importCsvApply: (path: string, project: NodeId, mapping: CsvPositionMapping[], options?: InvokeOptions) => typedError<CsvImportOutcome_Serialize, CommandError_Serialize>(__TAURI_INVOKE("import_csv_apply", { path, project, mapping }, options)),
 	/** Drops the plan that was kept, for a dialog that is closed without an import. */
-	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
+	importCsvDiscard: (options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("import_csv_discard", undefined, options)),
 	/**
 	 * Stores the file at `path` and attaches it to `node`. Content the node already holds changes
 	 * nothing, which the answer says with an empty `change`.
 	 */
-	attachmentAdd: (workspace: WorkspaceId, node: NodeId, path: string, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError>(__TAURI_INVOKE("attachment_add", { workspace, node, path }, options)),
+	attachmentAdd: (workspace: WorkspaceId, node: NodeId, path: string, options?: InvokeOptions) => typedError<Executed_Serialize, CommandError_Serialize>(__TAURI_INVOKE("attachment_add", { workspace, node, path }, options)),
 	/**
 	 * Opens a copy of the attachment `sha256` of `node`, under its file name, with the system's
 	 * default program. Each call makes a new copy, so a program that still holds an earlier one
@@ -122,23 +122,23 @@ export const commands = {
 	 * pictures, audio, video and archives Keel opens is refused (`validation`), and nothing is
 	 * copied or started: the system may run it.
 	 */
-	attachmentOpen: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("attachment_open", { workspace, node, sha256 }, options)),
+	attachmentOpen: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("attachment_open", { workspace, node, sha256 }, options)),
 	/**
 	 * Writes the content of the attachment `sha256` of `node` to `path`, replacing a file that is
 	 * there: the save dialog that names `path` asks about that before it answers. A `path` in the
 	 * workspace folder is refused.
 	 */
-	attachmentSave: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, path: string, options?: InvokeOptions) => typedError<null, CommandError>(__TAURI_INVOKE("attachment_save", { workspace, node, sha256, path }, options)),
+	attachmentSave: (workspace: WorkspaceId, node: NodeId, sha256: Sha256Hex, path: string, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("attachment_save", { workspace, node, sha256, path }, options)),
 	/**
 	 * Which of `sha256s` the attachment store does not hold, so that the UI can say so before
 	 * anyone opens or saves them.
 	 */
-	attachmentMissing: (workspace: WorkspaceId, sha256s: Sha256Hex[], options?: InvokeOptions) => typedError<Sha256Hex[], CommandError>(__TAURI_INVOKE("attachment_missing", { workspace, sha256s }, options)),
+	attachmentMissing: (workspace: WorkspaceId, sha256s: Sha256Hex[], options?: InvokeOptions) => typedError<Sha256Hex[], CommandError_Serialize>(__TAURI_INVOKE("attachment_missing", { workspace, sha256s }, options)),
 	/**
 	 * The `OneDrive` or Dropbox folder the data directory lies in, or `None` when it lies in neither.
 	 * Fails when the data directory cannot be told.
 	 */
-	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
+	dataDirHazard: (options?: InvokeOptions) => typedError<SyncedFolder | null, CommandError_Serialize>(__TAURI_INVOKE("data_dir_hazard", undefined, options)),
 };
 
 /** Events */
@@ -351,8 +351,25 @@ export type Command = Command_Serialize | Command_Deserialize;
  *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
  *  failure, a call was meant for a workspace that is no longer the open one, the app could not
  *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
  */
-export type CommandError = 
+export type CommandError = CommandError_Serialize | CommandError_Deserialize;
+
+/**
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
+ */
+export type CommandError_Deserialize = 
 /**  The command or input breaks a rule; nothing was written. */
 { kind: "validation"; message: string } | 
 /**  The command names something that does not exist. */
@@ -368,10 +385,71 @@ export type CommandError =
 /**  Reading or writing the workspace failed. */
 { kind: "storage"; message: string } | 
 /**
- *  The open workspace was closed by a failure it could not recover from: every call fails
- *  until `workspace_info` is asked to retry, which opens it again.
+ *  The command was made although writing it reported a failure: the workspace was read again
+ *  and holds its commit. `executed` is what it did, as a successful call reports it, and
+ *  `message` is what failed.
  */
-{ kind: "workspace_closed"; message: string } | 
+{ kind: "recovered"; message: string; executed: Executed_Deserialize } | 
+/**  Writing the command failed and it cannot be told whether it was made. */
+{ kind: "outcome_unknown"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+ *  for the command whose failed write closed it when it cannot be told whether that command
+ *  was made.
+ */
+{ kind: "workspace_closed"; message: string; outcome_unknown: boolean } | 
+/**
+ *  The call was meant for a workspace that is no longer the open one, because the app
+ *  switched workspaces before the shell ran the call. Nothing ran.
+ */
+{ kind: "workspace_changed"; message: string } | 
+/**  The app could not open a workspace at start. */
+{ kind: "startup"; message: string } | 
+/**  A failure of another kind, or one the app does not know how to classify. */
+{ kind: "other"; message: string };
+
+/**
+ *  Why a command of the shell failed, tagged by `kind`. `message` is the text to show. The kinds
+ *  the core knows have the form of the matching [`KeelError`]; `workspace_closed`,
+ *  `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
+ *  failure, a call was meant for a workspace that is no longer the open one, the app could not
+ *  open a workspace, or a failure none of the others describes.
+ * 
+ *  A call that writes and fails says which of three things happened. `recovered`: the command was
+ *  made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+ *  Any other: nothing was written.
+ */
+export type CommandError_Serialize = 
+/**  The command or input breaks a rule; nothing was written. */
+{ kind: "validation"; message: string } | 
+/**  The command names something that does not exist. */
+{ kind: "not_found"; entity: string; id: string; message: string } | 
+/**
+ *  The workspace was written by a newer Keel, an older one has it open while it is still to
+ *  be migrated, or its newest snapshot is damaged or of another workspace: it can be read and
+ *  not changed. The message says which.
+ */
+{ kind: "read_only"; doc_version: number; supported: number; message: string } | 
+/**  The command no longer fits the document. */
+{ kind: "conflict"; message: string } | 
+/**  Reading or writing the workspace failed. */
+{ kind: "storage"; message: string } | 
+/**
+ *  The command was made although writing it reported a failure: the workspace was read again
+ *  and holds its commit. `executed` is what it did, as a successful call reports it, and
+ *  `message` is what failed.
+ */
+{ kind: "recovered"; message: string; executed: Executed_Serialize } | 
+/**  Writing the command failed and it cannot be told whether it was made. */
+{ kind: "outcome_unknown"; message: string } | 
+/**
+ *  The open workspace was closed by a failure it could not recover from: every call fails
+ *  until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+ *  for the command whose failed write closed it when it cannot be told whether that command
+ *  was made.
+ */
+{ kind: "workspace_closed"; message: string; outcome_unknown: boolean } | 
 /**
  *  The call was meant for a workspace that is no longer the open one, because the app
  *  switched workspaces before the shell ran the call. Nothing ran.

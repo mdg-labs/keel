@@ -1114,6 +1114,12 @@ function executed(
   };
 }
 
+/** How a call of `writeFails` answers after it has written. */
+export type WriteFailure = "recovered" | "unknown" | "unknown_closed";
+
+/** What a write of the mock says failed. */
+export const WRITE_FAILURE = "0.seg: an injected failure";
+
 /** The file commands of the shell, which have to name the workspace they are meant for. */
 const NAMES_WORKSPACE = new Set([
   "export_json",
@@ -1276,6 +1282,14 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
      * when the workspace read again holds them, `unknown` when that cannot be told.
      */
     importWriteFails: null as "recovered" | "unknown" | null,
+    /**
+     * The write of the next call, keyed like `failNext`, does its work and then reports that it
+     * failed, as the shell answers it: `recovered` with what was executed, `unknown` when it
+     * cannot be told whether it was written, `unknown_closed` when that closed the workspace as
+     * well. For the calls that write: `core_execute`, `attachment_add` and, for `unknown_closed`
+     * only, `import_csv_apply` (`importWriteFails` has its other two).
+     */
+    writeFails: new Map<string, WriteFailure>(),
   };
 
   /**
@@ -1551,6 +1565,7 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
       throw {
         kind: "workspace_closed",
         message: "the workspace was closed after a failed write and could not be opened again",
+        outcome_unknown: false,
       } satisfies CommandError;
     }
   }
@@ -1662,10 +1677,29 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
   mockIPC(
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
-      return JSON.parse(JSON.stringify((await respond(command, payload)) ?? null));
+      const answer = JSON.parse(JSON.stringify((await respond(command, payload)) ?? null));
+      failWrite(command, payload, answer);
+      return answer;
     },
     { shouldMockEvents: true },
   );
+
+  /** Throws what `writeFails` asks of the call that has just done its work, once. */
+  function failWrite(command: string, payload: unknown, executed: Executed_Serialize): void {
+    const key = command === "core_execute" ? `${command}:${read(payload, "command").type}` : command;
+    const fails = state.writeFails.get(key);
+    if (!fails) return;
+    state.writeFails.delete(key);
+    if (fails === "recovered") {
+      throw { kind: "recovered", message: WRITE_FAILURE, executed };
+    }
+    const message = `storage: ${WRITE_FAILURE}; it is not known whether the command was written: read the workspace before repeating it (open it again first when it is closed)`;
+    if (fails === "unknown") {
+      throw { kind: "outcome_unknown", message } satisfies CommandError;
+    }
+    state.closed = true;
+    throw { kind: "workspace_closed", message, outcome_unknown: true } satisfies CommandError;
+  }
 
   async function respond(command: string, payload: unknown): Promise<unknown> {
     if (command === "core_execute" || command === "core_query") {
@@ -1713,6 +1747,7 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
       throw {
         kind: "workspace_closed",
         message: "the workspace was closed after a failed write and could not be opened again",
+        outcome_unknown: false,
       } satisfies CommandError;
     }
     if ((command === "core_execute" || command === "attachment_add") && isReadOnly(judged)) {

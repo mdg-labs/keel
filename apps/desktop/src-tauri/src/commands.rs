@@ -26,7 +26,11 @@ use crate::state::{AppState, Session};
 /// `workspace_changed`, `startup` and `other` are the shell's: the open workspace was closed by a
 /// failure, a call was meant for a workspace that is no longer the open one, the app could not
 /// open a workspace, or a failure none of the others describes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+///
+/// A call that writes and fails says which of three things happened. `recovered`: the command was
+/// made. `outcome_unknown`, or `workspace_closed` with `outcome_unknown` set: it cannot be told.
+/// Any other: nothing was written.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommandError {
     /// The command or input breaks a rule; nothing was written.
@@ -49,9 +53,23 @@ pub enum CommandError {
     Conflict { message: String },
     /// Reading or writing the workspace failed.
     Storage { message: String },
+    /// The command was made although writing it reported a failure: the workspace was read again
+    /// and holds its commit. `executed` is what it did, as a successful call reports it, and
+    /// `message` is what failed.
+    Recovered {
+        message: String,
+        executed: Box<Executed>,
+    },
+    /// Writing the command failed and it cannot be told whether it was made.
+    OutcomeUnknown { message: String },
     /// The open workspace was closed by a failure it could not recover from: every call fails
-    /// until `workspace_info` is asked to retry, which opens it again.
-    WorkspaceClosed { message: String },
+    /// until `workspace_info` is asked to retry, which opens it again. `outcome_unknown` is set
+    /// for the command whose failed write closed it when it cannot be told whether that command
+    /// was made.
+    WorkspaceClosed {
+        message: String,
+        outcome_unknown: bool,
+    },
     /// The call was meant for a workspace that is no longer the open one, because the app
     /// switched workspaces before the shell ran the call. Nothing ran.
     WorkspaceChanged { message: String },
@@ -91,6 +109,14 @@ impl From<KeelError> for CommandError {
             },
             KeelError::Conflict(_) => Self::Conflict { message },
             KeelError::Storage(_) | KeelError::MigrationBackup { .. } => Self::Storage { message },
+            KeelError::Recovered {
+                message: failure,
+                executed,
+            } => Self::Recovered {
+                message: failure,
+                executed,
+            },
+            KeelError::OutcomeUnknown(_) => Self::OutcomeUnknown { message },
             _ => Self::Other { message },
         }
     }
@@ -155,8 +181,7 @@ async fn run<T: Send + 'static>(
 /// Runs `work` on the open session when that is the workspace the call is meant for, or whatever
 /// is open when the call names none. The session is taken once, so a switch that happens while
 /// `work` runs leaves it on the workspace it was checked against. A call for another workspace is
-/// `workspace_changed` and runs nothing. A failure of a workspace that a failure closed is
-/// `workspace_closed`, whatever the core said.
+/// `workspace_changed` and runs nothing. A failure is told as `Session::classify` says.
 fn run_for<T>(
     state: &AppState,
     workspace: Option<WorkspaceId>,
@@ -1649,6 +1674,100 @@ mod tests {
 
         // One command, one event.
         assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// The next command of the open workspace fails to be appended to the log, before or after
+    /// its record is written.
+    fn fail_next_append(fixture: &Fixture, after_write: bool) {
+        fixture
+            .state()
+            .session()
+            .unwrap()
+            .with_core(|core| core.fail_next_command_append(after_write));
+    }
+
+    /// A failed `core_execute` as the UI receives it.
+    fn refused(fixture: &Fixture, command: Command) -> serde_json::Value {
+        serde_json::to_value(execute(fixture, command).unwrap_err()).unwrap()
+    }
+
+    #[test]
+    fn a_command_made_although_its_write_failed_is_answered_as_made_with_what_it_did() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let rename = |name: &str| Command::RenameProject {
+            id: project,
+            name: name.to_owned(),
+        };
+        let title = || projects(&fixture)[0].title.clone();
+
+        // Before the record reaches the log, nothing is written.
+        fail_next_append(&fixture, false);
+        assert_eq!(refused(&fixture, rename("Lost"))["kind"], "storage");
+        assert_eq!(title(), "Alpha");
+
+        let (sender, changes) = mpsc::channel();
+        fixture.app.listen_any("core-changed", move |_| {
+            sender.send(()).ok();
+        });
+        fail_next_append(&fixture, true);
+        let made = refused(&fixture, rename("Beta"));
+
+        assert_eq!(title(), "Beta");
+        assert_eq!(made["kind"], "recovered", "{made}");
+        let message = made["message"].as_str().unwrap();
+        assert!(message.contains("an injected failure"), "{message}");
+        assert_eq!(
+            made["executed"]["changed"],
+            serde_json::json!([{ "type": "project", "id": project }])
+        );
+        // The views are told to read the workspace again.
+        changes.recv_timeout(Duration::from_secs(10)).unwrap();
+        // The inverse takes back this command, as the app's undo sends it.
+        let inverse = serde_json::from_value(made["executed"]["inverse"].clone()).unwrap();
+        execute(&fixture, inverse).unwrap();
+        assert_eq!(title(), "Alpha");
+
+        // Another call closes the workspace before the failure is told: the command was made all
+        // the same.
+        let session = fixture.state().session().unwrap();
+        session.with_core(|core| core.fail_next_command_append(true));
+        let recovered = session.execute(rename("Gamma")).unwrap_err();
+        std::fs::write(session.folder().join("workspace.json"), b"not a workspace").unwrap();
+        session.with_core(|core| core.fail_next_command_after(1));
+        session.execute(rename("Lost")).unwrap_err();
+        let told = session.classify(recovered);
+        assert!(matches!(told, CommandError::Recovered { .. }), "{told:?}");
+    }
+
+    #[test]
+    fn a_command_whose_outcome_cannot_be_told_is_not_answered_as_one_that_wrote_nothing() {
+        let fixture = Fixture::new();
+        let project = create_project(&fixture, "Alpha", "ALPHA");
+        let rename = Command::RenameProject {
+            id: project,
+            name: "Beta".to_owned(),
+        };
+        let session = fixture.state().session().unwrap();
+
+        // While the workspace stays open.
+        let unknown = session.classify(KeelError::OutcomeUnknown("the disk is gone".to_owned()));
+        let unknown = serde_json::to_value(unknown).unwrap();
+        assert_eq!(unknown["kind"], "outcome_unknown", "{unknown}");
+        let message = unknown["message"].as_str().unwrap();
+        assert!(message.contains("not known whether"), "{message}");
+
+        // The write fails after its record, and the workspace cannot be read again.
+        std::fs::write(session.folder().join("workspace.json"), b"not a workspace").unwrap();
+        drop(session);
+        fail_next_append(&fixture, true);
+        let closing = refused(&fixture, rename.clone());
+        assert_eq!(closing["kind"], "workspace_closed", "{closing}");
+        assert_eq!(closing["outcome_unknown"], true);
+        // A call the closed workspace refuses wrote nothing.
+        let after = refused(&fixture, rename);
+        assert_eq!(after["kind"], "workspace_closed", "{after}");
+        assert_eq!(after["outcome_unknown"], false);
     }
 
     #[test]

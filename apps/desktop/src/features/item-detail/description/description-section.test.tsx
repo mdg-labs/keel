@@ -340,6 +340,29 @@ describe("the description section", () => {
     await expect.poll(() => sentTexts(core)).toEqual(["Text!", "Text!"]);
   });
 
+  it("does not say that a save failed when it cannot be told whether it was made", async () => {
+    const add = vi.spyOn(toastManager, "add");
+    const core = await openRendered("Text");
+    core.state.refuseNext.set("set_description", { kind: "outcome_unknown", message: "storage: not known" });
+    await typeAtEnd("!");
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(page.getByText("It is not known whether the description was saved", { exact: true }))
+      .toBeVisible();
+    expect(page.getByText("The description could not be saved", { exact: true }).elements()).toHaveLength(0);
+
+    // The section goes with the text still unsent.
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(add).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringMatching(/^It is not known whether the description of .* was saved$/),
+        }),
+      ),
+    );
+  });
+
   it("does not take the focus when a save fails after the user went elsewhere", async () => {
     const core = await openRendered("Text");
     core.state.refuseNext.set("set_description", { kind: "storage", message: "storage: disk is full" });

@@ -1,6 +1,12 @@
 import { toastManager } from "@/components/ui/toast";
 import type { Executed_Serialize } from "@/lib/bindings.gen";
-import { CoreError, replay, workspaceSwitchUnderWay } from "@/lib/core";
+import {
+  announceOutcomeUnknown,
+  CoreError,
+  isOutcomeUnknown,
+  replay,
+  workspaceSwitchUnderWay,
+} from "@/lib/core";
 import { type UndoDirection, UndoSession } from "./session";
 import { UndoStack } from "./stack";
 
@@ -24,6 +30,15 @@ export function onUndoReplayed(listener: (executed: Executed_Serialize) => void)
  */
 function showFailure(direction: UndoDirection, error: unknown) {
   if (error instanceof CoreError && error.workspaceLeft) return;
+  if (isOutcomeUnknown(error)) {
+    announceOutcomeUnknown(
+      error,
+      direction === "undo"
+        ? "It is not known whether the change was undone"
+        : "It is not known whether the change was redone",
+    );
+    return;
+  }
   toastManager.add({
     type: "error",
     title: direction === "undo" ? "Could not undo" : "Could not redo",

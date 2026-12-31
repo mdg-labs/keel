@@ -19,7 +19,14 @@ import {
   type WorkspaceId,
   type WorkspaceInfo_Serialize,
 } from "@/lib/bindings.gen";
-import { CoreError, settle, workspaceSwitches } from "@/lib/core";
+import {
+  announceOutcomeUnknown,
+  CoreError,
+  isOutcomeUnknown,
+  settle,
+  settleWrite,
+  workspaceSwitches,
+} from "@/lib/core";
 import { useCoreCommand, WORKSPACE_INFO_KEY } from "@/lib/use-core";
 
 const ADD_KEY = "attachment-add";
@@ -58,7 +65,7 @@ async function attach(
   for (const path of paths) {
     if (switches !== workspaceSwitches()) return;
     try {
-      const executed = await settle(commands.attachmentAdd(workspace, node, path));
+      const executed = await settleWrite(commands.attachmentAdd(workspace, node, path));
       if (switches !== workspaceSwitches()) return;
       if (executed.change === null) {
         // The add stores the content again if it was missing, with no change of the document.
@@ -71,7 +78,11 @@ async function attach(
         undoSession.record(executed);
       }
     } catch (error) {
-      announceFailure(`Could not attach ${folderName(path)}`, error, switches);
+      if (!isOutcomeUnknown(error)) {
+        announceFailure(`Could not attach ${folderName(path)}`, error, switches);
+      } else if (switches === workspaceSwitches()) {
+        announceOutcomeUnknown(error, `It is not known whether ${folderName(path)} was attached`);
+      }
     }
   }
 }
@@ -162,8 +173,8 @@ export function useRemoveAttachment(node: NodeId) {
       }
       return true;
     } catch (failure) {
-      // A read-only refusal has its own toast.
-      if (!(failure instanceof CoreError && failure.readOnly)) {
+      // A read-only refusal and an unknown outcome have their own toast (`execute`).
+      if (!(failure instanceof CoreError && (failure.readOnly || failure.outcomeUnknown))) {
         announceFailure(`Could not remove ${attachment.file_name}`, failure, switches);
       }
       return false;

@@ -75,8 +75,8 @@ export function useReorder() {
       } catch (failure) {
         setPending(null);
         if (switches !== workspaceSwitches()) return;
-        // A read-only refusal has its own toast (`execute`).
-        if (!(failure instanceof CoreError && failure.readOnly)) {
+        // A read-only refusal and an unknown outcome have their own toast (`execute`).
+        if (!(failure instanceof CoreError && (failure.readOnly || failure.outcomeUnknown))) {
           setError(failure instanceof Error ? failure.message : String(failure));
         }
         return;

@@ -9,6 +9,7 @@ import { formatRelative, formatTimestamp } from "@/features/history/format-time"
 import { NAME_PLACEHOLDER } from "@/features/history/use-history-names";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import type { ItemRow_Serialize, NodeId } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
 import { TRASH_PAGE_SIZE, useDeletedPages } from "./use-deleted-pages";
@@ -204,7 +205,11 @@ export function DeletedItems({
       await command.mutateAsync({ type: "restore_item", id: row.node.id });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      setFailure(`${row.node.key} was not restored: ${message}`);
+      setFailure(
+        isOutcomeUnknown(error)
+          ? `It is not known whether ${row.node.key} was restored: ${message}`
+          : `${row.node.key} was not restored: ${message}`,
+      );
     }
   }
 

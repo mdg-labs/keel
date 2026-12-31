@@ -532,6 +532,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_attached_although_the_write_failed_is_answered_as_made() {
+        let app = App::new();
+        app.session()
+            .with_core(|core| core.fail_next_command_append(true));
+
+        let error = app.add(app.file("notes.txt", b"hello")).unwrap_err();
+
+        let CommandError::Recovered { executed, .. } = error else {
+            panic!("a recovered write: {error:?}");
+        };
+        assert_eq!(executed.changed, [ChangedEntity::Item(app.task)]);
+        assert_eq!(app.attachments(app.task).len(), 1);
+        app.session().execute(executed.inverse.unwrap()).unwrap();
+        assert_eq!(app.attachments(app.task), [] as [AttachmentRef; 0]);
+    }
+
+    #[test]
     fn a_file_over_the_limit_is_refused_with_the_cores_reason() {
         let app = App::new();
         let path = app.out.path().join("big.bin");

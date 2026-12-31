@@ -329,7 +329,11 @@ export function DescriptionSection({
             handle.current?.focus();
             saver.retry();
           }}
-          title="The description could not be saved"
+          title={
+            state.unknown
+              ? "It is not known whether the description was saved"
+              : "The description could not be saved"
+          }
         />
       ) : null}
     </PanelSection>

@@ -553,6 +553,25 @@ describe("a refused change", () => {
     expect(page.getByRole("button", { name: "Undo", exact: true }).elements()).toHaveLength(0);
   });
 
+  it("does not say that a drop or a key failed when it cannot be told whether it was made", async () => {
+    const shell = seed();
+    await ready();
+    shell.state.writeFails.set("core_execute:update_item", "unknown");
+    await moveChip("Due only", "2026-12-15");
+    await expect
+      .element(page.getByText("It is not known whether the change was made", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("Could not reschedule KEEL-1", { exact: true }).elements()).toHaveLength(0);
+    await vi.waitFor(() => expect(chipDay("Due only")).toBe("2026-12-15"));
+
+    shell.state.writeFails.set("core_execute:update_item", "unknown");
+    chip("Due only").focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() =>
+      expect(announcer()).toContain("It is not known whether Due only was moved. storage: "),
+    );
+  });
+
   it("refuses an item that was deleted meanwhile with the core's message, and puts the chip back", async () => {
     const shell = seed();
     await ready();

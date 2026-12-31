@@ -430,6 +430,16 @@ describe("removing", () => {
     await expect.poll(() => document.activeElement?.getAttribute("aria-label")).toBe("Add attachment");
   });
 
+  it("does not say that a removal failed when that cannot be told", async () => {
+    const shell = seed([attachment("plan.pdf")]);
+    await open();
+    shell.state.writeFails.set("core_execute:remove_attachment", "unknown");
+    await removeButton("plan.pdf").click();
+    await expect.poll(toasts).toEqual(["It is not known whether the change was made"]);
+    await pause();
+    expect(toasts()).toEqual(["It is not known whether the change was made"]);
+  });
+
   it("keeps the row and says why when the removal fails", async () => {
     const shell = seed([attachment("plan.pdf")]);
     shell.state.failNext.set("core_execute:remove_attachment", () => {

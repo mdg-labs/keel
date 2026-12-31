@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { toastManager } from "@/components/ui/toast";
 import { announceDestructive } from "@/features/undo/announce";
 import type { ItemRow_Serialize, Query_Deserialize } from "@/lib/bindings.gen";
-import { ask, CoreError, workspaceSwitches } from "@/lib/core";
+import { ask, CoreError, isOutcomeUnknown, workspaceSwitches } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import {
@@ -20,7 +20,8 @@ import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "./send-turn";
 /**
  * How a send ended: the core made the change, the core made it but the items could not be read
  * afterwards (`unconfirmed`, with why), the core refused it with `message` (none for a read-only
- * refusal, which has its toast), or nothing was sent (`busy`): another change was still on its way,
+ * refusal, which has its toast), it cannot be told whether the core made it (`unknown`, with why;
+ * `execute` has shown its toast), or nothing was sent (`busy`): another change was still on its way,
  * or the reads that failed after an earlier one had not been answered since.
  */
 export type Outcome = Sent | { type: "busy" };
@@ -28,6 +29,7 @@ export type Outcome = Sent | { type: "busy" };
 type Sent =
   | { type: "done" }
   | { type: "unconfirmed"; message: string }
+  | { type: "unknown"; message: string }
   | { type: "refused"; message: string | null };
 
 /** A key of a chip, waiting for its turn. */
@@ -172,6 +174,7 @@ export function useReschedule({
           return { type: "refused", message: null };
         }
         const message = failure instanceof Error ? failure.message : String(failure);
+        if (isOutcomeUnknown(failure)) return { type: "unknown", message };
         toastManager.add({
           type: "error",
           title: `Could not reschedule ${change.key}`,
@@ -279,7 +282,9 @@ export function useReschedule({
     const said =
       outcome.type === "done"
         ? `${name} moved to ${datesText(change.after)}.`
-        : `${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`;
+        : outcome.type === "unknown"
+          ? `It is not known whether ${name} was moved. ${outcome.message}`
+          : `${name} was not moved. ${outcome.message ?? "The workspace is read-only."}`;
     announce(said);
     restoreChipFocus(id);
     return outcome.type === "done" ? { type: "sent" } : { type: "refused", said };

@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { readRequiredFields } from "@/features/items/required-fields";
 import type { NodeId } from "@/lib/bindings.gen";
-import { CoreError } from "@/lib/core";
+import { CoreError, isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import type { CreatePreset } from "./groups";
@@ -16,7 +16,8 @@ import type { CreatePreset } from "./groups";
  * in the workflow's initial status, with what `preset` (a group's value) puts on top of that, and
  * the field is cleared (unless something else was typed meanwhile) and keeps focus for the next one. A project with required fields cannot be
  * filled by a title alone, so the title and `preset` are handed to `onNeedsFields` (which opens the
- * "New item" dialog with them) instead of creating anything. A failed create keeps the title and shows why. The
+ * "New item" dialog with them) instead of creating anything. A failed create keeps the title and shows why; one
+ * whose outcome is not known clears it, so that it is not sent twice, and shows the title with why. The
  * caller learns of the created item through `onCreated`. In a read-only workspace the field and the
  * button are disabled.
  */
@@ -78,7 +79,14 @@ export function QuickAddRow({
       clearIfUnchanged(draft);
       input.current?.focus();
     } catch (failure) {
-      setError(failure instanceof CoreError ? failure.message : String(failure));
+      const message = failure instanceof CoreError ? failure.message : String(failure);
+      if (isOutcomeUnknown(failure)) {
+        // The task may be there, so Enter does not send it again.
+        clearIfUnchanged(draft);
+        setError(`It is not known whether "${typed}" was added: ${message}`);
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }

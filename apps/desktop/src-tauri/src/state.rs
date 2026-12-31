@@ -179,12 +179,14 @@ impl Session {
 
     /// The error `error` of a call as the UI is told it: `workspace_closed` when the core can no
     /// longer answer, so that the UI offers to open the workspace again, the error's own kind
-    /// otherwise.
+    /// otherwise. A recovered write keeps its kind whatever became of the core since: the command
+    /// was made, and the next call says that the workspace is closed.
     pub fn classify(&self, error: KeelError) -> CommandError {
-        if self.is_usable() {
+        if matches!(error, KeelError::Recovered { .. }) || self.is_usable() {
             error.into()
         } else {
             CommandError::WorkspaceClosed {
+                outcome_unknown: matches!(error, KeelError::OutcomeUnknown(_)),
                 message: error.to_string(),
             }
         }

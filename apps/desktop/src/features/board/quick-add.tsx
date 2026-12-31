@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { readRequiredFields } from "@/features/items/required-fields";
 import type { NodeId, StatusId } from "@/lib/bindings.gen";
-import { CoreError } from "@/lib/core";
+import { CoreError, isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 
@@ -13,7 +13,8 @@ import { useCoreCommand } from "@/lib/use-core";
  * `open`), and Enter creates a task under the project in this column's status. The input is cleared (unless the user typed something else meanwhile) and keeps focus for the next one; Escape
  * closes it. A project with required fields cannot be filled by a title alone, so the title is
  * handed to `onNeedsFields` (which opens the "New item" dialog with it and the status) instead of
- * creating anything. A failed create keeps the title and shows why. The caller learns of the
+ * creating anything. A failed create keeps the title and shows why; one whose outcome is not known
+ * clears it, so that it is not sent twice, and shows the title with why. The caller learns of the
  * created item through `onCreated`. In a read-only workspace the button and the input are disabled.
  */
 export function QuickAdd({
@@ -73,7 +74,14 @@ export function QuickAdd({
       clearIfUnchanged(draft);
       inputRef.current?.focus();
     } catch (failure) {
-      setError(failure instanceof CoreError ? failure.message : String(failure));
+      const message = failure instanceof CoreError ? failure.message : String(failure);
+      if (isOutcomeUnknown(failure)) {
+        // The task may be there, so Enter does not send it again.
+        clearIfUnchanged(draft);
+        setError(`It is not known whether "${typed}" was added: ${message}`);
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }

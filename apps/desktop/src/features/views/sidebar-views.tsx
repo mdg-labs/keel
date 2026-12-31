@@ -28,6 +28,7 @@ import { ErrorState } from "@/features/shell/states";
 import { announceDestructive } from "@/features/undo/announce";
 import { NameDialog } from "@/features/workspaces/name-dialog";
 import type { Node_Serialize, SavedView_Serialize } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { type ScopeViews, useScopedViews, useViewCommand } from "./use-views";
@@ -51,7 +52,9 @@ function viewLink(view: SavedView_Serialize, projectId: string) {
   return <Link params={{ projectId }} search={search} to="/projects/$projectId/list" />;
 }
 
+/** Says that a view command failed with `title`; an unknown outcome has been said by `execute`. */
 function reportFailure(title: string, failure: unknown) {
+  if (isOutcomeUnknown(failure)) return;
   toastManager.add({
     type: "error",
     title,

@@ -517,13 +517,25 @@ describe("Import from CSV", () => {
     await expect.element(importButton()).toBeEnabled();
     shell.state.failNext.set("import_csv_apply", () => {
       shell.state.closed = true;
-      throw { kind: "workspace_closed", message: "storage: the disk is gone" };
+      throw { kind: "workspace_closed", message: "storage: the disk is gone", outcome_unknown: false };
     });
     await importButton().click();
 
     await expect.element(text("The import failed")).toBeInTheDocument();
     await expect.element(text("storage: the disk is gone")).toBeInTheDocument();
     await expect.element(dialog()).not.toBeInTheDocument();
+  });
+
+  it("does not say that the import failed when a closed workspace leaves that unknown", async () => {
+    const shell = seed();
+    await startFromMenu();
+    await expect.element(importButton()).toBeEnabled();
+    shell.state.writeFails.set("import_csv_apply", "unknown_closed");
+    await importButton().click();
+
+    await expect.element(text("It is not known whether the tasks were created")).toBeInTheDocument();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    expect(text("The import failed").elements()).toHaveLength(0);
   });
 
   it("imports nothing once the open workspace has become read-only, and says why", async () => {

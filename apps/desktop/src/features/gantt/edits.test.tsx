@@ -833,6 +833,18 @@ describe("the keyboard", () => {
     expect(daysOf("t1")).toBe("2026-12-03..2026-12-10");
   });
 
+  it("does not say that a key moved nothing when it cannot be told whether it did", async () => {
+    const { shell } = await outline();
+    shell.state.writeFails.set("core_execute:update_item", "unknown");
+    rowOf("t1")?.focus();
+    await userEvent.keyboard(alt("ArrowRight"));
+    await vi.waitFor(() =>
+      expect(announcer()).toContain("It is not known whether Design was moved. storage: "),
+    );
+    await expect.element(toast("It is not known whether the change was made")).toBeInTheDocument();
+    expect(toast("Could not reschedule KEEL-3").elements()).toHaveLength(0);
+  });
+
   it("lists the keys under ? in the Gantt group", async () => {
     await outline();
     rowOf("t1")?.focus();

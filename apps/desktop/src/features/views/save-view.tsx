@@ -21,6 +21,7 @@ import { OptionRow } from "@/features/filters/condition-editors";
 import { ToolbarButton, ToolbarTip } from "@/features/filters/toolbar-control";
 import type { ProjectView } from "@/features/shell/device-state";
 import type { Node_Serialize, ViewId, ViewScope } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useViewCommand } from "./use-views";
 import { type ViewState, viewParts } from "./view-state";
@@ -69,6 +70,11 @@ function SaveForm({
       if (!done) return;
       onSaved(done.created.find((entity) => entity.type === "view")?.id ?? null);
     } catch (error) {
+      // The view may be there, so the form does not offer it again (`execute` says why).
+      if (isOutcomeUnknown(error)) {
+        onSaved(null);
+        return;
+      }
       setFailure(error instanceof Error ? error.message : String(error));
     } finally {
       setPending(false);

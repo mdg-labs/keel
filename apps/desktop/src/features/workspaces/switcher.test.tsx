@@ -299,7 +299,11 @@ describe("switching", () => {
     const release = hold(shell, "core_query:list_projects");
     shell.state.failNext.set(
       "core_query:list_projects",
-      refuse({ kind: "workspace_closed", message: "the workspace was closed after a failed write" }),
+      refuse({
+        kind: "workspace_closed",
+        message: "the workspace was closed after a failed write",
+        outcome_unknown: false,
+      }),
     );
     const { client } = await renderApp();
     await expect.element(trigger()).toBeInTheDocument();

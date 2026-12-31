@@ -6,7 +6,7 @@ import { offerRetry, refetchConfirmed, useConfirmedByRead } from "@/features/cal
 import { type KeyEnd, type Press, useKeyQueue, useSendTurn } from "@/features/calendar/dnd/send-turn";
 import { announceDestructive } from "@/features/undo/announce";
 import type { Command_Deserialize, LocalDate, NodeId, Query_Deserialize } from "@/lib/bindings.gen";
-import { ask, CoreError, workspaceSwitches } from "@/lib/core";
+import { ask, CoreError, isOutcomeUnknown, workspaceSwitches } from "@/lib/core";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand } from "@/lib/use-core";
 import type { GanttItem } from "./data";
@@ -37,12 +37,14 @@ type Run = Command_Deserialize | (() => Promise<Command_Deserialize>);
 
 /**
  * How a send ended: the core made the change, the core made it but the chart's reads could not be
- * repeated afterwards (`unconfirmed`, with why), or the core refused it (`message` is `null` for a
- * read-only refusal, which has its toast).
+ * repeated afterwards (`unconfirmed`, with why), it cannot be told whether the core made it
+ * (`unknown`, with why; `execute` has shown its toast), or the core refused it (`message` is `null`
+ * for a read-only refusal, which has its toast).
  */
 type Sent =
   | { type: "done" }
   | { type: "unconfirmed"; message: string }
+  | { type: "unknown"; message: string }
   | { type: "refused"; message: string | null };
 
 /** How the send of a pointer edit ended: it was sent, or another edit was on its way. */
@@ -87,14 +89,20 @@ async function storedMoveOf(move: RowMove): Promise<Command_Deserialize> {
   );
 }
 
-/** What a press says and how it ends, from how its send ended: `text` is what it says when it was made and when the core refused it. */
-function endedBy(outcome: Sent, text: { done: string; refused: string }): { said: string; end: KeyEnd } {
+/** What a press says and how it ends, from how its send ended: `text` is what it says when it was made, when the core refused it and when neither can be told. */
+function endedBy(
+  outcome: Sent,
+  text: { done: string; refused: string; unknown: string },
+): { said: string; end: KeyEnd } {
   if (outcome.type === "unconfirmed") {
     const said = `${text.done.replace(/\.$/, "")}, but the chart could not be refreshed. ${outcome.message}`;
     return { said, end: { type: "unconfirmed", said } };
   }
   if (outcome.type === "done") return { said: text.done, end: { type: "sent" } };
-  const said = `${text.refused} ${outcome.message ?? "The workspace is read-only."}`;
+  const said =
+    outcome.type === "unknown"
+      ? `${text.unknown} ${outcome.message}`
+      : `${text.refused} ${outcome.message ?? "The workspace is read-only."}`;
   return { said, end: { type: "refused", said } };
 }
 
@@ -228,6 +236,7 @@ export function useGanttCommands({
         // A read-only refusal has its own toast (`execute`).
         if (failure instanceof CoreError && failure.readOnly) return { type: "refused", message: null };
         const message = failure instanceof Error ? failure.message : String(failure);
+        if (isOutcomeUnknown(failure)) return { type: "unknown", message };
         toastManager.add({ type: "error", title: failed, description: message });
         return { type: "refused", message };
       }
@@ -281,6 +290,7 @@ export function useGanttCommands({
     const { said, end } = endedBy(outcome, {
       done: `${name} moved to ${datesText(change.after)}.`,
       refused: `${name} was not moved.`,
+      unknown: `It is not known whether ${name} was moved.`,
     });
     say(said);
     return end;
@@ -308,7 +318,11 @@ export function useGanttCommands({
       { title: "Dependency added", description: text },
       "Could not add the dependency",
     );
-    const { said, end } = endedBy(outcome, { done: `${text}.`, refused: "The dependency was not added." });
+    const { said, end } = endedBy(outcome, {
+      done: `${text}.`,
+      refused: "The dependency was not added.",
+      unknown: "It is not known whether the dependency was added.",
+    });
     say(said);
     return end;
   }
@@ -333,7 +347,11 @@ export function useGanttCommands({
       { title: "Dependency removed", description: text },
       "Could not remove the dependency",
     );
-    const { said, end } = endedBy(outcome, { done: `${text}.`, refused: "The dependency was not removed." });
+    const { said, end } = endedBy(outcome, {
+      done: `${text}.`,
+      refused: "The dependency was not removed.",
+      unknown: "It is not known whether the dependency was removed.",
+    });
     say(said);
     return end;
   }

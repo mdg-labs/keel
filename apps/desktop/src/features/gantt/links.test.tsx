@@ -477,6 +477,17 @@ describe("adding a link", () => {
     expect(announcer()).toContain("would close a cycle");
   });
 
+  it("does not say that a dependency was not added when that cannot be told", async () => {
+    const { shell } = await chart();
+    shell.state.writeFails.set("core_execute:add_dependency", "unknown");
+    dropLink("b", "d");
+    await expect.element(toast("It is not known whether the change was made")).toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(announcer()).toContain("It is not known whether the dependency was added."),
+    );
+    expect(toast("Could not add the dependency").elements()).toHaveLength(0);
+  });
+
   it("relies on the library not to offer a second link for a pair the chart draws a link between, which the next test covers from the core's side", async () => {
     await chart();
     // A drag that ends on a pair that has a link is not made into one: `addLink` is not called.
@@ -606,6 +617,17 @@ describe("adding a link", () => {
 });
 
 describe("removing a link", () => {
+  it("does not say that a link stays when it cannot be told whether it was removed", async () => {
+    const { shell } = await chart();
+    shell.state.writeFails.set("core_execute:remove_dependency", "unknown");
+    await select("dep1");
+    await userEvent.keyboard("{Delete}");
+    await vi.waitFor(() =>
+      expect(announcer()).toContain("It is not known whether the dependency was removed."),
+    );
+    expect(toast("Could not remove the dependency").elements()).toHaveLength(0);
+  });
+
   it("sends one RemoveDependency for the selected link on Delete, shows no dialog of the library and offers Undo", async () => {
     const { shell } = await chart();
     await select("dep1");

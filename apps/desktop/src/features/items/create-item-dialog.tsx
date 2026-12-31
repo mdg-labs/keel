@@ -34,7 +34,7 @@ import type {
   StatusId,
   Status_Serialize,
 } from "@/lib/bindings.gen";
-import { ask, CoreError } from "@/lib/core";
+import { ask, CoreError, isOutcomeUnknown } from "@/lib/core";
 import { coreQueryKey } from "@/lib/query-client";
 import { useReadOnly } from "@/lib/read-only";
 import { useCoreCommand, useCoreQuery } from "@/lib/use-core";
@@ -359,6 +359,11 @@ function CreateItemForm({
       await command.mutateAsync(create);
       onCreated();
     } catch (failure) {
+      // The item may be there, so the form does not offer it again (`execute` says why).
+      if (isOutcomeUnknown(failure)) {
+        onCreated();
+        return;
+      }
       const message = failure instanceof CoreError ? failure.message : String(failure);
       const at =
         failure instanceof CoreError && failure.error?.kind === "validation"

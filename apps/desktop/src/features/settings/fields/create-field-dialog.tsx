@@ -19,6 +19,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/c
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
 import { refusalOf } from "@/features/settings/workflows/workflow-data";
 import type { FieldType } from "@/lib/bindings.gen";
+import { isOutcomeUnknown } from "@/lib/core";
 import { useCoreCommand } from "@/lib/use-core";
 import { cn } from "@/lib/utils";
 import { FIELD_TYPES, hasOptions } from "./field-data";
@@ -77,6 +78,11 @@ function CreateFieldForm({
       });
       onClose();
     } catch (failure) {
+      // The field may be there, so the form does not offer it again (`execute` says why).
+      if (isOutcomeUnknown(failure)) {
+        onClose();
+        return;
+      }
       const text = refusalOf(failure);
       setRefusal({ at: ABOUT_OPTIONS.test(text) ? "options" : "name", text });
     } finally {

@@ -482,6 +482,13 @@ gets drag and drop.
   When writing the tasks reported an error, the dialog stays and shows, as an error (6.9) in place
   of its content and with only "Close", either how many tasks were created all the same and what
   failed, or that it cannot be told whether they were created.
+- A change whose write reported an error after it was made counts as made: what follows a success
+  happens, Undo takes it back, and a warning toast "The change was made, but saving it failed" gives
+  the reason. When it cannot be told whether a change was made, an error toast "It is not known
+  whether the change was made" (or one that names the change) says so, and no other message says
+  that it was not made. A dialog or a one-line field that would add a second thing if it were sent
+  again closes or empties, and Undo and Redo forget what was done before. Both toasts stay until
+  their "Dismiss" is pressed.
 - An undo or redo that runs for more than half a second, such as that of a large import, shows a
   loading toast, "Undoing…" or "Redoing…", until it is answered.
 - A toast is a one-line title with an icon for its kind, at most one further line that gives a

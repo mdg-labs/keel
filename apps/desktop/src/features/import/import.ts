@@ -15,7 +15,7 @@ import {
   type Node_Serialize,
   type WorkspaceInfo_Serialize,
 } from "@/lib/bindings.gen";
-import { CoreError, settle, workspaceSwitches } from "@/lib/core";
+import { announceOutcomeUnknown, CoreError, settle, workspaceSwitches } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 
 export type ImportProject = Pick<Node_Serialize, "id" | "title">;
@@ -212,7 +212,11 @@ export async function applyImport(): Promise<void> {
     const reason = reasonOf(error);
     // A closed workspace takes the dialog with it.
     if (error instanceof CoreError && error.workspaceClosed) {
-      toastManager.add({ type: "error", title: "The import failed", description: reason });
+      if (error.outcomeUnknown) {
+        announceOutcomeUnknown(error, "It is not known whether the tasks were created");
+      } else {
+        toastManager.add({ type: "error", title: "The import failed", description: reason });
+      }
     }
     if (mine === started) update({ applying: false, applyFailure: reason });
   }

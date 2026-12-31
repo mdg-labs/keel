@@ -319,6 +319,20 @@ describe("adding a dependency", () => {
     expect(section().querySelectorAll("[data-slot=dependency]").length).toBe(shown);
   });
 
+  it("does not say that a dependency was not added when that cannot be told", async () => {
+    const shell = seed();
+    await open("t1");
+    await rowsDrawn().toBe(2);
+    shell.state.writeFails.set("core_execute:add_dependency", "unknown");
+    await addAction().click();
+    await userEvent.keyboard("{ArrowDown}");
+    await page.getByRole("option", { name: /KEEL-5/ }).click();
+    await expect
+      .element(page.getByText("It is not known whether the change was made", { exact: true }))
+      .toBeInTheDocument();
+    expect(page.getByText("Could not add the dependency", { exact: true }).elements()).toHaveLength(0);
+  });
+
   it.each([
     ["an item that was deleted since", (shell: Shell) => {
       const item = shell.state.items.find((candidate) => candidate.id === "t5");

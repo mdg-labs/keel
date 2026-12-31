@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { events, type Executed_Serialize, type NodeId } from "@/lib/bindings.gen";
-import { ask, execute, workspaceSwitches } from "@/lib/core";
+import { ask, execute, isOutcomeUnknown, workspaceSwitches } from "@/lib/core";
 import { affects } from "@/lib/core-events";
 import { useReadOnly } from "@/lib/read-only";
 import { normalizeBreaks } from "./text";
@@ -12,7 +12,11 @@ export const SAVE_DELAY_MS = 800;
 const SWITCHED = "The workspace was switched before it was sent.";
 const READ_ONLY = "The workspace is read-only.";
 
-export type SaveState = { status: "idle" } | { status: "saving" } | { status: "failed"; message: string };
+export type SaveState =
+  | { status: "idle" }
+  | { status: "saving" }
+  /** `unknown`: it cannot be told whether the save was made. */
+  | { status: "failed"; message: string; unknown: boolean };
 
 /** What the saver asks of the editor that shows the text. */
 export type EditorPort = {
@@ -95,7 +99,8 @@ export type EditorHost = {
  *   a toast when the section goes away; it is sent again once the workspace is writable.
  * - A refused or failed command keeps the text, reports its message and sends nothing more until
  *   the text changes or the user retries. A save that was asked for while it ran goes on when the
- *   text is no longer the refused one.
+ *   text is no longer the refused one. A save whose outcome is not known is kept the same way and
+ *   said as that, never as one that was not made; a retry writes the same text again.
  * - A text that is still unsent when the section goes away is sent for the item it belongs to.
  *   When that cannot be done (the command fails, or the workspace was switched meanwhile and the
  *   item is not in the one that is open) the text is offered to the user in a toast.
@@ -111,7 +116,7 @@ export class DescriptionSaver {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   private again = false;
-  private failed: { text: string; message: string } | null = null;
+  private failed: { text: string; message: string; unknown: boolean } | null = null;
   private offered: string | null = null;
   private mounted = true;
   private shown: SaveState = { status: "idle" };
@@ -229,8 +234,8 @@ export class DescriptionSaver {
     if (!this.flushWanted || this.reading > 0) return;
     this.flushWanted = false;
     const message = `The description could not be read before it was saved: ${reason}`;
-    this.failed = { text: this.current ?? "", message };
-    this.state({ status: "failed", message });
+    this.failed = { text: this.current ?? "", message, unknown: false };
+    this.state({ status: "failed", message, unknown: false });
     if (!this.mounted) this.offer(message);
   }
 
@@ -388,8 +393,9 @@ export class DescriptionSaver {
           this.sending = false;
           this.epoch += 1;
           const message = error instanceof Error ? error.message : String(error);
-          this.failed = { text, message };
-          this.state({ status: "failed", message });
+          const unknown = isOutcomeUnknown(error);
+          this.failed = { text, message, unknown };
+          this.state({ status: "failed", message, unknown });
           // What was typed may have been taken back while the save ran.
           this.takeOver();
           if (this.passed.some((version) => version !== this.latestVersion)) this.read();
@@ -442,9 +448,12 @@ export class DescriptionSaver {
     const text = this.current ?? "";
     if (text === this.offered) return;
     this.offered = text;
+    const unknown = this.failed?.unknown === true && this.failed.text === text;
     toastManager.add({
       type: "error",
-      title: `The description of ${this.itemKey} was not saved`,
+      title: unknown
+        ? `It is not known whether the description of ${this.itemKey} was saved`
+        : `The description of ${this.itemKey} was not saved`,
       description: reason,
       actionProps: {
         children: "Copy text",
