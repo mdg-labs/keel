@@ -119,9 +119,11 @@
 //! so the document in memory is what is on disk, and the command left nothing behind. If opening
 //! again fails too, or the folder now holds another workspace than the one the core was opened
 //! with, the core is closed: every call returns [`KeelError::Storage`], naming the reason, until
-//! the workspace is opened anew. When the document read again holds a version the subscribers were
-//! not told of (a record the failed write did append, or one another process wrote), one change
-//! event without a command ID is sent; when it is the version they know, none is.
+//! the workspace is opened anew. A failure that left the document usable does not close the
+//! core and does not give the document up: see "A document the folder no longer gives back".
+//! When the document read again holds a version the subscribers were not told of (a record the
+//! failed write did append, or one another process wrote), one change event without a command ID
+//! is sent; when it is the version they know, none is.
 //!
 //! # Updates from other replicas
 //!
@@ -245,12 +247,24 @@
 //! running core comes to say it. The `keel-store` persistence docs have what such an open leaves
 //! as it is.
 //!
+//! # A document the folder no longer gives back
+//!
+//! The folder can stop holding what a running core holds: the snapshot it loaded removed or
+//! damaged from outside, next to a newer one that does not load. A core whose document is still
+//! usable after a failure (a compaction that refused, taking in changes that failed) then keeps
+//! it when the folder does not open again, or opens with less than the core holds. It is
+//! read-only from then on: queries answer from the document, [`Core::execute`] returns
+//! [`KeelError::DamagedSnapshot`] with the message [`Core::damaged_snapshot_notice`] has, and
+//! [`Core::backup`] saves the document, which is the way back.
+//!
 //! # Compaction
 //!
 //! After an acknowledged command (or import) the core compacts when the update log has gathered
 //! as many records or bytes as [`CompactionPolicy`] allows. A compaction that cannot run (another
 //! process has the workspace open) or fails never fails the command that triggered it; it is
 //! tried again after the log has grown by a quarter of the record threshold. A compaction that
+//! fails for another reason than a busy or read-only workspace is followed by opening the
+//! workspace again, within the limits of the previous section. A compaction that
 //! took in the changes of processes that ended since this one loaded is followed by
 //! normalization, as an import is, before the index is brought current (one catch-up for both),
 //! and a repair that fails is reported by [`Core::normalization`] and fails nothing.
@@ -854,8 +868,9 @@ impl Core {
 
     /// Whether nothing can be written to the workspace: it was written by a newer Keel, an
     /// older build had it open for writing when it was opened with migrations pending
-    /// ([`older_writer_notice`](Self::older_writer_notice)), or it was opened past a snapshot
-    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice)).
+    /// ([`older_writer_notice`](Self::older_writer_notice)), it was opened past a snapshot, or
+    /// it keeps a document its folder no longer gives back
+    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice) for the last two).
     #[must_use]
     pub fn is_read_only(&self) -> bool {
         self.store.as_ref().is_some_and(Store::is_read_only)
@@ -878,9 +893,10 @@ impl Core {
     }
 
     /// What to tell a user whose workspace is read-only because its newest snapshot is damaged
-    /// or of another workspace and it was opened from an older one: the files, and that changes made after the older one
-    /// may be missing. It is also the message of [`KeelError::DamagedSnapshot`]. `None` for any
-    /// other core.
+    /// or of another workspace and it was opened from an older one: the files, and that changes
+    /// made after the older one may be missing. For a core that keeps a document its folder no
+    /// longer gives back (see the module docs): why, and how to save it. It is also the message
+    /// of [`KeelError::DamagedSnapshot`]. `None` for any other core.
     #[must_use]
     pub fn damaged_snapshot_notice(&self) -> Option<String> {
         self.store.as_ref().and_then(Store::damaged_snapshot_notice)
@@ -1369,7 +1385,8 @@ impl Core {
     /// [`KeelError::Validation`] when something is at `dest` and `options` does not replace it,
     /// or `dest` is inside the workspace folder. [`KeelError::Storage`] when the core is
     /// closed, a file of the workspace cannot be read or is not a plain file, a snapshot newer
-    /// than the one the workspace was loaded from is damaged, or the backup cannot be written.
+    /// than the one the workspace was loaded from is damaged (unless the core keeps a document
+    /// its folder no longer gives back, see the module docs), or the backup cannot be written.
     /// Nothing is at `dest` then that was not there before, except when the flush after the move
     /// fails: the whole backup is at `dest` and the error is returned.
     pub fn backup(
@@ -1651,28 +1668,46 @@ impl Core {
     }
 
     fn reopen(&mut self) {
-        // The old store holds the peer slot and the workspace lock; they are let go first. The
-        // open that follows names the slot, so that it waits a short, bounded time for the
-        // lock if its release is late, instead of writing as a new peer.
-        let released = self.store.take().map(|store| store.peer_id());
-        // A folder that was replaced by another workspace's is refused, as any other folder that
-        // cannot be opened again closes the core.
-        let policy = match released {
-            Some(peer) => self.config.store_policy().after_release_of(peer),
+        let held = self.store.take();
+        // The open that follows names the peer slot the old store lets go of, so that it waits a
+        // short, bounded time for the lock if its release is late, instead of writing as a new
+        // peer.
+        let policy = match &held {
+            Some(store) => self.config.store_policy().after_release_of(store.peer_id()),
             None => self.config.store_policy(),
         };
-        self.store = match Store::open_expecting(&self.dir, &policy, self.workspace) {
-            Ok((store, report)) => {
+        self.store = match held {
+            // A usable store holds what was acknowledged and read, which the folder may have
+            // stopped holding: it is replaced only by an open that gives all of it back.
+            Some(mut store) if store.is_usable() => {
                 Self::add_pending_damage(
                     &mut self.pending_damage,
-                    LogDamage::found_by_open(report),
+                    store
+                        .open_again(&policy)
+                        .into_iter()
+                        .filter_map(LogDamage::of),
                 );
-                self.closed_by = None;
                 Some(store)
             }
-            Err(err) => {
-                self.closed_by = Some(err.to_string());
-                None
+            unusable => {
+                // It holds the peer slot and the workspace lock; they are let go first. A
+                // folder that was replaced by another workspace's is refused, as any other
+                // folder that cannot be opened again closes the core.
+                drop(unusable);
+                match Store::open_expecting(&self.dir, &policy, self.workspace) {
+                    Ok((store, report)) => {
+                        Self::add_pending_damage(
+                            &mut self.pending_damage,
+                            LogDamage::found_by_open(report),
+                        );
+                        self.closed_by = None;
+                        Some(store)
+                    }
+                    Err(err) => {
+                        self.closed_by = Some(err.to_string());
+                        None
+                    }
+                }
             }
         };
         // What is on disk may hold a record the failed command did append: the index is

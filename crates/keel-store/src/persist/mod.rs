@@ -96,6 +96,17 @@
 //! removing nothing, while a snapshot newer than the one the document is based on is damaged or
 //! belongs to another workspace, and it removes no snapshot that is either.
 //!
+//! # A document the folder no longer gives back
+//!
+//! An open store holds a whole document, which the folder may have stopped holding: the snapshot
+//! it loaded removed or damaged from outside, next to a newer one that does not load. A caller
+//! that opens the folder again after a failure therefore does it through
+//! [`Store::open_again`], which replaces the store only by an open that gives back everything
+//! the store's document holds. Otherwise the store stays, read-only, as what may be the only
+//! complete copy: it serves the document, says so
+//! ([`Store::damaged_snapshot_notice`]) and writes it to a backup, passing over the newer
+//! snapshots that do not load.
+//!
 //! # When a record of another peer may be imported
 //!
 //! A record is imported when it is complete and its checksum matches. That does **not** prove
@@ -597,6 +608,9 @@ pub struct Store {
     mode: Mode,
     /// The snapshot the open passed over, which keeps the store read-only.
     fallback: Option<Fallback>,
+    /// Why the folder does not give the document back, when [`open_again`](Self::open_again)
+    /// kept this store for that reason; it is read-only then.
+    kept: Option<String>,
     /// The newest schema version this process understands: the registry's current version.
     supported: u32,
     /// Segments of other peers that records were imported from and that this process has not
@@ -916,6 +930,51 @@ impl Store {
         )
     }
 
+    /// Opens the folder of this store again, as [`open_expecting`](Self::open_expecting) does,
+    /// for a caller that does so after a failure of a store that is still usable. The new open
+    /// takes this store's place only when its document holds every change this store's document
+    /// holds. Returns the damage that open found in the logs ([`OpenReport::damage`]), whether
+    /// or not it took the place: no later scan reports a log that stopped for good.
+    ///
+    /// Otherwise (the folder does not open, or gives back less) this store stays, since it may
+    /// hold the only complete copy of the workspace: read-only from then on, its peer slot let
+    /// go, with [`damaged_snapshot_notice`](Self::damaged_snapshot_notice) saying why. Nothing
+    /// in the folder is deleted or written over either way.
+    pub fn open_again(&mut self, policy: &PeerPolicy) -> Vec<Skipped> {
+        // The open takes the slot, so it is let go first. The share of the workspace lock stays:
+        // no compaction and no restore gets in between.
+        if let Mode::Writing(_) = self.mode {
+            self.mode = Mode::ReadOnly {
+                doc_version: self.doc.schema_version().unwrap_or(self.supported),
+                supported: self.supported,
+                older_writer: None,
+            };
+        }
+        // The document, not `logged`: a compaction that meets a newer schema version leaves
+        // what it took in out of that record.
+        let held = self.doc.doc.oplog_vv();
+        let (why, damage) = match Self::open_expecting(self.layout.root(), policy, self.workspace) {
+            Ok((again, report)) if again.doc.doc.oplog_vv().includes_vv(&held) => {
+                *self = again;
+                return report.damage;
+            }
+            Ok((_, report)) => (
+                "what it holds now lacks changes that were read from it".to_owned(),
+                report.damage,
+            ),
+            Err(err) => (err.to_string(), Vec::new()),
+        };
+        // The snapshots that are there now were looked at by that open: a scan for other
+        // processes' changes does not stop on them again.
+        if let Ok(numbers) = self.layout.snapshots()
+            && let Some(newest) = numbers.last()
+        {
+            self.follow.snapshots_seen = self.follow.snapshots_seen.max(*newest);
+        }
+        self.kept = Some(why);
+        damage
+    }
+
     /// [`open`](Self::open) with other waits for the workspace lock than the defaults, for the
     /// open and for this store's later compactions, for tests. Not part of the API.
     ///
@@ -1132,6 +1191,7 @@ impl Store {
                 _schema_record: slot.writes,
             }),
             fallback: None,
+            kept: None,
             supported: registry.current(),
             unflushed_foreign: loaded.foreign_to_flush,
             shared: Some(shared),
@@ -1228,6 +1288,7 @@ impl Store {
                 older_writer,
             },
             fallback,
+            kept: None,
             supported,
             unflushed_foreign: Vec::new(),
             shared: Some(shared),
@@ -1295,8 +1356,9 @@ impl Store {
 
     /// Whether the store is read-only: the document is newer than this client understands, an
     /// older build has the workspace open while migrations are pending
-    /// ([`older_writer`](Self::older_writer)), or a damaged snapshot or one of another workspace
-    /// was passed over ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice)). Such a store
+    /// ([`older_writer`](Self::older_writer)), a damaged snapshot or one of another workspace
+    /// was passed over, or [`open_again`](Self::open_again) kept the store
+    /// ([`damaged_snapshot_notice`](Self::damaged_snapshot_notice) for the last two). Such a store
     /// can be read;
     /// [`command`](Self::command) and [`compact`](Self::compact) return
     /// [`StoreError::ReadOnly`], [`StoreError::OlderWriter`] or [`StoreError::DamagedSnapshot`]
@@ -1308,11 +1370,19 @@ impl Store {
 
     /// What to tell a user whose store is read-only because its newest snapshot is damaged or of
     /// another workspace and it was loaded from an older one: the files, and that changes made
-    /// after the older one may be missing. It is also the message of [`StoreError::DamagedSnapshot`]. `None` for any
-    /// other store.
+    /// after the older one may be missing. For a store [`open_again`](Self::open_again) kept: why
+    /// the folder does not give the document back, and how to save it. It is also the message of
+    /// [`StoreError::DamagedSnapshot`]. `None` for any other store.
     #[must_use]
     pub fn damaged_snapshot_notice(&self) -> Option<String> {
-        self.fallback.map(Fallback::message)
+        match &self.kept {
+            Some(why) => Some(format!(
+                "this workspace is read-only because its folder no longer gives back everything \
+                 that was read from it ({why}). What Keel shows is kept in memory only: back up \
+                 the workspace before closing Keel, then restore that backup to write to it again"
+            )),
+            None => self.fallback.map(Fallback::message),
+        }
     }
 
     /// The writing half of the store, or [`StoreError::ReadOnly`],
@@ -1320,15 +1390,20 @@ impl Store {
     /// read-only. Every path that writes goes through it, so a read-only store has no way to
     /// reach a log.
     fn writing(&mut self) -> Result<&mut Writing> {
+        let notice = if self.is_read_only() {
+            self.damaged_snapshot_notice()
+        } else {
+            None
+        };
         match &mut self.mode {
             Mode::Writing(writing) => Ok(writing),
             Mode::ReadOnly {
                 doc_version,
                 supported,
                 older_writer,
-            } => Err(match (self.fallback, *older_writer) {
-                (Some(fallback), _) => StoreError::DamagedSnapshot {
-                    message: fallback.message(),
+            } => Err(match (notice, *older_writer) {
+                (Some(message), _) => StoreError::DamagedSnapshot {
+                    message,
                     doc_version: *doc_version,
                     supported: *supported,
                 },
@@ -1653,7 +1728,7 @@ impl Store {
                 &self.layout,
                 self.workspace,
                 self.follow.snapshots_seen,
-                snapshot::Foreign::PassOver,
+                snapshot::Unloadable::PassOverForeign,
             )? {
                 self.doc.import(&newer.export_snapshot()?)?;
             }
@@ -1952,7 +2027,7 @@ impl Store {
             &self.layout,
             self.workspace,
             self.snapshot,
-            snapshot::Foreign::Refuse,
+            snapshot::Unloadable::Refuse,
         )? {
             self.doc.import(&newer.export_snapshot()?)?;
             merged.push(number);

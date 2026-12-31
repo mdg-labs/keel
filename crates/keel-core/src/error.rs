@@ -330,7 +330,9 @@ pub enum KeelError {
     },
     /// The newest snapshot is damaged or of another workspace and the workspace was opened from an
     /// older one, so changes may be missing: it can be read, and nothing is written. The message
-    /// names the files. A client receives it as `read_only`.
+    /// names the files. Also for a running core whose folder no longer gives back the document
+    /// it holds; the message then says why and how to save it. A client receives it as
+    /// `read_only`.
     #[error("{message}")]
     DamagedSnapshot {
         message: String,

@@ -80,13 +80,16 @@ pub(crate) fn load_newest(
     ))
 }
 
-/// What [`load_newer`] does with a snapshot of another workspace.
+/// What [`load_newer`] does with a newer snapshot that does not load as this workspace's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Foreign {
-    /// Leaves it out: the caller writes no snapshot that would lie above it.
-    PassOver,
-    /// Fails on it, as on a damaged one.
+pub(crate) enum Unloadable {
+    /// Leaves one of another workspace out and fails on any other: the caller writes no
+    /// snapshot that would lie above it.
+    PassOverForeign,
+    /// Fails on every one.
     Refuse,
+    /// Leaves every one out: the caller saves a document the folder no longer gives back.
+    PassOver,
 }
 
 /// The snapshots numbered above `base` that load and belong to `workspace`, each with its
@@ -94,13 +97,13 @@ pub(crate) enum Foreign {
 /// be read or is damaged is an error, because another process's compaction wrote it and deleted
 /// the segments it holds, so it may hold changes the caller must not write a newer snapshot
 /// without, and a newer snapshot would shadow it at every later load. One of another workspace
-/// may lie where such a snapshot was, so `foreign` says whether it is an error too; passed
-/// over, it stays on disk and, unlike in a load, is not reported.
+/// may lie where such a snapshot was. `unloadable` says which of the two are errors; one that is
+/// passed over stays on disk and, unlike in a load, is not reported.
 pub(crate) fn load_newer(
     layout: &Layout,
     workspace: WorkspaceId,
     base: u64,
-    foreign: Foreign,
+    unloadable: Unloadable,
 ) -> Result<Vec<(u64, WorkspaceDoc)>> {
     let mut found = Vec::new();
     for number in layout.snapshots()? {
@@ -109,7 +112,8 @@ pub(crate) fn load_newer(
         }
         match load(layout, number, workspace) {
             Ok(doc) => found.push((number, doc)),
-            Err((SkipKind::WrongWorkspace, _)) if foreign == Foreign::PassOver => {}
+            Err((SkipKind::WrongWorkspace, _)) if unloadable == Unloadable::PassOverForeign => {}
+            Err(_) if unloadable == Unloadable::PassOver => {}
             Err((kind, message)) => {
                 let message = match kind {
                     SkipKind::Damaged => format!("a newer snapshot is damaged: {message}"),

@@ -22,7 +22,9 @@
 //!
 //! A snapshot newer than the one the document is based on that cannot be read or is damaged
 //! fails the backup, as it fails a compaction: it may hold changes whose segments are gone, also
-//! when the open passed it over for an older one.
+//! when the open passed it over for an older one. The exception is a store that
+//! [`Store::open_again`] kept: its document may be the only complete copy, so it is saved and
+//! such a file is left out.
 //!
 //! The archive is written to `<destination>.<process id>.tmp`, flushed and moved to the
 //! destination, so a file of the destination's name is a whole backup or what was there before.
@@ -370,12 +372,14 @@ impl Store {
             None
         };
         let mut doc = WorkspaceDoc::from_snapshot(&self.doc.export_snapshot()?)?;
-        for (_, mut newer) in snapshot::load_newer(
-            &self.layout,
-            self.workspace,
-            self.snapshot,
-            snapshot::Foreign::PassOver,
-        )? {
+        let unloadable = if self.kept.is_some() {
+            snapshot::Unloadable::PassOver
+        } else {
+            snapshot::Unloadable::PassOverForeign
+        };
+        for (_, mut newer) in
+            snapshot::load_newer(&self.layout, self.workspace, self.snapshot, unloadable)?
+        {
             doc.import(&newer.export_snapshot()?)?;
         }
         #[cfg(test)]

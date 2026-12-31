@@ -106,7 +106,9 @@ pub enum StoreError {
     },
     /// The newest snapshot is damaged or of another workspace and the store was opened from an
     /// older one, so changes may be missing and the store is read-only. The message names the
-    /// files.
+    /// files. Also for a store that [`Store::open_again`](crate::Store::open_again) kept
+    /// because its folder no longer gives back the document; the message then says why and how
+    /// to save it.
     #[error("{message}")]
     DamagedSnapshot {
         message: String,

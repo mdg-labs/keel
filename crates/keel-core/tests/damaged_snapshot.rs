@@ -10,17 +10,18 @@ mod damaged_snapshot {
     use std::path::{Path, PathBuf};
 
     use keel_core::{
-        AgentIdentity, BackupOptions, Client, CompactionPolicy, Core, KeelError, PersonKind, Query,
-        QueryResult, RestoreOptions, ValidationError, WorkspaceSummary, choose_workspace,
-        list_workspaces, restore,
+        AgentIdentity, Audit, BackupOptions, Client, CompactionPolicy, Core, IdSourceExt,
+        KeelError, PeerId, Person, PersonKind, Query, QueryResult, RestoreOptions, SYSTEM_PERSON,
+        ValidationError, WorkspaceSummary, choose_workspace, list_workspaces, restore,
     };
-    use keel_domain::{FixedClock, SeededIdSource, Timestamp, WorkspaceId};
+    use keel_domain::{CommitMeta, FixedClock, SeededIdSource, Timestamp, WorkspaceId};
+    use keel_store::test_support::Migration;
     use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store};
     use serde_json::json;
 
     use crate::common::{
-        TempDir, author, config, create, create_person, create_project, first_person, people,
-        person, projects,
+        TempDir, ahead_of_this_build, author, config, create, create_person, create_project,
+        first_person, people, person, projects,
     };
 
     /// The files of a workspace whose newest snapshot is damaged.
@@ -459,6 +460,284 @@ mod damaged_snapshot {
                 .damaged_snapshot_notice(),
             Some(notice)
         );
+    }
+
+    /// A core that is open on a workspace whose only snapshot holds the project Shed, and that
+    /// compacts after every command. Returns it with that snapshot.
+    fn open_to_compact(dir: &Path) -> (Core, PathBuf) {
+        drop(create(dir));
+        add_project(dir, "Shed", "SHED", 200);
+        let base = compact(dir);
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let core = Core::open(dir, config(1, 400).with_compaction(policy)).unwrap();
+        (core, base)
+    }
+
+    /// Puts a damaged snapshot above every other of `dir`, or with `foreign` one of another
+    /// workspace, and returns its path and content.
+    fn add_unusable_snapshot(tmp: &TempDir, dir: &Path, foreign: bool) -> (PathBuf, Vec<u8>) {
+        let path = dir.join("doc").join("snapshot-9.bin");
+        if foreign {
+            let other = tmp.path("foreign");
+            drop(Core::create(&other, "Elsewhere", &first_person(), config(1, 900)).unwrap());
+            fs::copy(other.join("doc").join("snapshot-1.bin"), &path).unwrap();
+        } else {
+            fs::write(&path, b"damaged").unwrap();
+        }
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    }
+
+    fn snapshots(dir: &Path) -> Vec<String> {
+        let mut found: Vec<String> = fs::read_dir(dir.join("doc"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("snapshot-"))
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Asserts that `core` kept the document with `projects` although its folder does not give
+    /// it back: it serves it read-only and tells how to save it.
+    fn assert_kept(core: &mut Core, projects: &[&str]) -> String {
+        assert_eq!(names(core), projects);
+        assert!(core.is_read_only());
+        assert!(!core.index_is_current());
+        let notice = core.damaged_snapshot_notice().expect("a notice");
+        assert!(
+            notice.contains("back up the workspace before closing Keel"),
+            "{notice}"
+        );
+        let refused = create_grace(core).unwrap_err();
+        assert!(
+            matches!(&refused, KeelError::DamagedSnapshot { message, .. } if *message == notice),
+            "{refused:?}"
+        );
+        notice
+    }
+
+    #[test]
+    fn a_refused_compaction_keeps_the_document_its_folder_no_longer_holds() {
+        for foreign in [false, true] {
+            let tmp = TempDir::new();
+            let data = tmp.path("data");
+            let dir = data.join("workspaces").join("home");
+            let (mut core, base) = open_to_compact(&dir);
+            fs::remove_file(&base).unwrap();
+            let (newest, newest_bytes) = add_unusable_snapshot(&tmp, &dir, foreign);
+            let by = core.author();
+
+            // The command is durable before the compaction runs, and stays acknowledged.
+            let executed = core.execute(&by, create_project("Garden", "GRD")).unwrap();
+
+            assert_eq!(core.compaction_attempts(), 1);
+            assert_eq!(core.version().unwrap(), executed.version);
+            assert_kept(&mut core, &["Shed", "Garden"]);
+            // The file the compaction refused on does not fail the looks that follow.
+            assert!(!core.take_in_local_changes().unwrap().changed);
+            assert_kept(&mut core, &["Shed", "Garden"]);
+            // Nothing was written above the file, and the file is as it was.
+            assert_eq!(snapshots(&dir), ["snapshot-9.bin"]);
+            assert_eq!(fs::read(&newest).unwrap(), newest_bytes);
+
+            // A backup of the running core holds the whole document, and restoring it is the
+            // way back.
+            let backup = tmp.path("kept.keelbackup");
+            core.backup(&backup, BackupOptions::default()).unwrap();
+            drop(core);
+            assert!(matches!(
+                Core::open(&dir, config(1, 500)),
+                Err(KeelError::Storage(why)) if why.contains("no snapshot loads")
+            ));
+            let options = RestoreOptions {
+                set_aside_existing: true,
+            };
+            let restored = restore(&data, &backup, options).unwrap();
+            let mut core = Core::open(&restored.dir, config(1, 600)).unwrap();
+            assert_eq!(core.damaged_snapshot_notice(), None);
+            assert_eq!(names(&core), ["Shed", "Garden"]);
+            create_grace(&mut core).unwrap();
+            let kept = restored.set_aside[0].join("doc").join("snapshot-9.bin");
+            assert_eq!(fs::read(kept).unwrap(), newest_bytes);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_gives_back_less_than_the_core_holds_does_not_replace_its_document() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        drop(create(&dir));
+        let older = compact(&dir);
+        let older_bytes = fs::read(&older).unwrap();
+        add_project(&dir, "Shed", "SHED", 200);
+        let base = compact(&dir);
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let mut core = Core::open(&dir, config(1, 400).with_compaction(policy)).unwrap();
+        // An older snapshot, from before Shed, is what still loads.
+        fs::remove_file(&base).unwrap();
+        fs::write(&older, older_bytes).unwrap();
+        add_unusable_snapshot(&tmp, &dir, false);
+        let by = core.author();
+
+        core.execute(&by, create_project("Garden", "GRD")).unwrap();
+
+        assert_eq!(core.compaction_attempts(), 1);
+        assert_kept(&mut core, &["Shed", "Garden"]);
+    }
+
+    /// A step to the schema version after the one this build understands.
+    const TO_NEXT: &[Migration] = &[Migration {
+        from: CURRENT_SCHEMA_VERSION,
+        to: CURRENT_SCHEMA_VERSION + 1,
+        name: "noop",
+        apply: |_, _| Ok(()),
+    }];
+
+    /// A client one schema version ahead of this build migrates `dir`, writes the person `name`
+    /// and ends. Returns the peer it wrote as.
+    fn a_newer_build_writes_a_person(dir: &Path, name: &str) -> PeerId {
+        let (mut newer, report) = Store::open_with_registry(
+            dir,
+            &PeerPolicy::new(author(2)),
+            &ahead_of_this_build(TO_NEXT),
+            &FixedClock::new(Timestamp::from_millis(1_770_000_000_000)),
+        )
+        .unwrap();
+        let ids = SeededIdSource::new(500);
+        let meta = CommitMeta::new(
+            ids.next_id(),
+            author(2),
+            "create_person",
+            Timestamp::from_millis(1_770_000_000_001),
+        );
+        newer
+            .command(&meta, |doc| {
+                doc.put_person(&Person {
+                    id: ids.next_id(),
+                    kind: PersonKind::Human,
+                    display_name: name.to_owned(),
+                    email: None,
+                    audit: Audit::created(Timestamp::from_millis(1), SYSTEM_PERSON),
+                    tombstone: None,
+                })
+            })
+            .unwrap();
+        report.peer
+    }
+
+    fn has_person(core: &Core, name: &str) -> bool {
+        people(core, false)
+            .iter()
+            .any(|person| person.display_name == name)
+    }
+
+    #[test]
+    fn a_folder_that_lost_what_a_compaction_took_in_does_not_replace_the_document() {
+        let tmp = TempDir::new();
+        let data = tmp.path("data");
+        let dir = data.join("workspaces").join("home");
+        let (mut core, _) = open_to_compact(&dir);
+        let peer = a_newer_build_writes_a_person(&dir, "Newer");
+        let by = core.author();
+        // The compaction takes the newer schema version in and ends this core's writing.
+        core.execute(&by, create_project("Garden", "GRD")).unwrap();
+        assert_eq!(core.compaction_attempts(), 1);
+        assert!(core.is_read_only());
+        assert_eq!(core.damaged_snapshot_notice(), None);
+        assert!(has_person(&core, "Newer"));
+        // From outside: the newer build's log is damaged, and so is a newer snapshot.
+        let segment = dir
+            .join("doc")
+            .join("updates")
+            .join(peer.to_string())
+            .join("0.seg");
+        let mut bytes = fs::read(&segment).unwrap();
+        bytes[80] ^= 0xff;
+        fs::write(&segment, bytes).unwrap();
+        add_unusable_snapshot(&tmp, &dir, false);
+
+        let failed = core.take_in_local_changes();
+
+        assert!(
+            matches!(&failed, Err(KeelError::Storage(why)) if why.contains("snapshot-9.bin")),
+            "{failed:?}"
+        );
+        assert!(has_person(&core, "Newer"));
+        assert_kept(&mut core, &["Shed", "Garden"]);
+
+        let backup = tmp.path("kept.keelbackup");
+        core.backup(&backup, BackupOptions::default()).unwrap();
+        drop(core);
+        let options = RestoreOptions {
+            set_aside_existing: true,
+        };
+        let restored = restore(&data, &backup, options).unwrap();
+        let core = Core::open(&restored.dir, config(1, 600)).unwrap();
+        assert!(has_person(&core, "Newer"));
+        assert_eq!(names(&core), ["Shed", "Garden"]);
+    }
+
+    #[test]
+    fn the_damage_of_a_log_that_an_open_gives_back_less_for_is_reported() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        drop(create(&dir));
+        compact(&dir);
+        // Shed and Barn are in the log of another person's peer only.
+        let mut other = Core::open(&dir, config(2, 200)).unwrap();
+        let by = other.author();
+        other.execute(&by, create_project("Shed", "SHED")).unwrap();
+        other.execute(&by, create_project("Barn", "BARN")).unwrap();
+        let peer = other.peer_id().unwrap();
+        drop(other);
+        let policy = CompactionPolicy {
+            max_records: 1,
+            max_bytes: u64::MAX,
+        };
+        let mut core = Core::open(&dir, config(1, 400).with_compaction(policy)).unwrap();
+        // A byte of the first record, past the segment's and the record's headers: damage that
+        // is final, since a record follows it.
+        let segment = dir
+            .join("doc")
+            .join("updates")
+            .join(peer.to_string())
+            .join("0.seg");
+        let mut bytes = fs::read(&segment).unwrap();
+        bytes[80] ^= 0xff;
+        fs::write(&segment, bytes).unwrap();
+        add_unusable_snapshot(&tmp, &dir, false);
+        let by = core.author();
+
+        core.execute(&by, create_project("Garden", "GRD")).unwrap();
+
+        assert_kept(&mut core, &["Shed", "Barn", "Garden"]);
+        let damage = core.take_in_local_changes().unwrap().damage;
+        assert!(damage.iter().any(|found| found.peer == peer), "{damage:?}");
+    }
+
+    #[test]
+    fn a_look_for_changes_that_fails_keeps_the_document_its_folder_no_longer_holds() {
+        let tmp = TempDir::new();
+        let dir = tmp.path("ws");
+        let (mut core, base) = open_to_compact(&dir);
+        fs::remove_file(&base).unwrap();
+        add_unusable_snapshot(&tmp, &dir, false);
+
+        let failed = core.take_in_local_changes();
+
+        assert!(
+            matches!(&failed, Err(KeelError::Storage(why)) if why.contains("snapshot-9.bin")),
+            "{failed:?}"
+        );
+        assert_kept(&mut core, &["Shed"]);
+        assert!(!core.take_in_local_changes().unwrap().changed);
     }
 
     #[test]

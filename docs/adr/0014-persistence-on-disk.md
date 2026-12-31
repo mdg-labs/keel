@@ -6,7 +6,8 @@
   persistence item (#25), which implements them in `crates/keel-store/src/persist/`; crash-safe
   creation and the bounded lock waits implemented and verified against it; an open past a damaged
   snapshot is read-only (#277), as is one past a snapshot of another workspace (#295); no
-  compaction goes past or removes either (#316); dropping history is open for remote peers)
+  compaction goes past or removes either (#316); a running core keeps a document the folder no
+  longer gives back (#320); dropping history is open for remote peers)
 - Date: 2026-12-09
 - Settled by: the CRDT library spike (M0, done: [report](../spikes/crdt-library.md)) and the
   process-model spike (M0, done: [report](../spikes/agent-process-model.md)); implemented by the M1
@@ -110,7 +111,8 @@ history grows, and updates remain discrete units that a future relay can carry
      `keel-core` does not fail the command whose acknowledgement triggered the compaction. It
      opens the workspace again, and with the file newest that open is how its caller is told
      (`a_command_whose_compaction_meets_another_workspaces_snapshot_leaves_it_and_tells` in
-     `crates/keel-core/tests/damaged_snapshot.rs`).
+     `crates/keel-core/tests/damaged_snapshot.rs`). Where that open would not give the whole
+     document back, the core keeps the one it holds (below).
    - It writes the next snapshot (the number above every snapshot file in the folder), reads it
      back and compares its version with the document's. Only then does it delete the segments
      whose records the snapshot holds, the snapshots up to the one it loaded from and the newer
@@ -298,6 +300,36 @@ history grows, and updates remain discrete units that a future relay can carry
      in the library and is not part of the document. The load reports it as orphaned, the
      workspace opens without it, and compaction keeps its segment, so the only copy is not
      destroyed (`dependent_update_without_prerequisite`).
+   - **A running core does not give up a document the folder no longer gives back (#320).** The
+     snapshot it loaded can be removed or damaged from outside, and a newer one that does not
+     load then leaves the folder with no copy, or with an older one, while the core holds the
+     whole document. So a core that opens the workspace again after a failure which left its
+     document usable (a compaction that refused or failed, taking in other processes' changes)
+     replaces the document only with one that holds every change the document in memory holds
+     (`Store::open_again`), also the changes a compaction took in before it found them newer
+     than this build. Otherwise it keeps the one it holds, read-only: it lets its peer slot
+     go, keeps its share of `workspace.lock` (of `held-back.lock` where it stands aside),
+     answers queries from the document and refuses commands with `KeelError::DamagedSnapshot`,
+     whose message says why the folder does not give the document back and to back the
+     workspace up before closing Keel. The command whose compaction failed stays
+     acknowledged.
+     - **The way back** is a backup of the running core, which for this document passes over
+       the newer snapshots that do not load (point 10), and a restore of it with the folder set
+       aside (point 12), which keeps those files.
+     - **Why not a new snapshot.** One numbered above the file that does not load would bury it
+       (point 4), and the damaged or foreign file is not written over either. The kept document
+       is in memory only: a process that ends without a backup leaves what the folder holds.
+     - **A write that failed half-way is another case:** its document holds what was never
+       acknowledged, so it is dropped, and the core is closed when the workspace does not open
+       again.
+     - Damage that open found in a log is reported to the caller either way
+       (`the_damage_of_a_log_that_an_open_gives_back_less_for_is_reported`).
+     - The tests are
+       `a_refused_compaction_keeps_the_document_its_folder_no_longer_holds`,
+       `a_folder_that_gives_back_less_than_the_core_holds_does_not_replace_its_document`,
+       `a_folder_that_lost_what_a_compaction_took_in_does_not_replace_the_document` and
+       `a_look_for_changes_that_fails_keeps_the_document_its_folder_no_longer_holds` in
+       `crates/keel-core/tests/damaged_snapshot.rs`.
 8. **Creating a workspace is all or nothing across a crash (#45).** `workspace.json` is what makes
    a folder a workspace, and a creation brings it into being last. Until then the folder holds
    `workspace.creating`, which has the content `workspace.json` will have. The sequence is in the
@@ -405,7 +437,9 @@ history grows, and updates remain discrete units that a future relay can carry
       when the open passed it over for an older one: it may hold changes whose segments are gone
       (`a_damaged_snapshot_newer_than_the_one_the_open_fell_back_to_fails_the_backup`). One of
       another workspace is left out instead: a backup writes nothing in the folder, so it buries
-      nothing. Where a log on disk cannot be read
+      nothing. A running core that keeps a document the folder no longer gives back (point 7)
+      leaves out every newer snapshot that does not load, a damaged one included, since that
+      document may be the only complete copy. Where a log on disk cannot be read
       (damage) or a record is orphaned (point 7), the report of the backup names it: what only that
       log holds from there on is not in the backup
       (`a_backup_says_what_of_a_damaged_log_it_does_not_hold`). The index, the lock files and the
