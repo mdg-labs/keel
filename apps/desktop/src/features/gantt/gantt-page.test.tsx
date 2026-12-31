@@ -8,6 +8,7 @@ import { renderApp } from "@/features/shell/render-app";
 import type { Filter_Serialize } from "@/lib/bindings.gen";
 import { installMatchMedia } from "@/test/match-media";
 import { refuse, savedView } from "@/test/mock-core";
+import { setViewport } from "@/test/viewport";
 import {
   addItem,
   barIds,
@@ -17,6 +18,7 @@ import {
   rowIds,
   seed,
   seedOutline,
+  untilDrawn,
 } from "./test-support";
 
 const dialog = () => page.getByRole("dialog");
@@ -26,7 +28,7 @@ const horizontal = () => document.querySelector<HTMLElement>(".gantt_hor_scroll"
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -75,7 +77,7 @@ function refuseItems(match: (query: { filter: unknown; page?: { limit?: number }
 
 async function ready(path = "/projects/p1/gantt") {
   const app = await renderApp(path);
-  await vi.waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
+  await untilDrawn(() => expect(rowIds().length).toBeGreaterThan(0));
   return app;
 }
 
@@ -225,7 +227,7 @@ describe("the filter", () => {
     const shell = seed();
     seedOutline(shell);
     await ready(`/projects/p1/gantt?filter=${filter}`);
-    await vi.waitFor(() => expect(rowIds()).toEqual(["t1"]));
+    await untilDrawn(() => expect(rowIds()).toEqual(["t1"]));
     expect(count()).toBe("1 item");
 
     const asked = shell
@@ -246,7 +248,7 @@ describe("the filter", () => {
     expect(document.querySelector(".gantt_container")).toBeNull();
     await page.getByRole("button", { name: "Clear filters", exact: true }).first().click();
     await vi.waitFor(() => expect(router.state.location.search.filter).toBeUndefined());
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
   });
 });
 
@@ -292,7 +294,7 @@ describe("saved views", () => {
     await page.getByRole("link", { name: "Roadmap", exact: true }).click();
     await vi.waitFor(() => expect(router.state.location.pathname).toBe("/projects/p1/gantt"));
     expect(router.state.location.search).toMatchObject({ view: "v1" });
-    await vi.waitFor(() => expect(rowIds()).toEqual(["t1"]));
+    await untilDrawn(() => expect(rowIds()).toEqual(["t1"]));
     expect(page.getByText("Modified").elements()).toEqual([]);
   });
 
@@ -324,7 +326,7 @@ describe("loading, empty and failed", () => {
     expect(rowIds()).toEqual([]);
     expect(count()).toBeUndefined();
     release();
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     expect(document.querySelector("[data-slot=gantt-skeleton]")).toBeNull();
   });
 
@@ -353,14 +355,14 @@ describe("loading, empty and failed", () => {
     expect(page.getByText("No dated items").elements()).toEqual([]);
     expect(document.querySelector(".gantt_container")).toBeNull();
     await page.getByRole("button", { name: "Try again", exact: true }).click();
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
   });
 
   it("keeps the chart, and says so, when a refresh fails after it was shown", async () => {
     const shell = seed();
     seedOutline(shell);
     await ready();
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     shell.state.failNext.set(
       "core_query:items",
       refuse({ kind: "storage", message: "storage: the index is busy" }),
@@ -387,7 +389,7 @@ describe("loading, empty and failed", () => {
     counts.fail();
     await shell.emitChange([{ type: "item", id: "a" }]);
     await expect.element(page.getByText("The timeline could not be refreshed", { exact: true })).toBeInTheDocument();
-    await vi.waitFor(() => expect(rowIds()).toEqual(["a"]));
+    await untilDrawn(() => expect(rowIds()).toEqual(["a"]));
     expect(page.getByText("No dated items").elements()).toEqual([]);
 
     counts.recover();
@@ -410,7 +412,7 @@ describe("loading, empty and failed", () => {
     counts.fail();
     await shell.emitChange([{ type: "item", id: "a" }]);
     await expect.element(page.getByText("The timeline could not be refreshed", { exact: true })).toBeInTheDocument();
-    await vi.waitFor(() => expect(rowIds()).toEqual(["a"]));
+    await untilDrawn(() => expect(rowIds()).toEqual(["a"]));
     expect(page.getByText("Nothing matches the filter").elements()).toEqual([]);
 
     counts.recover();
@@ -453,7 +455,7 @@ describe("loading, empty and failed", () => {
 
     broken.mockImplementation(real);
     await page.getByRole("button", { name: "Try again", exact: true }).click();
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     await expect.element(page.getByRole("button", { name: "Today", exact: true })).toBeEnabled();
   });
 });

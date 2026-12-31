@@ -12,6 +12,7 @@ import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { refuse } from "@/test/mock-core";
+import { setViewport } from "@/test/viewport";
 import {
   addItem,
   barOf,
@@ -27,6 +28,9 @@ import {
   seed,
   seedLinks,
   type Shell,
+  chartSettled,
+  DRAWN_WITHIN,
+  untilDrawn,
 } from "./test-support";
 
 const DAY_PX = 72 / 7;
@@ -57,7 +61,7 @@ beforeEach(async () => {
     return instance;
   });
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -111,13 +115,17 @@ async function quiet() {
 /**
  * The ends of the bars are shown on hover and only reachable while the bar is hovered; a test
  * that drags from one needs it to be there when the pointer goes down, whatever the chart was
- * drawn again for in between, so it keeps them shown (`pointOf` still hovers the bar).
+ * drawn again for in between, so it keeps them shown (`pointOf` still hovers the bar). The tooltip
+ * of the hovered bar, which is there when the drag comes late, lies on the rows below, where the
+ * pointer jumps to in one step, which a pointer that moves would push ahead of it: it lets the
+ * pointer through.
  */
 function showEnds() {
   const style = document.createElement("style");
   style.dataset.testid = "link-ends";
   style.textContent = `.gantt_container .gantt_link_control { pointer-events: auto !important; }
-.gantt_container .gantt_link_control div { display: block !important; }`;
+.gantt_container .gantt_link_control div { display: block !important; }
+.gantt_tooltip { pointer-events: none !important; }`;
   document.head.append(style);
   return () => style.remove();
 }
@@ -127,9 +135,10 @@ async function chart(options: { readOnly?: boolean; path?: string } = {}) {
   const shell = seed({ readOnly: options.readOnly });
   seedLinks(shell);
   const app = await renderApp(options.path ?? "/projects/p1/gantt");
-  await vi.waitFor(() => expect(rowIds()).toHaveLength(5));
-  await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
-  await quiet();
+  await untilDrawn(() => {
+    expect(rowIds()).toHaveLength(5);
+    expect(linkIds()).toEqual(["dep1", "dep2"]);
+  });
   return { shell, ...app };
 }
 
@@ -166,28 +175,33 @@ const middleOf = (element: Element) => {
 
 /** The handle at an end of a bar, which is there while the pointer is over the bar. */
 async function pointOf(id: string, end: "start" | "end") {
-  return vi.waitFor(async () => {
-    const bar = barOf(id) as HTMLElement;
-    await userEvent.hover(bar);
-    const point = bar.querySelector<HTMLElement>(`.gantt_link_control.task_${end}_date .gantt_link_point`);
-    if (!point?.isConnected || point.getBoundingClientRect().width === 0) {
-      throw new Error(`the ${end} point of ${id} is not in the document`);
-    }
-    return point;
-  });
+  await chartSettled();
+  return vi.waitFor(
+    async () => {
+      const bar = barOf(id) as HTMLElement;
+      await userEvent.hover(bar);
+      // The chart may have been drawn again during a slow hover, which replaces the bar.
+      await chartSettled();
+      const point = bar.querySelector<HTMLElement>(`.gantt_link_control.task_${end}_date .gantt_link_point`);
+      if (!point?.isConnected || point.getBoundingClientRect().width === 0) {
+        throw new Error(`the ${end} point of ${id} is not in the document`);
+      }
+      return point;
+    },
+    { timeout: DRAWN_WITHIN },
+  );
 }
 
 /**
  * Drags from the finish of the bar `from` to the bar `to`, which makes a finish-to-start link. A
  * drag that the chart was drawn again under did not take and left nothing behind (the library
- * counts a drag when it ends): it is made again, up to six times, once the chart is still.
+ * counts a drag when it ends): it is made again, up to six times, once the chart is settled.
  */
 async function dragLink(from: string, to: string) {
   const before = library.drags;
   const hide = showEnds();
   try {
     for (let attempt = 0; attempt < 6 && library.drags === before; attempt += 1) {
-      await quiet();
       const source = await pointOf(from, "end");
       const target = barOf(to) as HTMLElement;
       const box = target.getBoundingClientRect();
@@ -219,6 +233,7 @@ function dropLink(from: string, to: string, type = "0") {
  * of the link on a move over it that follows that, as a hand moves.
  */
 async function pointAt(id: string) {
+  await chartSettled();
   await userEvent.hover(rowOf("a") as HTMLElement);
   await userEvent.hover(arrowOf(id), { force: true, position: { x: 2, y: 3 } } as never);
   await pause(80);
@@ -227,28 +242,38 @@ async function pointAt(id: string) {
 
 /** Selects the link by a click on its arrow. */
 async function select(id: string) {
+  await chartSettled();
   await userEvent.click(arrowOf(id), { force: true } as never);
   await vi.waitFor(() => expect(linkOf(id)?.classList.contains("keel-link-selected")).toBe(true));
 }
 
 const timeline = () => document.querySelector(".gantt_task_bg") as HTMLElement;
 
+/** Whether the chart would pick up a drag of the bar `id`, which it does not while an edit holds the turn. */
+const takesDrag = (id: string) => library.instance?.callEvent("onBeforeTaskDrag", [id, "move"]);
+
+/** The pointer goes down in the bar `id`, moves `days` days to the right and comes up. */
+async function moveBar(id: string, days: number) {
+  const bar = barOf(id) as HTMLElement;
+  const box = bar.getBoundingClientRect();
+  const lane = timeline().getBoundingClientRect();
+  await userEvent.dragAndDrop(bar, timeline(), {
+    sourcePosition: { x: box.width / 2, y: box.height / 2 },
+    targetPosition: { x: box.left + box.width / 2 + days * DAY_PX - lane.left, y: box.top + box.height / 2 - lane.top },
+    force: true,
+  } as never);
+}
+
 /**
- * The pointer goes down in the bar `id`, moves `days` days to the right and comes up. With `shell`,
- * a drag that sent no change (the chart was drawn again under it) is made again, up to three times.
+ * Moves the bar `id` of a settled chart by `days` days. With `shell`, a drag that sent no change
+ * (the chart was drawn again under it) is made again, up to three times.
  */
 async function dragBar(id: string, days: number, shell?: Shell) {
   const sent = () => (shell ? commands(shell, "update_item").length : 0);
   const before = sent();
   for (let attempt = 0; attempt < 3 && (attempt === 0 || sent() === before); attempt += 1) {
-    const bar = barOf(id) as HTMLElement;
-    const box = bar.getBoundingClientRect();
-    const lane = timeline().getBoundingClientRect();
-    await userEvent.dragAndDrop(bar, timeline(), {
-      sourcePosition: { x: box.width / 2, y: box.height / 2 },
-      targetPosition: { x: box.left + box.width / 2 + days * DAY_PX - lane.left, y: box.top + box.height / 2 - lane.top },
-      force: true,
-    } as never);
+    await chartSettled();
+    await moveBar(id, days);
     if (!shell) return;
     await pause(150);
   }
@@ -322,7 +347,7 @@ describe("drawing the dependencies", () => {
     // The key of the successor, which a person cannot normally choose, is the worst case.
     (shell.state.items.find((item) => item.id === "c") as { key: string }).key = "<b>KEEL-3</b>";
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
+    await untilDrawn(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
     await pointAt("dep2");
     await vi.waitFor(() => expect(document.querySelector(".gantt_tooltip")).not.toBeNull());
     expect(document.querySelector(".gantt_tooltip")?.querySelector("b")).toBeNull();
@@ -378,16 +403,16 @@ describe("the turn of an edit", () => {
     await vi.waitFor(() => expect(commands(shell, "add_dependency")).toHaveLength(1));
     // The dependencies are being read: a drag of a bar does not start meanwhile.
     await vi.waitFor(() => expect(shell.callsOf("core_query:list_dependencies").length).toBeGreaterThanOrEqual(2));
+    expect(takesDrag("d")).toBe(false);
     await dragBar("d", 3);
     await pause(150);
     expect(commands(shell, "update_item")).toEqual([]);
     release();
     await vi.waitFor(() => expect(linkIds()).toHaveLength(3));
     await closePanel(router);
-    await vi.waitFor(async () => {
-      await dragBar("d", 3);
-      expect(commands(shell, "update_item")).toHaveLength(1);
-    });
+    await vi.waitFor(() => expect(takesDrag("d")).toBe(true));
+    await dragBar("d", 3, shell);
+    await vi.waitFor(() => expect(commands(shell, "update_item")).toHaveLength(1));
   });
 
   it("holds the turn of a change of dates until the dependencies are read again, so that the link is drawn from the core's answer before the next edit", async () => {
@@ -396,16 +421,16 @@ describe("the turn of an edit", () => {
     await dragBar("b", -3, shell);
     await vi.waitFor(() => expect(commands(shell, "update_item")).toHaveLength(1));
     await vi.waitFor(() => expect(shell.callsOf("core_query:list_dependencies").length).toBeGreaterThanOrEqual(2));
+    expect(takesDrag("d")).toBe(false);
     await dragBar("d", 3);
     await pause(150);
     expect(commands(shell, "update_item")).toHaveLength(1);
     release();
     await vi.waitFor(() => expect(linkOf("dep1")?.classList.contains("keel-link-violated")).toBe(true));
     await closePanel(router);
-    await vi.waitFor(async () => {
-      await dragBar("d", 3);
-      expect(commands(shell, "update_item")).toHaveLength(2);
-    });
+    await vi.waitFor(() => expect(takesDrag("d")).toBe(true));
+    await dragBar("d", 3, shell);
+    await vi.waitFor(() => expect(commands(shell, "update_item")).toHaveLength(2));
   });
 });
 
@@ -562,8 +587,7 @@ describe("adding a link", () => {
     seedLinks(shell);
     addItem(shell, { id: "x", title: "<img src=x onerror=alert(1)>", start: "2026-12-20", due: "2026-12-22" });
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
-    await quiet();
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     const hide = showEnds();
     const source = await pointOf("b", "end");
     const target = barOf("x") as HTMLElement;
@@ -805,7 +829,7 @@ describe("keeping the links current", () => {
     (shell.state.items.find((item) => item.id === "d") as { status: string | null }).status = DOING;
     const filter = encodeURIComponent(JSON.stringify({ v: 1, all: [{ field: "status", is: ["s-todo"] }] }));
     await renderApp(`/projects/p1/gantt?filter=${filter}`);
-    await vi.waitFor(() => expect(rowIds()).toEqual(["a", "b", "c", "u"]));
+    await untilDrawn(() => expect(rowIds()).toEqual(["a", "b", "c", "u"]));
     await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
     // The link to the undated item and the one to the filtered item are not drawn; the dependencies are still the core's.
     expect(shell.state.dependencies.filter((entry) => !entry.tombstone)).toHaveLength(4);
@@ -815,7 +839,7 @@ describe("keeping the links current", () => {
     const shell = seed();
     seedLinks(shell);
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
+    await untilDrawn(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
     const item = shell.state.items.find((candidate) => candidate.id === "b");
     if (!item) throw new Error("no item b");
     item.tombstone = { deleted_at: shell.state.now, deleted_by: "u1" };
@@ -834,7 +858,7 @@ describe("keeping the links current", () => {
     addItem(shell, { id: "o", title: "Other", start: "2026-12-02", due: "2026-12-04" });
     shell.state.dependencies.push(dependency("dep1", "o", "k"));
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(linkIds()).toEqual(["dep1"]));
+    await untilDrawn(() => expect(linkIds()).toEqual(["dep1"]));
     (document.querySelector(`.gantt_row[data-task-id="e"] .gantt_tree_icon`) as HTMLElement).click();
     await vi.waitFor(() => expect(linkIds()).toEqual([]));
     (document.querySelector(`.gantt_row[data-task-id="e"] .gantt_tree_icon`) as HTMLElement).click();
@@ -868,7 +892,7 @@ describe("keeping the links current", () => {
     expect(drawn).toBe(0);
     expect(barOf("a")).toBeNull();
     release();
-    await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
+    await untilDrawn(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
     await vi.waitFor(() => expect(client.isFetching()).toBe(0));
     await settled();
     expect(drawn).toBe(1);
@@ -879,7 +903,7 @@ describe("keeping the links current", () => {
     seedLinks(shell);
     shell.state.failNext.set("core_query:list_dependencies", refuse({ kind: "storage", message: "the index is unreadable" }));
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(5));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(5));
     await expect.element(page.getByText("The dependencies could not be loaded", { exact: true })).toBeInTheDocument();
     expect(document.body.textContent).toContain("the index is unreadable");
     expect(linkIds()).toEqual([]);

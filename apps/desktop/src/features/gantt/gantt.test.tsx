@@ -4,6 +4,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { setViewport } from "@/test/viewport";
 import {
   addItem,
   barIds,
@@ -14,6 +15,7 @@ import {
   rowOf,
   seed,
   seedOutline,
+  untilDrawn,
 } from "./test-support";
 
 const ROW = ".gantt_grid_data .gantt_row";
@@ -22,7 +24,7 @@ const count = () => document.querySelector("[data-slot=toolbar-start] [data-slot
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -39,8 +41,8 @@ afterEach(async () => {
 
 async function openGantt(path = "/projects/p1/gantt") {
   const app = await renderApp(path);
+  await untilDrawn(() => expect(rowIds().length).toBeGreaterThan(0));
   await expect.element(page.getByRole("region", { name: "Timeline" })).toBeInTheDocument();
-  await vi.waitFor(() => expect(rowIds().length).toBeGreaterThan(0));
   return app;
 }
 

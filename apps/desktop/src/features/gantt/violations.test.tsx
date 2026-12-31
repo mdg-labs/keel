@@ -2,13 +2,25 @@
 // the warning icon next to the key, and the tooltip that names the predecessors.
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
 import { setViewport } from "@/test/viewport";
-import { addItem, barOf, linkIds, NOW, resetKeys, rowIds, rowOf, seed, seedLinks, type Shell } from "./test-support";
+import {
+  addItem,
+  barOf,
+  linkIds,
+  NOW,
+  resetKeys,
+  rowIds,
+  rowOf,
+  seed,
+  seedLinks,
+  type Shell,
+  untilDrawn,
+} from "./test-support";
 
 /** The chart of `seedLinks` and one more item, `x` (KEEL-6, starts on the 20th), after `u` which has no dates: an unscheduled dependency. */
 async function chart() {
@@ -17,8 +29,10 @@ async function chart() {
   addItem(shell, { id: "x", title: "After undated", start: "2026-12-20" });
   shell.state.dependencies.push(dependency("dep3", "u", "x"));
   const app = await renderApp("/projects/p1/gantt");
-  await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
-  await vi.waitFor(() => expect(linkIds()).toEqual(["dep1", "dep2"]));
+  await untilDrawn(() => {
+    expect(rowIds()).toHaveLength(6);
+    expect(linkIds()).toEqual(["dep1", "dep2"]);
+  });
   return { shell, ...app };
 }
 
@@ -49,7 +63,7 @@ function hold(shell: Shell, key: string) {
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -85,7 +99,7 @@ describe("the mark of a violated dependency", () => {
     // `d` is due on the 18th, after `c` starts: `c` starts before both `a` and `d` are due.
     shell.state.dependencies.push(dependency("dep3", "d", "c"));
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(markOf("c")).not.toBeNull());
+    await untilDrawn(() => expect(markOf("c")).not.toBeNull());
     const mark = markOf("c") as HTMLElement;
     expect(mark.getAttribute("aria-label")).toBe("Starts before KEEL-1 is due, Starts before KEEL-4 is due");
     await userEvent.hover(mark);

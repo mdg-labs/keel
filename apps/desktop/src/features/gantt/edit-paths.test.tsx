@@ -2,10 +2,11 @@ import { clearMocks } from "@tauri-apps/api/mocks";
 import type { GanttStatic } from "dhtmlx-gantt";
 import ganttTypes from "dhtmlx-gantt/codebase/dhtmlxgantt.d.ts?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { renderApp } from "@/features/shell/render-app";
 import { installMatchMedia } from "@/test/match-media";
+import { setViewport } from "@/test/viewport";
 import type { GanttItem } from "./data";
 import type { GanttEdits } from "./edits";
 import type { GanttLink } from "./links";
@@ -29,11 +30,13 @@ import {
   rowOf,
   seed,
   seedOutline,
+  chartSettled,
+  untilDrawn,
 } from "./test-support";
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -175,11 +178,8 @@ function dataOf(g: GanttStatic): string {
 }
 
 describe("the events that veto an edit, alone", () => {
-  let box: HTMLElement | null = null;
-
   it("answer false for every edit, whatever the configuration allows", () => {
     const mounted = mount();
-    box = mounted.box;
     const { g } = mounted;
     for (const name of VETOED_ALWAYS) {
       const clicked = name === "onLinkDblClick" || name === "onTaskDblClick";
@@ -198,9 +198,9 @@ describe("the events that veto an edit, alone", () => {
     expect(g.getLinks()).toEqual([]);
   });
 
-  it("hold a drag, a resize, a progress drag, a link drag and a double click when the configuration allows them", async () => {
+  /** A chart whose configuration allows every edit, with what it holds as it was drawn. */
+  async function openedChart() {
     const mounted = mount();
-    box = mounted.box;
     const { g } = mounted;
     g.config.readonly = false;
     g.config.drag_move = true;
@@ -211,19 +211,34 @@ describe("the events that veto an edit, alone", () => {
     g.config.details_on_dblclick = true;
     g.config.show_links = true;
     g.render();
-    await vi.waitFor(() => expect(barOf("a")).not.toBeNull());
-    const before = dataOf(g);
-    const bar = barOf("a") as HTMLElement;
-    const other = barOf("b") as HTMLElement;
+    await untilDrawn(() => expect(barOf("a")).not.toBeNull());
+    return { g, chart: mounted.box, before: dataOf(g) };
+  }
 
-    await userEvent.dragAndDrop(bar, other);
-    await userEvent.dragAndDrop(bar, box as HTMLElement, { sourcePosition: { x: 2, y: 10 }, targetPosition: { x: 400, y: 300 } } as never);
-    await userEvent.dragAndDrop(bar, box as HTMLElement, { sourcePosition: { x: 40, y: 20 }, targetPosition: { x: 300, y: 300 } } as never);
+  /** The bar of `id` once nothing is left that would replace it. */
+  async function settledBar(id: string) {
+    await chartSettled();
+    return barOf(id) as HTMLElement;
+  }
+
+  it("hold a drag of a bar when the configuration allows it", async () => {
+    const { g, chart, before } = await openedChart();
+
+    await userEvent.dragAndDrop(await settledBar("a"), barOf("b") as HTMLElement);
+    await userEvent.dragAndDrop(await settledBar("a"), chart, { sourcePosition: { x: 2, y: 10 }, targetPosition: { x: 400, y: 300 } } as never);
+    await userEvent.dragAndDrop(await settledBar("a"), chart, { sourcePosition: { x: 40, y: 20 }, targetPosition: { x: 300, y: 300 } } as never);
+    await settle();
+    expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();
+    expect(dataOf(g)).toBe(before);
+  });
+
+  it("hold a resize, a progress drag and a link drag when the configuration allows them", async () => {
+    const { g, before } = await openedChart();
     const HANDLES = ".gantt_task_drag, .gantt_link_control div, .gantt_task_progress_drag";
     let dragged = 0;
     for (let index = 0; index < 5; index += 1) {
       // The handles of a bar are there while the pointer is over it.
-      await userEvent.hover(barOf("a") as HTMLElement);
+      await userEvent.hover(await settledBar("a"));
       const handle = [...document.querySelectorAll<HTMLElement>(HANDLES)].filter(
         (candidate) => candidate.getBoundingClientRect().width > 0,
       )[index];
@@ -232,9 +247,17 @@ describe("the events that veto an edit, alone", () => {
       dragged += 1;
     }
     expect(dragged).toBeGreaterThan(0);
+    await settle();
+    expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();
+    expect(dataOf(g)).toBe(before);
+  });
+
+  it("hold a drag of a row and a double click when the configuration allows them", async () => {
+    const { g, before } = await openedChart();
+    await chartSettled();
     const row = rowOf("a");
     if (row) await userEvent.dragAndDrop(row, rowOf("b") as HTMLElement);
-    await userEvent.dblClick(barOf("a") as HTMLElement);
+    await userEvent.dblClick(await settledBar("a"));
     await settle();
     expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();
     expect(dataOf(g)).toBe(before);
@@ -242,14 +265,13 @@ describe("the events that veto an edit, alone", () => {
 
   it("hold a double click on a link, which DHTMLX would offer to delete", async () => {
     const mounted = mount();
-    box = mounted.box;
     const { g } = mounted;
     g.config.readonly = false;
     g.config.show_links = true;
     // A link read as data, which does not pass the events of an edit.
     g.parse({ data: [], links: [{ id: 7, source: "a", target: "b", type: "0" }] } as never);
     g.render();
-    await vi.waitFor(() => expect(document.querySelector(".gantt_task_link")).not.toBeNull());
+    await untilDrawn(() => expect(document.querySelector(".gantt_task_link")).not.toBeNull());
     expect(g.getLinks()).toHaveLength(1);
     const link = [...document.querySelectorAll<HTMLElement>(".gantt_task_link .gantt_line_wrapper div, .gantt_task_link div")].find(
       (part) => part.getBoundingClientRect().width > 0 && part.getBoundingClientRect().height > 0,
@@ -263,7 +285,6 @@ describe("the events that veto an edit, alone", () => {
 
   it("hold Delete and Enter on a focused row, which DHTMLX's keyboard navigation would turn into a confirm and a form", async () => {
     const mounted = mount();
-    box = mounted.box;
     const { g } = mounted;
     g.config.readonly = false;
     await vi.waitFor(() => expect(rowOf("a")).not.toBeNull());
@@ -282,7 +303,7 @@ describe("the chart as shipped, driven with the mouse and the keyboard", () => {
     const shell = seed();
     seedOutline(shell);
     const { router } = await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     const before = chartState();
     // The handles of a move and a resize and the ends links are made from are drawn; the knob of the progress is not.
     expect(document.querySelectorAll(".gantt_task_drag").length).toBeGreaterThan(0);
@@ -297,6 +318,7 @@ describe("the chart as shipped, driven with the mouse and the keyboard", () => {
     expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();
 
     // The first click of a double click opens the panel and the second lands on its backdrop.
+    await chartSettled();
     await userEvent.dblClick(barOf("t2") as HTMLElement);
     await settle();
     expect(document.querySelector(DHTMLX_DIALOGS)).toBeNull();

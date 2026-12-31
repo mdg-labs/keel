@@ -1,5 +1,6 @@
 // Support for the Gantt chart's tests: a mock shell with one project, its workflow and a way to add
 // items with dates and a parent, and what the tests look at in the chart's DOM.
+import { vi } from "vitest";
 import { emulateDatePredicates } from "@/features/calendar/test-core";
 import { dependency } from "@/features/item-detail/dependencies/test-seed";
 import { installMockCore, node, person, workflow } from "@/test/mock-core";
@@ -153,4 +154,47 @@ export function chartState(): string {
     (bar) => `${bar.dataset.taskId}|${bar.style.left}|${bar.style.width}|${bar.getAttribute("aria-label")}`,
   );
   return [...rows, ...bars].join("\n");
+}
+
+/**
+ * How long a chart may take to be drawn. The first chart of a test file loads its chunk, and the
+ * library with it, while the test waits, and a busy machine draws any chart late and takes a hover
+ * over it late: each takes longer than the second that `vi.waitFor` gives by itself.
+ */
+export const DRAWN_WITHIN = 10_000;
+
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+const task = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Returns once nothing is left to draw the chart again. The chart makes new rows and bars when its
+ * pane changes size, which a ResizeObserver tells it with the next frame, and a busy machine delays
+ * that frame: an element looked up before it is gone after it, so a drag does not find it, and a
+ * tooltip that was still to show never does. The chart is settled when two frames in a row have
+ * passed in which no node of the document came or went. A test calls this before it looks up what
+ * the pointer is to act on.
+ */
+export async function chartSettled(): Promise<void> {
+  let changed: boolean;
+  const observer = new MutationObserver(() => {
+    changed = true;
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  const until = performance.now() + DRAWN_WITHIN;
+  try {
+    for (let still = 0; still < 2; still = changed ? 0 : still + 1) {
+      if (performance.now() > until) throw new Error("the chart is still being drawn again");
+      changed = false;
+      await frame();
+      await task();
+    }
+  } finally {
+    observer.disconnect();
+  }
+}
+
+/** Waits until `check` holds of a chart that is being drawn for the first time, and until the chart is settled. */
+export async function untilDrawn(check: () => void): Promise<void> {
+  await vi.waitFor(check, { timeout: DRAWN_WITHIN });
+  await chartSettled();
 }

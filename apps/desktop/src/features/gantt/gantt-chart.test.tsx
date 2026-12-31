@@ -1,7 +1,7 @@
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { Gantt } from "dhtmlx-gantt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { CoreProvider } from "@/lib/core-provider";
 import { renderApp } from "@/features/shell/render-app";
@@ -9,7 +9,20 @@ import { installMatchMedia } from "@/test/match-media";
 import { renderWithCore } from "@/test/render-core";
 import { setViewport } from "@/test/viewport";
 import GanttView from "./gantt-view";
-import { addItem, barIds, barOf, chartState, DOING, DONE, NOW, resetKeys, rowIds, rowOf, seed, seedOutline } from "./test-support";
+import {
+  addItem,
+  barIds,
+  barOf,
+  DOING,
+  DONE,
+  NOW,
+  resetKeys,
+  rowIds,
+  rowOf,
+  seed,
+  seedOutline,
+  untilDrawn,
+} from "./test-support";
 
 /** Whatever DHTMLX puts in the document, by the class names it gives it. */
 const DHTMLX_NODES = '[class*="gantt_"], [class*="gantt-"], [class*="dhx"]';
@@ -26,7 +39,7 @@ function colorOf(expression: string): string {
 
 beforeEach(async () => {
   resetKeys();
-  await page.viewport(1280, 800);
+  await setViewport(1280, 800);
   vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
   installMatchMedia(false);
   window.localStorage.clear();
@@ -58,7 +71,7 @@ describe("mounting the chart", () => {
     const made = vi.spyOn(Gantt, "getGanttInstance");
     for (let cycle = 1; cycle <= 10; cycle += 1) {
       const screen = await renderWithCore(<Pane />);
-      await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+      await untilDrawn(() => expect(rowIds()).toHaveLength(6));
       // A tooltip is a node DHTMLX adds to the document outside its container.
       await userEvent.hover(barOf("e1") as HTMLElement);
       await vi.waitFor(() => expect(document.querySelector(".gantt_tooltip")).not.toBeNull());
@@ -94,7 +107,7 @@ describe("mounting the chart", () => {
     const shell = seed();
     seedOutline(shell);
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     await userEvent.hover(barOf("e1") as HTMLElement);
     await vi.waitFor(() => expect(document.querySelector(".gantt_tooltip")).not.toBeNull());
 
@@ -147,7 +160,7 @@ describe("the theme", () => {
     const shell = seed();
     seedOutline(shell);
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     const compare = () =>
       COLOURS.filter(([variable, token]) => colorOf(`var(--dhx-gantt-${variable})`) !== colorOf(`var(--${token})`)).map(
         ([variable]) => variable,
@@ -183,17 +196,8 @@ describe("the theme", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(document.querySelector(".gantt_container")).toBeNull();
     release();
-    await vi.waitFor(() => expect(barIds()).toHaveLength(5));
-    // The chart lays itself out and scrolls to its first date after it is drawn: wait until nothing of it moves
-    // any more. What it draws is final by then, as it was not drawn before the read of the items was answered.
-    let last = "";
-    await vi.waitFor(async () => {
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const now = chartState();
-      const was = last;
-      last = now;
-      expect(now).toBe(was);
-    });
+    // What the chart draws is final once it is settled: it was not drawn before the read of the items was answered.
+    await untilDrawn(() => expect(barIds()).toHaveLength(5));
     const container = document.querySelector(".gantt_container") as HTMLElement;
     const row = document.querySelector(".gantt_grid_data .gantt_row") as HTMLElement;
     const bars = { todo: barOf("t2"), in_progress: barOf("t1"), done: barOf("s1") };
@@ -247,7 +251,7 @@ describe("drawing the items", () => {
       return instance;
     });
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(barIds()).toHaveLength(5));
+    await untilDrawn(() => expect(barIds()).toHaveLength(5));
     // A read that arrived late would draw again.
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(drawn).toBe(1);
@@ -264,7 +268,7 @@ describe("the day the grid's dates are relative to", () => {
       </div>
     );
     const screen = await renderWithCore(view("2026-12-16"));
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     const due = () => rowOf("t1")?.querySelector(".gantt_cell:last-child time")?.textContent;
     expect(due()).toBe("6 days ago");
     await screen.rerender(<CoreProvider client={screen.client}>{view("2026-12-17")}</CoreProvider>);
@@ -282,7 +286,7 @@ describe("the width of the pane", () => {
     const shell = seed();
     seedOutline(shell);
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(heads()).toEqual(["Key", "Title", "Start", "Due"]));
+    await untilDrawn(() => expect(heads()).toEqual(["Key", "Title", "Start", "Due"]));
     const wide = gridWidth();
 
     await setViewport(1100, 800);
@@ -302,7 +306,7 @@ describe("the width of the pane", () => {
     const shell = seed();
     seedOutline(shell);
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(rowIds()).toHaveLength(6));
+    await untilDrawn(() => expect(rowIds()).toHaveLength(6));
     const before = gridWidth();
     const edge = document.querySelector(".gantt_layout_cell.gantt_resizer") as HTMLElement;
     const target = document.querySelector(".gantt_task_bg") as HTMLElement;
@@ -317,7 +321,7 @@ describe("status colours", () => {
     addItem(shell, { id: "a", title: "A", start: "2026-12-01", due: "2026-12-02", status: DOING });
     addItem(shell, { id: "b", title: "B", start: "2026-12-01", due: "2026-12-02", status: DONE });
     await renderApp("/projects/p1/gantt");
-    await vi.waitFor(() => expect(barIds()).toHaveLength(2));
+    await untilDrawn(() => expect(barIds()).toHaveLength(2));
     expect(barOf("a")?.className).toContain("keel-bar-in_progress");
     expect(barOf("b")?.className).toContain("keel-bar-done");
   });
