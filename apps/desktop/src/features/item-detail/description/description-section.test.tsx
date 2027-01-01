@@ -27,6 +27,12 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 /** Never fires in a test: a save in these tests comes from losing focus, or from the panel going away. */
 const NEVER = 3_600_000;
 
+/**
+ * A typing pause longer than the runner moves a held clock in one test: while the timers are held,
+ * it ends only if the test moves the clock by this much.
+ */
+const HELD_PAUSE = 60_000;
+
 type HarnessProps = {
   itemId: string;
   load?: LoadEditor;
@@ -94,6 +100,24 @@ async function typeAtEnd(text: string) {
   await focusEditor();
   await userEvent.keyboard("{Control>}{End}{/Control}");
   await userEvent.keyboard(text);
+}
+
+/**
+ * Holds the timers, the saver's typing pause among them. `keyboard` does not move the held clock.
+ * A pending locator or pointer command, such as `click` or `fill`, moves it with real time, and a
+ * retried `expect.poll` by 50 ms a try (`expect.element` polls the same way). A pause that such a
+ * step must not end is `HELD_PAUSE`.
+ */
+const holdTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+/**
+ * `typeAtEnd` with no typing pause ending between two keys, and none left running: what leaves the
+ * editor next sends the whole text.
+ */
+async function typeAtOnce(text: string) {
+  holdTimers();
+  await typeAtEnd(text);
+  vi.useRealTimers();
 }
 
 beforeEach(() => {
@@ -243,7 +267,7 @@ describe("the description section", () => {
 
   it("returns to the rendered view on Escape, with the focus on it, and closes the panel on the next one", async () => {
     const core = await openRendered("Old");
-    await typeAtEnd(" **new**");
+    await typeAtOnce(" **new**");
     await userEvent.keyboard("{Escape}");
     await expect.element(rendered()).toHaveFocus();
     expect(editorShown()).toBe(false);
@@ -344,7 +368,9 @@ describe("the description section", () => {
     const add = vi.spyOn(toastManager, "add");
     const core = await openRendered("Text");
     core.state.refuseNext.set("set_description", { kind: "outcome_unknown", message: "storage: not known" });
-    await typeAtEnd("!");
+    // Leaving the editor is to send the text: a save that failed with the editor still open would
+    // have the Escape close the panel.
+    await typeAtOnce("!");
     await userEvent.keyboard("{Escape}");
     await expect
       .element(page.getByText("It is not known whether the description was saved", { exact: true }))
@@ -687,12 +713,15 @@ describe("in a read-only workspace", () => {
     const add = vi.spyOn(toastManager, "add");
     const core = seed();
     core.state.descriptions.set("t1", "Text");
-    const client = await open({ delay: 100 });
+    const client = await open({ delay: HELD_PAUSE });
     await expect.element(rendered()).toBeVisible();
+    holdTimers();
     await typeAtEnd(" more");
     // The workspace turns read-only before the debounce has run.
     client.setQueryData(WORKSPACE_INFO_KEY, workspaceInfo(true));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await expect.poll(() => editorElement()?.getAttribute("aria-readonly")).toBe("true");
+    await vi.advanceTimersByTimeAsync(HELD_PAUSE);
+    vi.useRealTimers();
     blur();
     await page.getByRole("button", { name: "Close" }).click();
     await expect.element(page.getByRole("textbox", { name: "Title" })).not.toBeInTheDocument();
@@ -852,15 +881,17 @@ describe("a change of the core while the text is edited", () => {
   });
 
   it.each([
-    ["on blur", NEVER, async () => blur()],
-    ["once typing pauses", 400, async () => {}],
-    ["when the panel is closed", NEVER, async () => page.getByRole("button", { name: "Close" }).click()],
-  ])("sends exactly the editor's text %s after a change by someone else", async (_name, delay, save) => {
-    const core = await openEditing("Alpha\nBeta", delay);
+    ["on blur", async () => blur()],
+    ["once typing pauses", async () => void (await vi.advanceTimersByTimeAsync(HELD_PAUSE))],
+    ["when the panel is closed", async () => page.getByRole("button", { name: "Close" }).click()],
+  ])("sends exactly the editor's text %s after a change by someone else", async (_name, save) => {
+    const core = await openEditing("Alpha\nBeta", HELD_PAUSE);
+    holdTimers();
     await typeAtEnd("!");
     await otherWrites(core, "ALPHA\nBeta");
     expect(shownText()).toBe("Alpha\nBeta!");
     await save();
+    vi.useRealTimers();
     await expect.poll(() => sentTexts(core)).toEqual(["Alpha\nBeta!"]);
     await settled();
     await frames();
@@ -868,9 +899,12 @@ describe("a change of the core while the text is edited", () => {
   });
 
   it("does not bring a change that its save overwrote back into the editor when focus leaves", async () => {
-    const core = await openEditing("Alpha\nBeta", 150);
+    const core = await openEditing("Alpha\nBeta", HELD_PAUSE);
+    holdTimers();
     await typeAtEnd("!");
     await otherWrites(core, "Alpha\nBeta\nRemote line");
+    await vi.advanceTimersByTimeAsync(HELD_PAUSE);
+    vi.useRealTimers();
     await expect.poll(() => sentTexts(core)).toEqual(["Alpha\nBeta!"]);
     await settled();
     await frames();
@@ -922,11 +956,14 @@ describe("a change of the core while the text is edited", () => {
 
   it("sends nothing for typing that is taken back by hand, and takes over on blur what arrived meanwhile", async () => {
     const core = await openEditing("abc", 100);
+    holdTimers();
     await typeAtEnd("x");
     await userEvent.keyboard("{Backspace}");
     await otherWrites(core, "remote");
-    await pause(400);
+    // A save that was still scheduled would go out here.
+    await vi.advanceTimersByTimeAsync(400);
     expect(shownText()).toBe("abc");
+    vi.useRealTimers();
     blur();
     await expect.poll(shownText).toBe("remote");
     await settled();
@@ -1174,7 +1211,7 @@ describe("reads of the core while a save runs", () => {
       const ack = gate();
       core.state.ackGates.set("set_description", ack.held);
       core.state.suppressEvents = true;
-      await typeAtEnd("{Enter}X");
+      await typeAtOnce("{Enter}X");
       blur();
       await expect.poll(() => described(core)).toHaveLength(1);
       await expect.poll(() => core.state.descriptions.get("t1")).toBe("one\ntwo\nthree\nX");
@@ -1224,7 +1261,7 @@ describe("reads of the core while a save runs", () => {
       core.state.ackGates.set("set_description", ack.held);
       core.state.suppressEvents = !ownChangeRead;
       const before = core.queriesOf("get_item").length;
-      await typeAtEnd("{Enter}X");
+      await typeAtOnce("{Enter}X");
       blur();
       await expect.poll(() => described(core)).toHaveLength(1);
       if (ownChangeRead) await expect.poll(() => core.queriesOf("get_item").length).toBeGreaterThan(before);
@@ -1523,8 +1560,10 @@ describe("an editor that is not being edited", () => {
   /** Replaces the whole text of the editor with `text` and leaves it. */
   async function replaceAll(text: string) {
     await focusEditor();
+    holdTimers();
     await userEvent.keyboard("{Control>}a{/Control}");
     await userEvent.keyboard(text.replaceAll("\n", "{Enter}"));
+    vi.useRealTimers();
     blur();
   }
 

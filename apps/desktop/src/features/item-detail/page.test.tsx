@@ -61,6 +61,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await cleanup();
   clearMocks();
   vi.unstubAllGlobals();
@@ -84,6 +85,7 @@ const shiftEnter = () => userEvent.keyboard("{Shift>}{Enter}{/Shift}");
 const paletteInput = () => page.getByRole("combobox", { name: "Search items or run a command" });
 const shortcutsDialog = () => page.getByRole("dialog", { name: "Keyboard shortcuts" });
 const newItemDialog = () => page.getByRole("dialog", { name: "New item" });
+const itemPanel = () => page.getByRole("dialog", { name: "Item details" });
 const commandsOf = (shell: Shell, type: string) =>
   shell
     .callsOf(`core_execute:${type}`)
@@ -92,6 +94,13 @@ const commandsOf = (shell: Shell, type: string) =>
 const pageHasFocus = (name: string) =>
   expect.poll(() => document.activeElement === region(name).query()).toBe(true);
 const pause = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+/** Types into the description with no typing pause ending between two keys, and none left running. */
+async function typeAtOnce(text: string) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await userEvent.keyboard(text);
+  vi.useRealTimers();
+}
 
 describe("the page of an item", () => {
   it("shows the path in the header bar, the panel's content and the properties as rows", async () => {
@@ -238,7 +247,7 @@ describe("the page of an item", () => {
     router.history.forward();
     await expect.element(title()).toHaveValue("Write better docs");
     await page.getByRole("button", { name: "Edit description" }).click();
-    await userEvent.keyboard("All pages");
+    await typeAtOnce("All pages");
     router.history.back();
     await expect.poll(() => commandsOf(shell, "set_description")).toEqual([
       { type: "set_description", id: "t1", text: "All pages" },
@@ -410,7 +419,7 @@ describe("the panel's way to the page", () => {
     const shell = seed();
     const { router } = await renderApp("/projects/p1/list?item=t1");
     await page.getByRole("button", { name: "Edit description" }).click();
-    await userEvent.keyboard("All pages");
+    await typeAtOnce("All pages");
     await altEnter();
     await expect.poll(() => router.state.location.pathname).toBe(PAGE);
     await expect.poll(() => commandsOf(shell, "set_description")).toEqual([
@@ -467,7 +476,7 @@ describe("the panel's way to the page", () => {
       await userEvent.keyboard("{Escape}");
       await expect.element(paletteInput()).not.toBeInTheDocument();
       await userEvent.keyboard("?");
-      await expect.element(shortcutsDialog()).toBeInTheDocument();
+      await reachedByEsc(shortcutsDialog);
       await userEvent.keyboard("{Escape}");
       await expect.element(shortcutsDialog()).not.toBeInTheDocument();
       await pause();
@@ -479,6 +488,7 @@ describe("the panel's way to the page", () => {
     seed();
     await renderApp("/projects/p1/list?item=t1");
     await page.getByRole("button", { name: "Item actions" }).click();
+    await reachedByEsc(() => page.getByRole("menu"));
     await userEvent.keyboard("{Escape}");
     const actions = page.getByRole("button", { name: "Item actions" });
     await expect.element(actions).toHaveFocus();
@@ -493,7 +503,9 @@ describe("the panel's way to the page", () => {
     await ctrlK();
     await paletteInput().fill("keyboard");
     await userEvent.keyboard("{Enter}");
-    await expect.element(shortcutsDialog()).toBeInTheDocument();
+    // A dialog closed while the palette is still fading out gives the focus to the field that then goes.
+    await expect.poll(() => slot("command-dialog-popup")).toBeNull();
+    await reachedByEsc(shortcutsDialog);
     await userEvent.keyboard("{Escape}");
     await expect.element(shortcutsDialog()).not.toBeInTheDocument();
     await pause();
@@ -974,6 +986,8 @@ describe("the focus on the page", () => {
     await page.getByRole("menuitem", { name: "Delete…" }).click();
     const dialog = () => page.getByRole("alertdialog");
     await reachedByEsc(dialog);
+    // The menu the dialog was opened from gives the focus to its button if it goes while nothing has it.
+    await expect.poll(() => slot("menu-popup")).toBeNull();
     await userEvent.click(slot("alert-dialog-viewport") as HTMLElement, { position: { x: 5, y: 60 } });
     await expect.poll(() => document.activeElement === document.body).toBe(true);
     await userEvent.keyboard("{Escape}");
@@ -1089,7 +1103,8 @@ describe("the focus on the page", () => {
   it("is on the page after a panel that nothing had the focus in closed", async () => {
     seed();
     await renderApp(`${PAGE}?item=t2`);
-    await expect.poll(popup).not.toBeNull();
+    // A panel that has yet to take the focus would take it after the title was left.
+    await reachedByEsc(itemPanel);
     const panelTitle = () => popup()!.querySelector<HTMLInputElement>("input[aria-label=Title]");
     await expect.poll(() => panelTitle()?.value).toBe("Choose the tool");
     await userEvent.click(panelTitle()!);
@@ -1131,7 +1146,7 @@ describe("the focus on the page", () => {
       async () => {
         await search("KEEL-2");
         await userEvent.keyboard("{Enter}");
-        await expect.element(openButton()).toBeInTheDocument();
+        await reachedByEsc(itemPanel);
         await altEnter();
       },
     ],
@@ -1142,7 +1157,7 @@ describe("the focus on the page", () => {
         await closeWithEsc(() => page.getByRole("dialog"));
         await search("KEEL-2");
         await userEvent.keyboard("{Enter}");
-        await expect.element(openButton()).toBeInTheDocument();
+        await reachedByEsc(itemPanel);
         await altEnter();
       },
     ],
@@ -1151,7 +1166,8 @@ describe("the focus on the page", () => {
       async () => {
         await search("KEEL-2");
         await userEvent.keyboard("{Enter}");
-        await expect.element(openButton()).toBeInTheDocument();
+        // A panel that has yet to take the focus would take it from the palette.
+        await reachedByEsc(itemPanel);
         await search("KEEL-2");
         await shiftEnter();
       },
