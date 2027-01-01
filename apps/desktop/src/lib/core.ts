@@ -235,6 +235,9 @@ function announceWrite(id: string, type: "warning" | "error", title: string, des
   });
 }
 
+/** The failure the toast of `announceOutcomeUnknown` is about: the latest one announced. */
+let announcedUnknown: CoreError | undefined;
+
 /**
  * Tells the user that it cannot be told whether a change was made. `title` names the change
  * where the caller knows what it was.
@@ -243,7 +246,16 @@ export function announceOutcomeUnknown(
   failure: CoreError,
   title = "It is not known whether the change was made",
 ): void {
+  announcedUnknown = failure;
   announceWrite(UNKNOWN_TOAST, "error", title, failure.message);
+}
+
+/**
+ * Closes that toast while it is about `failure`, for a caller that tells of this outcome itself.
+ * Every write shares the one toast, so one that has since come to tell of another write stays.
+ */
+export function closeOutcomeUnknown(failure: CoreError): void {
+  if (announcedUnknown === failure) toastManager.close(UNKNOWN_TOAST);
 }
 
 type UnknownListener = (failure: CoreError) => void;

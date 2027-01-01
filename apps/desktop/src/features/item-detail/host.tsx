@@ -5,6 +5,13 @@ import { isItemPage, openItemPage, PAGE_ASKED_AGAIN } from "./open-page";
 import { ItemDetailPanel } from "./panel";
 import { itemSlots } from "./slots";
 
+/** Takes the focus from a field of the panel, so that it sends what was typed into it. */
+function leaveField() {
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLInputElement)) return;
+  focused.closest<HTMLElement>("[data-slot=drawer-popup]")?.focus({ preventScroll: true });
+}
+
 /**
  * The detail panel of the route the app is on: it follows the `item` search parameter, so it
  * opens on any route and from a link, and closing it removes the parameter. Nothing renders until
@@ -31,6 +38,18 @@ export function ItemDetailHost() {
     document.addEventListener(PAGE_ASKED_AGAIN, onAskedAgain);
     return () => document.removeEventListener(PAGE_ASKED_AGAIN, onAskedAgain);
   }, []);
+  // The window's history takes the panel's content away, or puts another item in it, without
+  // taking the focus from a field first, and a field that is only removed sends nothing.
+  useEffect(() => {
+    const itemOf = () => new URLSearchParams(router.history.location.search).get("item");
+    let current = itemOf();
+    return router.history.subscribe(() => {
+      const next = itemOf();
+      if (next === current) return;
+      current = next;
+      leaveField();
+    });
+  }, [router]);
 
   if (!open) return null;
   return (

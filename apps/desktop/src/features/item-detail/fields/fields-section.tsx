@@ -43,6 +43,12 @@ function LoadingFields() {
   );
 }
 
+/** The text an edit of a field that is typed into sends; nothing for a field that is chosen from. */
+function typedText(field: FieldDef_Serialize, value: JsonValue | null): string | undefined {
+  const typed = ["text", "number", "url"].includes(field.field_type);
+  return typed ? String(value ?? "") : undefined;
+}
+
 const UNREADABLE_HINT =
   "The stored value does not fit this field's type, so it is shown empty. Setting a new value replaces it.";
 
@@ -187,7 +193,11 @@ export function ItemFields({
               held={held}
               invalid={errors[key] !== undefined}
               onSet={(value) =>
-                run(key, { type: "set_field_value", item: node.id, field: field.id, value })
+                run(
+                  key,
+                  { type: "set_field_value", item: node.id, field: field.id, value },
+                  { name: `field "${field.name}"`, typed: typedText(field, value) },
+                )
               }
               people={personById}
             />
