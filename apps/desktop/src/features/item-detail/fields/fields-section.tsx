@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import { Button } from "@/components/ui/button";
 import { DateEditor, formatLocalDate } from "@/features/items/editors/date";
 import { ErrorState } from "@/features/shell/states";
@@ -24,6 +24,13 @@ import { UrlEditor } from "./url";
 export type FieldsActions = {
   onOpenProjectSettings: (project: NodeId) => void;
 };
+
+/**
+ * Whether the rows carry `data-field`, by which the alert of a missing required field finds the
+ * row to fill in. The page of an item turns it off while a panel is open over it, so that the
+ * alert of the panel finds the panel's own row.
+ */
+export const FieldAnchors = createContext(true);
 
 function LoadingFields() {
   return (
@@ -126,6 +133,7 @@ export function ItemFields({
   const people = useCoreQuery({ type: "list_people", include_deleted: true }, "people");
   const { run, errors } = useItemEdits();
   const readOnly = useReadOnly();
+  const anchored = useContext(FieldAnchors);
 
   const failure = fields.error ?? people.error;
   if (failure) {
@@ -166,7 +174,7 @@ export function ItemFields({
           <PropertyRow
             // An address needs the width: in a list of two columns its row takes both.
             className={field.field_type === "url" ? "@lg:col-span-2" : undefined}
-            data-field={field.id}
+            data-field={anchored ? field.id : undefined}
             error={errors[key]}
             hint={held.kind === "unreadable" ? UNREADABLE_HINT : undefined}
             key={field.id}

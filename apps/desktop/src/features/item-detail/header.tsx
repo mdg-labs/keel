@@ -5,6 +5,7 @@ import {
   CircleAlertIcon,
   CopyIcon,
   EllipsisIcon,
+  Maximize2Icon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
@@ -24,6 +25,8 @@ import { DrawerClose } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { bindingOf, stepLabel } from "@/features/commands/keymap";
+import { stepOf } from "@/features/commands/shortcuts";
 import { DeleteItemDialog } from "@/features/items/delete-item";
 import { Delayed } from "@/features/shell/states";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
@@ -69,7 +72,7 @@ export function useAncestors(detail: ItemDetail_Serialize) {
   });
 }
 
-/** How the path of an item opens what it names: the project's page, or an item in the panel. */
+/** How the path of an item opens what it names: the project's page, or an item. */
 export type PathActions = {
   onOpenItem: (id: NodeId) => void;
   onOpenProject: (id: NodeId) => void;
@@ -202,7 +205,7 @@ function Crumbs({
 
 /**
  * The project and the epic or task an item is under. Each crumb opens its node when `actions` say
- * how (the project through `onOpenProject`, an item in the panel through `onOpenItem`), and is
+ * how (the project through `onOpenProject`, an item through `onOpenItem`), and is
  * plain text when they do not. `menu` is what the crumb of the direct parent offers.
  */
 function Path({
@@ -310,25 +313,85 @@ export function PanelBar({ children, actions }: { children?: ReactNode; actions?
   );
 }
 
+/** The keys that open the item of the panel as a page (`panel:open-page` of the keymap). */
+const OPEN_PAGE_STEP = bindingOf("panel:open-page")?.keys[0] ?? "";
+
+/** What is drawn above the panel and has keys of its own. */
+const ABOVE_PANEL = ["menu", "select", "popover", "dialog", "alert-dialog", "command-dialog"]
+  .map((popup) => `[data-slot=${popup}-popup]:not([data-ending-style])`)
+  .join(",");
+
 /**
- * The header bar of an open item: the path to it (its project and what it is under, each opening
- * through `pathActions`), its key, which copies on click, and its kind; on the right a menu of
- * what can be done with the item (move it, or delete it; `onDeleted` runs once it is) and close.
- * The path is also where the parent is changed, from the menu of its last crumb, and why the core
- * refused a move is shown under the bar. Moving and deleting are disabled in a read-only workspace.
- * `badges` mark what the core found wrong with the item.
+ * The panel's "Open as page" button and its shortcut. The keys are heard while the focus is in the
+ * panel itself, or nowhere (a field that was left with Enter) with nothing above the panel: a menu,
+ * a list or a dialog above the panel is drawn outside it, and the control that has one open keeps
+ * them while the focus is still on it. The field that has the focus is left first, so that what was
+ * typed in it is sent as when the panel is closed.
  */
-export function ItemHeaderBar({
+export function OpenPageButton({ onOpen }: { onOpen: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const open = useRef(onOpen);
+  useLayoutEffect(() => {
+    open.current = onOpen;
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || stepOf(event) !== OPEN_PAGE_STEP) return;
+      const panel = button.current?.closest("[data-slot=drawer-popup]");
+      const { target } = event;
+      if (!(target instanceof Element) || !panel) return;
+      const nowhere = target === document.body && document.querySelector(ABOVE_PANEL) === null;
+      if (!nowhere && !panel.contains(target)) return;
+      if (target.matches("[aria-expanded=true]")) return;
+      // Neither the field nor the control under the focus takes the Enter.
+      event.preventDefault();
+      event.stopPropagation();
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      open.current();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+  return (
+    <WithTooltip
+      label={
+        <>
+          Open as page{" "}
+          {stepLabel(OPEN_PAGE_STEP).map((key) => (
+            <ShortcutHint key={key}>{key}</ShortcutHint>
+          ))}
+        </>
+      }
+    >
+      <Button aria-label="Open as page" onClick={onOpen} ref={button} size="icon-sm" variant="ghost">
+        <Maximize2Icon />
+      </Button>
+    </WithTooltip>
+  );
+}
+
+/**
+ * The header of an open item, as the panel's bar and the header bar of the item's page both draw
+ * it. `frame` places its two parts: the `trail` is the path to the item (its project and what it is
+ * under, each opening through `pathActions`), its key, which copies on click, and its kind, and the
+ * `menu` is what can be done with the item (move it, or delete it; `onDeleted` runs once it is).
+ * The path is also where the parent is changed, from the menu of its last crumb, and why the core
+ * refused a move is shown after what `frame` draws. Moving and deleting are disabled in a read-only
+ * workspace. `badges` mark what the core found wrong with the item.
+ */
+export function ItemHeader({
   detail,
   onDeleted,
   pathActions,
   badges,
+  frame,
 }: {
   detail: ItemDetail_Serialize;
   onDeleted?: () => void;
   pathActions?: PathActions;
   /** The badges of the markers on the item, after its kind. */
   badges?: ReactNode;
+  frame: (parts: { trail: ReactNode; menu: ReactNode }) => ReactNode;
 }) {
   const { node } = detail;
   const [deleting, setDeleting] = useState(false);
@@ -355,55 +418,57 @@ export function ItemHeaderBar({
     opener.current = from;
     setPicking(by);
   };
+  const menu = (
+    <Menu>
+      <WithTooltip label="Item actions">
+        <MenuTrigger
+          render={
+            <Button aria-label="Item actions" ref={actionsTrigger} size="icon-sm" variant="ghost" />
+          }
+        >
+          <EllipsisIcon />
+        </MenuTrigger>
+      </WithTooltip>
+      <MenuPopup align="end" finalFocus={picking === null}>
+        <ChangeParentItem label="Move to…" move={move} onClick={() => pickParent("actions", actionsTrigger.current)} />
+        <MenuSeparator />
+        <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
+          <Trash2Icon />
+          Delete…
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+  const trail = (
+    <>
+      <div className="flex min-w-0 shrink items-center" ref={anchor}>
+        <Path
+          actions={pathActions}
+          detail={detail}
+          menu={(project) => (
+            <ParentMenu
+              detail={detail}
+              move={moveFromChevron}
+              onChangeParent={(from) => pickParent("chevron", from)}
+              onFocusTaken={focusTaken}
+              picking={picking !== null}
+              project={project}
+              takeFocus={moved?.item === node.id && moved.parent === detail.parent}
+            />
+          )}
+          spacer={spacer}
+        />
+      </div>
+      <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
+      <CopyKey itemKey={node.key} />
+      {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
+      {badges}
+      <div aria-hidden className="min-w-0 flex-1" ref={spacer} />
+    </>
+  );
   return (
     <>
-      <PanelBar
-        actions={
-          <Menu>
-            <WithTooltip label="Item actions">
-              <MenuTrigger
-                render={
-                  <Button aria-label="Item actions" ref={actionsTrigger} size="icon-sm" variant="ghost" />
-                }
-              >
-                <EllipsisIcon />
-              </MenuTrigger>
-            </WithTooltip>
-            <MenuPopup align="end" finalFocus={picking === null}>
-              <ChangeParentItem label="Move to…" move={move} onClick={() => pickParent("actions", actionsTrigger.current)} />
-              <MenuSeparator />
-              <MenuItem disabled={readOnly} onClick={() => setDeleting(true)} variant="destructive">
-                <Trash2Icon />
-                Delete…
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        }
-      >
-        <div className="flex min-w-0 shrink items-center" ref={anchor}>
-          <Path
-            actions={pathActions}
-            detail={detail}
-            menu={(project) => (
-              <ParentMenu
-                detail={detail}
-                move={moveFromChevron}
-                onChangeParent={(from) => pickParent("chevron", from)}
-                onFocusTaken={focusTaken}
-                picking={picking !== null}
-                project={project}
-                takeFocus={moved?.item === node.id && moved.parent === detail.parent}
-              />
-            )}
-            spacer={spacer}
-          />
-        </div>
-        <ChevronRightIcon aria-hidden className="-mx-0.5 size-3.5 shrink-0 text-muted-foreground" />
-        <CopyKey itemKey={node.key} />
-        {node.kind === "project" ? null : <KindIcon kind={node.kind} />}
-        {badges}
-        <div aria-hidden className="min-w-0 flex-1" ref={spacer} />
-      </PanelBar>
+      {frame({ trail, menu })}
       {move.error ? (
         <p className="shrink-0 border-b px-4 py-1.5 text-destructive-foreground text-xs" role="alert">
           {move.error}

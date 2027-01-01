@@ -302,6 +302,11 @@ people, fields, workflows and deleted things are rows.
 - Its header bar: the path to the item as a breadcrumb (the project, the items above, then the key),
   then actions and close. Each crumb opens what it names, and the key copies on click; the key never
   wraps or truncates.
+- The actions are, from the left, the item actions menu ("…") and **"Open as page"**, a ghost icon
+  button with a full-screen icon that opens the item's page (6.13); close is after them. The
+  button's tooltip shows its shortcut, Alt and Enter, which works while the focus is in the panel,
+  also in one of its fields, and not while a menu, a list or a dialog above the panel is open. What
+  was typed in the field that had the focus is sent, as when the panel is closed.
 - A path too long for the bar keeps the project and the direct parent and collapses the crumbs
   between them into one "…" crumb whose menu lists them. What still does not fit truncates, and is
   full in its tooltip.
@@ -458,7 +463,7 @@ gets drag and drop.
   about the whole action, or about no single field, stays until the next submit.
 - The shortcuts dialog (`?`) lists every shortcut under headings: the actions that have one, in the
   order they are registered, then the keys of the list and of the board and the ones other parts
-  handle (Ctrl K, Ctrl B, Ctrl Z, Esc in the panel). A shortcut is its keys as shortcut hints; a sequence shows "then"
+  handle (Ctrl K, Ctrl B, Ctrl Z, Esc and Alt Enter in the panel, Shift Enter in the palette). A shortcut is its keys as shortcut hints; a sequence shows "then"
   between its keys, and a second way to press it "or". The focus starts on the dialog, and Esc
   closes it.
 - "New item" leads with the title field in Item title size; the properties are a row of chips;
@@ -540,7 +545,8 @@ it too. Esc closes it, and focus returns to what had it before.
   hint when it has one. A row that cannot run shows why (6.7).
 - The highlighted row has `--accent` behind it. The first row is highlighted when the list
   changes, the arrow keys move the highlight, and Enter or a click opens the item or runs the action.
-  Choosing an item opens its detail panel over the current page. An action whose work is still
+  Choosing an item opens its detail panel over the current page; Shift and Enter on an item's row
+  opens its page (6.13) instead. An action whose work is still
   under way (an export) is listed disabled, with a spinner in place of its icon.
 - **States:** while text is being searched the field is followed, after 200 ms, by three skeleton
   rows in the shape of item rows (kind icon, key and title), announced as "Searching items", and
@@ -708,6 +714,47 @@ Keel's.
   token test of section 8 covers `--muted-foreground`, `--brand-ring`, `--foreground`,
   `--success-foreground` and `--destructive` against `--background` at 3:1, in both themes and with
   every brand colour. At 1024 px the grid narrows as described and the timeline takes the rest.
+
+### 6.13 Item page
+
+One item as a page with its own address, for reading and working on it at length. It is opened
+from the detail panel (6.5) or the command palette (6.10), and it shows what the panel shows, with
+the same sections, so that nothing is in one and not in the other.
+
+- **Header bar.** The frame of 6.1. The breadcrumb is the workspace and then the panel's path: the
+  project, the items above, and the key with its kind icon and marker badge. Crumbs, the parent's
+  chevron menu, the collapsing of a long path and the copying key are those of 6.5. The item actions
+  menu ("…": "Move to…", "Delete…") is the page-level action at the right. The page's heading is
+  the key and the title, for assistive technology; on screen the title field stands for it.
+- **Column and rail.** From a window width of 1280 px, the content is a column of at most 720 px
+  and at its right is a **properties rail** 256 px wide, with a hairline on its left. The column
+  holds the title, the marker alerts and the "Details" and "History" tabs; Details holds
+  Description, Sub-items, Dependencies and Attachments. The rail holds every built-in property
+  (Status, Priority, Assignees, Start date, Due date) and then every custom field as property rows
+  (6.5, "Fields"), and under them who created and who last updated the item. There is no chip row
+  and no "Fields" section.
+- A built-in property's row has the editor its chip has in the panel. An unset one reads "None", a
+  date carries no icon beside its label, and an overdue due date uses `--overdue`. A refusal of the
+  core is one line under its row.
+- **Narrow.** Below 1280 px the rail's rows move under the title, above the alerts and the tabs, in
+  two columns where the column is 512 px wide or more. Nothing scrolls sideways.
+- **Going there and back.** Opening the page is an entry in the window's history, and the panel is
+  not: Back (Alt and Left) returns to the view the page was opened from, with no panel over it, and
+  the focus on the item where the view draws it. A sub-item, a dependency or a parent opened from the page shows on
+  the page and is an entry of its own, so Back steps through them first. The project's crumb leads
+  to the project's list, also from a page opened by its address. In the description's editor, Alt
+  and Left is the editor's own key while it can move the caret.
+- What was typed in a field is sent when the page is left, the window's history included.
+- **Focus.** A page that opens takes the focus, on its scrolling area, so that Tab and the
+  scrolling keys start there.
+- "Delete…" leaves for the view of the project that was open last, or its list, with the Undo toast
+  of the panel.
+- Files dropped anywhere on the page are attached, as on the panel.
+- **States (6.9).** Loading: after 200 ms, skeletons of the title, the property rows and the
+  description. Not found, for an item that is deleted, does not exist or belongs to another project
+  than the address says: "Item not found". Error: "The item could not be loaded", the message and
+  "Try again". The header bar of these states reads the workspace, the project as a link, and
+  "Item". In a read-only workspace the editors are disabled as in the panel.
 
 ## 7. Motion
 

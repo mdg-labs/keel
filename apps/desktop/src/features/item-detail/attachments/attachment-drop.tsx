@@ -5,10 +5,11 @@ import { useReadOnly } from "@/lib/read-only";
 import { useAddAttachments } from "./use-attachments";
 
 /**
- * Takes the files dropped on the detail panel and attaches them to `node`, on whichever tab the
- * panel is. It sits in the panel and draws over it while files are above it. The webview reports
- * drops with their paths and in physical pixels; a drop counts when the panel is what is under
- * the pointer, so not beside it and not on a dialog above it. A read-only workspace takes none.
+ * Takes the files dropped on the detail panel, or on the page of an item, and attaches them to
+ * `node`, on whichever tab it is. It sits in the panel or the page and draws over it while files are
+ * above it. The webview reports drops with their paths and in physical pixels; a drop counts when
+ * the panel or the page is what is under the pointer, so not beside it and not on a dialog above
+ * it. A read-only workspace takes none.
  */
 export function AttachmentDrop({ node }: { node: NodeId }) {
   const root = useRef<HTMLDivElement>(null);
@@ -24,7 +25,7 @@ export function AttachmentDrop({ node }: { node: NodeId }) {
     let files = false;
 
     const overPanel = ({ x, y }: { x: number; y: number }) => {
-      const panel = root.current?.closest("[data-slot=drawer-popup]");
+      const panel = root.current?.closest("[data-slot=drawer-popup], [data-slot=item-page]");
       const under = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
       return panel?.contains(under) === true;
     };

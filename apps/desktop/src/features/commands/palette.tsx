@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useParams, useRouter, useRouterState } from "@tanstack/react-router";
 import { SearchXIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ShortcutHint } from "@/components/marks";
@@ -22,6 +22,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { startImport } from "@/features/import/import";
 import { ImportDialog } from "@/features/import/import-dialog";
+import { openItemPageById } from "@/features/item-detail/open-page";
 import { useReadOnlyReason } from "@/features/import/read-only-reason";
 import { CreateItemDialog } from "@/features/items/create-item-dialog";
 import { CreateProjectDialog } from "@/features/projects/create-project-dialog";
@@ -36,17 +37,21 @@ import { backUpWorkspace } from "@/features/workspaces/backup";
 import { useRestoreBackup } from "@/features/workspaces/restore";
 import { useReadOnly } from "@/lib/read-only";
 import { useBuiltinActions } from "./builtin-actions";
+import { bindingOf } from "./keymap";
 import { ItemLine, type PaletteItem, useItemResults, ItemsStatus } from "./item-results";
 import { type Action, type ActionContext, filterActions } from "./registry";
 import { useRegisteredActions } from "./registry-context";
 import { ShortcutsDialog } from "./shortcuts-dialog";
-import { useShortcuts } from "./shortcuts";
+import { stepOf, useShortcuts } from "./shortcuts";
 
 type Entry = { value: string; label: string } & (
   | { kind: "action"; action: Action }
   | { kind: "item"; item: PaletteItem }
 );
 type Group = { value: string; items: Entry[] };
+
+/** The keys that open the highlighted item as a page (`palette:open-page` of the keymap). */
+const OPEN_PAGE_STEP = bindingOf("palette:open-page")?.keys[0] ?? "";
 
 const itemEntry = (item: PaletteItem): Entry => ({
   kind: "item",
@@ -72,10 +77,12 @@ function Palette({
   context,
   workspaceId,
   onClose,
+  onOpenPage,
 }: {
   context: ActionContext;
   workspaceId: string;
   onClose: () => void;
+  onOpenPage: (itemId: string) => void;
 }) {
   const [text, setText] = useState("");
   // Read once: the palette is mounted afresh each time it opens and when the workspace changes
@@ -93,7 +100,8 @@ function Palette({
   const groups = groupsOf(results.state === "idle" ? "Recent items" : "Items", items, actions);
   const nothing = groups.length === 0 && (results.state === "idle" || results.state === "ready");
 
-  const open = (item: PaletteItem) => {
+  const list = useRef<HTMLDivElement>(null);
+  const chosen = (item: PaletteItem) => {
     storeRecentItem(workspaceId, {
       id: item.id,
       key: item.key,
@@ -101,6 +109,9 @@ function Palette({
       kind: item.kind,
     });
     onClose();
+  };
+  const open = (item: PaletteItem) => {
+    chosen(item);
     void context.navigate({
       to: ".",
       search: (previous) => ({ ...previous, item: item.id }),
@@ -109,7 +120,20 @@ function Palette({
 
   return (
     <Command items={groups} mode="none" onValueChange={setText} value={text}>
-      <CommandInput aria-label="Search items or run a command" placeholder="Search items or run a command" />
+      <CommandInput
+        aria-label="Search items or run a command"
+        onKeyDown={(event) => {
+          // The list runs a row for Enter alone, so the row it highlights is read from it.
+          if (event.nativeEvent.isComposing || stepOf(event) !== OPEN_PAGE_STEP) return;
+          const id = list.current?.querySelector<HTMLElement>("[data-highlighted][data-item]")?.dataset.item;
+          const item = items.find((candidate) => candidate.id === id);
+          if (!item) return;
+          event.preventDefault();
+          chosen(item);
+          onOpenPage(item.id);
+        }}
+        placeholder="Search items or run a command"
+      />
       <ItemsStatus results={results} />
       {nothing ? (
         <CommandEmpty className="not-empty:p-0">
@@ -122,7 +146,7 @@ function Palette({
         </CommandEmpty>
       ) : null}
       <CommandPanel>
-        <CommandList>
+        <CommandList ref={list}>
           {(group: Group) => (
             <CommandGroup items={group.items} key={group.value}>
               <CommandGroupLabel>{group.value}</CommandGroupLabel>
@@ -130,7 +154,12 @@ function Palette({
                 {(entry: Entry) => {
                   if (entry.kind === "item") {
                     return (
-                      <CommandItem key={entry.value} onClick={() => open(entry.item)} value={entry}>
+                      <CommandItem
+                        data-item={entry.item.id}
+                        key={entry.value}
+                        onClick={() => open(entry.item)}
+                        value={entry}
+                      >
                         <ItemLine item={entry.item} />
                       </CommandItem>
                     );
@@ -214,6 +243,7 @@ export function CommandPalette({
   workspaceId: string;
 }) {
   const navigate = useNavigate();
+  const router = useRouter();
   const { projectId } = useParams({ strict: false });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { resolvedTheme, setTheme } = useTheme();
@@ -239,8 +269,11 @@ export function CommandPalette({
   const returnTo = useRef<HTMLElement | null>(null);
   // A palette that opened again while the last was closing keeps the focus it took.
   const isOpen = useRef(open);
+  // Set while the palette closes to open an item's page, which takes the focus itself.
+  const toPage = useRef(false);
   useEffect(() => {
     isOpen.current = open;
+    if (open) toPage.current = false;
   }, [open]);
   useEffect(() => {
     const remember = () => {
@@ -297,9 +330,18 @@ export function CommandPalette({
       <CommandDialog onOpenChange={onOpenChange} open={open}>
         <CommandDialogPopup
           aria-label="Command palette"
-          finalFocus={() => (isOpen.current ? false : returnTo.current)}
+          finalFocus={() => (isOpen.current || toPage.current ? false : returnTo.current)}
         >
-          <Palette context={context} key={`${workspaceId}:${session}`} onClose={() => onOpenChange(false)} workspaceId={workspaceId} />
+          <Palette
+            context={context}
+            key={`${workspaceId}:${session}`}
+            onClose={() => onOpenChange(false)}
+            onOpenPage={(itemId) => {
+              toPage.current = true;
+              void openItemPageById(router, itemId);
+            }}
+            workspaceId={workspaceId}
+          />
         </CommandDialogPopup>
       </CommandDialog>
       {creatingItemIn === null ? null : (
