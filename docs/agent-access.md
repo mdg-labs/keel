@@ -664,9 +664,11 @@ title) and, for each field it changed, the old and the new value:
 Everything an agent does is there under its name, and what you do in the app is under yours
 (`Me (human, app)`). The creation of the agent's person is an entry of its own, authored by the
 new person. Creating a task also adds an entry for its project, whose item counter changed.
-The app shows the same entries in its Activity page and in the history of an item. `--json`
-gives the entries as objects (`time`, `author`, `client`, `command`, `entity`, `changes`); the MCP
-server has `get_history` for an entity and `get_activity` for the workspace.
+The app shows the same entries in its Activity page and in the history of an item, but leaves out
+the project's item counter: the entry that holds nothing else, and that line in any other entry.
+`keel history`, `get_history` and `get_activity` keep it. `--json` gives the entries as objects
+(`time`, `author`, `client`, `command`, `entity`, `changes`); the MCP server has `get_history` for
+an entity and `get_activity` for the workspace.
 
 ## Soft deletes and restoring
 

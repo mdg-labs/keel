@@ -17,10 +17,23 @@ export function entryKey(entry: HistoryEntry_Serialize): string {
 }
 
 /**
+ * `entry` as it is listed: without a change of a project's item counter, and `null` when it told of
+ * nothing else. The core records the counter an item creation advances as a change of the project;
+ * the item's own entry already says what happened, and the number tells a reader nothing
+ * (`docs/design.md` 6.5).
+ */
+function listed(entry: HistoryEntry_Serialize): HistoryEntry_Serialize | null {
+  const changes = entry.changes.filter((change) => change.field !== "next_item_number");
+  if (changes.length === entry.changes.length) return entry;
+  return changes.length === 0 ? null : { ...entry, changes };
+}
+
+/**
  * The entries of a `history` (or `activity`) query, newest first, a page at a time:
  * `fetchNextPage` appends the page after the loaded ones. The key holds the whole query, so
  * `core-changed` refetches the loaded pages like any core query (`core-events.ts`). An entry a
- * change moved onto two pages is listed once.
+ * change moved onto two pages is listed once. `total` is the core's count less the loaded entries
+ * that are not listed (`listed`), so while pages are left to load it is an upper bound.
  */
 export function useHistoryPages(
   question: Extract<Query_Deserialize, { type: "history" | "activity" }>,
@@ -43,20 +56,23 @@ export function useHistoryPages(
     },
   });
 
-  const entries = useMemo(() => {
+  const { entries, leftOut } = useMemo(() => {
     const seen = new Set<string>();
     const unique: HistoryEntry_Serialize[] = [];
+    let leftOut = 0;
     for (const page of pages.data?.pages ?? []) {
       for (const entry of page.entries) {
         const key = entryKey(entry);
         if (seen.has(key)) continue;
         seen.add(key);
-        unique.push(entry);
+        const shown = listed(entry);
+        if (shown) unique.push(shown);
+        else leftOut += 1;
       }
     }
-    return unique;
+    return { entries: unique, leftOut };
   }, [pages.data]);
-  const total = pages.data?.pages.at(-1)?.total ?? 0;
+  const total = (pages.data?.pages.at(-1)?.total ?? 0) - leftOut;
 
   return { ...pages, entries, total };
 }

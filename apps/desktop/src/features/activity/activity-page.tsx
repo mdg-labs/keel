@@ -48,6 +48,9 @@ export function ActivityPage({ pageSize }: { pageSize?: number }) {
   );
   const { names, failed: namesFailed, retry: retryNames } = useHistoryNames();
 
+  // A page can hold nothing that is listed while older ones do.
+  const nothing = feed.entries.length === 0 && !feed.hasNextPage;
+
   let content;
   if (feed.isPending) {
     content = <LoadingActivity />;
@@ -59,7 +62,7 @@ export function ActivityPage({ pageSize }: { pageSize?: number }) {
         title="The activity could not be loaded"
       />
     );
-  } else if (feed.entries.length === 0 && feed.isError) {
+  } else if (nothing && feed.isError) {
     // A refresh failed over an empty page that was loaded earlier: the feed is not known to be empty.
     content = (
       <ErrorState
@@ -68,7 +71,7 @@ export function ActivityPage({ pageSize }: { pageSize?: number }) {
         title="The activity could not be refreshed"
       />
     );
-  } else if (feed.entries.length === 0) {
+  } else if (nothing) {
     content =
       period.choice === "all" ? (
         <EmptyState
@@ -92,7 +95,8 @@ export function ActivityPage({ pageSize }: { pageSize?: number }) {
         <DayGroups entries={feed.entries} names={names} />
         <div className="flex flex-col items-start gap-2">
           <p className="text-muted-foreground text-xs">
-            Showing {feed.entries.length.toLocaleString()} of {feed.total.toLocaleString()}
+            Showing {feed.entries.length.toLocaleString()} of {hasNextPage ? "up to " : ""}
+            {feed.total.toLocaleString()}
           </p>
           {feed.isError ? (
             <ErrorState

@@ -224,6 +224,81 @@ describe("an entry of an item", () => {
   });
 });
 
+describe("the project's item counter", () => {
+  /** The two records the core answers for one `create_item`: the project's counter and the item. */
+  function creation(at: Date): HistoryEntry_Serialize[] {
+    const made = entry("create_item", [change("title", null, "Write the docs")], { ts: at.getTime() }, "i1");
+    const counted = { ...made, entity: { type: "node" as const, id: "p1" } };
+    return [{ ...counted, changes: [change("next_item_number", 1, 2)] }, made];
+  }
+  const said = () =>
+    [...document.querySelectorAll("[data-slot=history-entry]")].map((shown) =>
+      [...shown.querySelectorAll(":scope > div > p, ul > li")].map((line) => line.textContent),
+    );
+
+  const at = (minute: number) => new Date(2026, 2, 11, 9, minute);
+
+  it("lists one creation as one entry", async () => {
+    const core = seed();
+    core.state.activity.push(...creation(at(0)));
+    await renderApp("/activity");
+    await expect.element(text("Title: Write the docs")).toBeInTheDocument();
+    await expect
+      .poll(said)
+      .toEqual([["Created the item \u00b7 KEEL-1 Write the docs", "Title: Write the docs"]]);
+    await expect.element(text("Showing 1 of 1")).toBeInTheDocument();
+  });
+
+  it("keeps the rest of an entry that holds the counter too, without the counter", async () => {
+    const core = seed();
+    const imported = [change("next_item_number", 2, 4), change("title", "Keel", "Keel 2")];
+    core.state.activity.push(
+      entry("batch", imported, { ts: at(1).getTime() }, "p1"),
+      entry("create_project", [change("next_item_number", null, 1)], { ts: at(0).getTime() }, "p1"),
+      entry("create_project", [change("next_item_number", null, 1), change("title", null, "Keel")], {
+        ts: at(0).getTime(),
+      }, "p1"),
+    );
+    await renderApp("/activity");
+    await expect.element(text("Showing 2 of 2")).toBeInTheDocument();
+    await expect.poll(said).toEqual([
+      ["Keel \u00b7 Title: Keel \u2192 Keel 2"],
+      ["Created the project \u00b7 Keel", "Title: Keel"],
+    ]);
+  });
+
+  it("gives the total as an upper bound while older entries are left to load", async () => {
+    const core = seed();
+    const creations = HISTORY_PAGE_SIZE;
+    for (let minute = 0; minute < creations; minute += 1) core.state.activity.push(...creation(at(minute)));
+    const { length } = core.state.activity;
+    await renderApp("/activity");
+    const entries = () => document.querySelectorAll("[data-slot=history-entry]").length;
+    await expect.element(loadOlder()).toBeInTheDocument();
+    const first = entries();
+    expect(first).toBeLessThan(HISTORY_PAGE_SIZE);
+    const left = length - (HISTORY_PAGE_SIZE - first);
+    await expect.element(text(`Showing ${first} of up to ${left}`)).toBeInTheDocument();
+    await loadOlder().click();
+    await expect.element(text(`Showing ${creations} of ${creations}`)).toBeInTheDocument();
+    expect(entries()).toBe(creations);
+  });
+
+  it("offers the older entries when a whole page holds only counters", async () => {
+    const core = seed();
+    for (let minute = 1; minute <= HISTORY_PAGE_SIZE; minute += 1) {
+      core.state.activity.push(creation(at(minute))[0]!);
+    }
+    core.state.activity.push(rename("Older", at(0)));
+    await renderApp("/activity");
+    await expect.element(text("Showing 0 of up to 1")).toBeInTheDocument();
+    await expect.element(text("No activity yet")).not.toBeInTheDocument();
+    await loadOlder().click();
+    await expect.element(text("Title: Older")).toBeInTheDocument();
+    await expect.element(text("Showing 1 of 1")).toBeInTheDocument();
+  });
+});
+
 describe("a dependency entry", () => {
   const added = (at: Date, dependency = "d1") =>
     entry(
@@ -324,7 +399,7 @@ describe("older entries", () => {
       core.state.activity.push(rename(`Title ${at}`, new Date(2026, 2, 11, 8, at)));
     }
     await renderApp("/activity");
-    await expect.element(text(`Showing ${HISTORY_PAGE_SIZE} of ${total}`)).toBeInTheDocument();
+    await expect.element(text(`Showing ${HISTORY_PAGE_SIZE} of up to ${total}`)).toBeInTheDocument();
     expect(document.querySelectorAll("[data-slot=history-entry]")).toHaveLength(HISTORY_PAGE_SIZE);
     await expect.element(text("Title: Title 0")).not.toBeInTheDocument();
     await loadOlder().click();

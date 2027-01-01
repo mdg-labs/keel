@@ -254,13 +254,6 @@ describe("a history entry", () => {
     await says(entry("batch", created), expected);
   });
 
-  it("says the counter a creation advanced on the project", async () => {
-    await says(entry("create_item", [change("next_item_number", 1, 2)]), [
-      "Created the item",
-      "Item counter: 1 → 2",
-    ]);
-  });
-
   it("says an attachment that was added or removed once", async () => {
     await says(entry("add_attachment", [sized("attachments", { added: 1, removed: 0 })]), [
       "Added an attachment",

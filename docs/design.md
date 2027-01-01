@@ -407,6 +407,10 @@ people, fields, workflows and deleted things are rows.
   - A creation reads "Created the item" and lists the values a person set, not the item's ID, key,
     kind or place.
   - An edit of the description reads "Edited the description", with the size of the change muted.
+  - A project's item counter is never shown: not as a line of an entry, and the entry a new item
+    leaves on its project, which tells of nothing else, is not listed, so one creation is one
+    entry. The history the core answers holds it, so while older entries are left to load, the
+    Activity page gives their total as an upper bound ("Showing 13 of up to 30").
   - A dependency names both its items by key and title, predecessor first, each a link that opens
     the item (a deleted or hidden one is text). Where the loaded history does not hold the two
     items, the entry names none.

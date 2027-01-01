@@ -446,8 +446,6 @@ export function describeChange(change: FieldChange_Serialize, names: HistoryName
       return show("Start date", text((date) => formatLocalDate(date)));
     case "due_date":
       return show("Due date", text((date) => formatLocalDate(date)));
-    case "next_item_number":
-      return show("Item counter");
     case "rank":
       return "Order changed";
     case "parent":
