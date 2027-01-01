@@ -541,6 +541,14 @@ anywhere, also from a field, and closes it again, but not while an update is dow
 installing, when nothing that takes input opens over its dialog; the sidebar's button (6.2) opens
 it too. Esc closes it, and focus returns to what had it before.
 
+- Opened while a panel, a dialog or a menu is closing, it does not give the focus back into what
+  closes: the focus goes to what had it before that one opened. After a panel that a click on the
+  row opened, or that the palette opened for a chosen item, it goes to the item's row (on the
+  board its card, on the calendar its chip), and where the view does not draw the item, to where
+  the view's keys start.
+- Where what had the focus is gone, it goes to where the view's keys start: the list's row that
+  holds the tab stop, a board's first card, the day of the calendar or the row of the Gantt chart
+  that holds the tab stop, and the search field on the search page.
 - The search field is at the top (search icon, placeholder "Search items or run a command", focused
   when the palette opens), the list is under it, and a footer line of shortcut hints, in Small,
   muted, closes it: up and down arrows "Move", Enter "Run", Esc "Close".
