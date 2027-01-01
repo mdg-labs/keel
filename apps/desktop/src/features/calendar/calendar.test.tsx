@@ -417,6 +417,63 @@ describe("the week layout", () => {
   });
 });
 
+describe("the width of the grid", () => {
+  afterEach(async () => {
+    document.documentElement.style.zoom = "";
+    await setViewport(1280, 800);
+  });
+
+  // A display scaled above 100% can draw a 1px hairline narrower than 1 CSS px; CSS zoom does the same.
+  // The device widths of `more` are ones where a bar a fraction of a pixel past its row gives a scrollbar.
+  for (const [scale, more] of [
+    [1, []],
+    [1.25, [1353, 1358]],
+    [1.5, []],
+    [1.75, [1357]],
+  ] as const) {
+    it(`never scrolls sideways at ${scale * 100}% display scaling, with bars that span weeks`, async () => {
+      const shell = seed();
+      task(shell, "Over every week drawn", { start: "2026-11-25", due: "2027-01-20" });
+      task(shell, "Across a week", { start: "2026-12-09", due: "2026-12-16" });
+      document.documentElement.style.zoom = String(scale);
+      await setViewport(1024 * scale, 800 * scale);
+      await renderApp("/projects/p1/calendar");
+      await expect.element(page.getByRole("button", { name: named("Across a week") }).first()).toBeInTheDocument();
+      const hairline = parseFloat(getComputedStyle(cell("2026-12-16")).borderRightWidth);
+      if (scale === 1) expect(hairline).toBe(1);
+      else expect(hairline).toBeLessThan(1);
+
+      const sidebarEdge = () =>
+        (document.querySelector("[data-slot=sidebar-inset]") as HTMLElement).getBoundingClientRect().left;
+      const overflows: string[] = [];
+      for (const layout of ["Month", "Week"]) {
+        await page.getByRole("radio", { name: layout }).click();
+        await vi.waitFor(() =>
+          expect(document.querySelector(`[data-slot=calendar-${layout.toLowerCase()}]`)).not.toBeNull(),
+        );
+        for (const sidebar of ["open", "closed"]) {
+          await vi.waitFor(() => expect(sidebarEdge()).toBe(sidebar === "open" ? 240 * scale : 0));
+          for (const width of [...[1024, 1280, 1600].map((named) => named * scale), ...more]) {
+            await setViewport(width, 800 * scale);
+            const calendar = grid().element();
+            // A bar that goes on in the next week reaches the edge, which is where it could stick out.
+            const edge = Math.max(
+              ...[...calendar.querySelectorAll("[data-slot=calendar-chip]")].map(
+                (chip) => chip.getBoundingClientRect().right,
+              ),
+            );
+            expect(edge).toBeGreaterThan(calendar.getBoundingClientRect().right - scale);
+            const beyond = calendar.scrollWidth - calendar.clientWidth;
+            if (beyond > 0) overflows.push(`${layout}, sidebar ${sidebar}, ${width / scale}px: ${beyond}px`);
+          }
+          await userEvent.keyboard("{Control>}b{/Control}");
+        }
+      }
+      expect(overflows).toEqual([]);
+    });
+  }
+});
+
 describe("the navigation row", () => {
   it("switches between month and week, keeps the shown day in the URL, and steps and returns to today", async () => {
     const shell = seed();

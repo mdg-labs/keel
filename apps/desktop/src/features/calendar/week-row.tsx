@@ -25,14 +25,24 @@ export const NUMBER_HEIGHT = 24;
 /** The side margin of a chip, which a bar that goes on past the end of the week does not have on that side. */
 const MARGIN = 2;
 
-/** The width and margin of a chip that covers `segment.length` day cells, which are 1 px wider than their content for the hairline. */
+/**
+ * The width of one day as a chip in a day cell sees it: the cell's content and its 1 px hairline.
+ * A scaled display draws the hairline under 1 px, so a day is held to a seventh of its week's row
+ * (`100cqw`: the row is a size container), or a bar would be too wide. The 0.02 px are more than
+ * the layout's rounding of a cell's width, so that at 100% the cell's own width counts. When scaled
+ * they let a bar that goes on into the next week a fraction of a pixel past its row, which the row
+ * clips, or the calendar would scroll sideways.
+ */
+const DAY_WIDTH = "min(100% + 1px, 100cqw / 7 + 0.02px)";
+
+/** The width and margin of a chip that covers `segment.length` day cells. */
 function barStyle(segment: Segment): CSSProperties {
   const start = segment.continuesBefore ? 0 : MARGIN;
   const end = segment.continuesAfter ? 0 : MARGIN;
   const hairline = segment.continuesAfter ? 0 : 1;
   return {
     marginInlineStart: start,
-    width: `calc(${segment.length} * (100% + 1px) - ${start + end + hairline}px)`,
+    width: `calc(${segment.length} * ${DAY_WIDTH} - ${start + end + hairline}px)`,
   };
 }
 
@@ -111,7 +121,7 @@ export function WeekRow({
   const lines = capacity === null ? null : Math.max(1, capacity);
   const { over } = useCalendarDnd();
   return (
-    <div className={cn("flex min-h-0 min-w-0", className)} ref={ref} role="row">
+    <div className={cn("@container flex min-h-0 min-w-0 overflow-x-clip", className)} ref={ref} role="row">
       {week.map((day, column) => {
         const outside = month !== null && day.slice(0, 7) !== month.slice(0, 7);
         const isToday = day === today;
