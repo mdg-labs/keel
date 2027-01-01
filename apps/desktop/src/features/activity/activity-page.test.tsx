@@ -202,9 +202,9 @@ describe("what an entry is about", () => {
       (line) => line.textContent,
     );
     expect(lines.sort()).toEqual([
-      "rename_field \u00b7 field Size",
-      "rename_workflow \u00b7 workflow Default",
-      "update_person \u00b7 person Gone Person (deleted)",
+      "Updated the person \u00b7 person Gone Person (deleted)",
+      "field Size \u00b7 name: A \u2192 B",
+      "workflow Default \u00b7 name: A \u2192 B",
     ]);
   });
 });

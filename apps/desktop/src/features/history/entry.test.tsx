@@ -285,7 +285,7 @@ describe("a history entry", () => {
       "Key: WEB-3 → WEB-7",
     ]);
     await says(entry("delete_status", [change("status_id", DOING, TODO)]), [
-      "delete_status",
+      "Deleted a status",
       "Status: In progress → To do",
     ]);
   });
@@ -353,7 +353,7 @@ describe("a history entry", () => {
 
   it("keeps the command's name over the list an older entry of an enabled field holds", async () => {
     await says(entry("enable_field_for_project", [change("field_ids", null, ["f-size"])]), [
-      "enable_field_for_project",
+      "Enabled a field",
       "field_ids: f-size",
     ]);
   });

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { commandLabel, describeChange } from "./change-formatters";
+import coreCommands from "../../../../../crates/keel-core/src/commands/mod.rs?raw";
+import { commandLabel, describeChange, entryContent } from "./change-formatters";
 import { formatLocalDate, formatTimestamp } from "./format-time";
 import {
   ADA,
   change,
   DOING,
+  entry,
   fields,
   GONE,
   LEGACY,
@@ -129,6 +131,26 @@ describe("describeChange", () => {
 });
 
 describe("commandLabel", () => {
+  it("has words for every command in the core's list", () => {
+    const table = /^command_table! \{\r?\n([\s\S]*?)^\}/m.exec(coreCommands)?.[1] ?? "";
+    const names = [...table.matchAll(/^\s*\w+ => "([^"]+)",/gm)].map((row) => row[1]!);
+    // Every row of the table was read, so that none passes unchecked.
+    expect(names).toHaveLength(table.match(/=>/g)?.length ?? 0);
+    expect(names).toContain("batch");
+    expect(names.filter((name) => commandLabel(name) === name)).toEqual([]);
+  });
+
+  it("has words for the commits the core writes outside that list", () => {
+    const names = [
+      "create_workspace",
+      "normalize_keys",
+      "normalize_ranks",
+      "repair:schema-register",
+      "migrate:add-views",
+    ];
+    expect(names.filter((name) => commandLabel(name) === name)).toEqual([]);
+  });
+
   it("names a command in words and an unknown one by its name", () => {
     expect(commandLabel("set_status")).toBe("Changed the status");
     expect(commandLabel("future_command")).toBe("future_command");
@@ -142,6 +164,84 @@ describe("commandLabel", () => {
   it("names the attachment commands, not by their raw names", () => {
     expect(commandLabel("add_attachment")).toBe("Added an attachment");
     expect(commandLabel("remove_attachment")).toBe("Removed an attachment");
+  });
+});
+
+describe("entryContent", () => {
+  it("says a deletion and a restore of a project, person, field or view once", () => {
+    for (const kind of ["project", "person", "field", "view"]) {
+      expect(entryContent(entry(`delete_${kind}`, [change("deleted", false, true)]))).toEqual({
+        summary: `Deleted the ${kind}`,
+        changes: [],
+      });
+      expect(entryContent(entry(`restore_${kind}`, [change("deleted", true, false)]))).toEqual({
+        summary: `Restored the ${kind}`,
+        changes: [],
+      });
+    }
+  });
+
+  it("says a reorder of a view, a status or a field option once", () => {
+    const reorders = [
+      ["reorder_view", "rank", "Reordered the view"],
+      ["reorder_status", "statuses.s1.rank", "Reordered the statuses"],
+      ["reorder_field_option", "options.o1.rank", "Reordered the field options"],
+    ] as const;
+    for (const [command, field, summary] of reorders) {
+      expect(entryContent(entry(command, [change(field, "80", "818180")]))).toEqual({
+        summary,
+        changes: [],
+      });
+    }
+  });
+
+  it("says a deleted status or field option once", () => {
+    expect(entryContent(entry("delete_status", [change("statuses.s1.deleted", false, true)]))).toEqual(
+      { summary: "Deleted a status", changes: [] },
+    );
+    expect(
+      entryContent(entry("delete_field_option", [change("options.o1.deleted", false, true)])),
+    ).toEqual({ summary: "Deleted a field option", changes: [] });
+  });
+
+  it("says a change of one property of what a command is about by its line alone", () => {
+    const lines = [
+      ["rename_workspace", change("name", "Home", "Office")],
+      ["rename_workflow", change("name", "Flow", "Flow 2")],
+      ["rename_field", change("name", "Weight", "Effort")],
+      ["rename_view", change("name", "Mine", "Ours")],
+      ["set_field_required", change("required", false, true)],
+      ["change_field_type", change("type", "single_select", "text")],
+      ["set_project_workflow", change("workflow_id", "w1", "w2")],
+    ] as const;
+    for (const [command, line] of lines) {
+      expect(entryContent(entry(command, [line]))).toEqual({ summary: null, changes: [line] });
+    }
+  });
+
+  it("names the command over an item that a change of a workflow or a field type also changed", () => {
+    const moved = change("status_id", TODO, DOING);
+    expect(entryContent(entry("set_project_workflow", [moved]))).toEqual({
+      summary: "Changed the project workflow",
+      changes: [moved],
+    });
+    const converted = change(
+      "fields.f-size",
+      { type: "single_select", value: "f-size-o1" },
+      { type: "text", value: "Large" },
+    );
+    expect(entryContent(entry("change_field_type", [converted]))).toEqual({
+      summary: "Changed the field type",
+      changes: [converted],
+    });
+  });
+
+  it("says a renamed project by its title line alone", () => {
+    const renamed = change("title", "Web", "Site");
+    expect(entryContent(entry("rename_project", [renamed]))).toEqual({
+      summary: null,
+      changes: [renamed],
+    });
   });
 });
 

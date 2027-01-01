@@ -7,7 +7,24 @@ import type {
 import { formatLocalDate } from "./format-time";
 import { type HistoryNames, NAME_PLACEHOLDER } from "./use-history-names";
 
+/**
+ * Every command the core records: `Command::NAMES` of `keel-core`, and the commits it writes
+ * besides (a new workspace, merge repairs and the schema's repair; a migration is told by its
+ * prefix).
+ */
 const COMMAND_LABELS: Record<string, string> = {
+  create_workspace: "Created the workspace",
+  rename_workspace: "Renamed the workspace",
+  create_person: "Created the person",
+  update_person: "Updated the person",
+  delete_person: "Deleted the person",
+  restore_person: "Restored the person",
+  create_project: "Created the project",
+  rename_project: "Renamed the project",
+  delete_project: "Deleted the project",
+  restore_project: "Restored the project",
+  set_project_key_prefix: "Changed the project key prefix",
+  set_project_workflow: "Changed the project workflow",
   create_item: "Created the item",
   update_item: "Updated the item",
   set_status: "Changed the status",
@@ -18,17 +35,46 @@ const COMMAND_LABELS: Record<string, string> = {
   reorder_item: "Reordered the item",
   delete_item: "Deleted the item",
   restore_item: "Restored the item",
+  create_workflow: "Created the workflow",
+  rename_workflow: "Renamed the workflow",
+  add_status: "Added a status",
+  rename_status: "Renamed a status",
+  reorder_status: "Reordered the statuses",
+  set_status_category: "Changed a status category",
+  set_transitions: "Changed the allowed transitions",
+  delete_status: "Deleted a status",
+  create_field: "Created the field",
+  rename_field: "Renamed the field",
+  set_field_required: "Changed whether the field is required",
+  add_field_option: "Added a field option",
+  rename_field_option: "Renamed a field option",
+  reorder_field_option: "Reordered the field options",
+  delete_field_option: "Deleted a field option",
+  change_field_type: "Changed the field type",
+  delete_field: "Deleted the field",
+  restore_field: "Restored the field",
+  enable_field_for_project: "Enabled a field",
+  disable_field_for_project: "Disabled a field",
+  create_view: "Created the view",
+  rename_view: "Renamed the view",
+  update_view: "Updated the view",
+  reorder_view: "Reordered the view",
+  delete_view: "Deleted the view",
+  restore_view: "Restored the view",
   add_dependency: "Added a dependency",
   remove_dependency: "Removed a dependency",
   add_attachment: "Added an attachment",
   remove_attachment: "Removed an attachment",
+  batch: "Made several changes",
   normalize_keys: "Repaired the item key",
   normalize_ranks: "Repaired the order of items",
+  "repair:schema-register": "Repaired the workspace format version",
   unknown: "Unknown command",
 };
 
 /** What a command did, in words; a command this version does not know is shown by its name. */
 export function commandLabel(command: string): string {
+  if (command.startsWith("migrate:")) return "Upgraded the workspace format";
   return COMMAND_LABELS[command] ?? command;
 }
 
@@ -129,15 +175,33 @@ function isImplied(command: string, entry: HistoryEntry_Serialize, change: Field
     case "create_item":
       return CREATION_BOOKKEEPING.has(field);
     case "delete_item":
+    case "delete_project":
+    case "delete_person":
+    case "delete_field":
+    case "delete_view":
       return field === "deleted" && change.new === true;
+    case "delete_status":
+    case "delete_field_option":
+      // `statuses.<id>.deleted` or `options.<id>.deleted`
+      return field.endsWith(".deleted") && change.new === true;
+    case "restore_project":
+    case "restore_person":
+    case "restore_field":
+    case "restore_view":
+      return field === "deleted" && change.new === false;
     case "restore_item":
       return (
         (field === "deleted" && change.new === false) ||
         (field === "deleted_with" && change.new === null)
       );
     case "reorder_item":
+    case "reorder_view":
     case "normalize_ranks":
       return field === "rank";
+    case "reorder_status":
+    case "reorder_field_option":
+      // `statuses.<id>.rank` or `options.<id>.rank`
+      return field.endsWith(".rank");
     case "add_attachment":
     case "remove_attachment":
       return field === "attachments";
@@ -149,7 +213,11 @@ function isImplied(command: string, entry: HistoryEntry_Serialize, change: Field
   }
 }
 
-/** The commands whose name says no more than the changes they make. */
+/**
+ * The commands whose name says no more than the changes they make. A renamed status or option and
+ * an updated person keep their name: the line alone (`statuses.<id>.name`, `display_name`) would
+ * not say what happened.
+ */
 const RESTATED_BY_CHANGES = new Set([
   "batch",
   "update_item",
@@ -159,7 +227,22 @@ const RESTATED_BY_CHANGES = new Set([
   "set_description",
   "move_item",
   "delete_item",
+  "rename_project",
+  "rename_workspace",
+  "rename_workflow",
+  "rename_field",
+  "rename_view",
+  "set_field_required",
 ]);
+
+/**
+ * The commands that change items too, whose entries need the name to say why. The entry that holds
+ * the change named here is about what the command set, and that line says it.
+ */
+const RESTATED_BY_OWN_CHANGE: Record<string, string> = {
+  set_project_workflow: "workflow_id",
+  change_field_type: "type",
+};
 
 /** A field a project enabled or disabled: `field_ids.<field>`, with `true` or nothing. */
 const ENABLED_FIELD = "field_ids.";
@@ -178,6 +261,7 @@ export function entryContent(entry: HistoryEntry_Serialize): {
   const restated =
     changes.length > 0 &&
     (RESTATED_BY_CHANGES.has(command) ||
+      changes.some((change) => change.field === RESTATED_BY_OWN_CHANGE[command]) ||
       changes.every((change) => change.field.startsWith(ENABLED_FIELD)));
   return { summary: restated ? null : commandLabel(command), changes };
 }
