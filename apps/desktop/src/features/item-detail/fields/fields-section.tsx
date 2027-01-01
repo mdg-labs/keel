@@ -14,7 +14,7 @@ import { useReadOnly } from "@/lib/read-only";
 import { useCoreQuery } from "@/lib/use-core";
 import { NoValue, PropertyList, PropertyRow, PropertyRowSkeleton, ValueButton } from "../property-row";
 import { useItemEdits } from "../use-item-edits";
-import { type Held, heldOf } from "./field-value";
+import { type Held, heldOf, valueName } from "./field-value";
 import { CheckboxEditor, PersonFieldEditor } from "./person-checkbox";
 import { MultiSelectEditor, SingleSelectEditor } from "./select";
 import { NumberEditor, TextEditor } from "./text-number";
@@ -89,6 +89,7 @@ function FieldEditor({
       return <NumberEditor {...props} value={valueOf<number | null>(held, asNumber, null)} />;
     case "date": {
       const date = valueOf<string | null>(held, asString, null);
+      const shown = date === null ? null : formatLocalDate(date);
       return (
         <DateEditor
           label={field.name}
@@ -96,11 +97,11 @@ function FieldEditor({
           trigger={
             <ValueButton
               aria-invalid={invalid}
-              aria-label={field.name}
+              aria-label={valueName(field.name, shown)}
               className="aria-invalid:border-destructive/36"
               disabled={disabled}
             >
-              {date === null ? <NoValue /> : <time dateTime={date}>{formatLocalDate(date)}</time>}
+              {date === null ? <NoValue /> : <time dateTime={date}>{shown}</time>}
             </ValueButton>
           }
           value={date}

@@ -338,21 +338,20 @@ describe("a date field", () => {
   it("sets the day picked in the calendar as a date-only value", async () => {
     const core = seed([due], { "f-due": stored("date", "2026-03-10") });
     await open();
-    await page.getByRole("button", { name: "Due by", exact: true }).click();
+    await valueButton("Due by").click();
     await page.getByRole("button", { name: /March 18th, 2026/ }).click();
     await expect.poll(() => sent(core)).toEqual([
       { type: "set_field_value", item: "i1", field: "f-due", value: "2026-03-18" },
     ]);
-    await expect
-      .element(page.getByRole("button", { name: "Due by", exact: true }))
-      .toHaveTextContent("Mar 18, 2026");
-    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toHaveFocus();
+    await expect.element(valueButton("Due by")).toHaveAccessibleName("Due by: Mar 18, 2026");
+    await expect.element(valueButton("Due by")).toHaveTextContent("Mar 18, 2026");
+    await expect.element(valueButton("Due by")).toHaveFocus();
   });
 
   it("shows the refusal of the core, marks the value and keeps the focus on it", async () => {
     const core = seed([{ ...due, required: true }], { "f-due": stored("date", "2026-03-10") });
     await open();
-    const value = page.getByRole("button", { name: "Due by", exact: true });
+    const value = valueButton("Due by");
     await value.click();
     await page.getByRole("button", { name: "Clear due by" }).click();
     await expect.element(page.getByRole("alert")).toHaveTextContent(REQUIRED("f-due"));
@@ -364,14 +363,13 @@ describe("a date field", () => {
   it("clears the value", async () => {
     const core = seed([due], { "f-due": stored("date", "2026-03-10") });
     await open();
-    await page.getByRole("button", { name: "Due by", exact: true }).click();
+    await valueButton("Due by").click();
     await page.getByRole("button", { name: "Clear due by" }).click();
     await expect.poll(() => sent(core)).toEqual([
       { type: "set_field_value", item: "i1", field: "f-due", value: null },
     ]);
-    await expect
-      .element(page.getByRole("button", { name: "Due by", exact: true }))
-      .toHaveTextContent("None");
+    await expect.element(valueButton("Due by")).toHaveAccessibleName("Due by");
+    await expect.element(valueButton("Due by")).toHaveTextContent("None");
   });
 });
 
@@ -1434,8 +1432,8 @@ describe("the fields in a read-only workspace", () => {
     await expect.element(valueButton("Link")).toHaveTextContent("example.com/spec");
     await expect.element(valueButton("Estimate")).toBeDisabled();
     await expect.element(valueButton("Estimate")).toHaveTextContent("3");
-    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeDisabled();
-    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toHaveTextContent("Mar 10, 2026");
+    await expect.element(valueButton("Due by")).toBeDisabled();
+    await expect.element(valueButton("Due by")).toHaveTextContent("Mar 10, 2026");
     await expect.element(combobox("Component")).toBeDisabled();
     await expect.element(combobox("Component")).toHaveTextContent("Core");
     await expect.element(combobox("Labels")).toBeDisabled();
@@ -1482,7 +1480,7 @@ describe("the fields in a read-only workspace", () => {
     await expect.element(valueButton("Link")).toBeEnabled();
     await expect.element(valueButton("Estimate")).toBeEnabled();
     await expect.element(page.getByRole("button", { name: "Billable actions" })).toBeEnabled();
-    await expect.element(page.getByRole("button", { name: "Due by", exact: true })).toBeEnabled();
+    await expect.element(valueButton("Due by")).toBeEnabled();
     await expect.element(page.getByRole("combobox", { name: "Component", exact: true })).toBeEnabled();
     await expect.element(combobox("Labels")).toBeEnabled();
     await expect.element(page.getByRole("combobox", { name: "Reviewer", exact: true })).toBeEnabled();
