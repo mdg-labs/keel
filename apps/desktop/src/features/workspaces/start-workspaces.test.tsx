@@ -233,6 +233,16 @@ describe("the workspaces the error of a failed start offers", () => {
     expect(named.every((workspace) => workspace === "w2")).toBe(true);
   });
 
+  it("does not promise the new workspace a first person while no workspace can be read", async () => {
+    seedFailedStart();
+    await renderApp();
+    await page.getByRole("button", { name: "New workspace…", exact: true }).click();
+
+    await expect
+      .element(page.getByRole("dialog", { name: "New workspace", exact: true }))
+      .toHaveAccessibleDescription("The new workspace starts empty and opens right away.");
+  });
+
   it("offers New workspace when the folder holds no other workspace", async () => {
     seedFailedStart();
     await renderApp();
