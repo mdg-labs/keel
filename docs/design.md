@@ -500,6 +500,10 @@ gets drag and drop.
   that it was not made. A dialog or a one-line field that would add a second thing if it were sent
   again closes or empties, and Undo and Redo forget what was done before. Both toasts stay until
   their "Dismiss" is pressed.
+- A description that was not saved, or may not have been, by the time its section is gone is
+  offered in a toast that names the item and stays until it is dismissed. Its action is "Copy
+  text", and "Dismiss" once the text is copied, or from the start when the text is empty. Nothing is
+  said of it while its save is still being made.
 - An undo or redo that runs for more than half a second, such as that of a large import, shows a
   loading toast, "Undoing…" or "Redoing…", until it is answered.
 - A toast is a one-line title with an icon for its kind, at most one further line that gives a

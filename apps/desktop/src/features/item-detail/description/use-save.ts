@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
 import { toastManager } from "@/components/ui/toast";
 import { events, type Executed_Serialize, type NodeId } from "@/lib/bindings.gen";
-import { ask, execute, isOutcomeUnknown, workspaceSwitches } from "@/lib/core";
+import {
+  ask,
+  closeOutcomeUnknown,
+  type CoreError,
+  execute,
+  isOutcomeUnknown,
+  workspaceSwitches,
+} from "@/lib/core";
 import { affects } from "@/lib/core-events";
 import { useReadOnly } from "@/lib/read-only";
 import { normalizeBreaks } from "./text";
@@ -103,7 +110,10 @@ export type EditorHost = {
  *   said as that, never as one that was not made; a retry writes the same text again.
  * - A text that is still unsent when the section goes away is sent for the item it belongs to.
  *   When that cannot be done (the command fails, or the workspace was switched meanwhile and the
- *   item is not in the one that is open) the text is offered to the user in a toast.
+ *   item is not in the one that is open) the text is offered to the user in a toast, which stays
+ *   until it is dismissed. While a save is with the core nothing is offered: that is done once it
+ *   has ended, by how it ended. Where it cannot be told whether the text was saved, the toast says
+ *   that and takes the place of the one `execute` shows, which does not name the item.
  */
 export class DescriptionSaver {
   private common: string;
@@ -116,7 +126,12 @@ export class DescriptionSaver {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   private again = false;
-  private failed: { text: string; message: string; unknown: boolean } | null = null;
+  private failed: { text: string; message: string } | null = null;
+  /**
+   * The latest text whose save has an unknown outcome, until a save is acknowledged. Unlike
+   * `failed` it outlives further typing: the same text typed again is still not known to be unsaved.
+   */
+  private doubt: { text: string; error: CoreError } | null = null;
   private offered: string | null = null;
   private mounted = true;
   private shown: SaveState = { status: "idle" };
@@ -234,7 +249,7 @@ export class DescriptionSaver {
     if (!this.flushWanted || this.reading > 0) return;
     this.flushWanted = false;
     const message = `The description could not be read before it was saved: ${reason}`;
-    this.failed = { text: this.current ?? "", message, unknown: false };
+    this.failed = { text: this.current ?? "", message };
     this.state({ status: "failed", message, unknown: false });
     if (!this.mounted) this.offer(message);
   }
@@ -321,7 +336,8 @@ export class DescriptionSaver {
       () => {},
     );
     this.listening = null;
-    if (!this.dirty()) return;
+    // A save that is with the core has not failed yet: `flush` offers what it leaves unsaved.
+    if (this.sending || !this.dirty()) return;
     if (this.readOnly) {
       this.offer(READ_ONLY);
       return;
@@ -372,9 +388,12 @@ export class DescriptionSaver {
       for (;;) {
         this.again = false;
         // The workspace may have turned read-only while the last save ran: what was typed since
-        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it
-        // (`deactivate` has offered it by then when the section went away).
-        if (this.readOnly) return;
+        // stays dirty, not marked as failed, and is sent when `setReadOnly(false)` looks at it.
+        // After the section has gone nothing looks at it again, so it is offered here.
+        if (this.readOnly) {
+          if (!this.mounted && this.dirty()) this.offer(READ_ONLY);
+          return;
+        }
         const text = this.current;
         if (text === null || !this.dirty() || text === this.failed?.text) return;
         if (this.waitForRead()) return;
@@ -393,15 +412,18 @@ export class DescriptionSaver {
           this.sending = false;
           this.epoch += 1;
           const message = error instanceof Error ? error.message : String(error);
-          const unknown = isOutcomeUnknown(error);
-          this.failed = { text, message, unknown };
-          this.state({ status: "failed", message, unknown });
+          if (isOutcomeUnknown(error)) this.doubt = { text, error };
+          this.failed = { text, message };
+          this.state({ status: "failed", message, unknown: isOutcomeUnknown(error) });
           // What was typed may have been taken back while the save ran.
           this.takeOver();
           if (this.passed.some((version) => version !== this.latestVersion)) this.read();
-          // A save asked for while this one ran is for text that is not the refused text.
-          if (this.again && this.current !== text) continue;
-          if (!this.mounted) this.offer(message);
+          // A save asked for while this one ran, or the section going away meanwhile, is for text
+          // that is not the refused text.
+          if ((this.again || !this.mounted) && this.dirty() && this.current !== text) continue;
+          // A text taken back to the stored one is unsent only while an unknown save leaves open
+          // what is stored.
+          if (!this.mounted && (this.dirty() || this.doubt)) this.offer(message);
           return;
         }
         this.sending = false;
@@ -413,8 +435,9 @@ export class DescriptionSaver {
         // only a read issued now tells what the core holds.
         if (this.passed.some((version) => version !== executed.version)) this.read();
         this.failed = null;
+        this.doubt = null;
         this.state({ status: "idle" });
-        if (!this.again) {
+        if (!this.again && this.mounted) {
           this.evaluate();
           return;
         }
@@ -448,17 +471,24 @@ export class DescriptionSaver {
     const text = this.current ?? "";
     if (text === this.offered) return;
     this.offered = text;
-    const unknown = this.failed?.unknown === true && this.failed.text === text;
-    toastManager.add({
+    // A text typed back to the stored one after an unknown save may or may not be what is stored.
+    const doubt = this.doubt && (this.doubt.text === text || !this.dirty()) ? this.doubt.error : null;
+    if (doubt) closeOutcomeUnknown(doubt);
+    // A toast has one action: once the text is copied, it is the one that dismisses.
+    const dismiss = { children: "Dismiss", onClick: () => toastManager.close(id) };
+    const copy = () =>
+      void navigator.clipboard.writeText(text).then(
+        () => toastManager.update(id, { actionProps: dismiss }),
+        (error: unknown) => console.error("Keel: cannot copy the text", error),
+      );
+    const id: string = toastManager.add({
       type: "error",
-      title: unknown
+      title: doubt
         ? `It is not known whether the description of ${this.itemKey} was saved`
         : `The description of ${this.itemKey} was not saved`,
       description: reason,
-      actionProps: {
-        children: "Copy text",
-        onClick: () => void navigator.clipboard.writeText(text),
-      },
+      timeout: 0,
+      actionProps: text ? { children: "Copy text", onClick: copy } : dismiss,
     });
   }
 }
