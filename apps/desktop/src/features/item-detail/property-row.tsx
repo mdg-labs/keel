@@ -18,9 +18,10 @@ export function PropertyList({ className, ...props }: ComponentProps<"dl">) {
 }
 
 /**
- * One property: its label (Small, muted, 96 px) and the slot for its value, which is a
- * `ValueButton` (or, for a field typed in place, a `GHOST_FIELD`). `error` is the core's refusal of
- * the last edit and `hint` a muted note, both shown under the value.
+ * One property: its label (Small, muted, 96 px; a wider one wraps, within a word if need be) and
+ * the slot for its value, which is a `ValueButton` (or, for a field typed in place, a
+ * `GHOST_FIELD`). `error` is the core's refusal of the last edit and `hint` a muted note, both shown
+ * under the value.
  */
 export function PropertyRow({
   label,
@@ -44,7 +45,7 @@ export function PropertyRow({
       data-slot="property-row"
       {...props}
     >
-      <dt className="flex min-h-7 flex-col justify-center text-muted-foreground text-xs leading-4">
+      <dt className="wrap-anywhere flex min-h-7 min-w-0 flex-col justify-center text-muted-foreground text-xs leading-4">
         {label}
         {note ? <span>{note}</span> : null}
       </dt>

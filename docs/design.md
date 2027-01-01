@@ -374,6 +374,8 @@ people, fields, workflows and deleted things are rows.
   updated the item. A field is a property row: label in Small, muted, 96 px wide; value as a ghost
   button 28 px high that opens its editor, or a field typed in place. An empty value reads "None"
   in muted text. The rows are in two columns where the section is 512 px wide or more.
+  - A label wider than its column wraps, inside a word where the word alone is wider: it is never
+    cut and never reaches the value.
   - A field's value is one quiet control. All values start at one left edge, the text of a ghost
     button's; a chip or a checkbox starts there too. A refusal of the core is one line under the
     row, and the control is marked invalid. In a read-only workspace the controls are disabled, and
