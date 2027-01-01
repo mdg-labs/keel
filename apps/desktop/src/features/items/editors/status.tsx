@@ -2,9 +2,9 @@ import type { ReactElement } from "react";
 import { StatusMark } from "@/components/marks";
 import {
   Select,
+  SelectBareTrigger,
   SelectItem,
   SelectPopup,
-  SelectPrimitive,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -61,7 +61,7 @@ export function StatusEditor({
       value={value}
     >
       {trigger ? (
-        <SelectPrimitive.Trigger render={trigger} />
+        <SelectBareTrigger render={trigger} />
       ) : (
         <SelectTrigger aria-label="Status">
           <SelectValue placeholder="No status" />

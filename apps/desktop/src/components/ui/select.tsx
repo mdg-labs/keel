@@ -3,7 +3,8 @@
 //   path apps/ui/registry/default/ui/select.tsx (registry item @coss/select).
 // License: MIT, Copyright (c) 2025 coss.com and Origin UI; see THIRD_PARTY_NOTICES.md.
 // Changes: the shadcn CLI rewrote the @/registry/default/* imports to the app aliases;
-//   the trigger takes the card radius (`rounded-card`, 8 px), where the registry draws 10 px; the popup keeps 10 px.
+//   the trigger takes the card radius (`rounded-card`, 8 px), where the registry draws 10 px; the popup keeps 10 px;
+//   the trigger has no typeahead while the list is closed (`SelectBareTrigger`).
 
 "use client";
 
@@ -74,6 +75,34 @@ export function SelectButton({
   });
 }
 
+/** The trigger of a select whose list is closed: a button to the keyboard, in which nothing is typed. */
+export const CLOSED_SELECT = "[data-select-trigger][aria-expanded=false]";
+
+/**
+ * The trigger without the look of `SelectTrigger`, for a caller that renders an element of its own;
+ * the trigger of a select is one of these two. Base UI's trigger has typeahead while the list is
+ * closed, where a match sets the value, so a key that is a character is kept from it there. Space
+ * opens the list and is left to it.
+ */
+export function SelectBareTrigger({
+  onKeyDown,
+  ...props
+}: SelectPrimitive.Trigger.Props): React.ReactElement {
+  return (
+    <SelectPrimitive.Trigger
+      data-select-trigger=""
+      onKeyDown={(event) => {
+        onKeyDown?.(event);
+        const closed = event.currentTarget.getAttribute("aria-expanded") === "false";
+        if (closed && event.key.length === 1 && event.key !== " ") {
+          event.preventBaseUIHandler();
+        }
+      }}
+      {...props}
+    />
+  );
+}
+
 export function SelectTrigger({
   className,
   size = "default",
@@ -82,7 +111,7 @@ export function SelectTrigger({
 }: SelectPrimitive.Trigger.Props &
   VariantProps<typeof selectTriggerVariants>): React.ReactElement {
   return (
-    <SelectPrimitive.Trigger
+    <SelectBareTrigger
       className={cn(selectTriggerVariants({ size }), className)}
       data-slot="select-trigger"
       {...props}
@@ -91,7 +120,7 @@ export function SelectTrigger({
       <SelectPrimitive.Icon data-slot="select-icon">
         <ChevronsUpDownIcon className={selectTriggerIconClassName} />
       </SelectPrimitive.Icon>
-    </SelectPrimitive.Trigger>
+    </SelectBareTrigger>
   );
 }
 

@@ -519,6 +519,14 @@ gets drag and drop.
 - An icon-only button always has a tooltip naming it and showing its shortcut if it has one.
 - Toolbar controls are ghost, 28 px; one with an active setting shows a small count.
 - Switching between two or three views of the same thing uses the segmented control.
+- A **closed select** (a status, a priority, a custom field and every other select) takes no
+  typeahead: a letter, digit or sign typed while its button has the focus changes nothing, where
+  the platform's own select would jump to a match. Enter, Space and the up and down arrows open the
+  list, and typing in the open list moves the highlight. For the app's shortcuts (`C`, `?`, `/`, and
+  `G` then a view's letter) a closed select is a button, not a text field: they are heard on it
+  where they are heard on any button, such as on the item page, in a row of the list and on the
+  search page, and not in the detail panel, a dialog or a popover, which keep their keys. On the item
+  page no view is open, so a `G` sequence does nothing there.
 
 ### 6.9 Empty, loading, error
 

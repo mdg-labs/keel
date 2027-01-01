@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { CLOSED_SELECT } from "@/components/ui/select";
 import { KEYMAP, stepsOf } from "./keymap";
 import type { ActionContext } from "./registry";
 import { useRegisteredActions } from "./registry-context";
@@ -40,7 +41,9 @@ const TEXT_CONTROLS = [
 
 /** Whether the target of a key press is where text is typed, so that a key in it is a character. */
 export function takesText(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(TEXT_CONTROLS) !== null;
+  const control = target instanceof Element ? target.closest(TEXT_CONTROLS) : null;
+  // A select's trigger has the role of a combobox also where nothing can be typed into it.
+  return control !== null && !control.matches(CLOSED_SELECT);
 }
 
 const OVERLAYS = "[role=dialog],[role=alertdialog],[role=menu],[role=listbox]";
