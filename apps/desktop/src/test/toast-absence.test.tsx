@@ -1,8 +1,9 @@
 // The toasts are placed by the stylesheet; without it the viewport has no size.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-react";
 import { ToastProvider, toastManager } from "@/components/ui/toast";
+import { releasePointer } from "./screenshot";
 import { expectNeverShown, expectToastClosed } from "./toast-absence";
 
 const TITLE = "Could not undo";
@@ -18,6 +19,9 @@ async function failure(check: Promise<void>): Promise<string | null> {
 }
 
 beforeEach(async () => {
+  // A hovered toast does not close by itself, and the page keeps the pointer where an earlier
+  // file left it. A toast drawn there can count as hovered when the page stalls while it enters.
+  await releasePointer();
   await render(
     <ToastProvider>
       <p>The page</p>
@@ -28,18 +32,27 @@ beforeEach(async () => {
 afterEach(async () => {
   toastManager.close();
   await cleanup();
+  vi.useRealTimers();
 });
 
 describe("the negative locator assertion", () => {
   it("waits for a toast that closes by itself and then passes, so it does not rule the toast out", async () => {
-    toastManager.add({ type: "error", title: TITLE, timeout: 600 });
+    // On a faked clock a slow step cannot run the toast's timer out before the negative assertion
+    // starts. That assertion moves a faked clock on by 50 ms after each failed attempt, so the
+    // toast still closes by its own timer while the assertion waits.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let closed = false;
+    const onClose = () => {
+      closed = true;
+    };
+    toastManager.add({ type: "error", title: TITLE, timeout: 600, onClose });
     await expect.element(toast()).toBeInTheDocument();
     expect(document.body.innerText).toContain(TITLE);
-    const started = Date.now();
+    expect(closed).toBe(false);
 
     await expect.element(toast()).not.toBeInTheDocument();
 
-    expect(Date.now() - started).toBeGreaterThan(300);
+    expect(closed).toBe(true);
     expect(document.body.innerText).not.toContain(TITLE);
   });
 
@@ -65,9 +78,14 @@ describe("expectNeverShown", () => {
   });
 
   it("fails for a toast that appears while it watches", async () => {
+    // The toast and the watch share a faked clock, so a stall cannot end the watch first.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     setTimeout(() => toastManager.add({ type: "error", title: TITLE, timeout: 0 }), 100);
+    const watched = failure(expectNeverShown(TITLE, 500));
 
-    expect(await failure(expectNeverShown(TITLE, 500))).toContain(`"${TITLE}" is on the page`);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(await watched).toContain(`"${TITLE}" is on the page`);
   });
 });
 
