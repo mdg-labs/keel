@@ -78,7 +78,7 @@ async function open(initialTitle?: string, initialStatus?: string) {
       projectId="p1"
     />,
   );
-  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toBeInTheDocument();
+  await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveFocus();
   return onOpenChange;
 }
 

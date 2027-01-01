@@ -249,6 +249,7 @@ function CreateItemForm({
   title,
   setTitle,
   titleRef,
+  focusTitle,
   presetStatus,
   presetKind,
   presetParent,
@@ -268,6 +269,8 @@ function CreateItemForm({
   title: string;
   setTitle: (title: string) => void;
   titleRef: RefObject<HTMLInputElement | null>;
+  /** Whether the title takes the focus as the form appears; the dialog sees to it when it opens. */
+  focusTitle: boolean;
   presetStatus: StatusId | undefined;
   presetKind: ItemKind | undefined;
   presetParent: NodeId | undefined;
@@ -394,7 +397,7 @@ function CreateItemForm({
             <Input
               aria-invalid={errors.title !== undefined || undefined}
               aria-label="Title"
-              autoFocus // takes the focus back when the form returns after a first load that failed
+              autoFocus={focusTitle}
               className="-mx-2 flex w-[calc(100%+--spacing(4))] rounded-control font-semibold text-item-title has-focus-visible:ring-2 has-focus-visible:ring-ring **:data-[slot=input]:px-2"
               onChange={(event) => {
                 setTitle(event.target.value);
@@ -545,6 +548,7 @@ function DialogBody({
   onCreated: () => void;
 }) {
   const [title, setTitle] = useState(initialTitle);
+  const [loadFailed, setLoadFailed] = useState(false);
   const lookups = useDetailLookups(projectId);
   const project = useCoreQuery({ type: "get_project", id: projectId }, "project");
   const fields = useCoreQuery({ type: "list_fields", project: projectId }, "fields");
@@ -563,6 +567,9 @@ function DialogBody({
     workflows.data !== undefined &&
     people.data !== undefined;
   if (error && !loaded) {
+    // The form that returns after this takes the focus back. It must not on the opening itself:
+    // the dialog reads what had the focus, to give it back, only after the form is there.
+    if (!loadFailed) setLoadFailed(true);
     return (
       <DialogPanel>
         <ErrorState error={error} onRetry={retry} title="The form could not be loaded" />
@@ -578,6 +585,7 @@ function DialogBody({
   }
   return (
     <CreateItemForm
+      focusTitle={loadFailed}
       lookups={lookups}
       onCreated={onCreated}
       onRetry={retry}
