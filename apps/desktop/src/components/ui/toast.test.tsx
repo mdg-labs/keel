@@ -37,7 +37,7 @@ describe("ToastProvider", () => {
     probe.remove();
   });
 
-  it("keeps the title and the reason to one line each, with at most one action", async () => {
+  it("wraps the title and keeps the reason to one line, with at most one action", async () => {
     await render(<ToastProvider />);
     const title = "The description of KEEL-1234 was not saved and this title is long enough to need more room";
     const reason = "The workspace could not be written because the folder is full and the disk refused the change";
@@ -52,7 +52,9 @@ describe("ToastProvider", () => {
     const root = toastOf(title);
     const titleBox = root.querySelector("[data-slot=toast-title]") as HTMLElement;
     const reasonBox = root.querySelector("[data-slot=toast-description]") as HTMLElement;
-    expect(Math.round(titleBox.getBoundingClientRect().height)).toBe(20);
+    const titleHeight = Math.round(titleBox.getBoundingClientRect().height);
+    expect(titleHeight).toBeGreaterThan(20);
+    expect(titleHeight % 20).toBe(0);
     expect(Math.round(reasonBox.getBoundingClientRect().height)).toBe(16);
     expect(getComputedStyle(reasonBox).fontSize).toBe("12px");
     expect(root.querySelectorAll("[data-slot=toast-action]")).toHaveLength(1);

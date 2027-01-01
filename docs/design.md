@@ -506,9 +506,12 @@ gets drag and drop.
   said of it while its save is still being made.
 - An undo or redo that runs for more than half a second, such as that of a large import, shows a
   loading toast, "Undoing…" or "Redoing…", until it is answered.
-- A toast is a one-line title with an icon for its kind, at most one further line that gives a
-  reason, and at most one action. Refusals of the core are shown where the user acted when there is
-  such a place, and as a toast otherwise.
+- A toast is a title with an icon for its kind, at most one further line that gives a reason, and
+  at most one action. The title is never cut: it wraps to as many lines as it needs, so a name or an
+  item key in it shows without a hover, and a long one leaves the action inside the toast. A title
+  taller than 40 % of the window's height, such as one with a very long field name, scrolls. The
+  reason is one line, truncated, full in the tooltip. Refusals of the core are shown where the user
+  acted when there is such a place, and as a toast otherwise.
 
 ### 6.8 Controls
 
