@@ -4,7 +4,7 @@ import { cleanup, renderHook } from "vitest-browser-react";
 import { toastManager } from "@/components/ui/toast";
 import type { Command_Deserialize } from "@/lib/bindings.gen";
 import { CoreError } from "@/lib/core";
-import { PanelItemKey, useItemEdits } from "./use-item-edits";
+import { EditedItemKey, useItemEdits } from "./use-item-edits";
 
 const mutateAsync = vi.fn<(edit: Command_Deserialize) => Promise<unknown>>();
 
@@ -115,7 +115,7 @@ describe("useItemEdits", () => {
 });
 
 const InPanel = ({ children }: { children: ReactNode }) => (
-  <PanelItemKey.Provider value="KEEL-1">{children}</PanelItemKey.Provider>
+  <EditedItemKey.Provider value="KEEL-1">{children}</EditedItemKey.Provider>
 );
 
 describe("useItemEdits once its editors are gone", () => {
@@ -165,7 +165,7 @@ describe("useItemEdits once its editors are gone", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
-  it("says nothing outside the panel", async () => {
+  it("says nothing where no item key is provided", async () => {
     const add = said();
     const first = held();
     mutateAsync.mockReturnValueOnce(first.promise);

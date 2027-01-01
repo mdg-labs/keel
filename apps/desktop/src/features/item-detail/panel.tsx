@@ -18,7 +18,7 @@ import {
   useItemBody,
 } from "./item-content";
 import { ItemChips } from "./properties";
-import { PanelItemKey } from "./use-item-edits";
+import { EditedItemKey } from "./use-item-edits";
 
 /** The widths of the chips a loading panel stands in for: status, priority, assignees and both dates. */
 const CHIP_SKELETONS = ["w-20", "w-20", "w-24", "w-24", "w-24"];
@@ -186,7 +186,7 @@ function ItemContent({
     );
   }
   return (
-    <PanelItemKey.Provider value={item.data.node.key}>
+    <EditedItemKey.Provider value={item.data.node.key}>
       <ItemBody
         detail={item.data}
         key={item.data.node.id}
@@ -195,7 +195,7 @@ function ItemContent({
         refresh={item.isError ? { error: item.error, retry: () => void item.refetch() } : null}
         slots={slots}
       />
-    </PanelItemKey.Provider>
+    </EditedItemKey.Provider>
   );
 }
 

@@ -27,6 +27,7 @@ import {
 import { CLOSING_OVER_PAGE, OPEN_OVER_PAGE, OVER_PAGE, PAGE_ASKED_AGAIN } from "./open-page";
 import { ItemPropertyRows, ItemStamps } from "./properties";
 import { PropertyRowSkeleton } from "./property-row";
+import { EditedItemKey } from "./use-item-edits";
 
 /** The text every node ID of the core is written as. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -371,12 +372,14 @@ export function ItemPage({
     );
   }
   return (
-    <LoadedPage
-      detail={detail}
-      key={detail.node.id}
-      project={project}
-      refresh={item.isError ? { error: item.error, retry: () => void item.refetch() } : null}
-      {...props}
-    />
+    <EditedItemKey.Provider value={detail.node.key}>
+      <LoadedPage
+        detail={detail}
+        key={detail.node.id}
+        project={project}
+        refresh={item.isError ? { error: item.error, retry: () => void item.refetch() } : null}
+        {...props}
+      />
+    </EditedItemKey.Provider>
   );
 }

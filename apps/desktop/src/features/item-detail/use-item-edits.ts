@@ -18,10 +18,10 @@ export type EditField =
 export type EditKey = EditField | `field:${string}`;
 
 /**
- * The key of the item the detail panel is on, which the panel provides: its editors can be taken
- * away with a write still unanswered, and the failure is then said under this key.
+ * The key of the item on show, which the detail panel and the item's page provide: their editors
+ * can be taken away with a write still unanswered, and the failure is then said under this key.
  */
-export const PanelItemKey = createContext<string | undefined>(undefined);
+export const EditedItemKey = createContext<string | undefined>(undefined);
 
 /** What a property is called where its failure is said away from its editor. */
 const NAMES: Record<EditField, string> = {
@@ -97,13 +97,13 @@ function say(failure: Failure) {
  * only the newest one that was started can leave a message. `pending` holds while a command is in
  * flight.
  *
- * In the detail panel (`PanelItemKey`) a failure is not lost with the editors: one that arrives
- * after they are gone is said in a toast, and so is one that is still on show for a typed text
- * when they go, which may be before it could be read.
+ * In the detail panel and on the item's page (`EditedItemKey`) a failure is not lost with the
+ * editors: one that arrives after they are gone is said in a toast, and so is one that is still on
+ * show for a typed text when they go, which may be before it could be read.
  */
 export function useItemEdits() {
   const command = useCoreCommand();
-  const itemKey = useContext(PanelItemKey);
+  const itemKey = useContext(EditedItemKey);
   const [errors, setErrors] = useState<Partial<Record<EditKey, string>>>({});
   /** The number of the newest edit started for each field. */
   const newest = useRef(new Map<EditKey, number>());
