@@ -1025,13 +1025,13 @@ mod tests {
             .path()
             .join("backups")
             .join(workspace.to_string())
-            .join("pre-schema-v5-6.keelbackup");
+            .join("pre-schema-v6-6.keelbackup");
         assert_eq!(
             BackupArchive::open(&written)
                 .unwrap()
                 .manifest()
                 .schema_version,
-            5
+            6
         );
     }
 

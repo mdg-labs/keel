@@ -295,6 +295,29 @@ fn attachment_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
     })
 }
 
+/// What the replicas run in a round besides their own commands: they enable and disable fields
+/// of the first project at once. Either every replica works on one field (the first and the
+/// third take it out and put it back, the others only take it out, so that two writes of its
+/// entry meet), or each replica enables one field and disables the next, so that writes of
+/// different fields meet. A command that finds the field as it asks changes nothing, and all of
+/// them are refused when there is no project or no field.
+fn field_race() -> impl Strategy<Value = [Vec<Op>; MAX_REPLICAS]> {
+    (0u8..3, 1u8..6, proptest::bool::ANY).prop_map(|(b, d, one_field)| {
+        let enable = |field: u8| [36, field, 0, d];
+        let disable = |field: u8| [37, field, 0, d];
+        std::array::from_fn(|replica| {
+            let at = b + u8::try_from(replica).unwrap();
+            if !one_field {
+                vec![enable(at), disable(at + 1)]
+            } else if replica % 2 == 0 {
+                vec![disable(b), enable(b)]
+            } else {
+                vec![disable(b)]
+            }
+        })
+    })
+}
+
 fn commands_of_a_replica() -> impl Strategy<Value = Vec<Op>> {
     // The strategy shrinks towards its first branch: a replica that does nothing in the round.
     prop_oneof![
@@ -327,14 +350,19 @@ pub fn case() -> impl Strategy<Value = Case> {
         3 => dependency_race(),
         4 => attachment_race(),
     ];
-    let round = (round, extra).prop_map(
-        |(mut round, extra): ([Vec<Op>; MAX_REPLICAS], [Vec<Op>; MAX_REPLICAS])| {
-            for (ops, more) in round.iter_mut().zip(extra) {
+    // Drawn on its own, so that it takes no share from the races above.
+    let fields = prop_oneof![
+        4 => Just([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
+        1 => field_race(),
+    ];
+    let round = (round, extra, fields).prop_map(|(mut round, extra, fields)| {
+        for more in [extra, fields] {
+            for (ops, more) in round.iter_mut().zip(more) {
                 ops.extend(more);
             }
-            round
-        },
-    );
+        }
+        round
+    });
     (
         setup(),
         replicas,

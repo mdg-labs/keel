@@ -519,6 +519,48 @@ mod malformed {
         }
     }
 
+    /// A field's first entry is compared with the list `field_ids`, which the commit that writes
+    /// the entry need not hold. A list longer than history reads of one value is not compared,
+    /// however many commits ask, and the project reads as before.
+    #[test]
+    fn history_does_not_compare_first_entries_with_a_very_long_field_list() {
+        const ENTRIES: [&[&str]; 4] = [
+            &["field_states", "01890000-0000-7000-8000-000000000001"],
+            &["field_states", "01890000-0000-7000-8000-000000000002"],
+            &["field_states", "01890000-0000-7000-8000-000000000003"],
+            &["field_states", "01890000-0000-7000-8000-000000000004"],
+        ];
+        let mut fixture = fixture();
+        let project = ForeignPlace::Node(fixture.keel);
+        fixture.import(put(project, &["field_ids"], ForeignValue::FieldIds(5_000)));
+        for entry in ENTRIES {
+            fixture.import(put(project, entry, ForeignValue::Text("80")));
+        }
+        let not_compared = |core: &Core| {
+            let page = Page {
+                limit: DEFAULT_PAGE_LIMIT,
+                offset: 0,
+            };
+            let QueryResult::History(history) =
+                core.query(&Query::Activity { since: None, page }).unwrap()
+            else {
+                panic!("not history");
+            };
+            history
+                .entries
+                .iter()
+                .flat_map(|entry| &entry.changes)
+                .filter(|change| change.new.to_string().contains("the list field_ids"))
+                .count()
+        };
+        assert_eq!(not_compared(&fixture.core), ENTRIES.len());
+        assert_works(&mut fixture, "a very long field list");
+        let fixture = fixture.reopen();
+        assert_eq!(not_compared(&fixture.core), ENTRIES.len());
+        assert!(reported(&fixture.core).is_empty());
+        assert_reads(&fixture.core, fixture.side, "after the reopen");
+    }
+
     /// Read as absent, this list would be "every transition allowed".
     #[test]
     fn a_container_under_transitions_is_never_every_transition_allowed() {

@@ -23,8 +23,9 @@
 //!   `readable` says whether it reads as a value (or as empty) for the field as it is now.
 //! * In a history entry, the changes of an entity's rows that point at another entity carry its
 //!   name: `status_id` and `workflow_id` of a node (`old_refs` and `new_refs`),
-//!   `assignee_ids.<person>` and `fields.<field>` of a node, `statuses.<status>.*` of a workflow
-//!   and `options.<option>.*` of a field (`subject`), and the options or person a custom value
+//!   `assignee_ids.<person>`, `field_ids.<field>` and `fields.<field>` of a node,
+//!   `statuses.<status>.*` of a workflow and `options.<option>.*` of a field (`subject`), and the
+//!   options or person a custom value
 //!   chose (`old_refs` and `new_refs`), by the type the value was written as, whatever type the
 //!   field has now. The `title` of an entity is the title of a node and the
 //!   name of a person, workflow or field; a view or the workspace has none.
@@ -269,8 +270,8 @@ pub struct ChangeView {
     pub new: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delta: Option<SizeDelta>,
-    /// What a field with an entity in its name (`assignee_ids.<person>`, `fields.<field>`,
-    /// `statuses.<status>.name`, `options.<option>.name`) is about.
+    /// What a field with an entity in its name (`assignee_ids.<person>`, `field_ids.<field>`,
+    /// `fields.<field>`, `statuses.<status>.name`, `options.<option>.name`) is about.
     pub subject: Option<NamedRef>,
     /// What the old value points at, when it points at entities.
     pub old_refs: Vec<NamedRef>,
@@ -852,6 +853,11 @@ impl<'a> Lookups<'a> {
             (HistoryEntity::Node(_), ["assignee_ids", person]) => {
                 if let Ok(person) = person.parse() {
                     subject = Some(NamedRef::Person(self.person(person)?));
+                }
+            }
+            (HistoryEntity::Node(_), ["field_ids", field]) => {
+                if let Ok(field) = field.parse() {
+                    subject = Some(NamedRef::Field(self.field(field)?));
                 }
             }
             (HistoryEntity::Node(_), ["fields", field]) => {

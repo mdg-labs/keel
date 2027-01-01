@@ -34,7 +34,7 @@ use crate::tree::Readable;
 /// The schema version a new document is written with and the newest this client opens for
 /// writing. Raising it needs a migration from the previous version in the registry and a
 /// fixture of that version (see the `migrate` module).
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 pub(crate) const META: &str = "meta";
 /// The register in `meta` that older clients read as the schema version.

@@ -5,6 +5,7 @@ import {
   ADA,
   change,
   DOING,
+  fields,
   GONE,
   LEGACY,
   namesIn,
@@ -33,6 +34,34 @@ describe("describeChange", () => {
     expect(describeOne(`assignee_ids.${ADA}`, null, true)).toBe("Assigned Ada Lovelace");
     expect(describeOne(`assignee_ids.${GONE}`, true, null)).toBe("Unassigned Gone Person (deleted)");
     expect(describeOne(`assignee_ids.${STRANGER}`, null, true)).toBe("Assigned unknown person");
+  });
+
+  it("says which field a project enabled or disabled, by its name", () => {
+    expect(describeOne("field_ids.f-size", null, true)).toBe("Field enabled: Size");
+    expect(describeOne("field_ids.f-points", true, null)).toBe("Field disabled: Points");
+
+    const gone = fields();
+    gone[0]!.tombstone = { deleted_at: 0, deleted_by: ADA };
+    expect(describeChange(change("field_ids.f-size", true, null), readyNames({ fields: gone }))).toBe(
+      "Field disabled: Size (deleted)",
+    );
+  });
+
+  it("shows an enabled field it cannot name as unknown, never by its path", () => {
+    expect(describeOne("field_ids.f-gone", null, true)).toBe("Field enabled: unknown field");
+    expect(describeChange(change("field_ids.f-size", null, true), namesIn("pending"))).toBe(
+      "Field enabled: …",
+    );
+    expect(describeChange(change("field_ids.f-size", true, null), namesIn("failed"))).toBe(
+      "Field disabled: unknown field",
+    );
+  });
+
+  it("shows the whole list of enabled fields that an older entry holds", () => {
+    expect(describeOne("field_ids", null, ["f-size"])).toBe("field_ids: f-size");
+    expect(describeOne("field_ids", ["f-size"], ["f-size", "f-note"])).toBe(
+      "field_ids: f-size → f-size, f-note",
+    );
   });
 
   it("shows the size of a description edit and never its text", () => {

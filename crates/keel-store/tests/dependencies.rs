@@ -13,7 +13,7 @@ mod dependencies {
         AuthorContext, Client, Dependency, DependencyId, DependencyKind, FixedClock, PeerId,
         PersonId, SeededIdSource, Timestamp, Tombstone, WorkspaceRead,
     };
-    use keel_store::{PeerPolicy, Store, StoreError, WorkspaceDoc};
+    use keel_store::{CURRENT_SCHEMA_VERSION, PeerPolicy, Store, StoreError, WorkspaceDoc};
 
     use crate::common::{TempDir, commit, fork, id, meta, new_doc, node_id, sync};
 
@@ -292,8 +292,8 @@ mod dependencies {
         // Each replica migrates on its own, then writes a dependency of its own.
         let (mut store_a, report_a) = Store::open(&a, &policy(1)).unwrap();
         let (mut store_b, report_b) = Store::open(&b, &policy(2)).unwrap();
-        assert_eq!(report_a.migrated.len(), 1);
-        assert_eq!(report_b.migrated.len(), 1);
+        assert_eq!(report_a.migrated.len(), 2);
+        assert_eq!(report_b.migrated.len(), 2);
         let (from_a, from_b) = (dependency(1, 7, 8), dependency(2, 8, 7));
         store_a
             .command(&meta(1), |doc| doc.put_dependency(&from_a))
@@ -310,7 +310,10 @@ mod dependencies {
         let (store_a, merged_a) = Store::open(&a, &policy(1)).unwrap();
         let (store_b, merged_b) = Store::open(&b, &policy(2)).unwrap();
         assert!(merged_a.migrated.is_empty() && merged_b.migrated.is_empty());
-        assert_eq!(store_a.doc().schema_version().unwrap(), 5);
+        assert_eq!(
+            store_a.doc().schema_version().unwrap(),
+            CURRENT_SCHEMA_VERSION
+        );
 
         let export = store_a.doc().canonical_export();
         assert_eq!(export, store_b.doc().canonical_export());

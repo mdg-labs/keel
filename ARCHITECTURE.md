@@ -385,7 +385,8 @@ erDiagram
 | `next_item_number` | projects only: the number the project's next item gets (Q6) |
 | `key_aliases` | earlier keys of an item, from a prefix change (`SetProjectKeyPrefix`) or a repair of section 4.1 (a duplicate key, a key under a stale prefix); they still resolve to it (Q6). An item's current key can be among them. A map from alias to `true`, merged as a set and read in key order |
 | `status_id` | items only; must exist in the project's workflow (see normalization) |
-| `workflow_id`, `field_ids` | projects only: the workflow and the enabled custom fields, a list of field IDs in display order |
+| `workflow_id` | projects only: the workflow |
+| `field_states`, `field_ids` | projects only: the enabled custom fields. `field_states` is a map from field ID to the field's rank (a fractional index) while it is enabled and `false` once it is disabled; an entry is never removed, so enabling and disabling different fields merge (section 4.1). `field_ids` is the list a project held them in up to schema version 5: nothing writes it from version 6, and it counts only for the fields `field_states` says nothing about. The enabled fields are, in display order, those, in list order, then the ones with a rank, by rank and then field ID; a field listed twice reads once |
 | `assignee_ids` | set of person IDs: a map from person ID to `true` |
 | `start_date`, `due_date` | ISO dates (date-only, no time zone) |
 | `priority` | small enum |
@@ -403,12 +404,14 @@ of the deleted item, in the same commit. A node is deleted when it has a tombsto
 mark. Restoring the item clears its tombstone and every mark in its project that names it, so
 exactly the nodes it deleted come back and a descendant that was deleted on its own stays deleted.
 Deleting a project marks nothing: a deleted project hides everything below it, and restoring it
-shows that subtree again. The document schema version is 5; the migration from version 1
+shows that subtree again. The document schema version is 6; the migration from version 1
 (`mark-descendants-of-deleted-nodes`) marks what hangs below a deleted item in a version-1
 document, and leaves a node whose only deleted ancestor is a project unmarked; the migration from
 version 2 (`add-views`) adds the `views` root map; the migration from version 3
 (`record-schema-versions`) adds the `meta.schema_versions` set; the migration from version 4
-(`add-dependencies`) adds the `dependencies` root map.
+(`add-dependencies`) adds the `dependencies` root map; the migration from version 5
+(`add-field-states`) writes nothing but the version: the `field_states` map of a project is
+created by the first command that needs it, and the `field_ids` list stays as it is.
 The schema version of a document is the highest of the `meta.schema_version` register and the
 members of the `meta.schema_versions` set, never the register alone. The register is one value
 that the library resolves by last writer, so when two replicas migrate concurrently to different
@@ -497,7 +500,15 @@ index materializes it in its `history` table for the entity and activity views
   description) or a list that changed has no values, only the number of characters or entries
   added and removed, so a description is never copied into history. A value whose JSON text is
   longer than 256 characters is cut to that length and ends in an ellipsis, and a record keeps at
-  most 1,000 changes and ends in a change that counts the ones left out.
+  most 1,000 changes and ends in a change that counts the ones left out. A change to a project's
+  `field_states` is listed field by field, as `field_ids.<field ID>` with `true` for enabled and
+  `null` for not, and only for a field the commit enabled or disabled: each side of the commit
+  reads as the field's entry there or, without one, as whether the `field_ids` list named the
+  field there. A write of that list, which only an older version makes, is listed as `field_ids`
+  with the stored old and new value. The commit that writes an entry need not hold the list, so
+  history reads it only up to the size of one value (65,536, counted as the list, its entries and
+  the bytes of its text: 1,771 field IDs). A change of `field_states` that would need a longer
+  list is listed under `Unplaced`; reading the project has no such limit.
 - **Attribution.** The author is the person the commit's metadata names, whichever peer wrote it,
   so imported changes keep their original authors and repairs and migrations show as the system
   person. A commit without readable metadata is attributed through the `peers` map, and one the
@@ -584,6 +595,9 @@ idempotent when two replicas both apply them).
 | Dependencies that form a cycle (two replicas each added one direction of a pair of items, or an item was restored whose dependencies close one) | Tolerated: every dependency of the cycle is kept and listed, `Violation::DependencyCycle` is reported and `Query::Markers` returns a `DependencyCycle` marker on each of them; offered fix: remove one dependency of the cycle (`RemoveDependency`); no write. Only a dependency that `ListDependencies` lists counts, so a dependency hidden by a deleted end closes no cycle until the end is restored; `AddDependency` is refused for a pair that would extend or close a cycle |
 | Two live dependencies for one pair of items (two replicas added the same pair) | Read as one: `ListDependencies` lists the earlier row by `(created_at, id)`, no marker, no violation; `AddDependency` of the pair is refused and `RemoveDependency` writes the tombstone of both rows; no write |
 | A dependency whose end was deleted concurrently (or whose end sits below a deleted project) | Hidden while the end is deleted, not removed: the row stays live, `ListDependencies` leaves it out unless `include_deleted`, and restoring the end brings it back; `RemoveDependency` of the pair still removes it; no write |
+| Fields of one project enabled or disabled on two replicas, different fields | Every change holds, on a project with no enabled field too: each field has its own entry in `field_states`. A field both replicas had enabled before keeps its place, the newly enabled ones follow in rank order, and two that two replicas enabled at once share a rank and are ordered by field ID; no write |
+| One field of one project enabled on one replica and disabled on another | A command that finds the field as it asks writes nothing, so a change on one side only holds. When both sides wrote the field's entry (one disabled and enabled it again while the other disabled it), one write is kept whole, the one with the higher Lamport time and, on a tie, the higher peer ID, the same on every replica; no write |
+| A replica of schema version 5 or below enabled or disabled a field (its updates replace the whole `field_ids` list) | The list decides the fields `field_states` has no entry for, and an entry wins over the list; two such replicas replace each other's list; no write |
 | Item without a value for a required field | Shown as incomplete; no write |
 | One content attached to one node on two replicas (two entries of one `sha256` in the node's list) | Read as one attachment: every reader of the node gets the entry with the earliest `(added_at, added_by)`, the first in list order among equals; no marker, no violation; `RemoveAttachment` deletes every entry of the content; no write |
 | Value for a field of the wrong type (type change concurrent with edit) | Ignored at read time; kept in the document |
@@ -599,6 +613,23 @@ document, not the index. Asked for named nodes, it reads those nodes, their ance
 project and, when a project is named, the project roots, rather than the whole workspace; the
 markers on statuses, fields, workflows and dependencies (which belong to no node) are only in the answer
 without a list of nodes.
+
+**Stored collections under concurrent change.** What two replicas that each change one before
+they have the other's change end up with:
+
+- a project's enabled fields: every change to a different field holds (the rows above);
+- `assignee_ids` and `key_aliases`: maps with one entry per member, so members added or removed
+  on either side all hold;
+- `attachments`: a list of which only single entries are added and deleted, so the additions and
+  removals of both sides hold, and one content added on both reads once;
+- statuses of a workflow, options of a field and the root maps: one row per ID, so different
+  entries merge;
+- a multi select value of an item: one value per field, so of an option added on each side one
+  addition is lost;
+- `scope`, `filter`, `sort`, `group_by` and `columns` of a saved view: one JSON text each, so the
+  later write of one of them replaces it whole, and of a column added on each side one is lost;
+- `transitions` of a workflow: one value, so the later `SetTransitions` replaces the list whole,
+  and of a pair added on each side one is lost.
 
 **Shapes Keel does not write.** The table above is about states Keel's commands can produce. An
 update written by another client can also hold containers and values of any shape, and it stays in
@@ -622,8 +653,9 @@ unreadable, is refused too.
   canonical form, a property that is missing or of another type, a container where a value belongs
   or a value where a container belongs, and a tree node without the keys a node has. A workflow
   includes its statuses and a field its options. No property of such a row is read as absent: a
-  container under `transitions` does not allow every transition, and one under `field_ids` does
-  not leave a project without fields.
+  container under `transitions` does not allow every transition, and one under `field_ids`, or a
+  `field_states` that is not a map of canonical field IDs to ranks and `false`, does not leave a
+  project without fields.
 - **A node is read only where a read can place it.** A project is at the top of the tree, every
   other node is below another node, and no node lies more than 64 levels below its project
   (`MAX_NODE_LEVEL`; Keel writes three). An item at the top of the tree, a project below another
@@ -663,7 +695,7 @@ parent or as unsupported. Only the library's history diff keeps its cost.
 | Author on every change | `AuthorContext` on every command; commit metadata; `peers` map |
 | Fractional / movable ordering | tree sibling order; `rank` fractional keys |
 | Tombstones | `deleted_at/by` on every entity, plus `deleted_with` marks on what hangs below a deleted item; queries exclude by default |
-| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 5); `keel-store::migrate` |
+| Schema version in the document | `meta.schema_version` and `meta.schema_versions` (currently 6); `keel-store::migrate` |
 | Content-addressed attachments | `attachments/sha256/…`, refs in nodes |
 | People as entities | `people` map; assignees are IDs |
 | Hierarchy as a movable tree | `tree` container |

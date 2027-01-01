@@ -36,6 +36,12 @@ pub(super) const SHIPPED: &[Migration] = &[
         name: "add-dependencies",
         apply: super::add_dependencies::apply,
     },
+    Migration {
+        from: 5,
+        to: 6,
+        name: "add-field-states",
+        apply: super::add_field_states::apply,
+    },
 ];
 
 /// The first schema version any document has had; the oldest a migration can start from.

@@ -263,7 +263,8 @@ mod migration_exclusion {
 
     fn assert_migrated(store: &Store, report: &OpenReport) {
         assert!(!report.read_only, "{report:?}");
-        assert_eq!(report.migrated.len(), 1, "{report:?}");
+        let steps = (CURRENT_SCHEMA_VERSION - OLDER) as usize;
+        assert_eq!(report.migrated.len(), steps, "{report:?}");
         assert_eq!(
             store.doc().schema_version().unwrap(),
             CURRENT_SCHEMA_VERSION

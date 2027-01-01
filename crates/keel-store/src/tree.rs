@@ -24,6 +24,19 @@
 //! These rules depend on the document alone, so every replica applies them alike
 //! (ARCHITECTURE.md section 4.1).
 //!
+//! # Enabled fields
+//!
+//! Which custom fields a project has enabled is decided field by field, so that two replicas
+//! that each enable or disable a field keep both changes: `field_states` holds one entry per
+//! field, its rank while it is enabled and `false` once it is disabled, and no entry is removed.
+//! Up to schema version 5 the fields were one list, `field_ids`, which a later write replaced
+//! whole. Nothing writes that list here, and it counts only for the fields `field_states` has no
+//! entry for: a document keeps the fields it had when it was migrated, and a change a replica of
+//! an older version makes to a field nobody has decided since still counts. The enabled fields
+//! are read in this order: those only the list names, in list order and each once, then those
+//! with a rank, by rank and then field ID. Two replicas that each enable a field give it the
+//! same rank, and the ID orders the two alike on every replica.
+//!
 //! The metadata map of a node:
 //!
 //! | Key | Value |
@@ -31,7 +44,8 @@
 //! | `id`, `kind`, `title`, `key`, `rank` | text |
 //! | `status_id`, `workflow_id`, `priority`, `start_date`, `due_date` | text, absent when unset |
 //! | `next_item_number` | integer, projects only |
-//! | `field_ids` | list of field IDs, the project's enabled fields in display order |
+//! | `field_states` | map from field ID to rank text (enabled) or `false` (disabled), projects only, see above |
+//! | `field_ids` | list of field IDs, the enabled fields of schema version 5 and below; read, never written |
 //! | `assignee_ids`, `key_aliases` | map from member to `true`, merged as sets |
 //! | `fields` | map from field ID to the stored value `{"type", "value"}`, one entry per field |
 //! | `attachments` | list of `{sha256, file_name, size, media_type, added_by, added_at}`, read as one entry per `sha256` |
@@ -42,8 +56,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use keel_domain::{
-    AttachmentRef, MAX_HISTORY_VALUE_DEPTH, Node, NodeId, NodeKey, NodeKind, Priority, Rank,
-    Sha256Hex, Tombstone, TreeView, would_create_cycle,
+    AttachmentRef, FieldId, MAX_HISTORY_VALUE_DEPTH, Node, NodeId, NodeKey, NodeKind, Priority,
+    Rank, Sha256Hex, Tombstone, TreeView, would_create_cycle,
 };
 use loro::{Container, LoroValue, TreeID, TreeParentId, ValueOrContainer};
 
@@ -51,6 +65,9 @@ use crate::codec::{Reader, Result, Writer, enum_name};
 use crate::doc::WorkspaceDoc;
 use crate::entities::UnreadableRow;
 use crate::error::StoreError;
+
+/// The key of the map in a project's node that says which fields are enabled.
+pub(crate) const FIELD_STATES: &str = "field_states";
 
 /// The most levels a node that is read lies below its project. Keel writes three (an epic, its
 /// task and that task's subtask); the rest is room for a newer client.
@@ -79,7 +96,6 @@ pub enum Position {
 /// a node that cannot be stored changes nothing.
 struct NodeRow {
     scalars: Vec<(&'static str, Option<LoroValue>)>,
-    field_ids: Option<LoroValue>,
     assignees: std::collections::BTreeSet<String>,
     aliases: std::collections::BTreeSet<String>,
     custom: BTreeMap<String, LoroValue>,
@@ -224,17 +240,8 @@ fn encode(node: &Node) -> Result<NodeRow> {
         ("start_date", node.start_date.as_ref().map(text)),
         ("due_date", node.due_date.as_ref().map(text)),
     ];
-    let field_ids = (!node.enabled_fields.is_empty()).then(|| {
-        LoroValue::from(
-            node.enabled_fields
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>(),
-        )
-    });
     Ok(NodeRow {
         scalars,
-        field_ids,
         assignees: node.assignees.iter().map(ToString::to_string).collect(),
         aliases: node.key_aliases.iter().map(ToString::to_string).collect(),
         custom,
@@ -556,19 +563,10 @@ impl WorkspaceDoc {
             }
             None => Vec::new(),
         };
-        let enabled_fields = match row.value("field_ids", "not a list")? {
-            None | Some(LoroValue::Null) => Vec::new(),
-            Some(LoroValue::List(ids)) => ids
-                .iter()
-                .map(|entry| match entry {
-                    LoroValue::String(text) => text
-                        .parse()
-                        .map_err(|err| row.bad("field_ids", format!("{err}"))),
-                    _ => Err(row.bad("field_ids", "an entry is not text")),
-                })
-                .collect::<Result<Vec<_>>>()?,
-            Some(_) => return Err(row.bad("field_ids", "not a list")),
-        };
+        let enabled_fields = read_enabled_fields(&row)?
+            .into_iter()
+            .map(|(_, field)| field)
+            .collect();
         let next_item_number = row
             .opt_i64("next_item_number")?
             .map(|n| u32::try_from(n).map_err(|_| row.bad("next_item_number", "out of range")))
@@ -733,7 +731,7 @@ fn write_row(meta: &loro::LoroMap, node: &Node, row: &NodeRow) -> Result<()> {
     for (key, value) in &row.scalars {
         writer.set_opt(key, value.clone())?;
     }
-    writer.set_opt("field_ids", row.field_ids.clone())?;
+    write_enabled_fields(meta, node.id, &node.enabled_fields)?;
     writer.audit(&node.audit)?;
     writer.set_members("assignee_ids", &row.assignees)?;
     writer.set_members("key_aliases", &row.aliases)?;
@@ -743,6 +741,117 @@ fn write_row(meta: &loro::LoroMap, node: &Node, row: &NodeRow) -> Result<()> {
         custom_writer.set(field, value.clone())?;
     }
     write_attachments(meta, node.id, &node.attachments, &row.attachments)
+}
+
+/// Where an enabled field stands in display order: the variants and their fields are in the
+/// order they compare in.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum FieldPlace {
+    /// Named by `field_ids` only, at this index of it.
+    Listed(usize),
+    /// Given a rank by `field_states`.
+    Ranked(Rank, FieldId),
+}
+
+/// The enabled fields of a node row with their places, in display order (see "Enabled fields"
+/// in the module docs).
+fn read_enabled_fields(row: &Reader) -> Result<Vec<(FieldPlace, FieldId)>> {
+    let listed: Vec<FieldId> = match row.value("field_ids", "not a list")? {
+        None | Some(LoroValue::Null) => Vec::new(),
+        Some(LoroValue::List(ids)) => ids
+            .iter()
+            .map(|entry| match entry {
+                LoroValue::String(text) => text
+                    .parse()
+                    .map_err(|err| row.bad("field_ids", format!("{err}"))),
+                _ => Err(row.bad("field_ids", "an entry is not text")),
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => return Err(row.bad("field_ids", "not a list")),
+    };
+    let mut states: HashMap<FieldId, Option<Rank>> = HashMap::new();
+    if let Some(map) = row.child_map(FIELD_STATES)? {
+        for key in map.keys() {
+            let bad = |reason: String| row.bad(FIELD_STATES, format!("{key}: {reason}"));
+            let field: FieldId = key.parse().map_err(|err| bad(format!("{err}")))?;
+            // Two spellings of one ID would be two entries for one field.
+            if field.to_string() != *key {
+                return Err(bad("not a field ID in canonical form".to_owned()));
+            }
+            let rank = match map.get(&key) {
+                Some(ValueOrContainer::Value(LoroValue::String(text))) => {
+                    Some(text.parse::<Rank>().map_err(|err| bad(err.to_string()))?)
+                }
+                Some(ValueOrContainer::Value(LoroValue::Bool(false))) => None,
+                _ => return Err(bad("neither a rank nor false".to_owned())),
+            };
+            states.insert(field, rank);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut enabled: Vec<(FieldPlace, FieldId)> = listed
+        .into_iter()
+        .enumerate()
+        .filter(|(_, field)| !states.contains_key(field) && seen.insert(*field))
+        .map(|(at, field)| (FieldPlace::Listed(at), field))
+        .collect();
+    enabled.extend(
+        states
+            .into_iter()
+            .filter_map(|(field, rank)| rank.map(|rank| (FieldPlace::Ranked(rank, field), field))),
+    );
+    enabled.sort();
+    Ok(enabled)
+}
+
+/// Makes the enabled fields of a node read as `wanted`, a field named twice counting once. Only
+/// the entry of a field whose state or place has to change is written, so what another replica
+/// decides about another field holds.
+fn write_enabled_fields(meta: &loro::LoroMap, node: NodeId, wanted: &[FieldId]) -> Result<()> {
+    let held = read_enabled_fields(&Reader::new(meta.clone(), "node", node))?;
+    let mut rest: BTreeMap<FieldId, FieldPlace> = held
+        .into_iter()
+        .map(|(place, field)| (field, place))
+        .collect();
+    let mut entries: Vec<(FieldId, LoroValue)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut last: Option<FieldPlace> = None;
+    // A field stays as it is while it stands behind every field wanted before it; from the first
+    // one that does not, each gets a rank behind the one before.
+    let mut keeping = true;
+    for &field in wanted {
+        if !seen.insert(field) {
+            continue;
+        }
+        let place = rest.remove(&field);
+        keeping = keeping
+            && place
+                .as_ref()
+                .is_some_and(|place| last.as_ref().is_none_or(|last| place > last));
+        last = if keeping {
+            place
+        } else {
+            let rank = match &last {
+                Some(FieldPlace::Ranked(rank, _)) => Rank::after(rank),
+                _ => Rank::first(),
+            };
+            entries.push((field, LoroValue::from(rank.as_str())));
+            Some(FieldPlace::Ranked(rank, field))
+        };
+    }
+    entries.extend(
+        rest.into_keys()
+            .map(|field| (field, LoroValue::from(false))),
+    );
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let states = Writer::new(meta).child_map(FIELD_STATES)?;
+    let states = Writer::new(&states);
+    for (field, value) in entries {
+        states.set(&field.to_string(), value)?;
+    }
+    Ok(())
 }
 
 /// Every entry of an attachment list, in list order.

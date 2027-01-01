@@ -50,8 +50,8 @@
 //!   the one right above it (the ends of the list are no bound), those two excepted, which is a
 //!   deleted option in the gap or beyond the end the option sat at, or an option that shares a
 //!   rank with it or with a neighbour;
-//! * `DisableFieldForProject` of a field that is not the last one the project lists, or that it
-//!   lists more than once: `EnableFieldForProject` adds a field at the end of the list;
+//! * `DisableFieldForProject` of a field that is not the last one the project lists:
+//!   `EnableFieldForProject` adds a field at the end of the list;
 //! * `SetFieldValue` over a value written as another type, which no command writes, and over a
 //!   value the write rules refuse in the state the write leaves: an option or a person deleted
 //!   since it was chosen, or a clear of a required field.
@@ -551,13 +551,8 @@ pub(super) fn disable_for_project(
     if !current.enabled_fields.contains(&field) {
         return Ok(Inverse::Nothing);
     }
-    // Enabling adds a field at the end of the list, so a field that is listed anywhere else, or
-    // twice, does not come back where it was.
-    let listed = current
-        .enabled_fields
-        .iter()
-        .filter(|held| **held == field)
-        .count();
+    // Enabling adds a field at the end of the list, so a field that is listed anywhere else does
+    // not come back where it was.
     let last = current.enabled_fields.last() == Some(&field);
     let enabled_fields = current
         .enabled_fields
@@ -566,7 +561,7 @@ pub(super) fn disable_for_project(
         .filter(|held| *held != field)
         .collect();
     put_project(draft, env, current, enabled_fields, steps)?;
-    Ok(if listed == 1 && last {
+    Ok(if last {
         Inverse::Command(Command::EnableFieldForProject { field, project })
     } else {
         Inverse::Unavailable

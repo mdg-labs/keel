@@ -107,6 +107,14 @@ The data model follows these rules from M1, even in single-user, single-device u
   `(created_at, id)`, a dependency whose end is deleted is hidden while the end is deleted and comes
   back with it, and dependencies that form a cycle are all kept and marked
   (`Marker::DependencyCycle`). Nothing is written for any of them.
+- **2026-12-31:** the document schema version is now 6. A project's enabled custom fields are
+  decided field by field, in a map from field ID to the field's rank while it is enabled and
+  `false` once it is disabled (`field_states`), so that rule 3 and rule 4 hold for each field on
+  its own: replicas that enable or disable different fields keep every change, where the one list
+  of earlier versions (`field_ids`) was replaced whole. The list stays and counts for the fields
+  the map says nothing about, so the step from 5 (`add-field-states`, `keel-store` `migrate`)
+  writes nothing but the version. What two replicas that change the same field end up with is in
+  ARCHITECTURE.md section 4.1.
 
 ## Alternatives considered
 

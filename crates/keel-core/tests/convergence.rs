@@ -39,6 +39,12 @@
 //! invariants and that the index equals a rebuild. It does not check what a command or a read
 //! ought to do against a model: a rule that is wrong in the same way on every replica passes.
 //!
+//! `documents` says that the replicas agree, not that each one's changes are still there. For a
+//! project's enabled fields a third property, `fields_enabled_and_disabled_at_once_are_merged`,
+//! holds the merged set to what the replicas did: they enable and disable fields of one project
+//! with nothing exchanged in between, and every field that one of them changed reads as that one
+//! left it, or as one of them left it when several changed it.
+//!
 //! A second property, `replicas_on_one_folder_converge`, runs the same cases with the replicas
 //! opened on one folder, as the processes of one workspace are: no blob travels, each replica
 //! takes in the others' changes by reading their logs (`Core::take_in_local_changes`), at random
@@ -554,6 +560,222 @@ mod convergence {
                 "the run did not reach what it claims to cover: {}",
                 missing.join("; ")
             );
+        }
+    }
+
+    // ---- concurrent enabling and disabling of fields ---------------------------------------
+
+    /// The fields the property works with.
+    const RACED_FIELDS: usize = 4;
+
+    /// Which fields a project has enabled, and what each replica then does with them: a field
+    /// and whether it enables or disables it.
+    #[derive(Debug, Clone)]
+    struct FieldCase {
+        enabled: [bool; RACED_FIELDS],
+        replicas: Vec<Vec<(usize, bool)>>,
+    }
+
+    fn field_case() -> impl Strategy<Value = FieldCase> {
+        let edit = (0..RACED_FIELDS, proptest::bool::ANY);
+        (
+            proptest::array::uniform4(proptest::bool::ANY),
+            proptest::collection::vec(proptest::collection::vec(edit, 0..6), 2..=3),
+        )
+            .prop_map(|(enabled, replicas)| FieldCase { enabled, replicas })
+    }
+
+    fn toggle(field: keel_core::FieldId, project: keel_core::NodeId, on: bool) -> Command {
+        if on {
+            Command::EnableFieldForProject { field, project }
+        } else {
+            Command::DisableFieldForProject { field, project }
+        }
+    }
+
+    fn enabled_fields(core: &Core, project: keel_core::NodeId) -> Vec<keel_core::FieldId> {
+        crate::common::project(core, project)
+            .expect("the project")
+            .enabled_fields
+    }
+
+    /// What a case reached: the fields one replica changed and those several changed.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct FieldsChanged {
+        by_one: u64,
+        by_several: u64,
+        to_different_states: u64,
+    }
+
+    /// Runs `case` and holds the merged fields to what the replicas did.
+    fn merged_fields(case: &FieldCase) -> Result<FieldsChanged, String> {
+        let failed = |what: &str, error: KeelError| format!("[fields] {what}: {error:?}");
+        let tmp = TempDir::new();
+        let base_dir = tmp.path("replica-0");
+        let mut base = create(&base_dir);
+        base.execute(&author(1), crate::common::create_project("Alpha", "ALPHA"))
+            .map_err(|error| failed("create the project", error))?;
+        let project = crate::common::project_id(&base, "ALPHA");
+        let mut fields = Vec::new();
+        for at in 0..RACED_FIELDS {
+            let made = base
+                .execute(
+                    &author(1),
+                    Command::CreateField {
+                        name: format!("Field {at}"),
+                        field_type: keel_core::FieldType::Text,
+                        options: Vec::new(),
+                    },
+                )
+                .map_err(|error| failed("create a field", error))?;
+            let Some(keel_core::ChangedEntity::Field(field)) = made.created.first().copied() else {
+                return Err("[fields] no field was created".to_owned());
+            };
+            fields.push(field);
+        }
+        for (field, _) in fields.iter().zip(case.enabled).filter(|(_, on)| *on) {
+            base.execute(&author(1), toggle(*field, project, true))
+                .map_err(|error| failed("enable a field at the start", error))?;
+        }
+        let before = enabled_fields(&base, project);
+        drop(base);
+
+        let mut cores = Vec::new();
+        let mut changed = vec![BTreeSet::new(); case.replicas.len()];
+        for at in 1..case.replicas.len() {
+            copy_dir(&base_dir, &tmp.path(&format!("replica-{at}")));
+        }
+        for (at, edits) in case.replicas.iter().enumerate() {
+            // A person of its own, so that no copy writes under the peer ID of another.
+            let person = u32::try_from(at).unwrap() + 1;
+            let dir = tmp.path(&format!("replica-{at}"));
+            let mut core = Core::open(&dir, crate::common::config(person, u64::from(person) * 11))
+                .map_err(|error| failed("open a replica", error))?;
+            for &(field, on) in edits {
+                let done = core
+                    .execute(&author(person), toggle(fields[field], project, on))
+                    .map_err(|error| failed("enable or disable", error))?;
+                if done.change.is_some() {
+                    changed[at].insert(field);
+                }
+            }
+            cores.push(core);
+        }
+        let held: Vec<Vec<keel_core::FieldId>> = cores
+            .iter()
+            .map(|core| enabled_fields(core, project))
+            .collect();
+
+        // Every replica takes in what every other one wrote.
+        for _ in 0..2 {
+            for from in 0..cores.len() {
+                for to in 0..cores.len() {
+                    if from == to {
+                        continue;
+                    }
+                    let since = cores[to]
+                        .version()
+                        .map_err(|error| failed("version", error))?;
+                    let update = cores[from]
+                        .export_updates_since(&since)
+                        .map_err(|error| failed("export", error))?;
+                    cores[to]
+                        .import_updates(&update)
+                        .map_err(|error| failed("import", error))?;
+                }
+            }
+        }
+        checks::documents(&cores.iter().collect::<Vec<_>>())?;
+        let merged = enabled_fields(&cores[0], project);
+
+        let mut reached = FieldsChanged::default();
+        for (at, field) in fields.iter().enumerate() {
+            let is = merged.contains(field);
+            let left: BTreeSet<bool> = held
+                .iter()
+                .zip(&changed)
+                .filter(|(_, changed)| changed.contains(&at))
+                .map(|(held, _)| held.contains(field))
+                .collect();
+            let writers = changed
+                .iter()
+                .filter(|changed| changed.contains(&at))
+                .count();
+            let as_left = if writers == 0 {
+                is == before.contains(field)
+            } else {
+                left.contains(&is)
+            };
+            if !as_left {
+                return Err(format!(
+                    "[fields] field {at} is {is} after the merge; before {before:?}, the \
+                     replicas left {held:?}"
+                ));
+            }
+            reached.by_one += u64::from(writers == 1);
+            reached.by_several += u64::from(writers > 1);
+            reached.to_different_states += u64::from(left.len() > 1);
+        }
+        // Display order: the fields nobody changed keep theirs and come before those enabled
+        // since, and the fields of one replica alone keep the order it gave them.
+        let untouched = |field: &&keel_core::FieldId| {
+            let at = fields.iter().position(|held| held == *field).unwrap();
+            !changed.iter().any(|changed| changed.contains(&at))
+        };
+        let kept: Vec<_> = before.iter().filter(untouched).collect();
+        if merged.iter().take(kept.len()).collect::<Vec<_>>() != kept {
+            return Err(format!(
+                "[fields] the unchanged fields {kept:?} do not lead the merged {merged:?}"
+            ));
+        }
+        for (at, held) in held.iter().enumerate() {
+            let alone = |field: &&keel_core::FieldId| {
+                let number = fields.iter().position(|held| held == *field).unwrap();
+                changed
+                    .iter()
+                    .enumerate()
+                    .all(|(other, changed)| changed.contains(&number) == (other == at))
+            };
+            let own: Vec<_> = held.iter().filter(alone).collect();
+            let merged_own: Vec<_> = merged.iter().filter(alone).collect();
+            if own != merged_own {
+                return Err(format!(
+                    "[fields] replica {at} had {own:?} in this order, the merge {merged_own:?}"
+                ));
+            }
+        }
+        Ok(reached)
+    }
+
+    #[test]
+    fn fields_enabled_and_disabled_at_once_are_merged() {
+        // A case that always has what the random ones only may: a field each of two replicas
+        // enables, one that each disables, and one that the two leave in different states.
+        let fixed = FieldCase {
+            enabled: [false, true, true, false],
+            replicas: vec![
+                vec![(0, true), (1, false), (2, false), (2, true)],
+                vec![(3, true), (2, false)],
+            ],
+        };
+        let reached =
+            merged_fields(&fixed).unwrap_or_else(|error| panic!("the fixed case: {error}"));
+        assert_eq!(
+            (
+                reached.by_one,
+                reached.by_several,
+                reached.to_different_states
+            ),
+            (3, 1, 1),
+            "the fixed case did not reach what it is for"
+        );
+        let mut runner = TestRunner::new(config(cases()));
+        let result = runner.run(&field_case(), |case| {
+            merged_fields(&case).map_err(TestCaseError::fail)?;
+            Ok(())
+        });
+        if let Err(error) = result {
+            panic!("{error}");
         }
     }
 

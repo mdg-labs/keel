@@ -559,6 +559,7 @@ mod undo {
             if let Some(fields) = meta.get_mut("fields").and_then(Value::as_object_mut) {
                 fields.retain(|_, value| !value.is_null());
             }
+            read_enabled_fields(meta);
             if meta.get("description").and_then(Value::as_str) == Some("") {
                 meta.remove("description");
             }
@@ -579,6 +580,39 @@ mod undo {
         }
         for child in node["children"].as_array_mut().expect("children") {
             strip(child, tolerated);
+        }
+    }
+
+    /// Puts a project's enabled fields, as they read, in place of what stores them: those of
+    /// `field_ids` without an entry, then those `field_states` gives a rank, by rank and ID. A
+    /// disabled field keeps an entry, and enabling it again gives it a rank of its own, so what
+    /// an inverse restores is the list, not the map.
+    fn read_enabled_fields(meta: &mut serde_json::Map<String, Value>) {
+        let listed = meta.remove("field_ids");
+        let states = meta.remove("field_states");
+        let states = states.as_ref().and_then(Value::as_object);
+        let mut enabled: Vec<Value> = listed
+            .iter()
+            .flat_map(|list| list.as_array().expect("a list"))
+            .filter(|field| {
+                let field = field.as_str().expect("an ID");
+                !states.is_some_and(|states| states.contains_key(field))
+            })
+            .cloned()
+            .collect();
+        let mut ranked: Vec<(&str, &String)> = states
+            .into_iter()
+            .flatten()
+            .filter_map(|(field, state)| Some((state.as_str()?, field)))
+            .collect();
+        ranked.sort_unstable();
+        enabled.extend(
+            ranked
+                .into_iter()
+                .map(|(_, field)| Value::from(field.as_str())),
+        );
+        if !enabled.is_empty() {
+            meta.insert("enabled_fields".to_owned(), Value::Array(enabled));
         }
     }
 

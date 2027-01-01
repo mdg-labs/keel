@@ -2928,9 +2928,9 @@ mod tests {
         older.borrow_mut().take();
 
         let (store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
         assert_eq!(store.older_writer(), None);
-        assert_eq!(store.doc().schema_version().unwrap(), 5);
+        assert_eq!(store.doc().schema_version().unwrap(), 6);
     }
 
     /// Why a store keeps no share of the workspace lock.
@@ -3054,7 +3054,7 @@ mod tests {
         });
         let (mut store, report) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
         assert!(ran.get(), "the other process ran in the gap");
-        assert_eq!(report.migrated.len(), 1);
+        assert_eq!(report.migrated.len(), 2);
 
         let segment = store.writing().unwrap().writer.path().to_path_buf();
         assert!(

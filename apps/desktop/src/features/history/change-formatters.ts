@@ -161,6 +161,9 @@ const RESTATED_BY_CHANGES = new Set([
   "delete_item",
 ]);
 
+/** A field a project enabled or disabled: `field_ids.<field>`, with `true` or nothing. */
+const ENABLED_FIELD = "field_ids.";
+
 /**
  * What an entry says, each thing once: the changes that tell something the command's name does not,
  * and that name (`summary`) only where it tells something the listed changes do not.
@@ -171,7 +174,11 @@ export function entryContent(entry: HistoryEntry_Serialize): {
 } {
   const command = entryCommand(entry);
   const changes = entry.changes.filter((change) => !isImplied(command, entry, change));
-  const restated = changes.length > 0 && RESTATED_BY_CHANGES.has(command);
+  // Lines that say which fields were enabled or disabled stand for the command that did it.
+  const restated =
+    changes.length > 0 &&
+    (RESTATED_BY_CHANGES.has(command) ||
+      changes.every((change) => change.field.startsWith(ENABLED_FIELD)));
   return { summary: restated ? null : commandLabel(command), changes };
 }
 
@@ -273,6 +280,15 @@ function describeFieldValue(change: FieldChange_Serialize, fieldId: string, name
   return shift(field.name, before, after);
 }
 
+function describeEnabledField(change: FieldChange_Serialize, fieldId: string, names: HistoryNames): string {
+  const label = change.new === true ? "Field enabled" : "Field disabled";
+  const lookup = names.field(fieldId);
+  if (lookup.state === "pending") return `${label}: ${NAME_PLACEHOLDER}`;
+  if (lookup.state === "unknown") return `${label}: unknown field`;
+  const { name, tombstone } = lookup.field;
+  return `${label}: ${tombstone === null ? name : `${name} (deleted)`}`;
+}
+
 function characters(count: number): string {
   return `${count} character${count === 1 ? "" : "s"}`;
 }
@@ -290,7 +306,6 @@ export function descriptionSize(change: FieldChange_Serialize): string | null {
 }
 
 const SIZED_LABELS: Record<string, string> = {
-  field_ids: "Enabled fields",
   attachments: "Attachments",
 };
 
@@ -311,6 +326,9 @@ export function describeChange(change: FieldChange_Serialize, names: HistoryName
   }
   if (field === "…") return plain(change.new);
   if (field.startsWith("fields.")) return describeFieldValue(change, field.slice("fields.".length), names);
+  if (field.startsWith(ENABLED_FIELD)) {
+    return describeEnabledField(change, field.slice(ENABLED_FIELD.length), names);
+  }
   if (field.startsWith("assignee_ids.")) {
     const person = names.person(field.slice("assignee_ids.".length));
     return change.new === true ? `Assigned ${person}` : `Unassigned ${person}`;

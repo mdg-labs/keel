@@ -335,6 +335,29 @@ describe("a history entry", () => {
     expect(document.querySelector("a, b")).toBeNull();
   });
 
+  it("says once which field was enabled or disabled for a project", async () => {
+    await says(entry("enable_field_for_project", [change("field_ids.f-size", null, true)]), [
+      "Field enabled: Size",
+    ]);
+    await says(entry("disable_field_for_project", [change("field_ids.f-size", true, null)]), [
+      "Field disabled: Size",
+    ]);
+    await says(
+      entry("batch", [
+        change("field_ids.f-note", null, true),
+        change("field_ids.f-size", true, null),
+      ]),
+      ["Field enabled: Note", "Field disabled: Size"],
+    );
+  });
+
+  it("keeps the command's name over the list an older entry of an enabled field holds", async () => {
+    await says(entry("enable_field_for_project", [change("field_ids", null, ["f-size"])]), [
+      "enable_field_for_project",
+      "field_ids: f-size",
+    ]);
+  });
+
   it("shows a move with its new place", async () => {
     await says(entry("move_item", [change("parent", "e1", "e2"), change("position", 0, 2)]), [
       "Moved under another parent",
