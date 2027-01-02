@@ -1410,6 +1410,60 @@ mod convergence {
     }
 
     #[test]
+    fn the_base_workspace_has_its_views_and_the_attachments_the_seed_project_takes() {
+        // Bit 2 of `deleted` deletes a project, which is the seed project when there is no
+        // other. The core refuses some of the twelve items, so their wave is run one by one.
+        for (deleted, items, attachments) in [(0, 0, 2), (0, 12, 2), (4, 0, 0), (4, 12, 0)] {
+            let mut case = small_case(2);
+            case.setup = Setup {
+                people: 0,
+                projects: 0,
+                workflows: 0,
+                fields: 0,
+                deleted,
+                items,
+                item_seed: 2,
+            };
+            let cluster = Cluster::start(&case).unwrap();
+            let core = &cluster.replicas[0].core;
+            let setup = format!("deleted {deleted}, items {items}");
+            let held = world(core);
+            let alpha = &held.projects[0];
+            assert_eq!(alpha.is_live(), deleted == 0, "{setup}");
+            assert_eq!(held.views.len(), 2, "{setup}");
+            assert_eq!(alpha.attachments.len(), attachments, "{setup}");
+
+            let QueryResult::History(history) = core
+                .query(&Query::Activity {
+                    since: None,
+                    page: keel_core::Page {
+                        limit: keel_core::MAX_PAGE_LIMIT,
+                        offset: 0,
+                    },
+                })
+                .unwrap()
+            else {
+                panic!("not a history");
+            };
+            let commits = |name: &str| {
+                history
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.command == name)
+                    .count()
+            };
+            // The four items of the seed workspace are listed twice each, under the item and its
+            // project; more are a wave that was refused as a whole.
+            if deleted == 0 && items > 0 {
+                assert!(commits("create_item") > 8, "{setup}");
+            }
+            // The views and attachments share one commit, whatever happens to the items.
+            assert_eq!(commits("create_view"), 0, "{setup}");
+            assert_eq!(commits("add_attachment"), 0, "{setup}");
+        }
+    }
+
+    #[test]
     fn delivery_fails_when_the_exchange_does_not_settle_in_the_rounds_it_is_given() {
         let case = small_case(2);
         let mut cluster = Cluster::start(&case).unwrap();

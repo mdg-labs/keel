@@ -445,7 +445,7 @@ pub fn setup_run(core: &mut Core, command: Command) -> Result<bool, String> {
 }
 
 /// Builds the starting workspace: the generator's seed workspace, then what `setup` asks for, two
-/// saved views and two attachments on the seed project.
+/// saved views and, unless `setup` deletes the seed project, two attachments on it.
 fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
     let alpha = seed(core);
     let mut counter = 0;
@@ -466,9 +466,10 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
         run_op(core, [4, at, 1, 1], &mut counter)?;
     }
     // Two views of the workspace, for the view commands to aim at from the first round (a
-    // reorder needs two). They are written by the first wave of items, in the same commit, or
-    // together when there are none, so that the setup makes at most one commit more: the
-    // history of every commit is derived at every index rebuild.
+    // reorder needs two), and two attachments for the removals to aim at. They are written in
+    // one commit, with the first wave of items the core accepts as a whole, or else after the
+    // waves, so that the setup makes at most one commit more: the history of every commit is
+    // derived at every index rebuild.
     let new_view = |name: &str| Command::CreateView {
         name: name.to_owned(),
         kind: ViewKind::List,
@@ -478,19 +479,13 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
         group_by: None,
         columns: Vec::new(),
     };
-    // Two attachments for the removals to aim at, in the same commit as the views.
     let attached = |content: u8| Command::AddAttachment {
         node: alpha,
         sha256: pooled(content),
         file_name: format!("pool-{content}.txt"),
         media_type: "text/plain".to_owned(),
     };
-    let mut base_views = Some(vec![
-        new_view("First view"),
-        new_view("Second view"),
-        attached(0),
-        attached(1),
-    ]);
+    let mut base_views = vec![new_view("First view"), new_view("Second view")];
     for at in 0..setup.fields {
         let kind = u8::try_from(FIELD_TYPES.len()).unwrap();
         run_op(core, [26, (at + 3) % kind, at, at], &mut counter)?;
@@ -504,29 +499,40 @@ fn build_base(core: &mut Core, setup: &Setup) -> Result<(), String> {
             run_op(core, op, &mut counter)?;
         }
     }
+    // `AddAttachment` refuses a deleted project, and a batch is refused as a whole.
+    if world(core)
+        .projects
+        .iter()
+        .any(|project| project.id == alpha && project.is_live())
+    {
+        base_views.extend([attached(0), attached(1)]);
+    }
+    let mut base_views = Some(base_views);
     for wave in setup.item_selectors().chunks(12) {
         let world = world(core);
-        let mut creates: Vec<Command> = wave
+        let creates: Vec<Command> = wave
             .iter()
             .filter_map(|[b, c, d]| command(&world, &mut counter, [8, *b, *c, *d]))
             .collect();
         if creates.is_empty() {
             continue;
         }
-        creates.extend(base_views.take().into_iter().flatten());
+        let mut commands = creates.clone();
+        commands.extend(base_views.iter().flatten().cloned());
         // A wave the core refuses as a whole is run command by command, so that what it accepts
         // is still made.
-        let batch = Command::Batch {
-            commands: creates.clone(),
-        };
-        if !setup_run(core, batch)? {
+        if setup_run(core, Command::Batch { commands })? {
+            base_views = None;
+        } else {
             for create in creates {
                 setup_run(core, create)?;
             }
         }
     }
-    if let Some(commands) = base_views {
-        setup_run(core, Command::Batch { commands })?;
+    if let Some(commands) = base_views
+        && !setup_run(core, Command::Batch { commands })?
+    {
+        return Err("the core refused the views or attachments of the setup".to_owned());
     }
     Ok(())
 }
