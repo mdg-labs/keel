@@ -799,6 +799,8 @@ ease-out curve; nothing else animates. Dragging follows the pointer without easi
 - Pointer targets are at least 28 by 28 px; marks inside a row are not separate targets unless they
   are buttons of that size.
 - Every control has a name: visible text, or a tooltip and an accessible label.
+- A checkbox field with no value and an unchecked one are both announced as not checked, so the
+  "None" shown beside the box of an unset field is the box's accessible description.
 - Disabled controls stay readable and say why when it is not obvious (read-only workspace).
 
 ## 9. Writing

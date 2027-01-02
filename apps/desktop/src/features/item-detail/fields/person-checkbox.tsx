@@ -1,5 +1,5 @@
 import { EllipsisIcon } from "lucide-react";
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
@@ -42,16 +42,18 @@ export function PersonFieldEditor({
 /**
  * A checkbox field. Unchecking stores `false`, which is a value; "Clear value" in the row's menu
  * removes the value, so that an item with no value (which reads "None") is told from one that
- * holds `false`.
+ * holds `false`. That "None" is the box's accessible description, as both are announced unchecked.
  */
 export function CheckboxEditor({ field, value, onSet, invalid, disabled }: EditorProps<boolean | null>) {
   const box = useRef<HTMLButtonElement>(null);
   // Set by the choice that removes the menu's button, so that the focus goes to the box instead.
   const cleared = useRef(false);
+  const noValue = useId();
   return (
     // The box starts where the text of a value button does.
     <div className="group/value flex min-h-7 items-center gap-2 pl-[9px]">
       <Checkbox
+        aria-describedby={value === null ? noValue : undefined}
         aria-invalid={invalid}
         aria-label={field.name}
         checked={value === true}
@@ -60,7 +62,7 @@ export function CheckboxEditor({ field, value, onSet, invalid, disabled }: Edito
         ref={box}
       />
       {value === null ? (
-        <span className="text-ui">
+        <span className="text-ui" id={noValue}>
           <NoValue />
         </span>
       ) : (
