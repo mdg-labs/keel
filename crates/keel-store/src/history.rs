@@ -643,6 +643,9 @@ pub enum ForeignEdit {
     /// `length` tree nodes, each below the one before it and the first below the node named,
     /// each holding the node's plain values under an `id` of its own.
     NodeChain { below: NodeId, length: usize },
+    /// A tree below the node's meta map, and a move of that node into it, so that the meta map
+    /// comes to hold itself.
+    LoopingMove(NodeId),
 }
 
 /// Where a [`ForeignEdit`] writes. Part of the test support, not of the API.
@@ -863,6 +866,34 @@ pub fn foreign_update(
             let parent = loro::TreeParentId::Node(tree_node(&doc, parent)?);
             tree.mov(tree_node(&doc, node)?, parent)
                 .map_err(StoreError::crdt)?;
+        }
+        ForeignEdit::LoopingMove(node) => {
+            let found = tree_node(&doc, node)?;
+            let below = node_meta(node)?
+                .insert_container("loop", loro::LoroTree::new())
+                .map_err(StoreError::crdt)?;
+            below.enable_fractional_index(0);
+            let parent = below.create(None).map_err(StoreError::crdt)?;
+            let child = below.create(None).map_err(StoreError::crdt)?;
+            below.mov(child, parent).map_err(StoreError::crdt)?;
+            doc.commit();
+            // The library's handlers move only a node of the tree, so the target is rewritten.
+            let mut json = doc
+                .export_json_updates_without_peer_compression(&before, &doc.oplog_vv())
+                .map_err(StoreError::crdt)?;
+            for op in json.changes.iter_mut().flat_map(|change| &mut change.ops) {
+                if let JsonOpContent::Tree(JsonTreeOp::Move { target, .. }) = &mut op.content {
+                    *target = found;
+                }
+            }
+            let looping = loro::LoroDoc::new();
+            looping.import(full).map_err(StoreError::crdt)?;
+            looping
+                .import_json_updates(json)
+                .map_err(StoreError::crdt)?;
+            return looping
+                .export(ExportMode::updates(&before))
+                .map_err(StoreError::crdt);
         }
         ForeignEdit::LongString { character, count } => {
             doc.get_map("meta")

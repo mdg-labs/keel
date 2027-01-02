@@ -372,6 +372,7 @@ impl Store {
             None
         };
         let mut doc = WorkspaceDoc::from_snapshot(&self.doc.export_snapshot()?)?;
+        let held = doc.doc.oplog_vv();
         let unloadable = if self.kept.is_some() {
             snapshot::Unloadable::PassOver
         } else {
@@ -394,6 +395,8 @@ impl Store {
             &baseline,
             &mut skipped,
         )?;
+        // A backup that holds one could not be opened again once it is restored.
+        doc.check_tree_moves(&held)?;
         skipped.retain(|entry| entry.kind != SkipKind::IncompleteTail);
         Ok(Copied {
             doc,

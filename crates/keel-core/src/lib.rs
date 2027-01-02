@@ -7,7 +7,9 @@
 //! subscribers. [`Core::query`] answers a typed [`Query`]. [`Core::export_updates_since`] and
 //! [`Core::import_updates`] exchange changes with other replicas, and
 //! [`Core::take_in_local_changes`] takes in what other local processes have written since the
-//! caller last looked. Nothing that can write
+//! caller last looked. An import refuses an update that could make a container of the document
+//! hold itself, and a workspace whose logs hold such a change is not opened (ARCHITECTURE.md
+//! section 4.1). Nothing that can write
 //! around the commands is exported: the storage crates' types do not appear in this API.
 //!
 //! [`choose_workspace`] picks one workspace of a data folder by the text a person gives (its ID or

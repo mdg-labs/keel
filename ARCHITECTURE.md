@@ -646,6 +646,15 @@ container's depth is fixed when it is created, so the check does not depend on w
 replica holds. An update that changes `meta.workspace_id`, or leaves it or the schema version
 unreadable, is refused too.
 
+Refused the same way is an update that could make a container hold itself, which the library
+follows without end when it diffs. A tree move may name only a node that its own tree created, by
+an operation the move builds on: the library holds a node's parent and the node a delete names to
+that, but not the node a move names, and a move of another node puts that node's meta map into the
+tree. The other operations that name a container or a node are refused by the library itself
+(a parent or a delete target of another tree, a movable list element of another list, a value that
+names a container already there). An update the library panics on while it takes it in, which a
+mergeable container made below itself does, is refused as well.
+
 *Everything else is taken in, and read by these rules:*
 
 - **A row or node that is not of the shape above is left out of every read, as a whole, and
@@ -686,6 +695,16 @@ without the check, or restored). No reader follows it further than it needs: val
 levels and nodes to 64 levels below their project, the JSON export nests items to 32 levels and
 the canonical export containers, values and nodes to 64, and lists what lies below beside its
 parent or as unsupported. Only the library's history diff keeps its cost.
+
+The exception is a tree move that can close a loop, which nothing can follow. The library cannot
+take a change out of a document again, so a document whose logs hold one is refused as a whole.
+The open, a call that takes in what other processes logged and a backup refuse it with a storage
+error that names the move, and a compaction fails and writes no snapshot. An import that brings a
+logged change waiting for it into effect is refused with the validation error of a refused update,
+which names the move too, and nothing of the blob is logged. Nothing is written over or removed.
+A peek at a workspace reads the logs and does not refuse: it never diffs, and it returns. Only
+moves in a tree that another container holds are looked for, since nothing leads back to a tree
+at the root (Keel's is one), and the snapshot an open loads is not searched.
 
 ## 5. Sync readiness
 

@@ -142,6 +142,10 @@
 //! result is checked on the real document: if it breaks a rule above the store is unusable,
 //! which drops the document in memory, and nothing was logged, so what is on disk is what it
 //! was before the call.
+//! The same goes for a logged change that waited and turns out to move a node, in a tree below
+//! another container, that the tree did not create. A document whose logs hold such a move is
+//! refused by an open, a take-in, such an import, a compaction and a backup, but not by a peek
+//! (the `limits` module docs have the rule).
 //!
 //! An import can leave the schema version register below the version of the document: two
 //! replicas that migrated concurrently to different versions each wrote it, and the later write
@@ -1126,6 +1130,7 @@ impl Store {
             &baseline,
             &mut first_skipped,
         )?;
+        doc.check_tree_moves(&baseline)?;
 
         if let Some(why) = why_read_only(&layout, &doc, registry, None, fallback)? {
             skipped.extend(first_skipped);
@@ -1156,6 +1161,7 @@ impl Store {
             &baseline,
             &mut skipped,
         )?;
+        doc.check_tree_moves(&baseline)?;
         // Another process may have brought a newer schema since the first read. The open result
         // follows the schema this read loaded and the slots held now: a newer schema, or an older
         // writer while migrations are pending, opens read-only, before a log is written or a
@@ -1546,8 +1552,9 @@ impl Store {
         self.doc.require_committed("importing")?;
         self.check_foreign_updates(bytes)?;
         self.flush_foreign()?;
+        let before = self.doc.doc.oplog_vv();
         let mut report = self.doc.import(bytes)?;
-        self.check_imported(report)?;
+        self.check_imported(report, &before)?;
         if report.changed {
             let logged = self
                 .writing()
@@ -1674,6 +1681,10 @@ impl Store {
         let mut skipped = Vec::new();
         let result = self.follow_other_logs(&mut skipped);
         let changed = self.doc.doc.oplog_vv() != before;
+        let result = result.and_then(|followed| {
+            self.doc.check_tree_moves(&before)?;
+            Ok(followed)
+        });
         let followed = match result {
             Ok(followed) => followed,
             Err(err) => {
@@ -1799,7 +1810,7 @@ impl Store {
     /// checks promised it never would, the store is unusable (the document in memory is
     /// dropped, and what is on disk is what it was before the call, as nothing was logged) and
     /// the call fails.
-    fn check_imported(&mut self, report: ImportReport) -> Result<()> {
+    fn check_imported(&mut self, report: ImportReport, before: &VersionVector) -> Result<()> {
         let problem = if report.pending {
             Some("some changes wait for changes this document lacks".to_owned())
         } else if self.doc.workspace_id()? != self.workspace {
@@ -1810,7 +1821,10 @@ impl Store {
                 self.supported
             ))
         } else {
-            None
+            self.doc
+                .check_tree_moves(before)
+                .err()
+                .map(|err| err.to_string())
         };
         match problem {
             None => Ok(()),
@@ -2021,6 +2035,7 @@ impl Store {
     }
 
     fn import_from_disk(&mut self, merged: &mut Vec<u64>) -> Result<(LoadedLogs, u32)> {
+        let before = self.doc.doc.oplog_vv();
         // The compaction writes its snapshot above every file, so it must not go past one that
         // an open would stop at, a damaged one or one of another workspace.
         for (number, mut newer) in snapshot::load_newer(
@@ -2042,6 +2057,7 @@ impl Store {
             &known,
             &mut skipped,
         )?;
+        self.doc.check_tree_moves(&before)?;
         Ok((loaded, self.doc.schema_version()?))
     }
 
@@ -2573,6 +2589,57 @@ mod tests {
             assert!(store.doc().get_person(expected.id).unwrap().is_some());
         }
         drop(store);
+    }
+
+    #[test]
+    fn a_looping_move_logged_while_the_slot_is_taken_is_refused_by_the_open() {
+        use crate::history::{ForeignEdit, foreign_update};
+
+        let scratch = ScratchDir::new("late-looping-move");
+        let dir = scratch.path().to_path_buf();
+        let ids = SeededIdSource::new(13);
+        let clock = FixedClock::new(Timestamp::from_millis(1_760_000_000_000));
+        Store::create(&dir, ids.next_id(), &ids, &clock).unwrap();
+        let author = AuthorContext::new(ids.next_id(), Client::Cli);
+        let node: keel_domain::NodeId = ids.next_id();
+
+        let (mut store, _) = Store::open(&dir, &PeerPolicy::new(author)).unwrap();
+        let meta = CommitMeta::new(
+            ids.next_id(),
+            author,
+            "create_node",
+            Timestamp::from_millis(1_760_000_000_000),
+        );
+        store
+            .command(&meta, |doc| {
+                let tree = doc.doc.get_tree(crate::doc::TREE);
+                tree.enable_fractional_index(0);
+                let found = tree.create(None).map_err(StoreError::crdt)?;
+                let keys = tree.get_meta(found).map_err(StoreError::crdt)?;
+                keys.insert("id", node.to_string())
+                    .map_err(StoreError::crdt)
+            })
+            .unwrap();
+        let full = store
+            .doc
+            .doc
+            .export(loro::ExportMode::all_updates())
+            .unwrap();
+        let blob = foreign_update(&full, 0xF00D, ForeignEdit::LoopingMove(node), None).unwrap();
+        let segment = store.writing().unwrap().writer.path().to_path_buf();
+        drop(store);
+
+        // The first read of the logs does not meet the record: it is appended after it.
+        SLOTTED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                LogWriter::resume(&segment).unwrap().append(&blob).unwrap();
+            }));
+        });
+        let refused = Store::open(&dir, &PeerPolicy::new(author));
+        assert!(
+            matches!(refused, Err(StoreError::Malformed { .. })),
+            "{refused:?}"
+        );
     }
 
     #[test]

@@ -1486,10 +1486,14 @@ impl Core {
     }
 
     /// Takes in changes another replica exported, and makes them durable before returning.
-    /// An update that nests containers or values deeper than Keel writes, or leaves the workspace
-    /// ID or the schema version unreadable, is refused before anything is taken in. Any other
-    /// shape is taken in, and what cannot be read is left out of every read and listed by
-    /// [`unreadable_rows`](Self::unreadable_rows) (ARCHITECTURE.md section 4.1). Importing is
+    /// Refused before anything is taken in is an update that nests containers or values deeper than
+    /// Keel writes, leaves the workspace ID or the schema version unreadable, moves a node in a tree
+    /// that did not create it, or that the library refuses or panics on. Any other shape is taken
+    /// in, and what cannot be read is left out of every read and listed by
+    /// [`unreadable_rows`](Self::unreadable_rows) (ARCHITECTURE.md section 4.1). A blob that brings
+    /// a change waiting in the logs into effect is also refused, after it was applied, when that
+    /// change moves a node, in a tree below another container, that the tree did not create: nothing
+    /// of the blob is logged and the workspace is opened again. Importing is
     /// idempotent. A blob has to apply whole: one that depends on changes this document lacks is
     /// refused, and `export_updates_since` of this document's version always applies. A change
     /// event without a command ID is sent when the document changed, and another
