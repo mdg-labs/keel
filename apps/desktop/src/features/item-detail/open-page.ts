@@ -20,6 +20,12 @@ export const OPEN_OVER_PAGE = overPage("[data-open]");
 export const CLOSING_OVER_PAGE = overPage("[data-ending-style]");
 
 /**
+ * On the page's scrolling area while it has the focus only because nothing else had it: what the
+ * focus belongs to, once it is drawn, takes it from there.
+ */
+export const KEPT_FOCUS = "data-kept-focus";
+
+/**
  * Said on the document, before anything closes, when the page that is asked for is the one on show.
  * The page then takes the focus: neither it nor a panel over it gives it back to what had it.
  */

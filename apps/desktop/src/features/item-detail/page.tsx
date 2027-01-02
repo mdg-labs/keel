@@ -24,7 +24,7 @@ import {
   pathActionsOf,
   useItemBody,
 } from "./item-content";
-import { CLOSING_OVER_PAGE, OPEN_OVER_PAGE, OVER_PAGE, PAGE_ASKED_AGAIN } from "./open-page";
+import { CLOSING_OVER_PAGE, KEPT_FOCUS, OPEN_OVER_PAGE, OVER_PAGE, PAGE_ASKED_AGAIN } from "./open-page";
 import { ItemPropertyRows, ItemStamps } from "./properties";
 import { PropertyRowSkeleton } from "./property-row";
 import { EditedItemKey } from "./use-item-edits";
@@ -121,7 +121,10 @@ function useKeptFocus(region: RefObject<HTMLElement | null>, covered: boolean): 
         return;
       }
       const active = document.activeElement;
-      if (!active || active === document.body) region.current?.focus({ preventScroll: true });
+      if (!active || active === document.body) {
+        region.current?.focus({ preventScroll: true });
+        region.current?.setAttribute(KEPT_FOCUS, "");
+      }
     };
     frame.current = requestAnimationFrame(attempt);
   }, [region]);
@@ -146,6 +149,7 @@ function useKeptFocus(region: RefObject<HTMLElement | null>, covered: boolean): 
         );
       }
       if (target !== region.current) reclaim();
+      else target.removeAttribute(KEPT_FOCUS);
     };
     // The page was asked for again: it is the page that takes the focus, not what opened anything.
     const onAskedAgain = () => {

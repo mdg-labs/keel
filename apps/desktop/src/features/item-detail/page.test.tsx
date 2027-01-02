@@ -1104,6 +1104,20 @@ describe("the focus on the page", () => {
     await expect.element(button("Parent options")).toHaveFocus();
   });
 
+  it("is on the chevron that replaces the one a move was made from when the new crumbs are read late", async () => {
+    const { shell } = await openPage();
+    let release = () => {};
+    shell.state.gates.set("core_query:get_project", new Promise<void>((resolve) => (release = resolve)));
+    await button("Parent options").click();
+    await page.getByRole("menuitem", { name: "Move to the top of Keel" }).click();
+    // No chevron is drawn while the new crumbs are read, and the page takes the focus nothing has.
+    await expect.poll(() => slot("header-bar")?.textContent).not.toContain("First release");
+    await pageHasFocus(NAME);
+    shell.state.gates.delete("core_query:get_project");
+    release();
+    await expect.element(button("Parent options")).toHaveFocus();
+  });
+
   it("is on the page after a panel that opened over it from an address closed", async () => {
     const shell = seed();
     await renderApp(`${PAGE}?item=t2`);

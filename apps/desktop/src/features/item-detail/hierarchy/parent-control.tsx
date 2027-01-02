@@ -6,6 +6,7 @@ import { Popover, PopoverPopup, PopoverTitle } from "@/components/ui/popover";
 import { ParentPicker } from "@/features/items/parent-picker";
 import type { ItemDetail_Serialize, Node_Serialize, NodeId } from "@/lib/bindings.gen";
 import { useReadOnly } from "@/lib/read-only";
+import { KEPT_FOCUS } from "../open-page";
 import { WithTooltip } from "../property-row";
 import { useItemEdits } from "../use-item-edits";
 
@@ -79,9 +80,10 @@ export function ParentMenu({
     if (!takeFocus) return;
     const take = () => {
       const focused = document.activeElement;
-      // Lost with the old chevron (nothing, or what holds this one) or still in a closing popup.
-      // Anywhere else, the user has moved it.
-      if (!focused || focused.contains(trigger.current) || focused.closest("[data-closed]")) {
+      // Lost with the old chevron (nothing, what holds this one, or the page that took it because
+      // nothing had it) or still in a closing popup. Anywhere else, the user has moved it.
+      const lost = !focused || focused.contains(trigger.current) || focused.hasAttribute(KEPT_FOCUS);
+      if (lost || focused.closest("[data-closed]")) {
         trigger.current?.focus();
       }
       onFocusTaken();
