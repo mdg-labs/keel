@@ -399,14 +399,18 @@ export function ItemHeader({
   const move = useParentMove(detail);
   const [picking, setPicking] = useState<"chevron" | "actions" | null>(null);
   // The crumbs are drawn anew for another parent, so a move made from the chevron has to hand the
-  // focus to the chevron that replaces it.
+  // focus to the chevron that replaces it. The move is noted before it is sent: the item under its
+  // new parent can be read before the move is answered, and the chevron drawn then takes the focus
+  // before the page does.
   const [moved, setMoved] = useState<{ item: NodeId; parent: NodeId } | null>(null);
   const focusTaken = useCallback(() => setMoved(null), []);
   const moveFromChevron = {
     ...move,
     move: async (parent: NodeId) => {
+      const sent = { item: node.id, parent };
+      setMoved(sent);
       const done = await move.move(parent);
-      if (done) setMoved({ item: node.id, parent });
+      if (!done) setMoved((noted) => (noted === sent ? null : noted));
       return done;
     },
   };

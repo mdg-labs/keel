@@ -1222,6 +1222,11 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
      * done nothing yet.
      */
     queued: new Map<string, Promise<void>>(),
+    /**
+     * A call waits here after it has done its work and sent its events, and before it answers,
+     * keyed like `failNext`: what it changed can be read while its answer is still on the way.
+     */
+    lateAnswers: new Map<string, Promise<void>>(),
     /** The answer of the next `list_projects` of another kind, once. */
     wrongAnswer: null as QueryResult_Serialize | null,
     /**
@@ -1685,6 +1690,9 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
     async (command, payload) => {
       // The answer crosses the IPC boundary as JSON: a client never gets the fixtures themselves.
       const answer = JSON.parse(JSON.stringify((await respond(command, payload)) ?? null));
+      const tagged = command === "core_execute" || command === "core_query";
+      const type = tagged ? read(payload, command === "core_execute" ? "command" : "query").type : "";
+      await state.lateAnswers.get(tagged ? `${command}:${type}` : command);
       failWrite(command, payload, answer);
       return answer;
     },
