@@ -18,7 +18,7 @@ mod migration_exclusion {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::mpsc::{Receiver, channel};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -86,6 +86,17 @@ mod migration_exclusion {
         )
         .unwrap();
         dir
+    }
+
+    /// Held exclusively while the child is started, and shared by a test for as long as it needs
+    /// a lock it let go of a moment ago to be free at once, so that such tests still run side by
+    /// side. A child that is forked holds a copy of every lock the process holds until it execs,
+    /// and `spawn` returns only after that, so while a test holds this no child is in that state
+    /// and none can start.
+    static SPAWN: RwLock<()> = RwLock::new(());
+
+    fn no_spawn_meanwhile() -> RwLockReadGuard<'static, ()> {
+        SPAWN.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_file(path: &Path) -> File {
@@ -177,7 +188,8 @@ mod migration_exclusion {
     }
 
     /// A store of this build that opened `dir` while the older build had it open for writing and
-    /// is still open now that the older build ended.
+    /// is still open now that the older build ended. The caller holds [`no_spawn_meanwhile`], so
+    /// that no child keeps the older build's locks.
     fn held_back(dir: &Path) -> Store {
         let (older, report) =
             Store::open_with_registry(dir, &policy(2), &older_registry(), &clock()).unwrap();
@@ -273,6 +285,7 @@ mod migration_exclusion {
 
     #[test]
     fn an_older_build_that_opens_during_a_migration_does_not_write_at_the_old_schema() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let older = Arc::new(Mutex::new(None));
@@ -371,6 +384,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_process_that_keeps_the_workspace_open_without_a_slot_holds_the_migration_back() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         // An older build between taking `workspace.lock` and taking its peer slot.
@@ -393,6 +407,7 @@ mod migration_exclusion {
 
     #[test]
     fn an_older_build_that_takes_its_slot_while_the_migration_waits_holds_it_back() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let older = lock_file(&dir.join("workspace.lock"));
@@ -440,6 +455,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_migrating_open_waits_its_turn_without_a_share_and_then_looks_again() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         // Another build that has the turn to migrate.
@@ -485,6 +501,7 @@ mod migration_exclusion {
 
     #[test]
     fn an_open_with_nothing_to_migrate_waits_for_no_lock() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = tmp.path("ws");
         Store::create(&dir, id(1), &SeededIdSource::new(7), &clock()).unwrap();
@@ -512,6 +529,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_held_back_store_that_stays_open_does_not_stop_a_later_open_from_migrating() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let mut held = held_back(&dir);
@@ -549,6 +567,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_held_back_store_reads_nothing_while_another_process_has_the_workspace_to_itself() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let older = lock_file(&dir.join("workspace.lock"));
@@ -588,6 +607,7 @@ mod migration_exclusion {
 
     #[test]
     fn an_older_build_is_kept_out_of_a_migration_beside_a_held_back_store() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let held = held_back(&dir);
@@ -632,6 +652,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_restore_is_refused_while_a_store_without_a_share_is_open() {
+        let _no_spawn = no_spawn_meanwhile();
         for store_of in [held_back, reader_of_a_newer_document] {
             let tmp = TempDir::new();
             let dir = older_workspace(&tmp);
@@ -647,6 +668,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_store_read_only_on_a_newer_document_does_not_stop_a_newer_build_from_migrating() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let mut reader = reader_of_a_newer_document(&dir);
@@ -675,6 +697,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_store_read_only_on_a_newer_document_reads_nothing_while_the_workspace_is_held() {
+        let _no_spawn = no_spawn_meanwhile();
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let mut reader = reader_of_a_newer_document(&dir);
@@ -711,6 +734,7 @@ mod migration_exclusion {
 
     #[test]
     fn a_store_that_turns_read_only_while_open_does_not_stop_a_newer_build_from_migrating() {
+        let _no_spawn = no_spawn_meanwhile();
         for meets in [Meets::TakingIn, Meets::Compacting] {
             let tmp = TempDir::new();
             let dir = workspace_at(&tmp, OLDEST);
@@ -799,18 +823,21 @@ mod migration_exclusion {
         let tmp = TempDir::new();
         let dir = older_workspace(&tmp);
         let out = tmp.path("held");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "migration_exclusion::child_process",
-                "--nocapture",
-            ])
-            .env(CHILD_DIR_ENV, &dir)
-            .env(CHILD_OUT_ENV, &out)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = {
+            let _starting = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "migration_exclusion::child_process",
+                    "--nocapture",
+                ])
+                .env(CHILD_DIR_ENV, &dir)
+                .env(CHILD_OUT_ENV, &out)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
         let deadline = Instant::now() + WAIT;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
