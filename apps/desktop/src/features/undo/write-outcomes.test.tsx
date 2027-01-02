@@ -7,7 +7,7 @@ import { page, userEvent } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import { toastManager } from "@/components/ui/toast";
 import { renderApp } from "@/features/shell/render-app";
-import { execute } from "@/lib/core";
+import { execute, openWorkspace } from "@/lib/core";
 import { installMatchMedia } from "@/test/match-media";
 import {
   installMockCore,
@@ -19,7 +19,7 @@ import {
   type WriteFailure,
 } from "@/test/mock-core";
 import { setViewport } from "@/test/viewport";
-import { undoStack } from "./instance";
+import { undoSession, undoStack } from "./instance";
 
 type Shell = ReturnType<typeof installMockCore>;
 
@@ -214,6 +214,38 @@ describe("a change whose outcome is not known", () => {
     await redoKey();
     await settle();
     expect(executions(shell)).toBe(sent);
+  });
+
+  it("is not said over another workspace for an undo that was answered after the switch", async () => {
+    const shell = seed();
+    shell.state.workspaces.push({
+      id: "w2",
+      dir: "C:\\data\\workspaces\\w2",
+      name: "Second",
+      read_only: false,
+      problem: null,
+    });
+    await renderApp("/?item=i1");
+    await expect.element(title()).toHaveValue("Write the docs");
+    await rename(shell, "First");
+    await expect.poll(() => undoStack.canUndo).toBe(true);
+    await title().element().blur();
+    let release = () => {};
+    shell.state.gates.set("core_execute:update_item", new Promise<void>((resolve) => (release = resolve)));
+    failWrite(shell, "update_item", "unknown");
+    await undoKey();
+    await expect.poll(() => shell.callsOf("core_execute:update_item").length).toBe(2);
+
+    await openWorkspace("w2");
+    release();
+    await expect.poll(() => undoSession.busy).toBe(false);
+    await settle();
+
+    // The write was made and answered as unknown, which nothing says here.
+    expect(shell.state.writeFails.size).toBe(0);
+    expect(toastTitles()).toEqual([]);
+    expect(undoStack.canUndo).toBe(false);
+    expect(undoStack.canRedo).toBe(false);
   });
 
   it("is said once for an attached file, by its name", async () => {
