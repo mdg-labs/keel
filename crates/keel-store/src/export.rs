@@ -302,6 +302,64 @@ mod tests {
     }
 
     #[test]
+    fn a_value_or_container_below_the_depth_limit_is_marked_where_it_sits() {
+        let doc = new_doc();
+        // `meta` is the first level, so what it holds under a key is the second.
+        let meta = doc.doc.get_map(META);
+        let number = |depth: usize| i64::try_from(depth).unwrap();
+
+        // Lists and containers that both go on past the limit, each level naming the next one.
+        let mut value = LoroValue::Null;
+        for depth in (2..=MAX_DEPTH + 1).rev() {
+            value = LoroValue::from(vec![LoroValue::from(number(depth)), value]);
+        }
+        meta.insert("value", value).unwrap();
+        let mut map = meta.insert_container("container", LoroMap::new()).unwrap();
+        for depth in 2..=MAX_DEPTH {
+            map.insert("depth", number(depth)).unwrap();
+            map = map.insert_container("child", LoroMap::new()).unwrap();
+        }
+
+        let too_deep = json!({"$unsupported": "nested too deep"});
+        let mut list = json!([too_deep, too_deep]);
+        let mut object = json!({"depth": too_deep, "child": too_deep});
+        for depth in (2..MAX_DEPTH).rev() {
+            list = json!([depth, list]);
+            object = json!({"depth": depth, "child": object});
+        }
+        let export = doc.canonical_export();
+        assert_eq!(export[META]["value"], list);
+        assert_eq!(export[META]["container"], object);
+    }
+
+    #[test]
+    fn nodes_below_the_depth_limit_are_listed_after_their_parent() {
+        let doc = new_doc();
+        // A chain of nodes, each under the one before; the first is at level 0.
+        let count = MAX_DEPTH + 6;
+        let mut parent = TreeParentId::Root;
+        for level in 0..count {
+            let node = doc.tree.create(parent).unwrap();
+            let meta = doc.tree.get_meta(node).unwrap();
+            meta.insert("level", i64::try_from(level).unwrap()).unwrap();
+            parent = TreeParentId::Node(node);
+        }
+
+        let export = doc.canonical_export();
+        let mut siblings = &export[TREE];
+        for level in 0..MAX_DEPTH {
+            assert_eq!(siblings.as_array().unwrap().len(), 1, "level {level}");
+            assert_eq!(siblings[0]["meta"], json!({"level": level}));
+            siblings = &siblings[0]["children"];
+        }
+        // The node at level `MAX_DEPTH` holds nothing; what is below it follows it, in order.
+        let rest: Vec<serde_json::Value> = (MAX_DEPTH..count)
+            .map(|level| json!({"meta": {"level": level}, "children": []}))
+            .collect();
+        assert_eq!(*siblings, serde_json::Value::Array(rest));
+    }
+
+    #[test]
     fn documents_that_differ_only_under_an_unknown_root_export_differently() {
         let one = new_doc();
         let other = new_doc();
