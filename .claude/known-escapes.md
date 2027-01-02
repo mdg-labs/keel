@@ -16,7 +16,8 @@ existing line by adding its PR number.
   "routed through a command" that was only recorded and vetoed; a guarantee stated for every
   command that holds only for commands that write an operation; a decision row that calls
   scripted pointer events a drag; "a failed write leaves no file" where a flush can fail after
-  the file is in place) — PR 42, PR 175, PR 243, PR 285
+  the file is in place; "in every backup" for content a backup of the document only leaves out)
+  — PR 42, PR 175, PR 243, PR 285, PR 361
 - **Missing prerequisite** — a guide lists a command that only works after a step the gate runs
   (dependency install) without naming that step — PR 42
 - **ADR allows what the code must refuse** — a design record describes continuing past a
@@ -78,6 +79,9 @@ existing line by adding its PR number.
 - **Derived value skips a write-path limit** — a conversion, normalization or parser writes a
   value that ordinary validation would refuse (joined names over the text limit, an unchecked
   bracketed host) — PR 118
+- **Writer accepts what its reader refuses** — a write path converts or stores a value without
+  the limit the read path applies to it (nesting depth), so the write succeeds and the row is
+  then left out of every read — PR 361
 - **Batch-blind check** — a check reads the committed document and misses what earlier commands
   of the same batch created — PR 118
 - **Changed set narrower than what reads differently** — a command, an import replay or a write
@@ -101,8 +105,8 @@ existing line by adding its PR number.
 - **Index trusted without checking** — an index file reported fresh before its schema is
   checked, or rows deleted by a column that is not unique in that table — PR 118
 - **Lossy dump or export** — a canonical dump or export drops what it has to keep (embedded NUL
-  characters, valid siblings of an unrepresentable value, roots outside the current schema)
-  — PR 118
+  characters, valid siblings of an unrepresentable value, roots outside the current schema, what
+  a command newly lets an entity hold, such as a project's attachments) — PR 118, PR 361
 
 ## Platform paths
 
@@ -117,18 +121,21 @@ existing line by adding its PR number.
   agreement, one variant's tally standing in for another, a generator that never makes the
   targeted shape, a blur that sends what the unmount was to send, a mock answer built after
   the state it should predate changed, an optimistic state that already satisfies the
-  assertion, a swallowed rejection that lets a no-op pass) — PR 118, PR 175, PR 204, PR 243
+  assertion, a swallowed rejection that lets a no-op pass, a setup batch whose refusal is
+  dropped so the base lacks what the cases aim at) — PR 118, PR 175, PR 204, PR 243, PR 361
 - **Fix without its test** — a corrected link, parameter or default that no test would miss if it
-  were taken out again — PR 204
+  were taken out again; a new bound on stored input (a depth limit) that no test drives past
+  — PR 204, PR 361
 - **Child-process inputs through text** — several values joined into one environment variable,
   or paths converted to UTF-8, instead of one variable per value set from a `Path` — PR 118
 - **Cleanup and ordering in tests** — a helper thread or lock not released when the test
   unwinds, a temporary directory removed before its handles close (Windows), a lock released
-  before contention was observed, setup timed with the operation — PR 118, PR 243
+  before contention was observed, setup timed with the operation, a child process spawned while
+  parallel tests expect a lock they just let go of to be free — PR 118, PR 243, PR 361
 - **Mock looser than the core** — the test double ignores a predicate the app sends, answers
   another inverse than the core, accepts what the core refuses, or runs a held call on state that
-  changed after the call was judged, so a test passes on behaviour the product does not have
-  — PR 175, PR 204
+  changed after the call was judged, or answers one command without what its twin carries, so a
+  test passes on behaviour the product does not have — PR 175, PR 204, PR 361
 - **Partial assertion** — a test compares part of a value whose whole is the contract (the error
   kind only, one of several renamed values, inserted nodes not checked exactly once, an event
   matched to the wrong write) — PR 118, PR 243
@@ -153,7 +160,8 @@ existing line by adding its PR number.
 - **Late answer applied over newer state** — the code after an awaited command or read clears
   a field, restores a value, sets an error or a notice, closes a dialog or sends the next command
   without checking that the user typed, a newer request ran, another dialog opened, or the
-  workspace was switched or became read-only meanwhile — PR 175, PR 204
+  workspace was switched or became read-only meanwhile, or moves the focus the user has since
+  put elsewhere — PR 175, PR 204, PR 361
 - **Editable or dismissable while its command runs** — a control whose draft is tied to the
   stored value, or a dialog that reports an irreversible result, stays usable during the
   command, so the edit is dropped or the report never shown; a cell that reopens with the old
@@ -198,6 +206,13 @@ existing line by adding its PR number.
   date before the start), or one view's reserve is applied to every view's loaded filters — PR 243
 - **Derived flag kept on a preview** — a preview replaces dates but keeps a flag computed from the
   old ones (overdue) — PR 243
+- **Stored value formatted without a range check** — a time read from the document goes to
+  `toISOString` or `Intl.DateTimeFormat` during render, which throw for a value no `Date` holds
+  and take the whole route down — PR 361
+- **Scroll area inside a swipe surface** — a scrollable part of a toast or drawer is not marked
+  for the primitive's swipe handler to ignore, so a drag that should scroll dismisses — PR 361
+- **Rendered offset mapped by text search** — an offset in drawn text is placed in the source by
+  finding the text there, which lands inside a character reference the renderer decoded — PR 361
 - **Library cascade on delete** — rows still in the new outline are deleted with a gone parent
   (DHTMLX `deleteTask`) and re-created without their state — PR 243
 - **Release tied to a render that may not come** — a turn is released on the next commit of a
