@@ -172,6 +172,7 @@ A status:
 | `name` | Text. |
 | `workflow` | ID of the workflow its items follow, or `null`. |
 | `enabled_fields` | IDs of the custom fields enabled for its items, in display order. |
+| `attachments` | [Attachment references](#attachment-references). |
 | `created_at`, `created_by`, `updated_at`, `updated_by` | See [Conventions](#conventions). |
 | `deleted` | See [`deleted`](#deleted). |
 | `items` | The [items](#items) directly under the project. |

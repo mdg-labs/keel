@@ -481,6 +481,59 @@ mod export {
     }
 
     #[test]
+    fn a_project_names_its_attachments_as_an_item_does() {
+        let tmp = TempDir::new();
+        let mut core = create(&tmp.path("ws"));
+        let keel = new_project(&mut core, "Keel", "KEEL");
+        let task = new_item(&mut core, NodeKind::Task, keel, "Task");
+        let file = tmp.path("plan.txt");
+        fs::write(&file, b"abc").unwrap();
+        let blob = core.store_blob(&file).unwrap();
+        for node in [keel, task] {
+            run(
+                &mut core,
+                Command::AddAttachment {
+                    node,
+                    sha256: blob.sha256.clone(),
+                    file_name: blob.file_name.clone(),
+                    media_type: blob.media_type.clone(),
+                },
+            );
+        }
+
+        for project in [None, Some(keel)] {
+            let export = json_of(
+                &core,
+                ExportScope {
+                    project,
+                    include_deleted: false,
+                },
+            );
+            let references = |holder: &Value| {
+                let mut found = list(holder, "attachments").to_vec();
+                for reference in &mut found {
+                    // Two commands added the two references, so their times differ.
+                    let added_at = reference.as_object_mut().unwrap().remove("added_at");
+                    assert!(added_at.unwrap().is_i64());
+                }
+                found
+            };
+            let of_project = references(&export["projects"][0]);
+            assert_eq!(
+                of_project,
+                [json!({
+                    "sha256": blob.sha256.to_string(),
+                    "file_name": "plan.txt",
+                    "size": 3,
+                    "media_type": blob.media_type,
+                    "added_by": person(1).to_string(),
+                })]
+            );
+            assert_eq!(of_project, references(&export["projects"][0]["items"][0]));
+        }
+    }
+
+    #[test]
     fn values_keel_reads_as_empty_are_left_out() {
         let tmp = TempDir::new();
         let dir = tmp.path("ws");

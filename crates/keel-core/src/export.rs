@@ -128,6 +128,7 @@ struct ExportProject {
     name: String,
     workflow: Option<WorkflowId>,
     enabled_fields: Vec<FieldId>,
+    attachments: Vec<AttachmentRef>,
     #[serde(flatten)]
     audit: Audit,
     deleted: Option<Tombstone>,
@@ -351,6 +352,7 @@ fn project_of(
         name: project.title,
         workflow: project.workflow,
         enabled_fields,
+        attachments: project.attachments,
         audit: project.audit,
         deleted: project.tombstone,
         items: items_under(core, project.id, include_deleted, fields, 0)?,
