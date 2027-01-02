@@ -120,6 +120,20 @@ describe("the list", () => {
     await expect.element(page.getByText(formatTimestamp(added), { exact: true })).toBeVisible();
   });
 
+  it("shows a file whose time no date can hold, which can still be removed", async () => {
+    seed([attachment("plan.pdf", { added_at: 9e15 })]);
+    await open();
+    await expect.poll(names).toEqual(["plan.pdf"]);
+    expect(rows()[0].querySelector("[data-slot=attachment-details]")?.textContent).toBe(
+      "2.5 KB · Ada Lovelace · unknown time",
+    );
+    expect(rows()[0].querySelector("time")).toBeNull();
+    await expect.element(openButton("plan.pdf")).toBeEnabled();
+    await expect.element(saveButton("plan.pdf")).toBeEnabled();
+    await removeButton("plan.pdf").click();
+    await expect.poll(names).toEqual([]);
+  });
+
   it("is its header and the add action alone without attachments, and asks the shell about none", async () => {
     const shell = seed();
     await open();

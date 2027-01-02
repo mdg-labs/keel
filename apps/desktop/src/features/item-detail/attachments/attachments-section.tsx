@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@/components/ui/tooltip";
-import { formatRelative, formatTimestamp } from "@/features/history/format-time";
+import { formatRelative, formatTimestamp, isRepresentableTime } from "@/features/history/format-time";
 import { useNow } from "@/features/history/use-now";
 import { Delayed, ErrorState } from "@/features/shell/states";
 import { formatSize } from "@/features/workspaces/backup";
@@ -72,12 +72,16 @@ function AttachmentRow({
           {" · "}
           {addedBy}
           {" · "}
-          <Tooltip>
-            <TooltipTrigger render={<time className="tabular-nums" dateTime={new Date(addedAt).toISOString()} />}>
-              {formatRelative(addedAt, now)}
-            </TooltipTrigger>
-            <TooltipPopup>{formatTimestamp(addedAt)}</TooltipPopup>
-          </Tooltip>
+          {isRepresentableTime(addedAt) ? (
+            <Tooltip>
+              <TooltipTrigger render={<time className="tabular-nums" dateTime={new Date(addedAt).toISOString()} />}>
+                {formatRelative(addedAt, now)}
+              </TooltipTrigger>
+              <TooltipPopup>{formatTimestamp(addedAt)}</TooltipPopup>
+            </Tooltip>
+          ) : (
+            "unknown time"
+          )}
         </span>
       </div>
       <span

@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { formatRelative, formatTimestamp } from "./format-time";
+import { formatRelative, formatTimestamp, isRepresentableTime } from "./format-time";
 
 const NOW = 1_700_000_000_000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const options = { locale: "en-US", timeZone: "UTC" };
+
+describe("isRepresentableTime", () => {
+  it("takes the times of a Date and no others", () => {
+    expect(isRepresentableTime(NOW)).toBe(true);
+    expect(isRepresentableTime(8.64e15)).toBe(true);
+    expect(isRepresentableTime(-8.64e15)).toBe(true);
+    expect(isRepresentableTime(8.64e15 + 1)).toBe(false);
+    expect(isRepresentableTime(-8.64e15 - 1)).toBe(false);
+    expect(isRepresentableTime(Number.NaN)).toBe(false);
+  });
+});
 
 describe("formatRelative", () => {
   it("reads 'just now' under a minute, and for a time ahead of now", () => {
