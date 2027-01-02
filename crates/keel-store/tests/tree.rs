@@ -4,8 +4,9 @@ mod common;
 
 mod tree {
     use keel_domain::{
-        AttachmentRef, FieldId, HistoryEntity, HistoryRecord, MAX_HISTORY_VALUE_SIZE, Node, NodeId,
-        NodeKind, PersonId, Priority, Timestamp, Tombstone, TreeView, WorkspaceRead,
+        AttachmentRef, FieldId, HistoryEntity, HistoryRecord, MAX_HISTORY_VALUE_DEPTH,
+        MAX_HISTORY_VALUE_SIZE, Node, NodeId, NodeKind, PersonId, Priority, Timestamp, Tombstone,
+        TreeView, WorkspaceRead,
     };
     use keel_store::{ChangeId, Position, StoreError, Version, WorkspaceDoc};
 
@@ -279,6 +280,75 @@ mod tree {
         assert_eq!(doc.commit(&crate::common::meta(2)).unwrap(), None);
         assert_eq!(doc.canonical_export(), before);
         assert!(doc.get_node(node_id(9)).unwrap().is_none());
+    }
+
+    /// A value of `levels` levels of lists and objects, the value itself being one.
+    fn nested(levels: usize) -> serde_json::Value {
+        (1..levels).fold(serde_json::json!(1), |value, level| {
+            if level % 2 == 0 {
+                serde_json::json!([value])
+            } else {
+                serde_json::json!({ "in": value })
+            }
+        })
+    }
+
+    /// The refusal of a field value that nests one level deeper than it is read.
+    fn too_deep(node: u32) -> StoreError {
+        StoreError::Malformed {
+            entity: "node",
+            id: node_id(node).to_string(),
+            reason: format!("fields: a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels"),
+        }
+    }
+
+    #[test]
+    fn a_node_with_a_field_value_deeper_than_it_is_read_is_not_created() {
+        let mut doc = seeded();
+        let before = doc.canonical_export();
+        let mut deep = task(9, 9);
+        deep.field_values
+            .insert(id(0x30), nested(MAX_HISTORY_VALUE_DEPTH + 1));
+
+        assert_eq!(
+            doc.create_node(&deep, Some(node_id(2)), Position::Last),
+            Err(too_deep(9))
+        );
+
+        assert_eq!(doc.commit(&crate::common::meta(2)).unwrap(), None);
+        assert_eq!(doc.canonical_export(), before);
+        assert!(doc.get_node(node_id(9)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_field_value_deeper_than_it_is_read_writes_no_field_of_its_node() {
+        let mut doc = seeded();
+        let before = doc.canonical_export();
+        // The title would be written ahead of the value if the value were not judged first.
+        let mut epic = doc.get_node(node_id(2)).unwrap().unwrap();
+        epic.title = "Renamed".to_owned();
+        epic.field_values
+            .insert(id(0x30), nested(MAX_HISTORY_VALUE_DEPTH + 1));
+
+        assert_eq!(doc.put_node_fields(&epic), Err(too_deep(2)));
+
+        assert_eq!(doc.commit(&crate::common::meta(2)).unwrap(), None);
+        assert_eq!(doc.canonical_export(), before);
+    }
+
+    #[test]
+    fn a_field_value_as_deep_as_it_is_read_is_stored_and_read_back() {
+        let mut doc = seeded();
+        let mut deep = task(9, 9);
+        deep.field_values
+            .insert(id(0x30), nested(MAX_HISTORY_VALUE_DEPTH));
+
+        doc.create_node(&deep, Some(node_id(2)), Position::Last)
+            .unwrap();
+        commit(&mut doc, 2);
+
+        let read = doc.get_node(node_id(9)).unwrap().unwrap();
+        assert_eq!(read.field_values, deep.field_values);
     }
 
     #[test]

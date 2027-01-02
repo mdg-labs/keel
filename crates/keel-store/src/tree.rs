@@ -106,7 +106,17 @@ fn text(value: &impl ToString) -> LoroValue {
     LoroValue::from(value.to_string())
 }
 
-fn json_to_loro(value: &serde_json::Value) -> std::result::Result<LoroValue, String> {
+/// The reason a value is neither stored nor read for how deep it nests.
+fn nested_too_deep() -> String {
+    format!("a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels")
+}
+
+/// `value`, `depth` levels down (a field's value is one), as the document stores it. Past
+/// [`MAX_HISTORY_VALUE_DEPTH`] levels it is refused, because [`loro_to_json`] would not read it.
+fn json_to_loro(value: &serde_json::Value, depth: usize) -> std::result::Result<LoroValue, String> {
+    if depth > MAX_HISTORY_VALUE_DEPTH {
+        return Err(nested_too_deep());
+    }
     Ok(match value {
         serde_json::Value::Null => LoroValue::Null,
         serde_json::Value::Bool(flag) => LoroValue::from(*flag),
@@ -121,13 +131,13 @@ fn json_to_loro(value: &serde_json::Value) -> std::result::Result<LoroValue, Str
         serde_json::Value::Array(items) => LoroValue::from(
             items
                 .iter()
-                .map(json_to_loro)
+                .map(|item| json_to_loro(item, depth + 1))
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         ),
         serde_json::Value::Object(entries) => LoroValue::from(
             entries
                 .iter()
-                .map(|(key, entry)| Ok((key.clone(), json_to_loro(entry)?)))
+                .map(|(key, entry)| Ok((key.clone(), json_to_loro(entry, depth + 1)?)))
                 .collect::<std::result::Result<std::collections::HashMap<_, _>, String>>()?,
         ),
     })
@@ -141,9 +151,7 @@ pub(crate) fn loro_to_json(value: &LoroValue) -> std::result::Result<serde_json:
 
 fn bounded_json(value: &LoroValue, depth: usize) -> std::result::Result<serde_json::Value, String> {
     if depth > MAX_HISTORY_VALUE_DEPTH {
-        return Err(format!(
-            "a value nested deeper than {MAX_HISTORY_VALUE_DEPTH} levels"
-        ));
+        return Err(nested_too_deep());
     }
     Ok(match value {
         LoroValue::Null => serde_json::Value::Null,
@@ -208,7 +216,7 @@ fn encode(node: &Node) -> Result<NodeRow> {
         |what: &str, reason: String| StoreError::malformed("node", id, format!("{what}: {reason}"));
     let mut custom = BTreeMap::new();
     for (field, value) in &node.field_values {
-        let stored = json_to_loro(value).map_err(|reason| malformed("fields", reason))?;
+        let stored = json_to_loro(value, 1).map_err(|reason| malformed("fields", reason))?;
         custom.insert(field.to_string(), stored);
     }
     if node
