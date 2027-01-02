@@ -2,6 +2,7 @@ import { CalendarIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CheckboxGroup } from "@/components/ui/checkbox-group";
+import { FieldItem } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -12,6 +13,7 @@ import {
   NumberFieldInput,
 } from "@/components/ui/number-field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { valueName } from "@/features/item-detail/fields/field-value";
 import type { FieldDef_Serialize, PersonId, Person_Serialize } from "@/lib/bindings.gen";
 import { DatePopover, formatDay, personLabel } from "./create-item-chips";
 import type { FieldInput } from "./required-fields";
@@ -64,6 +66,7 @@ export function RequiredFieldInput({
       );
     case "date": {
       const day = typeof value === "string" && value !== "" ? value : null;
+      const shown = day === null ? null : formatDay(day);
       return (
         <DatePopover
           label={field.name}
@@ -71,7 +74,7 @@ export function RequiredFieldInput({
           trigger={
             <Button
               aria-invalid={invalid || undefined}
-              aria-label={field.name}
+              aria-label={valueName(field.name, shown)}
               className="w-full justify-start font-normal"
               variant="outline"
             />
@@ -82,7 +85,7 @@ export function RequiredFieldInput({
           {day === null ? (
             <span className="text-muted-foreground">No date</span>
           ) : (
-            <time dateTime={day}>{formatDay(day)}</time>
+            <time dateTime={day}>{shown}</time>
           )}
         </DatePopover>
       );
@@ -116,10 +119,13 @@ export function RequiredFieldInput({
           value={Array.isArray(value) ? value : []}
         >
           {liveOptions(field).map((option) => (
-            <Label key={option.id}>
-              <Checkbox value={option.id} />
-              {option.name}
-            </Label>
+            // Without an item of its own, each box takes the label of the field around the group.
+            <FieldItem key={option.id}>
+              <Label>
+                <Checkbox value={option.id} />
+                {option.name}
+              </Label>
+            </FieldItem>
           ))}
         </CheckboxGroup>
       );
