@@ -145,13 +145,19 @@ export function ItemAttachments({ detail }: { detail: ItemDetail_Serialize }) {
   const files = useAttachmentFiles(node.id);
   const removal = useRemoveAttachment(node.id);
   const root = useRef<HTMLDivElement>(null);
-  /** Where the focus goes once a removed row is gone: the row after it, else the one before it, else the add action. */
+  /**
+   * Where the focus goes once a removed row is gone: the row after it, else the one before it, else
+   * the add action; nowhere when the user has focused something outside the section meanwhile.
+   */
   const refocus = useRef<{ gone: Sha256Hex; next: Sha256Hex | null } | null>(null);
 
   useEffect(() => {
     const wanted = refocus.current;
     if (wanted === null || attachments.some((attachment) => attachment.sha256 === wanted.gone)) return;
     refocus.current = null;
+    // The focus of a row that left the page is on the body, or on the panel that holds the section.
+    const active = document.activeElement;
+    if (active && !active.contains(root.current) && !root.current?.contains(active)) return;
     const next = wanted.next
       ? root.current?.querySelector<HTMLElement>(
           `[data-sha256="${wanted.next}"] [data-slot=attachment-actions] button:not(:disabled)`,

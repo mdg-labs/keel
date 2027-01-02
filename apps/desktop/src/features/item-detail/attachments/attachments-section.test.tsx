@@ -433,6 +433,38 @@ describe("removing", () => {
     await expect.poll(names).toEqual(["notes.txt", "plan.pdf"]);
   });
 
+  /** Starts to remove `plan.pdf`, and holds the removal until the returned function is called. */
+  async function holdRemoval(shell: Shell) {
+    let release = () => {};
+    shell.state.gates.set("core_execute:remove_attachment", new Promise<void>((resolve) => (release = resolve)));
+    await removeButton("plan.pdf").click();
+    await expect.poll(() => removals(shell).length).toBe(1);
+    return release;
+  }
+
+  it("leaves the focus on a control outside the section that got it during the removal", async () => {
+    const shell = seed([attachment("plan.pdf"), attachment("notes.txt")]);
+    await open();
+    const release = await holdRemoval(shell);
+    const title = page.getByRole("textbox", { name: "Title" });
+    await title.click();
+    release();
+    await expect.poll(names).toEqual(["notes.txt"]);
+    await pause();
+    expect(document.activeElement).toBe(title.element());
+  });
+
+  it("moves the focus to the next row from the panel that holds the section", async () => {
+    const shell = seed([attachment("plan.pdf"), attachment("notes.txt")]);
+    await open();
+    const release = await holdRemoval(shell);
+    const panel = document.querySelector("[data-slot=drawer-popup]") as HTMLElement;
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+    release();
+    await expect.poll(() => document.activeElement?.getAttribute("aria-label")).toBe("Open notes.txt");
+  });
+
   it("offers no Undo for a file the workspace no longer holds", async () => {
     const shell = seed([attachment("lost.txt")]);
     shell.state.missingContent.add(contentHash("lost.txt"));
