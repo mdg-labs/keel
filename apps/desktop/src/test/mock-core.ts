@@ -1346,6 +1346,13 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
       ? { ...workspace, read_only: true, damaged_snapshot: options.damagedSnapshot }
       : workspace;
 
+  /** What `workspace_info` gives for the open workspace, and `workspace_open` for the one it opens. */
+  const infoOf = (id: string, workspace: WorkspaceSummary_Serialize): WorkspaceInfo_Serialize => {
+    const info = workspaceInfo(isReadOnly(workspace), { id, name: workspace.name ?? "" });
+    const notice = listed(workspace).damaged_snapshot;
+    return notice ? { ...info, damaged_snapshot: notice } : info;
+  };
+
   /** Whether the workspace reads as read-only: it is, or the mock was installed with `readOnly`. */
   const isReadOnly = (workspace: WorkspaceSummary_Serialize) => options.readOnly === true || workspace.read_only;
 
@@ -1824,13 +1831,7 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
           state.closed = false;
           state.importPlan = null;
         }
-        const open = openWorkspace();
-        const info = workspaceInfo(isReadOnly(open), {
-          id: state.openWorkspaceId,
-          name: open.name ?? "",
-        });
-        const notice = listed(open).damaged_snapshot;
-        return notice ? { ...info, damaged_snapshot: notice } : info;
+        return infoOf(state.openWorkspaceId, openWorkspace());
       }
       case "workspaces_list":
         return state.workspaces.map(listed);
@@ -1907,7 +1908,7 @@ export function installMockCore(options: { readOnly?: boolean; damagedSnapshot?:
         state.openWorkspaceId = id;
         // As in the shell, opening a workspace after a failed start makes it the open one.
         state.startupError = null;
-        return workspaceInfo(isReadOnly(target), { id, name: target.name ?? "" });
+        return infoOf(id, target);
       }
       case "core_execute:rename_workspace": {
         const { name } = tagged as unknown as { name: string };

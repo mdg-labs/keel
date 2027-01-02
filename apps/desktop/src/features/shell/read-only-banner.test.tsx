@@ -6,7 +6,7 @@ import { page } from "vitest/browser";
 import { cleanup } from "vitest-browser-react";
 import type { Client } from "@/lib/bindings.gen";
 import { useReadOnlyReason } from "@/features/import/read-only-reason";
-import { execute, workspaceInfo as askWorkspaceInfo } from "@/lib/core";
+import { execute, openWorkspace, workspaceInfo as askWorkspaceInfo } from "@/lib/core";
 import { WORKSPACE_INFO_KEY } from "@/lib/use-core";
 import { installMockCore, workspaceInfo } from "@/test/mock-core";
 import { renderWithCore } from "@/test/render-core";
@@ -63,6 +63,17 @@ describe("a write refused because a snapshot is damaged", () => {
 
     await expect.element(page.getByText(`refused: ${SHOWN}`)).toBeInTheDocument();
     expect(shell.calls.filter((call) => call.command === "core_execute")).toEqual([]);
+  });
+
+  it("still gives it as the reason once the workspace has been opened again", async () => {
+    installMockCore({ readOnly: true, damagedSnapshot: NOTICE });
+    await renderWithCore(<Refusal />);
+    await expect.element(page.getByText(`reason: ${SHOWN}`)).toBeInTheDocument();
+
+    await expect(openWorkspace("w1")).resolves.toMatchObject({ damaged_snapshot: NOTICE });
+    await page.getByRole("button", { name: "Rename" }).click();
+
+    await expect.element(page.getByText(`refused: ${SHOWN}`)).toBeInTheDocument();
   });
 });
 
