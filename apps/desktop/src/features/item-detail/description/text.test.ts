@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitsToParse, isCrlfOnly, normalizeBreaks, withoutDirectionControls } from "./text";
+import { fitsToParse, isCrlfOnly, normalizeBreaks, sourceOffset, withoutDirectionControls } from "./text";
 
 describe("line endings", () => {
   it("tells a text whose every break is CRLF from the others", () => {
@@ -13,6 +13,27 @@ describe("line endings", () => {
 
   it("writes every break as LF", () => {
     expect(normalizeBreaks("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
+  });
+});
+
+describe("where a rendered character is written", () => {
+  it("is told for a text that the source holds once", () => {
+    expect(sourceOffset("**bold** text", "bold", 2)).toBe(4);
+    expect(sourceOffset("a & b", "a & b", 3)).toBe(3);
+    expect(sourceOffset("&amp; then more", " then more", 1)).toBe(6);
+    expect(sourceOffset("more &amp;", "more ", 5)).toBe(5);
+    expect(sourceOffset("one one", "one", 1)).toBeUndefined();
+    expect(sourceOffset("one", "two", 1)).toBeUndefined();
+  });
+
+  it.each([
+    ["&amp;", "&"],
+    ["&#38;", "&"],
+    ["&#x26;", "&"],
+    ["&#X3C;", "&"],
+    ["Tom &frac34; full", "Tom &"],
+  ])("is not told inside the character reference of %s", (source, part) => {
+    expect(sourceOffset(source, part, part.length)).toBeUndefined();
   });
 });
 

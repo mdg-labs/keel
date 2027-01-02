@@ -24,13 +24,20 @@ export function withoutDirectionControls(text: string): string {
   return text.replace(/\p{Bidi_Control}/gu, "").replace(SEPARATORS, " ");
 }
 
+// A named, decimal or hexadecimal character reference, which is drawn as other characters than it
+// is written with.
+const CHARACTER_REFERENCE = /&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi;
+
 /**
  * Where in `source` the character `offset` of the rendered text `part` is written, when that can be
- * told: `part` is written exactly once in `source`.
+ * told: `part` is written exactly once in `source`, and no character reference is written there.
  */
 export function sourceOffset(source: string, part: string, offset: number): number | undefined {
   const first = source.indexOf(part);
   if (part === "" || first === -1 || source.indexOf(part, first + 1) !== -1) return undefined;
+  for (const reference of source.matchAll(CHARACTER_REFERENCE)) {
+    if (reference.index < first + part.length && reference.index + reference[0].length > first) return undefined;
+  }
   return first + offset;
 }
 
